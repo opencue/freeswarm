@@ -23,7 +23,7 @@ owns_copy() {
 
 link_signature() {
   # lstat: the link itself, not the file it points to. Renames preserve it.
-  stat -c 'link:%d:%i:%w' -- "$1"
+  stat -c 'link:%d:%i:%w' -- "$1" && readlink -- "$1" | sha256sum
 }
 
 owns_link() {
@@ -34,7 +34,7 @@ owns_link() {
 }
 
 install_commands() (
-  local f dest stage receipt skill_receipt=$BIN/.$stamp-codex-skill.sha256
+  local f dest stage receipt backup_receipt skill_receipt=$BIN/.$stamp-codex-skill.sha256
   local changed=()
   local -A previous=()
   # One backup per checkout. A copy belongs to us only while both its inode
@@ -47,6 +47,9 @@ install_commands() (
       receipt=$BIN/.$stamp-$f.sha256
       if [[ -n ${previous[$f]:-} ]]; then
         mv -T -- "${previous[$f]}" "$dest" || return 1
+        if [[ ${previous[$f]} == "$dest.bak-$stamp" && ! -e $stage/$f.backup ]]; then
+          rm -f -- "$BIN/.$stamp-$f.backup"
+        fi
       else
         rm -f -- "$dest"
       fi
@@ -69,7 +72,15 @@ install_commands() (
     elif owns_copy "$dest" "$receipt" || { [[ $dest -ef $HERE/bin/$f ]] && owns_link "$dest" "$receipt"; }; then
       previous[$f]=$stage/old-$f
     elif [[ -e $dest || -L $dest ]]; then
-      [[ ! -e $dest.bak-$stamp && ! -L $dest.bak-$stamp ]] || die "Backup already exists for $f"
+      backup_receipt=$BIN/.$stamp-$f.backup
+      [[ ! -e $dest.bak-$stamp && ! -L $dest.bak-$stamp && ! -e $backup_receipt && ! -L $backup_receipt ]] ||
+        die "Backup already exists for $f"
+      if [[ -L $dest ]]; then
+        link_signature "$dest" > "$stage/$f.backup"
+      else
+        [[ -f $dest ]] || die "Not backing up a special file: $dest"
+        { stat -c '%d:%i' -- "$dest"; sha256sum < "$dest"; } > "$stage/$f.backup"
+      fi
       previous[$f]=$dest.bak-$stamp
     fi
     if (( LINK_ONLY )); then
@@ -88,6 +99,9 @@ install_commands() (
       mv -T -- "$dest" "${previous[$f]}"
     fi
     changed+=("$f")
+    if [[ -f $stage/$f.backup ]]; then
+      mv -T -- "$stage/$f.backup" "$BIN/.$stamp-$f.backup"
+    fi
     if [[ -f $receipt ]]; then mv -T -- "$receipt" "$stage/old-$f.sha256"; fi
     mv -T -- "$stage/$f" "$dest"
     mv -T -- "$stage/$f.sha256" "$receipt"
@@ -109,7 +123,7 @@ install_commands() (
 )
 
 uninstall_commands() {
-  local f dest backup receipt=$BIN/.$stamp-codex-skill.sha256
+  local f dest backup backup_receipt receipt=$BIN/.$stamp-codex-skill.sha256
   if [[ $CODEX_SKILL -ef $HERE/skills/free-swarm ]] && owns_link "$CODEX_SKILL" "$receipt"; then
     rm -- "$CODEX_SKILL" "$receipt"
   fi
@@ -117,21 +131,28 @@ uninstall_commands() {
     dest=$BIN/$f
     backup=$dest.bak-$stamp
     receipt=$BIN/.$stamp-$f.sha256
+    backup_receipt=$BIN/.$stamp-$f.backup
+    [[ -s $receipt && -f $receipt && ! -L $receipt ]] || continue
     if [[ -L $dest ]]; then
       [[ $dest -ef $HERE/bin/$f || $(readlink -- "$dest") == "$HERE/bin/$f" ]] || continue
       owns_link "$dest" "$receipt" || continue
     elif [[ -e $dest ]]; then
       [[ ${1:-} != --link-only && ! $dest -ef $HERE/bin/$f ]] && owns_copy "$dest" "$receipt" || continue
-    elif [[ ${1:-} == --link-only && ( -e $receipt || -L $receipt ) ]]; then
+    elif [[ ${1:-} == --link-only ]]; then
       # An absent full copy is not a missing symlink. Leave its backup alone.
-      [[ -f $receipt && ! -L $receipt && $(cat "$receipt") == link:* ]] || continue
+      [[ $(cat "$receipt") == link:* ]] || continue
     fi
-    if [[ -f $backup || -L $backup ]]; then
+    if [[ -e $backup || -L $backup || -e $backup_receipt || -L $backup_receipt ]]; then
+      if ! owns_link "$backup" "$backup_receipt" && ! owns_copy "$backup" "$backup_receipt"; then
+        echo "Leaving unverified backup and command alone: $backup" >&2
+        continue
+      fi
       mv -T -- "$backup" "$dest"
+      rm -- "$backup_receipt"
     else
       rm -f -- "$dest"
     fi
-    if [[ -f $receipt && ! -L $receipt ]]; then rm -- "$receipt"; fi
+    rm -- "$receipt"
   done
 }
 
@@ -148,7 +169,7 @@ owns_service() {
 # particular, never infer what to delete from today's FCC_HOME or ~/.fcc.
 manage_data() {
   python3 -I - "$1" "$BIN/.$stamp-data" "${FCC_HOME:-}" "$HERE" <<'PY'
-import json, os, secrets, shutil, sys
+import json, os, re, secrets, shutil, subprocess, sys
 from pathlib import Path
 op, receipt, requested, checkout = sys.argv[1:]
 receipt = Path(receipt)
@@ -185,11 +206,33 @@ if op == "init":
         owner.write(token)
     receipt.unlink(missing_ok=True)
     with receipt.open("x") as out:
-        json.dump({"path":str(data), "owner":token}, out)
+        json.dump({"path":str(data), "owner":token, "device":data.stat().st_dev, "inode":data.stat().st_ino}, out)
 else:
     if (not data.is_dir() or data.stat().st_uid != os.getuid() or marker.is_symlink()
+            or data.stat().st_dev != record.get("device") or data.stat().st_ino != record.get("inode")
             or not marker.is_file() or marker.read_text() != record["owner"]):
         refuse()
+    if op in ("idle", "purge"):
+        # A manual server need not have a unit. Check for both the process
+        # and a listener on the data directory's port; unknown is not idle.
+        env = data / ".env"
+        if env.is_symlink() or not env.is_file():
+            refuse()
+        ports = {8082}
+        for line in env.read_text().splitlines():
+            if re.match(r"\s*(?:export\s+)?PORT\b", line, re.I):
+                match = re.fullmatch(r"""\s*(?:export\s+)?PORT\s*=\s*(['"]?)(\d{1,5})\1\s*(?:#.*)?""", line, re.I)
+                if not match or not 1 <= int(match[2]) <= 65535:
+                    refuse()
+                ports.add(int(match[2]))
+        try:
+            if subprocess.run(["pgrep", "-u", str(os.getuid()), "-x", "fcc-server"], stdout=subprocess.DEVNULL, timeout=5).returncode != 1:
+                refuse()
+            for port in ports:
+                if subprocess.check_output(["ss", "-H", "-ltn", f"sport = :{port}"], timeout=5).strip():
+                    refuse()
+        except (OSError, subprocess.SubprocessError):
+            refuse()
     if op == "purge":
         shutil.rmtree(data)
         receipt.unlink()
@@ -221,6 +264,7 @@ def signature(data):
 
 exists = path.exists()
 data = path.read_bytes() if exists else b""
+original = signature(data) if exists else None
 owned = receipt.exists()
 if owned:
     record = json.loads(receipt.read_bytes())
@@ -256,12 +300,29 @@ else:
             body = b"\n".join(line for line in body.splitlines() if not line.startswith(b"#"))
         result += (b"\n" if data and not data.endswith(b"\n") else b"") + b"\n".join([start, body, end, b""])
 
+def unchanged():
+    if path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1 or signature(path.read_bytes()) != original:
+        skip()
+
 if result is None:
+    unchanged()
     path.unlink()
 else:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("wb" if exists else "xb") as out:
-        out.write(result)
+    out = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    pending = Path(out.name)
+    try:
+        with out:
+            out.write(result)
+        if exists:
+            unchanged()
+            pending.chmod(path.stat().st_mode & 0o777)
+            os.replace(pending, path)
+        else:
+            # Do not replace a file another installer created in between.
+            os.link(pending, path)
+    finally:
+        pending.unlink(missing_ok=True)
 if action == "remove":
     receipt.unlink()
 else:
@@ -270,6 +331,13 @@ else:
     os.replace(out.name, receipt)
 print("Updated", path)
 PY
+}
+
+require_stopped() {
+  local state
+  state=$(systemctl --user show -p ActiveState --value fcc-server.service) &&
+    [[ $state == inactive || $state == failed ]] ||
+    { echo "Cannot confirm fcc-server is stopped; leaving data in place." >&2; exit 1; }
 }
 
 # Both ./install.sh --uninstall and the legacy uninstall.sh wrapper enter
@@ -282,7 +350,6 @@ uninstall_freeswarm() {
     uninstall_commands --link-only
     return
   fi
-  local state
   if [[ ${1:-} == --purge ]]; then manage_data check; fi
   if [[ ! -e $unit_receipt && ! -L $unit_receipt && ${1:-} != --purge ]]; then
     : # --no-systemd: leave even an active external service alone.
@@ -292,19 +359,22 @@ uninstall_freeswarm() {
       exit 1
     fi
     systemctl --user disable --now fcc-server.service
-    state=$(systemctl --user show -p ActiveState --value fcc-server.service)
-    [[ $state == inactive || $state == failed ]] || { echo "fcc-server is not stopped" >&2; exit 1; }
+    require_stopped
+    if [[ ${1:-} == --purge ]]; then manage_data idle; fi
     rm -- "$unit" "$unit_receipt"
     systemctl --user daemon-reload
-  elif systemctl --user is-active --quiet fcc-server.service 2>/dev/null; then
-    echo 'Stop the externally managed fcc-server before uninstalling.' >&2
-    exit 1
+  else
+    require_stopped
+    if [[ ${1:-} == --purge ]]; then manage_data idle; fi
   fi
   uninstall_commands
   integration remove skill "$CLAUDE_DIR/skills/free-swarm/SKILL.md"
   integration remove claude "$CLAUDE_DIR/CLAUDE.md"
   integration remove status "$CLAUDE_DIR/settings.json"
   integration remove tmux "$HOME/.tmux.conf"
-  if [[ ${1:-} == --purge ]]; then manage_data purge; fi
+  if [[ ${1:-} == --purge ]]; then
+    require_stopped
+    manage_data purge
+  fi
   echo "Free Claude Code itself: uv tool uninstall free-claude-code"
 }

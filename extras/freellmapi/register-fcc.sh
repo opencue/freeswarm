@@ -4,7 +4,9 @@
 # (custom providers); older servers accept the request but store nothing.
 # Re-running updates the existing entry instead of adding a second one.
 set -euo pipefail
-HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+script=$(realpath -e -- "$0")
+[[ $script == /* ]] || exit 1
+HERE=${script%/*}
 BIN=${FCC_BIN_DIR:-${FREESWARM_BIN:-$HOME/.local/bin}}
 [[ -x $BIN/fcc-diag ]] || { echo 'Install fcc-diag before registering a provider' >&2; exit 1; }
 # Serialize lookup, create/update and readback for this FCC configuration.

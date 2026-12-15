@@ -22,7 +22,9 @@ DATA=$(realpath -ms -- "${FREELLMAPI_DATA:-$HOME/.freellmapi}")
 [[ $DATA == "$(realpath -m -- "$DATA")" ]] || { echo 'Use a non-symlink FreeLLMAPI data directory' >&2; exit 1; }
 [[ ! $DATA$SRC =~ [[:cntrl:]] && $DATA/ != "$SRC/"* && $SRC/ != "$DATA/"* ]] ||
   { echo 'Use separate build and data directories' >&2; exit 1; }
-HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+script=$(realpath -e -- "$0")
+[[ $script == /* ]] || exit 1
+HERE=${script%/*}
 
 # Don't hand a credential to an unrelated service already using port 3001.
 router_healthy() {
@@ -141,7 +143,12 @@ else
   [[ $(git -C "$stage/upstream" rev-parse FETCH_HEAD) == "$revision" ]] || exit 1
   mkdir "$stage/build"
   git -C "$stage/upstream" archive --format=tar "$revision" | tar -xf - -C "$stage/build"
-  (cd "$stage/build" && npm ci --no-audit --no-fund && npm run build)
+  # Never pass the operator's provider credentials or npm config into
+  # dependency install scripts. Keep the temporary cache out of the build.
+  mkdir "$stage/home"
+  (cd "$stage/build"
+    env -i HOME="$stage/home" PATH="$PATH" LANG=C.UTF-8 npm ci --no-audit --no-fund
+    env -i HOME="$stage/home" PATH="$PATH" LANG=C.UTF-8 npm run build)
   digest=$(build_id "$stage/build")
   # Write the receipt first: if interrupted before publication a retry can
   # rebuild, but a published directory must never lack its digest.

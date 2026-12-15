@@ -7,7 +7,8 @@ trap 'rm -rf -- "$tmp"' EXIT
 node=$(command -v node)
 export HOME=$tmp PATH="$tmp/bin:$(getconf PATH)" FREELLMAPI_DIR="$tmp/src" FREELLMAPI_DATA="$tmp/data"
 export FCC_LANG=en PYTHONPATH=$tmp FCC_URL=http://127.0.0.1:8082 FCC_BIN_DIR=$tmp/custom
-unset FCC_HOME FCC_DIAG_CACHE FCC_WORKER_DIR
+unset FCC_HOME FCC_DIAG_CACHE FCC_WORKER_DIR PYTHONOPTIMIZE
+export NPM_TOKEN=sentinel
 mkdir -p "$tmp"/{bin,upstream/server,.fcc,custom}
 ln -s "$node" "$tmp/bin/test-node"
 # Run setup's actual JS bootstrap. Only the pinned server modules are
@@ -70,7 +71,7 @@ else
   echo "LISTEN 0 128 127.0.0.1:3001 0.0.0.0:* users:((\"node\",pid=${LISTENER:-2468},fd=3))"
 fi
 STUB
-printf '#!/bin/sh\ntouch "$HOME/built"\n' > "$tmp/bin/npm"
+printf '#!/bin/sh\n[ -z "$NPM_TOKEN" ] || exit 72\ntouch "$(dirname "$0")/../built"\n' > "$tmp/bin/npm"
 cat > "$tmp/bin/git" <<'STUB'
 #!/usr/bin/env bash
 [[ $1 != init ]] || exit 0

@@ -52,6 +52,9 @@ printf '{"ts":%s,"healthy":["a/one"],"states":{"a/one":{"state":"ok"}}}\n' "$(da
   echo model=b/two >> "$ROOT/job/meta"
   [[ $(meta_get "$ROOT/job" model) == a/one ]]
   sed -i '/^pinned=/d' "$ROOT/.checks/job.policy"
+  [[ $(meta_get "$ROOT/job" model) == a/one ]]
+  meta_set "$ROOT/job" model b/two
+  echo model=claude >> "$ROOT/job/meta"
   [[ $(meta_get "$ROOT/job" model) == b/two ]]
 )
 cat > "$tmp/model" <<'STUB'

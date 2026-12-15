@@ -234,6 +234,10 @@ fi
   mkdir "$tmp/failed-resolution"
   cd "$tmp/failed-resolution"
   ln -s /bin/false realpath
+  printf '#!/bin/sh\ntouch invoked-worker\n' > fcc-worker
+  chmod +x fcc-worker
+  if PATH="$PWD:$PATH" "$root/bin/codex-free-swarm" "$file"; then exit 1; fi
+  [[ ! -e invoked-worker ]]
   echo 'touch invoked-in-cwd' > install.sh
   mkdir scripts
   echo 'touch sourced-in-cwd; exit 1' > scripts/commands.sh
@@ -253,6 +257,29 @@ grep -qx replacement "$FCC_BIN_DIR/fcc-diag"
 [[ ! -L $skill && ! -L $FCC_BIN_DIR/codex-free-swarm && -f $tmp/preserved/SKILL.md ]]
 [[ ! -L $FCC_BIN_DIR/fcc-worker ]]
 grep -qx original "$FCC_BIN_DIR/fcc-worker"
+
+# A predictable backup name is not proof of installation or ownership.
+(
+  export HOME=$tmp/restore FCC_BIN_DIR=$tmp/restore/bin
+  mkdir -p "$FCC_BIN_DIR"
+  stamp=freeswarm-$(realpath -- "$PWD" | sha256sum | cut -c1-16)
+  cmd=$FCC_BIN_DIR/fcc-worker
+  echo forged > "$cmd.bak-$stamp"
+  ./uninstall.sh --link-only
+  [[ ! -e $cmd && -f $cmd.bak-$stamp ]]
+  rm "$cmd.bak-$stamp"
+  echo original > "$cmd"
+  ln -s "$HOME/custom" "$FCC_BIN_DIR/fcc-diag"
+  ./install.sh --link-only > /dev/null
+  echo replaced > "$cmd.bak-$stamp"
+  ./uninstall.sh --link-only
+  [[ -L $cmd && $(readlink "$FCC_BIN_DIR/fcc-diag") == "$HOME/custom" ]]
+  grep -qx replaced "$cmd.bak-$stamp"
+  echo original > "$cmd.bak-$stamp"
+  ./uninstall.sh --link-only
+  grep -qx original "$cmd"
+  [[ ! -L $cmd && ! -e $cmd.bak-$stamp ]]
+)
 
 # Pre-existing links and user-replaced links belong to the user, even
 # when their targets are identical to the ones the installer would use.
@@ -294,6 +321,7 @@ echo original > "$tmp/full/codex-free-swarm"
 cat > "$tmp/full/systemctl" <<'STUB'
 #!/usr/bin/env bash
 if flock -n "$FCC_BIN_DIR" true; then touch "$HOME/released-too-soon"; fi
+[[ ! -e $HOME/no-bus ]] || exit 1
 if [[ $2 == is-active ]]; then exit 3; fi
 if [[ $2 == disable ]]; then touch "$HOME/disabled"; fi
 [[ $2 != disable || ! -e $HOME/fail-stop ]] || exit 1
@@ -304,6 +332,9 @@ case "$*" in
 esac
 STUB
 chmod +x "$tmp/full/systemctl"
+printf '#!/bin/sh\n[ ! -e "$HOME/listening" ] || echo LISTEN\n' > "$tmp/full/ss"
+printf '#!/bin/sh\n[ -e "$HOME/manual-server" ]\n' > "$tmp/full/pgrep"
+chmod +x "$tmp/full/ss" "$tmp/full/pgrep"
 ln -s /bin/true "$tmp/full/curl"
 ln -s /bin/false "$tmp/full/loginctl"
 isolated() {
@@ -387,6 +418,12 @@ ln -s "$tmp/owned" "$tmp/custom-data"
 if isolated ./uninstall.sh --purge; then exit 1; fi
 rm "$tmp/custom-data"
 mv "$tmp/owned" "$tmp/custom-data"
+for failure in no-bus manual-server listening; do
+  touch "$tmp/$failure"
+  if isolated ./uninstall.sh --purge; then exit 1; fi
+  [[ -x $tmp/full/fcc-worker && -e $tmp/custom-data/.env ]]
+  rm "$tmp/$failure"
+done
 isolated ./uninstall.sh --purge
 [[ ! -e $tmp/custom-data && -e $tmp/.fcc/.env && -e $tmp/.fcc/sentinel ]]
 echo 'codex batch: ok'

@@ -21,7 +21,9 @@ export FCC_SESSION_ID="${CODEX_THREAD_ID:-${FCC_SESSION_ID:-}}"
   echo 'Run from Codex or set a private FCC_SESSION_ID.' >&2
   exit 2
 }
-worker="$(dirname "$(realpath "$0")")/fcc-worker"
+script=$(realpath -e -- "$0")
+[[ $script == /* ]] || exit 1
+worker=${script%/*}/fcc-worker
 
 # The short-lived shell issuing a batch is not the lifetime of the Codex
 # client. Use its ancestor when it belongs to this pane, else the pane PID.

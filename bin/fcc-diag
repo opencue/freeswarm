@@ -132,7 +132,8 @@ def history_stats():
                 fields = dict(x.split("=", 1) for x in line.split() if "=" in x)
                 if "lane" in fields:
                     attempts.append(fields)
-                elif attempts and attempts[-1].get("reason") == "ok" and " check " in line:
+                elif (attempts and attempts[-1].get("reason") == "ok"
+                      and not attempts[-1].get("checked") and " check " in line):
                     # The check follows its attempt; an apparent success may not have passed.
                     attempts[-1]["checked"] = True
                     if fields.get("reason") or fields.get("code") != "0":
@@ -144,6 +145,8 @@ def history_stats():
         seq = [v.split(" (")[0] for k, _, v in (l.partition("=") for l in lines)
                if k == "switched_from" and not v.endswith("(provider full)")]
         final = [v for k, _, v in (l.partition("=") for l in lines) if k == "model"]
+        if final and not final[-1]:
+            final = [l.partition("=")[2] for l in lines if l.startswith("reserved_model=")]
         seq += final[-1:]
         free = [a for a in attempts if a.get("lane") == "fcc"]
         for model, a in zip(seq, free):
@@ -351,8 +354,12 @@ def probe(model):
     try:
         r = json.load(direct_request(req, timeout=PROBE_TIMEOUT))
         took = time.time() - start
-        calls = (r.get("choices") or [{}])[0].get("message", {}).get("tool_calls") or []
-        ok = any("def is_prime" in (c.get("function", {}).get("arguments") or "") for c in calls)
+        try:
+            calls = r["choices"][0]["message"]["tool_calls"]
+            ok = isinstance(calls, list) and any(
+                isinstance(args := c["function"]["arguments"], str) and "def is_prime" in args for c in calls)
+        except (KeyError, TypeError, IndexError):
+            ok = False
         return model, ("ok" if ok and took < SLOW else "slow" if ok else "bad-output"), took, ""
     except urllib.error.HTTPError as e:
         return model, ("limited" if e.code == 429 else "down"), time.time() - start, f"HTTP {e.code}"

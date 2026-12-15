@@ -209,12 +209,15 @@ Remove this checkout's links and restore commands it backed up with
 `./install.sh --uninstall --link-only`. For the full install, use
 `./install.sh --uninstall` from the same checkout.
 `--purge` only removes a data directory created by this
-install, not pre-existing data. The default is `~/.fcc`. If you use your own
+install, not pre-existing data. It requires a working user systemd manager,
+`pgrep` and `ss` to confirm the service is stopped. Stop any manually started
+`fcc-server` first. The default is `~/.fcc`. If you use your own
 server and `--no-systemd`, export the same absolute `FCC_HOME` before running
 the installer, workers, diagnostics and HUD. The compatibility wrapper
 `./uninstall.sh` delegates to the same command. It stops the managed service before removing
 a full install. If stopping it fails, commands and data stay in place. The installer
-backs up pre-existing commands. Links already pointing to the checkout
+backs up pre-existing commands and only restores verified backups.
+Links already pointing to the checkout
 are not adopted. Uninstall preserves files you have edited
 or replaced instead of overwriting them with the backup. It removes Claude and
 tmux integrations only if this checkout installed them and the files are unchanged.
