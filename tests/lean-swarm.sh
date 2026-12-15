@@ -8,6 +8,7 @@ export PATH="$tmp:$(getconf PATH):$PATH"
 export HOME=$tmp FCC_WORKER_DIR="$tmp/.fcc/workers" FCC_SESSION_ID=test
 export FCC_DIAG_CACHE="$HOME/.fcc/diag.json" FCC_MAX_ACTIVE=6 FCC_FREE_RETRIES=1
 export FCC_CLAUDE_BIN="$tmp/fake" FCC_REQUIRE_WRITES=1 FCC_LEAN_MAX_TURNS=8
+export FCC_BIN_DIR="$tmp" FCC_TEST_SECRET=private-sentinel
 unset TMUX TMUX_PANE
 mkdir -p "$HOME/.fcc" "$tmp"/{read,write,repair,recheck,failed,denied,fixed}
 ln -s /bin/true "$tmp/systemctl"
@@ -92,7 +93,7 @@ if bin/fcc-worker swarm --lean -F '' -f "$HOME/tasks" 2>/dev/null; then exit 1; 
 sed 's/| write |/| --unknown |/' "$HOME/tasks" > "$tmp/invalid"
 if bin/fcc-worker swarm --lean -f "$tmp/invalid" 2>/dev/null; then exit 1; fi
 ! compgen -G "$FCC_WORKER_DIR/*-reader-*" >/dev/null || exit 1
-output=$(bin/fcc-worker swarm --lean -f "$HOME/tasks" -c 'test -s marker')
+output=$(bin/fcc-worker swarm --lean -f "$HOME/tasks" -c 'test -s marker && test -z "${FCC_TEST_SECRET:-}" && ! touch from-check 2>/dev/null')
 mapfile -t lines <<< "$output"
 [[ ${#lines[@]} == 2 && ${lines[0]} == *' done check=- '* && ${lines[1]} == *' done check=pass '* ]]
 for line in "${lines[@]}"; do
@@ -101,7 +102,7 @@ for line in "${lines[@]}"; do
 done
 grep -qx -- '-Fon' "$FCC_WORKER_DIR"/*-reader-*/prompt.txt
 grep -qx 'allow=Read,Glob,Grep' "$FCC_WORKER_DIR"/*-reader-*/meta
-[[ ! -e "$tmp/read/marker" ]]
+[[ ! -e "$tmp/read/marker" && ! -e "$tmp/write/from-check" ]]
 id=${lines[1]%% *}
 [[ $(bin/fcc-worker result "$id" | wc -c) -gt 4000 ]]
 if bin/fcc-worker retry "$id" -m claude 2>/dev/null; then exit 1; fi
@@ -116,7 +117,8 @@ cat > "$HOME/tasks" <<EOF
 free | recheck | $tmp/recheck | Read,Glob,Grep,Edit,Write | create marker
 free | failed | $tmp/failed | write | expected failure
 EOF
-if bin/fcc-worker swarm --lean -c 'test -s marker && [[ $PWD != */failed ]] || { printf "%06000d" 0; echo private-log; exit 1; }' -f "$HOME/tasks" > "$tmp/summary"; then
+touch "$tmp/failed/reject"
+if bin/fcc-worker swarm --lean -c 'test -s marker && test ! -e reject || { printf "%06000d" 0; echo private-log; exit 1; }' -f "$HOME/tasks" > "$tmp/summary"; then
   exit 1
 fi
 grep -q ' done check=pass ' "$tmp/summary"
@@ -128,7 +130,13 @@ for d in "$FCC_WORKER_DIR"/*-*/; do
   ! grep -q 'lane=claude' "$d/attempts.log" || exit 1
   if [[ -f $d/handoff.txt ]]; then
     [[ $(wc -c < "$d/handoff.txt") -lt 1800 ]]
+    ! grep -Eq 'private-log|test -s marker' "$d/handoff.txt" || exit 1
     [[ $(grep '^model=' "$d/meta" | sort -u | wc -l) == 2 ]]
   fi
 done
+ln -sfn /bin/false "$tmp/systemctl"
+ln -s /bin/false "$tmp/curl"
+if bin/fcc-worker swarm --lean -f "$HOME/tasks" > "$tmp/summary" 2>/dev/null; then exit 1; fi
+[[ $(grep -c 'failed-to-start' "$tmp/summary") == 2 ]]
+[[ $(head -1 "$tmp/summary") == recheck* && $(tail -1 "$tmp/summary") == failed* ]]
 echo 'lean swarm: ok'

@@ -44,20 +44,38 @@ if (( CODEX )) && [[ -e $CODEX_SKILL || -L $CODEX_SKILL ]] && [[ ! $CODEX_SKILL 
   die "Not replacing an existing skill: $CODEX_SKILL"
 fi
 
-install_commands() {
+install_commands() (
   local f dest stamp
+  local changed=()
   stamp=$(date +%Y%m%d-%H%M%S)-$$
   mkdir -p "$BIN"
+  if (( LINK_ONLY )); then
+    for f in "${COMMANDS[@]}"; do
+      [[ -x $HERE/bin/$f ]] || die "Missing command: $f"
+      [[ ! -d $BIN/$f ]] || die "Not replacing directory: $BIN/$f"
+      [[ ! -e $BIN/$f.bak-$stamp && ! -L $BIN/$f.bak-$stamp ]] || die "Backup already exists for $f"
+    done
+    rollback() {
+      for f in "${changed[@]}"; do
+        dest=$BIN/$f
+        if [[ -L $dest && $dest -ef $HERE/bin/$f ]]; then rm -- "$dest"; fi
+        if [[ -e $dest.bak-$stamp || -L $dest.bak-$stamp ]]; then
+          mv -nT -- "$dest.bak-$stamp" "$dest"
+        fi
+      done
+    }
+    trap rollback EXIT
+  fi
   for f in "${COMMANDS[@]}"; do
     dest=$BIN/$f
     [[ $dest -ef $HERE/bin/$f ]] && continue
     if (( LINK_ONLY )); then
       if [[ -e $dest || -L $dest ]]; then
-        [[ ! -d $dest ]] || die "Not replacing directory: $dest"
         mv -- "$dest" "$dest.bak-$stamp"
-        ok "backed up $dest.bak-$stamp"
       fi
-      ln -s "$HERE/bin/$f" "$dest"
+      changed+=("$f")
+      ln -sT -- "$HERE/bin/$f" "$dest"
+      if [[ -e $dest.bak-$stamp || -L $dest.bak-$stamp ]]; then ok "backed up $dest.bak-$stamp"; fi
     else
       install -m 755 "$HERE/bin/$f" "$dest"
     fi
@@ -65,10 +83,11 @@ install_commands() {
   ok "${COMMANDS[*]}"
   if (( CODEX )); then
     mkdir -p "$(dirname "$CODEX_SKILL")"
-    [[ $CODEX_SKILL -ef $HERE/skills/free-swarm ]] || ln -s "$HERE/skills/free-swarm" "$CODEX_SKILL"
+    [[ $CODEX_SKILL -ef $HERE/skills/free-swarm ]] || ln -sT -- "$HERE/skills/free-swarm" "$CODEX_SKILL"
     ok "Codex: start a new thread and use \$free-swarm"
   fi
-}
+  trap - EXIT
+)
 
 if (( LINK_ONLY )); then
   install_commands

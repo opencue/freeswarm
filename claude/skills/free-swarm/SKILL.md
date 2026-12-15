@@ -55,7 +55,8 @@ free | docs | /path/to/worktree | write | Update the setup example in README.md
 ```
 
 Run `fcc-worker swarm --lean -f tasks.txt [-c 'trusted local check']`.
-This waits, checks writers, retries on free models only and returns one short
+Optional `-c` checks writers only (Linux bwrap, read-only /work, no network).
+This waits, retries on free models only and returns one short
 line per worker. No paid takeover. Read the actual changes, inspect `result ID`
 only for missing evidence or errors, and run integration checks yourself.
 Do not use the paid options below unless the user requests mixed mode.

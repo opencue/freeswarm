@@ -19,6 +19,21 @@ if ./install.sh --link-only --codex >"$tmp/install" 2>&1; then exit 1; fi
 grep -qx keep "$skill/SKILL.md"
 grep -qx original "$FCC_BIN_DIR/fcc-worker"
 mv "$skill" "$tmp/preserved"
+mkdir "$FCC_BIN_DIR/codex-free-swarm"
+if ./install.sh --link-only --codex >"$tmp/install" 2>&1; then exit 1; fi
+[[ ! -L $FCC_BIN_DIR/fcc-worker && ! -e $FCC_BIN_DIR/fcc-diag && ! -e $skill ]]
+rmdir "$FCC_BIN_DIR/codex-free-swarm"
+# A late link failure must restore the pre-existing command as well.
+mkdir "$tmp/fault"
+cat > "$tmp/fault/ln" <<'STUB'
+#!/usr/bin/env bash
+[[ ${!#} != */codex-free-swarm ]] || exit 1
+exec /bin/ln "$@"
+STUB
+chmod +x "$tmp/fault/ln"
+if PATH="$tmp/fault:$PATH" ./install.sh --link-only --codex >"$tmp/install" 2>&1; then exit 1; fi
+grep -qx original "$FCC_BIN_DIR/fcc-worker"
+[[ ! -L $FCC_BIN_DIR/fcc-worker && ! -e $FCC_BIN_DIR/fcc-diag && ! -e $skill ]]
 ./install.sh --link-only --codex
 ./install.sh --link-only --codex
 [[ $skill -ef skills/free-swarm && $FCC_BIN_DIR/codex-free-swarm -ef bin/codex-free-swarm ]]

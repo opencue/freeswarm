@@ -75,9 +75,13 @@ take over. Normal `swarm` without `--lean` is **mixed mode** and may use paid Cl
   Codex workers instead use the CLI's read-only or
   workspace-write sandbox. These modes are not a substitute for isolating sensitive files.
 - For writers, add a trusted local check, e.g.
-  `codex-free-swarm -c 'bash -n bin/fcc-worker' tasks.txt`. It runs in each
-  writer's directory after an apparently successful attempt. A failed check
-  can trigger a free retry with a short handoff. Do not use untrusted commands.
+  `codex-free-swarm -c 'bash -n bin/fcc-worker' tasks.txt`. Only `-c` requires
+  Linux bubblewrap (`bwrap`); checks never fall back to an unsandboxed shell.
+  Use a dedicated, non-sensitive task directory. It is mounted read-only at
+  `/work`, with system tools, a temporary home and no network. Run full builds
+  and integration tests separately through the project's usual test queue.
+  A failed check can trigger a free retry. Only the failure status is passed
+  on, not the command or its output. See the worker's local `check.log`.
 - Read one line per task (at most 240 characters). `check=-` means no check
   ran. Inspect `fcc-worker result ID` for details; run integration tests and
   any required independent review before merging.

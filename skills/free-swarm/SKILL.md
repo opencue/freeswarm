@@ -15,8 +15,8 @@ lookups and drafts to free workers. Never silently substitute paid models.
    Use `write` only in separate worktrees/scratch dirs with disjoint claimed files.
    For new files request Write, not Edit. No commits, pushes or nested agents.
 3. Run **one** `codex-free-swarm [-c 'trusted check'] TASKS_FILE` per independent wave.
-   The check runs locally for writers, not on read rows. Use the repository's
-   prescribed test queue. The temporary, thread-only HUD appears below Codex
+   Optional `-c` checks writers only (Linux bwrap, read-only /work, no network).
+   Run integration tests in the usual queue. The thread-only HUD appears below Codex
    in tmux. No need to poll, open another window or paste transcripts.
 4. Inspect the one-line results and actual diffs. Use `fcc-worker result ID`
    only for blockers or missing evidence. Retry only the failed slice with a

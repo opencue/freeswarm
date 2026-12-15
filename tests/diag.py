@@ -1,0 +1,42 @@
+#!/usr/bin/env python3
+"""Offline ranking and preference parsing; never touch the user's FCC files."""
+import io
+import json
+import os
+from pathlib import Path
+import runpy
+import tempfile
+from unittest.mock import patch
+
+with tempfile.TemporaryDirectory() as home:
+    jobs = Path(home, "jobs")
+    os.environ.update(HOME=home, FCC_WORKER_DIR=str(jobs), FCC_LANG="en")
+    diag = runpy.run_path(str(Path(__file__).resolve().parents[1] / "bin/fcc-diag"))
+    job = jobs / "a"
+    job.mkdir(parents=True)
+    (job / "meta").write_text("model=first\nswitched_from=first (check)\nmodel=second\n")
+    (job / "attempts.log").write_text(
+        "12:00:00 lane=fcc reason=ok code=0\n12:00:01 check code=1\n"
+        "12:00:02 lane=fcc reason=ok code=0\n12:00:03 check code=0\n"
+        "12:00:04 lane=claude reason=ok code=0\n"
+    )
+    stats = diag["history_stats"]()
+    assert stats == {"first": (0, 1), "second": (1, 1)}, stats
+    assert diag["history_score"](stats, "first") < diag["history_score"](stats, "second")
+    bad = [None, 42, [], {}, {"model": False}, {"model": []}, "", " "]
+    fallbacks = diag["fallback_models"]
+    assert fallbacks(json.dumps(bad + [{"model": "a/b"}, "x/y"])) == ["a/b", "x/y"]
+    assert fallbacks("a/b, x/y") == ["a/b", "x/y"]
+    assert fallbacks("[invalid") == []
+    good = {"provider_id": "custom_test", "base_url": "http://127.0.0.1:3001/v1"}
+    diag["ENV_CACHE"]["FCC_CUSTOM_PROVIDERS"] = json.dumps(
+        bad + [{"provider_id": "incomplete"}, {"provider_id": [], "base_url": "x"}, good]
+    )
+    assert diag["custom_providers"]() == {"custom_test": good}
+    assert diag["first_key"]([{"value": None}]) == ""
+    for reply, ok in [({"applied": True, "errors": []}, True),
+                      ({"applied": True, "errors": ["MODEL"]}, False),
+                      ({"applied": ["MODEL"]}, False), ({"applied": False}, False)]:
+        with patch("urllib.request.urlopen", return_value=io.BytesIO(json.dumps(reply).encode())):
+            assert diag["apply"]({"MODEL": "a/b"}) is ok
+print("diagnostics: ok")

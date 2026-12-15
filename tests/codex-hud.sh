@@ -50,9 +50,9 @@ grep -qx 'model=claude' "$FCC_WORKER_DIR"/*-explicit-*/meta
 
 # --no-systemd installations may serve FCC directly on loopback.
 ln -sfn /bin/false "$FCC_WORKER_DIR/systemctl"
-printf '#!/usr/bin/env bash\n[[ ${!#} == http://127.0.0.1:8082/v1/models ]]\n' > "$FCC_WORKER_DIR/curl"
+printf '#!/usr/bin/env bash\n[[ ${!#} == http://127.0.0.1:9999/v1/models ]]\n' > "$FCC_WORKER_DIR/curl"
 chmod +x "$FCC_WORKER_DIR/curl"
-FCC_URL=http://127.0.0.1:8082 bin/fcc-worker run -F off -d "$PWD" example >/dev/null
+FCC_URL=http://127.0.0.1:9999/ bin/fcc-worker run -F off -d "$PWD" example >/dev/null
 ln -sfn /bin/false "$FCC_WORKER_DIR/curl"
 if bin/fcc-worker run -F off -d "$PWD" example 2>/dev/null; then exit 1; fi
 

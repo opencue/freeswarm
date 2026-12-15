@@ -50,10 +50,10 @@ if _ui_lang() == "en":
                 a[i] = x
         _p(*a, **k)
 
-HOST = "http://127.0.0.1:8082"
+HOST = os.environ.get("FCC_URL", "http://127.0.0.1:8082").rstrip("/")
 ENV = Path.home() / ".fcc/.env"
 LOG = Path.home() / ".fcc/logs/server.log"
-WORKERS = Path.home() / ".fcc/workers"
+WORKERS = Path(os.getenv("FCC_WORKER_DIR", Path.home() / ".fcc/workers"))
 CACHE = Path(os.getenv("FCC_DIAG_CACHE", Path.home() / ".fcc/diag.json"))
 
 # Best → worst for agentic coding (tool use + code), measured 2026-12-07.
@@ -101,17 +101,22 @@ NEUTRAL = {"manual", "stopped"}   # user actions say nothing about the model
 
 
 def history_stats():
-    root = Path.home() / ".fcc" / "workers"
     cutoff = time.time() - HISTORY_DAYS * 86400
     stats = {}
-    for w in root.glob("*/"):
+    for w in WORKERS.glob("*/"):
         log, meta = w / "attempts.log", w / "meta"
         try:
             if log.stat().st_mtime < cutoff:
                 continue
             lines = meta.read_text(errors="replace").splitlines()
-            attempts = [dict(x.split("=", 1) for x in l.split()[1:] if "=" in x)
-                        for l in log.read_text(errors="replace").splitlines() if "lane=" in l]
+            attempts = []
+            for line in log.read_text(errors="replace").splitlines():
+                fields = dict(x.split("=", 1) for x in line.split() if "=" in x)
+                if "lane" in fields:
+                    attempts.append(fields)
+                elif attempts and " check " in line and fields.get("code") != "0":
+                    # The check follows its attempt; an apparent success may not have passed.
+                    attempts[-1]["reason"] = fields.get("reason", "check")
         except OSError:
             continue
         # Models of the free attempts in order: each retry logs "switched_from=<model> (<reason>)";
@@ -150,8 +155,9 @@ def first_key(value):
             return ""
     if isinstance(value, list):
         first = value[0] if value else ""
-        return (first.get("value", "") if isinstance(first, dict) else str(first)).strip()
-    return (value or "").split(",")[0].strip()
+        key = first.get("value") if isinstance(first, dict) else first
+        return key.strip() if isinstance(key, str) else ""
+    return value.split(",")[0].strip() if isinstance(value, str) else ""
 
 
 def fallback_models(value):
@@ -159,7 +165,8 @@ def fallback_models(value):
     value = (value or "").strip()
     if value.startswith("["):
         try:
-            return [e["model"] if isinstance(e, dict) else e for e in json.loads(value)]
+            models = (e.get("model") if isinstance(e, dict) else e for e in json.loads(value))
+            return [m.strip() for m in models if isinstance(m, str) and m.strip()]
         except ValueError:
             return []
     return [m.strip() for m in value.split(",") if m.strip()]
@@ -191,9 +198,14 @@ FREELLMAPI_MODELS = ["gpt-oss-120b", "qwen3.6-27b", "llama-3.3-70b", "auto"]
 
 def custom_providers():
     try:
-        return {d["provider_id"]: d for d in json.loads(ENV_CACHE.get("FCC_CUSTOM_PROVIDERS") or "[]")}
-    except ValueError:
+        rows = json.loads(ENV_CACHE.get("FCC_CUSTOM_PROVIDERS") or "[]")
+    except (TypeError, ValueError):
         return {}
+    if not isinstance(rows, list):
+        return {}
+    return {d["provider_id"]: d for d in rows if isinstance(d, dict)
+            and isinstance(d.get("provider_id"), str) and d["provider_id"].strip()
+            and isinstance(d.get("base_url"), str) and d["base_url"].startswith(("http://", "https://"))}
 
 
 def freellmapi_models():
@@ -283,7 +295,7 @@ def apply(values):
                                  data=json.dumps({"values": values}).encode(),
                                  headers={"Content-Type": "application/json"})
     d = json.load(urllib.request.urlopen(req, timeout=15))
-    return bool(d.get("applied"))
+    return d.get("applied") is True and not d.get("errors")
 
 
 def main():
@@ -291,8 +303,11 @@ def main():
     quick = "--quick" in sys.argv
     print(c("FCC diag", "1;35"), datetime.now().strftime("%H:%M:%S"))
 
-    active = subprocess.run(["systemctl", "--user", "is-active", "fcc-server"],
-                            capture_output=True, text=True).stdout.strip()
+    try:
+        active = subprocess.run(["systemctl", "--user", "is-active", "fcc-server"],
+                                capture_output=True, text=True).stdout.strip()
+    except FileNotFoundError:
+        active = "no systemd"
     up = server_ok()
     print(f"  server      {c(active, '32' if active == 'active' else '31')}  api {c('up', '32') if up else c('DOWN', '31')}")
     if not up:

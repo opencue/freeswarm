@@ -5,6 +5,8 @@
 # Re-running updates the existing entry instead of adding a second one.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
+BIN=${FCC_BIN_DIR:-${FREESWARM_BIN:-$HOME/.local/bin}}
+[[ -x $BIN/fcc-diag ]] || { echo 'Install fcc-diag before registering a provider' >&2; exit 1; }
 python3 - "$HERE/../../bin/fcc-diag" <<'PY'
 import json, os, re, runpy, sys, urllib.request
 data = os.environ.get("FREELLMAPI_DATA", os.path.expanduser("~/.freellmapi"))
@@ -14,11 +16,13 @@ if not m or not m.group(1).strip():
 fcc = os.environ.get("FCC_URL", "http://127.0.0.1:8082").rstrip("/")
 if not re.fullmatch(r"http://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?", fcc):
     sys.exit("FCC_URL must point to a local FCC server")
-read_env = runpy.run_path(sys.argv[1])["env_values"]
+diag = runpy.run_path(sys.argv[1])
 def stored():
-    return [d for d in json.loads(read_env().get("FCC_CUSTOM_PROVIDERS") or "[]")
-            if d.get("display_name") == "FreeLLMAPI" and d.get("provider_id")]
+    rows = json.loads(diag["env_values"]().get("FCC_CUSTOM_PROVIDERS") or "[]")
+    return [d for d in rows if isinstance(d, dict) and d.get("display_name") == "FreeLLMAPI"]
 existing = stored()
+if len(existing) > 1 or (existing and not existing[0].get("provider_id")):
+    sys.exit("Resolve invalid or duplicate FreeLLMAPI entries in FCC admin first")
 values = {"display_name": "FreeLLMAPI", "base_url": "http://127.0.0.1:3001/v1",
           "api_format": "openai_chat",
           "model_ids": ["auto", "gpt-oss-120b", "qwen3.6-27b", "llama-3.3-70b",
@@ -28,14 +32,20 @@ values = {"display_name": "FreeLLMAPI", "base_url": "http://127.0.0.1:3001/v1",
 if existing:
     mutation = {"action": "update", "provider_id": existing[0]["provider_id"], "values": values}
 else:
-    values["api_keys"] = {"revision": None, "entries": [{"value": m.group(1).strip()}]}
-    mutation = {"action": "create", "values": values}
+    keys = {"revision": None, "entries": [{"value": m.group(1).strip()}]}
+    mutation = {"action": "create", "values": dict(values, api_keys=keys)}
 req = urllib.request.Request(fcc + "/admin/api/config/apply",
                              data=json.dumps({"values": {}, "custom_provider": mutation}).encode(),
                              headers={"Content-Type": "application/json"})
 d = json.load(urllib.request.urlopen(req, timeout=20))
-if not d.get("applied") or not stored():
+saved = stored()
+expected_id = existing[0]["provider_id"] if existing else d.get("custom_provider_id")
+if (d.get("applied") is not True or d.get("errors") or len(saved) != 1 or not expected_id
+        or saved[0].get("provider_id") != expected_id
+        or any(saved[0].get(k) != v for k, v in values.items())):
     sys.exit("FCC did not store FreeLLMAPI — check the admin UI and FCC version (>=6.19)")
+if diag["first_key"](saved[0].get("api_keys")) != m.group(1).strip():
+    sys.exit("Refresh the saved FreeLLMAPI key in FCC admin before rerouting")
 print("FreeLLMAPI registered")
 PY
-"$HOME/.local/bin/fcc-diag" --auto
+"$BIN/fcc-diag" --auto
