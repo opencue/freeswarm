@@ -8,6 +8,8 @@ lock_commands() {
   stamp=freeswarm-$(realpath -- "$HERE" | sha256sum | cut -c1-16)
   [[ $stamp =~ ^freeswarm-[0-9a-f]{16}$ ]] || { echo "Invalid checkout ID" >&2; exit 1; }
   mkdir -p -- "$BIN"
+  unit="$HOME/.config/systemd/user/fcc-server.service"
+  unit_receipt="$BIN/.$stamp-unit.sha256"
   exec 8< "$BIN"
   flock -w 120 8 || { echo "Another installer is using $BIN" >&2; exit 1; }
 }
@@ -112,6 +114,68 @@ uninstall_commands() {
   done
 }
 
+owns_service() {
+  local fragment overrides
+  owns_copy "$unit" "$unit_receipt" || return 1
+  fragment=$(systemctl --user show -p FragmentPath --value fcc-server.service) || return 1
+  overrides=$(systemctl --user show -p DropInPaths --value fcc-server.service) || return 1
+  [[ $fragment == "$unit" && -z $overrides ]]
+}
+
+# Only a directory newly created by this installation can be purged. The
+# checkout-specific receipt and a private marker must still agree. In
+# particular, never infer what to delete from today's FCC_HOME or ~/.fcc.
+manage_data() {
+  python3 -I - "$1" "$BIN/.$stamp-data" "${FCC_HOME:-}" "$HERE" <<'PY'
+import json, os, secrets, shutil, sys
+from pathlib import Path
+op, receipt, requested, checkout = sys.argv[1:]
+receipt = Path(receipt)
+def refuse():
+    sys.exit("Unverified FCC data directory; leaving data in place.")
+if receipt.is_symlink() or (receipt.exists() and not receipt.is_file()):
+    refuse()
+if op == "init":
+    data = Path(requested).absolute()
+else:
+    if not receipt.is_file():
+        refuse()
+    record = json.loads(receipt.read_text())
+    data = Path(record["path"])
+    if requested and Path(requested).absolute() != data:
+        refuse()
+if (not data.is_absolute() or data.resolve() != data or data == Path("/")
+        or any(p == data or data in p.parents for p in (Path.home().resolve(), receipt.resolve(), Path(checkout).resolve()))):
+    refuse()
+marker = data / ".freeswarm-owner"
+if op == "init":
+    if data.exists():
+        env = data / ".env"
+        if not data.is_dir() or env.is_symlink() or (env.exists() and (not env.is_file() or env.stat().st_nlink != 1)):
+            refuse()
+        # A reinstall pointing elsewhere must not leave the old purge target armed.
+        if receipt.exists() and json.loads(receipt.read_text())["path"] != str(data):
+            receipt.unlink()
+        sys.exit(0)
+    os.umask(0o077)
+    data.mkdir(parents=True)
+    token = secrets.token_hex(24)
+    with marker.open("x") as owner:
+        owner.write(token)
+    receipt.unlink(missing_ok=True)
+    with receipt.open("x") as out:
+        json.dump({"path":str(data), "owner":token}, out)
+else:
+    if (not data.is_dir() or data.stat().st_uid != os.getuid() or marker.is_symlink()
+            or not marker.is_file() or marker.read_text() != record["owner"]):
+        refuse()
+    if op == "purge":
+        shutil.rmtree(data)
+        receipt.unlink()
+        print("Removed", data)
+PY
+}
+
 # Both ./install.sh --uninstall and the legacy uninstall.sh wrapper enter
 # here, before any installation steps, using the same lock and receipts.
 uninstall_freeswarm() {
@@ -122,16 +186,17 @@ uninstall_freeswarm() {
     uninstall_commands --link-only
     return
   fi
-  local unit="$HOME/.config/systemd/user/fcc-server.service" state skill
+  local state skill
+  if [[ ${1:-} == --purge ]]; then manage_data check; fi
   if [[ -e $unit || -L $unit ]]; then
-    if [[ -L $unit ]] || ! cmp -s -- "$HERE/systemd/fcc-server.service" "$unit"; then
-      echo "Not removing a modified service: $unit" >&2
+    if ! owns_service; then
+      echo "Not removing an unowned or modified service: $unit" >&2
       exit 1
     fi
     systemctl --user disable --now fcc-server.service
     state=$(systemctl --user show -p ActiveState --value fcc-server.service)
     [[ $state == inactive || $state == failed ]] || { echo "fcc-server is not stopped" >&2; exit 1; }
-    rm -- "$unit"
+    rm -- "$unit" "$unit_receipt"
     systemctl --user daemon-reload
   elif systemctl --user is-active --quiet fcc-server.service 2>/dev/null; then
     echo 'Stop the externally managed fcc-server before uninstalling.' >&2
@@ -146,12 +211,13 @@ uninstall_freeswarm() {
   python3 -I - "$CLAUDE_DIR/CLAUDE.md" "$HOME/.tmux.conf" <<'PY'
 import os, re, sys
 for path in sys.argv[1:]:
-    if not os.path.exists(path): continue
+    if os.path.islink(path) or not os.path.isfile(path): continue
     t = open(path).read()
-    t = re.sub(r"\n?(<!-- free-swarm:start -->|# >>> free-swarm >>>).*?(<!-- free-swarm:end -->|# <<< free-swarm <<<)\n?", "\n", t, flags=re.S)
-    open(path, "w").write(t)
+    updated = re.sub(r"\n?(<!-- free-swarm:start -->|# >>> free-swarm >>>).*?(<!-- free-swarm:end -->|# <<< free-swarm <<<)\n?", "\n", t, flags=re.S)
+    if updated != t:
+        open(path, "w").write(updated)
 PY
   echo "If your Claude status line points at fcc-statusline, change it in $CLAUDE_DIR/settings.json."
-  [ "${1:-}" = --purge ] && rm -rf "$HOME/.fcc" && echo "removed ~/.fcc"
+  if [[ ${1:-} == --purge ]]; then manage_data purge; fi
   echo "Free Claude Code itself: uv tool uninstall free-claude-code"
 }

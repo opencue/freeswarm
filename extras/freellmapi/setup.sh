@@ -126,10 +126,8 @@ if [[ -e $SRC || ${1:-} == --check ]]; then
   digest=$(build_id "$SRC")
   [[ $(cat "$DATA/build.id") == "$revision $digest" ]] ||
     { echo 'FreeLLMAPI build changed. Restore it, or stop the service and move the modified build aside before rerunning setup at the same path.' >&2; exit 1; }
-  # Registration must verify the same pinned bytes as a setup rerun.
   if [[ ${1:-} == --check ]]; then
-    [[ $was_active == 1 ]] || exit 1
-    exit 0
+    [[ $was_active == 1 && -f $DATA/.env && -f $DATA/freeapi.db ]] || exit 1
   fi
 else
   mkdir -p "$(dirname "$SRC")"
@@ -191,9 +189,21 @@ for line in path.read_text().splitlines():
     if not sep or name in values or name not in allowed or "\\" in value:
         sys.exit("Unexpected FreeLLMAPI environment; review the service settings")
     values[name] = value
-if not required.items() <= values.items() or not values.get("ENCRYPTION_KEY"):
+if not required.items() <= values.items() or not values.get("ENCRYPTION_KEY") or not values.get("FREELLMAPI_ADMIN_PASSWORD"):
     sys.exit("Expected the configured database and a loopback-only service on port 3001")
 PY
+read_unified_key() {
+  KEY=$(cd "$SRC/server" && node -e 'const D=require("better-sqlite3");const db=new D(process.argv[1],{readonly:true});console.log(db.prepare("SELECT value FROM settings WHERE key=?").get("unified_api_key")?.value ?? "")' "$DATA/freeapi.db")
+  [[ -n $KEY && $KEY != *[[:space:]]* ]] || { echo 'No valid unified API key found' >&2; exit 1; }
+}
+if [[ ${1:-} == --check ]]; then
+  # A restored database can still have the same inode and a healthy ping.
+  # Check the credential without printing it or bootstrapping any new rows.
+  read_unified_key
+  [[ $KEY == "$(sed -n 's/^FREELLMAPI_KEY=//p' "$DATA/.env")" ]] ||
+    { echo 'FreeLLMAPI key changed; rerun setup before registering.' >&2; exit 1; }
+  exit 0
+fi
 # Check the database itself: restoring a backup in place can keep the
 # same inode. Only bootstrap missing rows, never replay a completed import.
 python3 -I - "$HERE/../../bin/fcc-diag" "$DATA/.env" "$SRC/server" <<'PY'
@@ -264,8 +274,7 @@ for attempt in {1..30}; do
   if (( attempt == 30 )); then echo 'FreeLLMAPI health check failed' >&2; exit 1; fi
   sleep 1
 done
-KEY=$(cd "$SRC/server" && node -e 'const D=require("better-sqlite3");const db=new D(process.argv[1],{readonly:true});console.log(db.prepare("SELECT value FROM settings WHERE key=?").get("unified_api_key")?.value ?? "")' "$DATA/freeapi.db")
-[[ -n $KEY && $KEY != *[[:space:]]* ]] || { echo 'No valid unified API key found' >&2; exit 1; }
+read_unified_key
 tmp=$(mktemp "$DATA/.env.XXXXXX")
 awk '!/^FREELLMAPI_KEY=/' "$DATA/.env" > "$tmp"
 printf 'FREELLMAPI_KEY=%s\n' "$KEY" >> "$tmp"

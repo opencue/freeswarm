@@ -22,13 +22,13 @@ set -euo pipefail
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 BIN=${FCC_BIN_DIR:-${FREESWARM_BIN:-$HOME/.local/bin}}
 source "$HERE/scripts/commands.sh"
-FCC_HOME=${FCC_HOME:-$HOME/.fcc}
 CLAUDE_DIR=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
 if [[ ${1:-} == --uninstall ]]; then
   shift
   uninstall_freeswarm "$@"
   exit 0
 fi
+FCC_HOME=${FCC_HOME:-$HOME/.fcc}
 YES=0 SYSTEMD=1 CLAUDE=1 TMUX_CONF=1 TEST=1 ROUTE=1 CODEX=0 LINK_ONLY=0
 for a in "$@"; do
   case "$a" in
@@ -117,6 +117,12 @@ fi
 # ---------------------------------------------------------------- 3. scripts
 step "Worker scripts → $BIN"
 lock_commands
+if [[ $SYSTEMD == 1 ]]; then
+  [[ $FCC_HOME == "$HOME/.fcc" ]] || die 'A custom FCC_HOME requires --no-systemd; the service uses ~/.fcc.'
+  if [[ -e $unit || -L $unit ]]; then
+    owns_service || die "Not replacing an unowned or modified service: $unit (use --no-systemd)"
+  fi
+fi
 install_commands
 if "$BIN/fcc-bughunter" which >/dev/null 2>&1; then
   ok "fcc-worker review: GitGuardex BugHunter role (gitguardex found)"
@@ -127,7 +133,8 @@ case ":$PATH:" in *":$BIN:"*) ;; *) warn "$BIN is not on PATH — add it to your
 
 # ---------------------------------------------------------------- 4. provider keys
 step "Provider keys (free tiers) → $FCC_HOME/.env"
-mkdir -p "$FCC_HOME"; touch "$FCC_HOME/.env"; chmod 600 "$FCC_HOME/.env"
+manage_data init
+touch "$FCC_HOME/.env"; chmod 600 "$FCC_HOME/.env"
 grep -q '^FCC_CONFIG_SCHEMA=' "$FCC_HOME/.env" || printf 'FCC_CONFIG_SCHEMA=1\n' >> "$FCC_HOME/.env"
 have_key() { grep -qE "^$1=.+" "$FCC_HOME/.env"; }
 set_env() {  # KEY VALUE — upsert without echoing the value
@@ -164,8 +171,15 @@ have_key MODEL || set_env MODEL "nvidia_nim/moonshotai/kimi-k3.1-pro"   # fcc-di
 if [ $SYSTEMD = 1 ] && command -v systemctl >/dev/null && systemctl --user show-environment >/dev/null 2>&1; then
   step "systemd user service fcc-server (always on)"
   mkdir -p "$HOME/.config/systemd/user"
-  install -m 644 "$HERE/systemd/fcc-server.service" "$HOME/.config/systemd/user/fcc-server.service"
+  if [[ ! -e $unit ]]; then
+    (set -C; cat "$HERE/systemd/fcc-server.service" > "$unit")
+    chmod 644 "$unit"
+    receipt=$(mktemp "$BIN/.unit.XXXXXXXX")
+    { stat -c '%d:%i' -- "$unit"; sha256sum < "$unit"; } > "$receipt"
+    mv -T -- "$receipt" "$unit_receipt"
+  fi
   systemctl --user daemon-reload
+  owns_service || die "Not enabling a different fcc-server unit"
   systemctl --user enable fcc-server >/dev/null 2>&1
   systemctl --user restart fcc-server
   for _ in $(seq 1 30); do curl -fs -o /dev/null http://127.0.0.1:8082/v1/models && break; sleep 1; done

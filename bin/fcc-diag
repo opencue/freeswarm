@@ -19,6 +19,7 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -256,8 +257,13 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def direct_request(req, timeout):
-    # Never forward a local credential through an inherited proxy or redirect.
-    return urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect()).open(req, timeout=timeout)
+    # Local credentials must never leave the machine. Keep configured
+    # HTTPS proxies for external providers, but never follow redirects.
+    url = urllib.parse.urlsplit(req.full_url)
+    handlers = [NoRedirect()]
+    if url.scheme != "https" or url.hostname in ("localhost", "127.0.0.1", "::1"):
+        handlers.append(urllib.request.ProxyHandler({}))
+    return urllib.request.build_opener(*handlers).open(req, timeout=timeout)
 
 
 def custom_providers():
@@ -502,7 +508,11 @@ def main():
     # "All down" from local errors only (timeout, DNS, reset — no HTTP status from any provider)
     # while FCC itself served requests minutes ago is a probe failure, not dead models: mark it
     # suspect so fcc-worker does not send every free task to Claude on it.
-    unprobed = any(m and results[m][0] == "skip" for m in chain)
+    # The server may have credentials that are not on this client. Neither
+    # a missing local key nor a skipped probe demonstrates an outage.
+    unprobed = any(m and results[m][0] in ("skip", "no-key") for m in chain)
+    if not any(chain) and (ENDPOINT != "local" or not healthy):
+        unprobed = True
     suspect = unprobed
     if not healthy and all(results[m][0] == "down" and not results[m][2].startswith("HTTP") for m in models):
         recent = log_stats(15)["ok"]
@@ -526,7 +536,7 @@ def main():
             print(c("  auto: no healthy model — routing left unchanged", "31"))
             return 1
         new_model = best[0]
-        fallbacks = [m for m in best[1:] if results[m][0] != "skip"]
+        fallbacks = [m for m in best[1:] if results[m][0] not in ("skip", "no-key")]
         if [new_model] + fallbacks == chain:
             print("  auto: routing already optimal")
         else:

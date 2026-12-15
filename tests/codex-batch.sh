@@ -263,12 +263,20 @@ echo original > "$tmp/full/codex-free-swarm"
 cat > "$tmp/full/systemctl" <<'STUB'
 #!/usr/bin/env bash
 if flock -n "$FCC_BIN_DIR" true; then touch "$HOME/released-too-soon"; fi
+if [[ $2 == is-active ]]; then exit 3; fi
+if [[ $2 == disable ]]; then touch "$HOME/disabled"; fi
 [[ $2 != disable || ! -e $HOME/fail-stop ]] || exit 1
-if [[ $2 == show ]]; then echo inactive; fi
+case "$*" in
+  *FragmentPath*) echo "$HOME/.config/systemd/user/fcc-server.service" ;;
+  *DropInPaths*) echo "" ;;
+  *ActiveState*) echo inactive ;;
+esac
 STUB
 chmod +x "$tmp/full/systemctl"
+ln -s /bin/true "$tmp/full/curl"
+ln -s /bin/false "$tmp/full/loginctl"
 isolated() {
-  env -i HOME="$tmp" PATH="$tmp/full:$(getconf PATH)" FCC_BIN_DIR="$tmp/full" FCC_CLAUDE_BIN=/bin/true \
+  env -i HOME="$tmp" USER=fixture PATH="$tmp/full:$(getconf PATH)" FCC_BIN_DIR="$tmp/full" FCC_CLAUDE_BIN=/bin/true \
     NVIDIA_NIM_API_KEY=fixture "$@" >> "$tmp/full-log"
 }
 for _ in 1 2; do
@@ -281,18 +289,42 @@ mv "$tmp/full/codex-free-swarm" "$tmp/missing-copy"
 isolated ./uninstall.sh --link-only
 [[ ! -e $tmp/full/codex-free-swarm && -e $tmp/full/fcc-worker ]]
 mv "$tmp/missing-copy" "$tmp/full/codex-free-swarm"
-echo replacement > "$tmp/full/fcc-worker"
 unit="$tmp/.config/systemd/user/fcc-server.service"
 mkdir -p "$(dirname "$unit")"
 cp systemd/fcc-server.service "$unit"
-touch "$tmp/fail-stop"
+# A matching template, even byte-for-byte, is not proof of ownership.
 if isolated ./uninstall.sh --purge; then exit 1; fi
-[[ -f $unit && -x $tmp/full/fcc-diag && -e $tmp/.fcc/.env ]]
+[[ -f $unit && ! -e $tmp/disabled && -e $tmp/.fcc/.env ]]
+rm "$unit"
+isolated ./install.sh --no-route --no-claude --yes --no-test --no-tmux
+[[ -f $unit ]]
+echo replacement > "$tmp/full/fcc-worker"
+touch "$tmp/fail-stop"
+if isolated ./uninstall.sh; then exit 1; fi
+[[ -f $unit && -x $tmp/full/fcc-diag && -e $tmp/.fcc/.env && -e $tmp/disabled ]]
 rm "$tmp/fail-stop"
+echo untouched > "$tmp/.tmux.conf"
+touch -d 'yesterday' "$tmp/.tmux.conf"
+mtime=$(stat -c %Y "$tmp/.tmux.conf")
 isolated ./uninstall.sh
 [[ ! -e $unit ]]
+[[ $(stat -c %Y "$tmp/.tmux.conf") == "$mtime" ]]
 [[ ! -e $tmp/released-too-soon ]]
 grep -qx original "$tmp/full/codex-free-swarm"
 grep -qx replacement "$tmp/full/fcc-worker"
 [[ ! -e $tmp/full/fcc-diag ]]
+echo keep > "$tmp/.fcc/sentinel"
+isolated FCC_HOME="$tmp/custom-data" ./install.sh --no-systemd --no-route --no-claude --yes --no-test --no-tmux
+[[ -f $tmp/custom-data/.env ]]
+if isolated FCC_HOME="$tmp/.fcc" ./uninstall.sh --purge; then exit 1; fi
+mv "$tmp/custom-data" "$tmp/owned"
+mkdir "$tmp/custom-data"
+if isolated ./uninstall.sh --purge; then exit 1; fi
+rmdir "$tmp/custom-data"
+ln -s "$tmp/owned" "$tmp/custom-data"
+if isolated ./uninstall.sh --purge; then exit 1; fi
+rm "$tmp/custom-data"
+mv "$tmp/owned" "$tmp/custom-data"
+isolated ./uninstall.sh --purge
+[[ ! -e $tmp/custom-data && -e $tmp/.fcc/.env && -e $tmp/.fcc/sentinel ]]
 echo 'codex batch: ok'

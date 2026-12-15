@@ -117,6 +117,16 @@ with tempfile.TemporaryDirectory() as home:
                 patch("sys.stdout", new=io.StringIO()):
             assert other["main"]() != 0
         assert not other["CACHE"].exists() or not json.loads(other["CACHE"].read_text())["states"]
+        # A remote proxy can have its own credentials. Its local route
+        # file need not contain any provider secrets at all.
+        other["ENV"].write_text("MODEL=nvidia_nim/example\n")
+        with patch.dict(other["main"].__globals__, server_ok=lambda: True, QUALITY=[]), \
+                patch("sys.argv", ["fcc-diag", "--auto"]), patch("subprocess.run"), \
+                patch("sys.stdout", new=io.StringIO()):
+            other["main"]()
+        remote = json.loads(other["CACHE"].read_text())
+        assert remote["states"]["nvidia_nim/example"]["state"] == "no-key"
+        assert remote["suspect"] and not remote["healthy"]
     worker = Path(__file__).resolve().parents[1] / "bin/fcc-worker"
     subprocess.run(["bash", "-c", """source <(sed -n '/^free_all_down() {/,/^}/p' "$1")
         declare -F free_all_down >/dev/null && ! free_all_down""", "_", worker],

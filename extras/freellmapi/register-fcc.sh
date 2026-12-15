@@ -50,6 +50,10 @@ if existing:
         sys.exit("Different provider named FreeLLMAPI; resolve the conflict in FCC admin first")
     if diag["first_key"](provider.get("api_keys")) != m.group(1).strip():
         sys.exit("Refresh the saved FreeLLMAPI key in FCC admin before rerouting")
+    models = provider.get("model_ids")
+    if not isinstance(models, list) or not all(isinstance(m, str) and m.strip() for m in models):
+        sys.exit("Invalid saved FreeLLMAPI models; review the entry in FCC admin first")
+    values["model_ids"] = models
     mutation = {"action": "update", "provider_id": existing[0]["provider_id"], "values": values}
 else:
     keys = {"revision": None, "entries": [{"value": m.group(1).strip()}]}

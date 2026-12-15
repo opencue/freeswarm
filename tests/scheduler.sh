@@ -34,7 +34,9 @@ cat > "$tmp/model" <<'STUB'
 #!/usr/bin/env bash
 set -eu
 if [[ -f guard ]]; then touch "$HOME/ran-on-replacement"; exit 1; fi
+if [[ -n ${ANTHROPIC_BASE_URL:-} && -n ${ANTHROPIC_CUSTOM_HEADERS:-} ]]; then exit 67; fi
 read -r task
+if [[ $task == *headers-write* ]]; then touch written; fi
 if [[ $PWD == */mixed && -z ${ANTHROPIC_BASE_URL:-} ]]; then touch taken-over; fi
 if [[ $PWD == */fallback && $task != *HANDOFF* ]]; then
   printf '{"ts":%s,"states":{"b/two":{"state":"ok"}}}\n' "$(date +%s)" > "$FCC_DIAG_CACHE"
@@ -57,6 +59,28 @@ until_file() {
   echo "Timed out: $1" >&2; return 1
 }
 cd "$tmp/first"
+for access in read write; do
+  job=$(ANTHROPIC_CUSTOM_HEADERS='X-Test: secret' "$worker" run -F off -d . -a "$access" -n "headers-$access" "headers-$access")
+  until_file "$FCC_WORKER_DIR/$job/exit"
+  grep -qx 0 "$FCC_WORKER_DIR/$job/exit"
+done
+for fault in edit replace link; do
+  touch hold
+  job=$("$worker" run -k lean -d . -n "tamper-$fault" -a read -c 'exit 1' example)
+  dir=$FCC_WORKER_DIR/$job
+  until_file "$dir/child"
+  echo 'exit 0' > forged
+  case $fault in
+    edit) cat forged > "$dir/check.sh" ;;
+    replace) mv forged "$dir/check.sh" ;;
+    link) ln -sfnT "$PWD/forged" "$dir/check.sh" ;;
+  esac
+  rm hold
+  until_file "$dir/exit"
+  grep -qx 3 "$dir/exit"
+  grep -qx 'check_result=error' "$dir/meta"
+  if "$worker" retry "$job" 2>/dev/null; then exit 1; fi
+done
 touch hold
 id=$("$worker" run -k lean -d . -n first -a read -c 'echo checking; sleep 25' example)
 first=$FCC_WORKER_DIR/$id
@@ -129,7 +153,7 @@ if "$worker" retry "$job" 2>/dev/null; then exit 1; fi
 # A mixed worker can still be manually taken over during a local check.
 # Both lanes use the same local stub, with no API calls.
 mkdir "$tmp/mixed"
-job=$("$worker" run -d "$tmp/mixed" -n mixed -c 'test -f taken-over || sleep 25' example)
+job=$("$worker" run -d "$tmp/mixed" -n mixed -c 'test -f taken-over || sleep 25; test -f taken-over' example)
 dir=$FCC_WORKER_DIR/$job
 until_file "$dir/check.started"
 "$worker" takeover "$job" >/dev/null

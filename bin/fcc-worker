@@ -131,8 +131,12 @@ validate_launch() {
   if [[ -n $check ]]; then
     bwrap --help 2>/dev/null | grep -F -- --ro-bind-fd >/dev/null ||
       die "-c requires bubblewrap (bwrap) with --ro-bind-fd; refusing an unsandboxed check"
-    [[ $dir != / && $HOME/ != "$dir/"* && $ROOT/ != "$dir/"* && $dir/ != "$ROOT/"* ]] ||
-      die "-c requires a dedicated task directory"
+    local path
+    for path in "$dir" "${adddir:-}"; do
+      [[ -z $path ]] && continue
+      [[ $path != / && $HOME/ != "$path/"* && $ROOT/ != "$path/"* && $path/ != "$ROOT/"* ]] ||
+        die "-c requires a dedicated task directory"
+    done
   fi
 }
 
@@ -257,9 +261,14 @@ if d.get("endpoint","local")==os.environ["FCC_ROUTE_ID"]:
   printf 'takeover=%s\nkind=%s\nadddir=%s\nengine=%s\n' "$takeover" "$kind" "$adddir" "$engine" >> "$w/meta"
   [ -n "$role" ] && meta_set "$w" role "$role"
   meta_set "$w" dir_id "$dir_id"
-  # The check lives in its own file: quotes and newlines survive, and meta stays one key per line.
+  # Store the receipt outside the job. A writable job directory, including
+  # its meta file, is not a trusted source for a new acceptance command.
   if [[ -n $check ]]; then
     printf '%s\n' "$check" > "$w/check.sh"
+    [[ ! -L $ROOT/.checks ]] || die "unsafe check directory"
+    mkdir -p -m 700 -- "$ROOT/.checks"
+    (set -C; umask 077; check_signature "$w" "$check" > "$ROOT/.checks/$id") ||
+      die "could not record check identity"
     meta_set "$w" check 1
   fi
 
@@ -275,7 +284,12 @@ if d.get("endpoint","local")==os.environ["FCC_ROUTE_ID"]:
 
 # Internal: runs detached (setsid) so the worker survives the caller's shell.
 cmd_exec() {
-  local w=$1 dir allow timeout model takeover kind adddir check_count=0
+  local w=$1 dir allow timeout model takeover kind adddir check_count=0 trusted_check=""
+  if has_check "$w"; then
+    read_check "$w" trusted_check || {
+      meta_set "$w" check_result error; echo 3 > "$w/exit"; return
+    }
+  fi
   dir=$(meta_get "$w" dir); allow=$(meta_get "$w" allow); timeout=$(meta_get "$w" timeout)
   model=$(meta_get "$w" model); takeover=$(meta_get "$w" takeover); kind=$(meta_get "$w" kind)
   adddir=$(meta_get "$w" adddir)
@@ -367,10 +381,35 @@ same_task_dir() {
   [[ -n $saved && $saved == "$current" ]]
 }
 
+has_check() {
+  [[ -e $ROOT/.checks/${1##*/} || -e $1/check.sh || -L $1/check.sh || $(meta_get "$1" check) == 1 ]]
+}
+
+check_signature() {
+  stat -c '%d:%i' -- "$1/check.sh" && printf '%s\n' "$2" | sha256sum
+}
+
+valid_check() {
+  local file=$1/check.sh receipt=$ROOT/.checks/${1##*/} signature
+  [[ -n $2 && -f $file && ! -L $file && ! -L $ROOT/.checks && -f $receipt && ! -L $receipt ]] || return 1
+  signature=$(check_signature "$1" "$2") || return 1
+  [[ $(<"$receipt") == "$signature" ]] && cmp -s -- "$file" - <<<"$2"
+}
+
+read_check() {
+  local file=$1/check.sh command
+  [[ -f $file && ! -L $file ]] || return 1
+  # Preserve command substitution's trailing newlines with a final marker.
+  command=$(cat -- "$file" && printf .) || return 1
+  command=${command%$'\n.'}
+  valid_check "$1" "$command" || return 1
+  printf -v "$2" '%s' "$command"
+}
+
 check_target() {
   local w=$1 checked=$2
   # Verify both the process's pinned cwd and the path given to the model.
-  if [[ $checked == 0 || ( -s $w/check.sh && -f $w/check.sh ) ]] && same_task_dir "$w" . &&
+  if { [[ $checked == 0 ]] || valid_check "$w" "$trusted_check"; } && same_task_dir "$w" . &&
        same_task_dir "$w" "$(meta_get "$w" dir)"; then
     return 0
   fi
@@ -388,7 +427,7 @@ check_target() {
 run_checked() {
   local w=$1 rc child log_fd logger marker limit=${FCC_CHECK_TIMEOUT:-600}
   local checked=0
-  [[ $(meta_get "$w" check) == 1 || -f $w/check.sh ]] && checked=1
+  [[ -n $trusted_check ]] && checked=1
   # Revalidate after queueing and before every retry or takeover, not just
   # before running the acceptance check on a successful attempt.
   check_target "$w" "$checked" || return 0
@@ -423,10 +462,10 @@ run_checked() {
     timeout -k 2 "$limit" "$(command -v bwrap)" --unshare-all --new-session --die-with-parent \
     --ro-bind /usr /usr --ro-bind /bin /bin --ro-bind-try /lib /lib --ro-bind-try /lib64 /lib64 \
     --proc /proc --dev /dev --tmpfs /tmp --ro-bind-fd 8 /work --chdir /work \
-    --ro-bind "$w/check.sh" /check.sh /bin/bash --noprofile --norc -c \
+    --ro-bind-data 7 /check.sh /bin/bash --noprofile --norc -c \
       'printf +; /bin/bash --noprofile --norc /check.sh; rc=$?
        # Reserve timeout(1) statuses for the supervisor, not test failures.
-       case $rc in 124|125|137) exit 1 ;; *) exit "$rc" ;; esac' 8< . < /dev/null >&"$log_fd" 2>&1 &
+       case $rc in 124|125|137) exit 1 ;; *) exit "$rc" ;; esac' 7<<<"$trusted_check" 8< . < /dev/null >&"$log_fd" 2>&1 &
   child=$!
   exec {log_fd}>&-
   while kill -0 "$child" 2>/dev/null; do
@@ -558,9 +597,10 @@ End with a short report: files changed, commands run, what is verified, what is 
     # --bare removes Write, Glob and Grep even when --allowedTools names them.
     # Keep the actual tools for writers and lean workers without loading user
     # skills, project memory, MCP or provider credentials.
+    lane_env+=(-u ANTHROPIC_CUSTOM_HEADERS -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CODE_USE_BEDROCK
+               -u CLAUDE_CODE_USE_VERTEX -u CLAUDE_CODE_USE_FOUNDRY)
     if [[ -n $lean_prompt || ,$allow, == *,Write[,\(]* ]]; then
-      lane_env+=(-u CLAUDE_CODE_SIMPLE -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CODE_USE_BEDROCK
-                 -u CLAUDE_CODE_USE_VERTEX -u CLAUDE_CODE_USE_FOUNDRY CLAUDE_CONFIG_DIR="$w/claude-home")
+      lane_env+=(-u CLAUDE_CODE_SIMPLE CLAUDE_CONFIG_DIR="$w/claude-home")
       lane_args+=(--safe-mode --restricted --disable-slash-commands --no-session-persistence
                   --permission-mode dontAsk --tools "${tools[@]%%(*}")
     else
@@ -605,7 +645,7 @@ $( [ "$sb" = read-only ] && echo "This is a read-only task: you may run commands
 End with a short report: files changed, commands run, what is verified, what is not."
     rm -f "$w/last.md"
     [ -z "$lean_prompt" ] || preamble="$lean_prompt Sandbox: $sb."
-    setsid env -u CLAUDE_CODE_SESSION_ID CODEX_HOME="$home" PATH="$cx_path" \
+    setsid env -u CLAUDE_CODE_SESSION_ID -u ANTHROPIC_CUSTOM_HEADERS CODEX_HOME="$home" PATH="$cx_path" \
       CODEX_HUD_LABEL="$(meta_get "$w" name)" fcc-codex "${cx[@]}" "$preamble
 
 TASK:
@@ -1327,9 +1367,14 @@ cmd_retry() {
   is_running "$w" && die "$(basename "$w") is still running (stop it first)"
   local m=""
   if [ "${1:-}" = -m ]; then m=${2:?model}; fi
+  if [[ -z $m && $(meta_get "$w" pinned) == 1 ]]; then
+    m=$(meta_get "$w" model)
+    [[ -n $m && $m != claude ]] || die "could not recover pinned model"
+  fi
   local check=""
-  [ -f "$w/check.sh" ] && check=$(cat "$w/check.sh")
-  [[ $(meta_get "$w" check) != 1 || $check == *[![:space:]]* ]] || die "requested check is missing; not retrying"
+  if has_check "$w"; then
+    read_check "$w" check || die "requested check is missing or changed; not retrying"
+  fi
   [[ -n $(meta_get "$w" dir_id) ]] || die "older worker without directory identity; verify the directory and start a new run"
   same_task_dir "$w" "$(meta_get "$w" dir)" || die "task directory changed or unverified; not retrying"
   local engine takeover role diff=()
@@ -1349,7 +1394,9 @@ cmd_clean() {
     w=${w%/}
     [ -f "$w/exit" ] || continue
     if [ -n "$(find "$w/exit" -mtime +"$((days - 1))" -print 2>/dev/null)" ] || [ "$days" = 0 ]; then
-      rm -rf -- "$w"; n=$((n + 1))
+      rm -rf -- "$w"
+      [[ -L $ROOT/.checks ]] || rm -f -- "$ROOT/.checks/${w##*/}"
+      n=$((n + 1))
     fi
   done
   echo "removed $n finished worker(s) older than $days day(s)"

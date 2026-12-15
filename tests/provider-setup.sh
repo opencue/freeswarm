@@ -105,22 +105,22 @@ OPENROUTER_API_KEY=fixture-legacy,unused
 EXTRA=$(touch "$HOME/unsafe")
 FCC_CUSTOM_PROVIDERS='[{"display_name":"Other","provider_id":"custom_0123456789abcdef0123456789abcdef"}]'
 ENV
-if FCC_URL=http://127.0.0.1:8899 extras/freellmapi/setup.sh > "$tmp/log" 2>&1; then exit 1; fi
+if FCC_URL=http://127.0.0.1:8899 extras/freellmapi/setup.sh >> "$tmp/log" 2>&1; then exit 1; fi
 [[ ! -e $tmp/src && ! -e $tmp/data ]]
 mkdir "$tmp/src"
-if extras/freellmapi/setup.sh > "$tmp/log" 2>&1; then exit 1; fi
+if extras/freellmapi/setup.sh >> "$tmp/log" 2>&1; then exit 1; fi
 rmdir "$tmp/src"
 mkdir -p "$tmp/data"
 chmod 755 "$tmp/data"
-if extras/freellmapi/setup.sh > "$tmp/log" 2>&1; then exit 1; fi
+if extras/freellmapi/setup.sh >> "$tmp/log" 2>&1; then exit 1; fi
 chmod 700 "$tmp/data"
 ln -s "$tmp/victim" "$tmp/data/freeapi.db"
-if extras/freellmapi/setup.sh > "$tmp/log" 2>&1; then exit 1; fi
+if extras/freellmapi/setup.sh >> "$tmp/log" 2>&1; then exit 1; fi
 rm "$tmp/data/freeapi.db"
 [[ ! -e $tmp/victim && ! -e $tmp/built ]]
-if REV=wrong extras/freellmapi/setup.sh > "$tmp/log" 2>&1; then exit 1; fi
+if REV=wrong extras/freellmapi/setup.sh >> "$tmp/log" 2>&1; then exit 1; fi
 [[ ! -e $tmp/built ]]
-if RNG_FAIL=1 extras/freellmapi/setup.sh > "$tmp/log" 2>&1; then exit 1; fi
+if RNG_FAIL=1 extras/freellmapi/setup.sh >> "$tmp/log" 2>&1; then exit 1; fi
 [[ ! -f $tmp/data/.env && ! -e $tmp/data/freellmapi.config.json ]]
 touch "$tmp/reject-import"
 if extras/freellmapi/setup.sh >> "$tmp/log" 2>&1; then exit 1; fi
@@ -230,7 +230,13 @@ def build(*handlers):
 urllib.request.build_opener = build
 urllib.request.urlopen = lambda *a, **k: (_ for _ in ()).throw(AssertionError("used default proxies"))
 PY
-export WAS_ACTIVE=1  # registration checks the already running, pinned service
+export WAS_ACTIVE=1 FAKE_KEY=fixture-rotated  # registration checks the running service
+if FAKE_KEY=fixture-other extras/freellmapi/setup.sh --check >> "$tmp/log" 2>&1; then exit 1; fi
+if FAKE_KEY=fixture-other extras/freellmapi/register-fcc.sh >> "$tmp/log" 2>&1; then exit 1; fi
+sed -i 's/^PORT=3001$/PORT=3999/' "$tmp/data/.env"
+if extras/freellmapi/setup.sh --check >> "$tmp/log" 2>&1; then exit 1; fi
+cp "$tmp/configured" "$tmp/data/.env"
+[[ ! -e $tmp/requested && ! -e $tmp/routed ]]
 if LISTENER=1234 extras/freellmapi/register-fcc.sh >> "$tmp/log" 2>&1; then exit 1; fi
 if DROPIN=/example/override.conf extras/freellmapi/setup.sh --check 2>/dev/null; then exit 1; fi
 cp -a "$tmp/data" "$tmp/other-data"
@@ -250,7 +256,8 @@ for invalid in '{}' '"bad"' '[12]' '[{}]'; do
 done
 mv "$tmp/before-register" "$tmp/.fcc/.env"
 if extras/freellmapi/register-fcc.sh >> "$tmp/log" 2>&1; then exit 1; fi
-[[ ! -e $tmp/routed ]]
+[[ -e $tmp/requested && ! -e $tmp/routed ]]
+rm "$tmp/requested"
 STORE=1 extras/freellmapi/register-fcc.sh >> "$tmp/log"
 [[ -e $tmp/routed ]]
 rm "$tmp/routed" "$tmp/requested"
@@ -263,7 +270,9 @@ if UPDATE=1 extras/freellmapi/register-fcc.sh >> "$tmp/log" 2>&1; then exit 1; f
 sed -i 's/another-key/fixture-rotated/g' "$tmp/.fcc/.env"
 if FCC_URL=http://127.0.0.1:8899 extras/freellmapi/register-fcc.sh >> "$tmp/log" 2>&1; then exit 1; fi
 [[ ! -e $tmp/routed && ! -e $tmp/requested ]]
+sed -i 's/"model_ids": \[/"model_ids": ["my-custom-model", /' "$tmp/.fcc/.env"
 FCC_DIAG_CACHE="$HOME/foreign" FCC_URL=http://localhost:8082/ UPDATE=1 STORE=1 extras/freellmapi/register-fcc.sh >> "$tmp/log"
-[[ -e $tmp/routed ]]
+[[ -e $tmp/requested && -e $tmp/routed ]]
+tail -1 "$tmp/.fcc/.env" | grep -q my-custom-model
 ! grep -q 'fixture-' "$tmp/log" || exit 1
 echo 'provider setup: ok'
