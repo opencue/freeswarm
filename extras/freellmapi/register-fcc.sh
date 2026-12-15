@@ -4,10 +4,17 @@
 # (custom providers); older servers accept the request but store nothing.
 # Re-running updates the existing entry instead of adding a second one.
 set -euo pipefail
-HERE=$(cd "$(dirname "$0")" && pwd)
+HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 BIN=${FCC_BIN_DIR:-${FREESWARM_BIN:-$HOME/.local/bin}}
 [[ -x $BIN/fcc-diag ]] || { echo 'Install fcc-diag before registering a provider' >&2; exit 1; }
 # Serialize lookup, create/update and readback for this FCC configuration.
+# Only the default FCC service owns ~/.fcc/.env. Don't mutate a different
+# server or use an endpoint-specific cache for the post-registration probe.
+case ${FCC_URL:-http://127.0.0.1:8082} in
+  http://127.0.0.1:8082|http://127.0.0.1:8082/|http://localhost:8082|http://localhost:8082/) ;;
+  *) echo 'Registration requires the local FCC service on port 8082' >&2; exit 1 ;;
+esac
+export FCC_URL=http://127.0.0.1:8082
 exec 8< "$HOME/.fcc"
 flock -w 60 8 || { echo 'FCC registration already in progress' >&2; exit 1; }
 "$HERE/setup.sh" --check || { echo 'FreeLLMAPI service does not own a healthy loopback listener' >&2; exit 1; }
@@ -17,12 +24,7 @@ data = os.environ.get("FREELLMAPI_DATA", os.path.expanduser("~/.freellmapi"))
 m = re.search(r"^FREELLMAPI_KEY=(.*)$", open(os.path.join(data, ".env")).read(), re.M)
 if not m or not m.group(1).strip():
     sys.exit("no FREELLMAPI_KEY in .env — run setup.sh first")
-fcc = os.environ.get("FCC_URL", "http://127.0.0.1:8082").rstrip("/")
-endpoint = re.fullmatch(r"http://(?:127\.0\.0\.1|localhost):(\d{1,5})", fcc)
-if not endpoint or not 1 <= int(endpoint[1]) <= 65535:
-    sys.exit("FCC_URL must point to a local FCC server on 127.0.0.1:PORT")
-port = int(endpoint[1])
-fcc = f"http://127.0.0.1:{port}"
+fcc = os.environ["FCC_URL"]
 diag = runpy.run_path(sys.argv[1])
 def stored():
     rows = json.loads(diag["env_values"]().get("FCC_CUSTOM_PROVIDERS") or "[]")
@@ -54,7 +56,7 @@ else:
 req = urllib.request.Request(fcc + "/admin/api/config/apply",
                              data=json.dumps({"values": {}, "custom_provider": mutation}).encode(),
                              headers={"Content-Type": "application/json"})
-if not diag["listener_pid"]("fcc-server", port):
+if not diag["listener_pid"]("fcc-server", 8082):
     sys.exit("Start the fcc-server user service before registration; unverified listener")
 d = json.load(diag["direct_request"](req, timeout=20))
 saved = stored()

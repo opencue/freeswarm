@@ -233,6 +233,7 @@ rm "$FCC_BIN_DIR/fcc-worker" "$FCC_BIN_DIR/fcc-diag"
 echo replacement > "$FCC_BIN_DIR/fcc-diag"
 [[ ! -e $HOME/unlocked ]]
 ln -s /bin/false "$tmp/fault/sha256sum"
+if ./uninstall.sh --link-only extra > /dev/null 2>&1; then exit 1; fi
 if PATH="$tmp/fault:$PATH" ./uninstall.sh --link-only > /dev/null 2>&1; then exit 1; fi
 [[ -L $skill && -L $FCC_BIN_DIR/codex-free-swarm ]]
 ./uninstall.sh --link-only

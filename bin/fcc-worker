@@ -76,6 +76,7 @@ ROOT=$(canonical_path -- "$ROOT")
 worker_path=$(canonical_path -- "$0")
 HELPERS=${FCC_BIN_DIR:-${FREESWARM_BIN:-${worker_path%/*}}}
 HELPERS=$(canonical_path -m -- "$HELPERS")
+export FCC_WORKER_DIR="$ROOT" FCC_BIN_DIR="$HELPERS"
 
 # Keep diagnostics, routing and cooling-off decisions local to one server.
 # Unlabelled records predate endpoint selection and belong to the default.
@@ -89,7 +90,8 @@ if [[ $FCC_URL != http://127.0.0.1:8082 ]]; then
   [[ $FCC_ROUTE_ID =~ ^[a-f0-9]{24}$ ]] || die "cannot identify FCC endpoint"
   route_home+=/endpoints/$FCC_ROUTE_ID
 fi
-export FCC_URL FCC_ROUTE_ID FCC_DIAG_CACHE=${FCC_DIAG_CACHE:-$route_home/diag.json}
+FCC_DIAG_CACHE=$(canonical_path -ms -- "${FCC_DIAG_CACHE:-$route_home/diag.json}")
+export FCC_URL FCC_ROUTE_ID FCC_DIAG_CACHE
 
 codex_path() {
   local entry result="" dirs=()
@@ -847,7 +849,9 @@ except Exception: d = {}
 if cool and model:  # never cool one of the last two usable models
     try:
         cache = json.load(open(os.environ["FCC_DIAG_CACHE"]))
-        states = cache.get("states", {}) if cache.get("endpoint", "local") == os.environ["FCC_ROUTE_ID"] else {}
+        endpoint = os.environ["FCC_ROUTE_ID"]
+        configured = endpoint == "local" or os.path.isfile(os.path.join(home, ".env"))
+        states = cache.get("states", {}) if configured and cache.get("endpoint", "local") == endpoint else {}
     except Exception: states = {}
     usable = [k for k, v in states.items() if k != model and v.get("state") in ("ok", "slow", "limited") and d.get(k, 0) <= now]
     cool = len(usable) >= 2
@@ -942,6 +946,7 @@ wrote_files() {
 # True when a fresh diag cache (<15 min, the refresh interval) says no free model is healthy
 # and fcc-diag did not flag that verdict as suspect (all probes failed locally while FCC served).
 free_all_down() {
+  [[ ${FCC_ROUTE_ID:-local} == local || -f $route_home/.env ]] || return 1
   python3 -I -c 'import json,os,sys,time
 d=json.load(open(sys.argv[1]))
 if d.get("endpoint","local") != os.getenv("FCC_ROUTE_ID","local"): sys.exit(1)
@@ -955,6 +960,7 @@ meta_set() { printf '%s=%s\n' "$2" "$3" >> "$1/meta"; }
 # Free models worth trying, best first: ok > slow > limited (429 is temporary; FCC's own
 # fallback chain absorbs it), never down / bad-output / cooling down. Args: models to skip.
 candidates() {
+  [[ $FCC_ROUTE_ID == local || -f $route_home/.env ]] || return 0
   python3 -I - "$FCC_DIAG_CACHE" "$route_home/cooldown.json" "$@" <<'PY' 2>/dev/null
 import json, os, sys, time
 cache, coolf, skip = sys.argv[1], sys.argv[2], set(sys.argv[3:])
@@ -1063,6 +1069,8 @@ claim_slot() {
         d=${d%/}
         [ -f "$d/active" ] && is_running "$d" || continue
         total=$((total + 1))
+        endpoint=$(meta_get "$d" endpoint)
+        [[ ${endpoint:-local} == "$FCC_ROUTE_ID" ]] || continue
         p=$(meta_get "$d" model); p=${p%%/*}; [ -n "$p" ] && used[$p]=$(( ${used[$p]:-0} + 1 ))
       done
       [ "$total" -lt "$total_max" ] || exit 75

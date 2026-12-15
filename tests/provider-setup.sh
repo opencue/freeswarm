@@ -258,7 +258,9 @@ sed -i 's|127.0.0.1:3999|127.0.0.1:3001|;s/fixture-rotated/another-key/g' "$tmp/
 if UPDATE=1 extras/freellmapi/register-fcc.sh >> "$tmp/log" 2>&1; then exit 1; fi
 [[ ! -e $tmp/routed && ! -e $tmp/requested ]]
 sed -i 's/another-key/fixture-rotated/g' "$tmp/.fcc/.env"
-UPDATE=1 STORE=1 extras/freellmapi/register-fcc.sh >> "$tmp/log"
+if FCC_URL=http://127.0.0.1:8899 extras/freellmapi/register-fcc.sh >> "$tmp/log" 2>&1; then exit 1; fi
+[[ ! -e $tmp/routed && ! -e $tmp/requested ]]
+FCC_URL=http://localhost:8082/ UPDATE=1 STORE=1 extras/freellmapi/register-fcc.sh >> "$tmp/log"
 [[ -e $tmp/routed ]]
 ! grep -q 'fixture-' "$tmp/log" || exit 1
 echo 'provider setup: ok'

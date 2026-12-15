@@ -16,6 +16,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -395,6 +396,16 @@ def apply(values):
     return d.get("applied") is True and not d.get("errors")
 
 
+def write_cache(data):
+    with tempfile.NamedTemporaryFile(mode="w", dir=CACHE.parent, delete=False) as out:
+        try:
+            json.dump(data, out)
+            out.close()
+            os.replace(out.name, CACHE)
+        finally:
+            Path(out.name).unlink(missing_ok=True)
+
+
 def main():
     auto = "--auto" in sys.argv
     quick = "--quick" in sys.argv
@@ -412,6 +423,14 @@ def main():
         return 2
 
     if ENDPOINT != "local" and not ENV.is_file():
+        # A caller-supplied cache may belong to another endpoint: never
+        # erase it simply because a configuration has gone away.
+        try:
+            previous = json.loads(CACHE.read_text())
+        except (OSError, ValueError):
+            previous = None
+        if isinstance(previous, dict) and previous.get("endpoint") == ENDPOINT:
+            write_cache({"endpoint": ENDPOINT, "ts": 0, "states": {}, "suspect": True})
         print(f"  no endpoint configuration at {ENV}; keeping server defaults")
         return 2 if auto else 0
     env = env_values()
@@ -499,9 +518,7 @@ def main():
               for m in models}
     cache_data = {"ts": int(time.time()), "endpoint": ENDPOINT, "ranked": best, "healthy": healthy, "states": states,
                   "suspect": suspect}
-    tmp = CACHE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(cache_data))
-    tmp.replace(CACHE)
+    write_cache(cache_data)
     if auto:
         if unprobed:
             print("  auto: unprobed route — routing left unchanged")

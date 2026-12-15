@@ -105,6 +105,13 @@ with tempfile.TemporaryDirectory() as home:
                 patch("sys.stdout", new=io.StringIO()):
             assert other["main"]() != 0
         assert not other["CACHE"].exists()
+        other["CACHE"].parent.mkdir(parents=True, exist_ok=True)
+        other["CACHE"].write_text(json.dumps({ "endpoint": other["ENDPOINT"], "states": {"old": {"state":"ok"}} }))
+        with patch.dict(other["main"].__globals__, server_ok=lambda: True), \
+                patch("sys.argv", ["fcc-diag", "--auto"]), patch("subprocess.run"), \
+                patch("sys.stdout", new=io.StringIO()):
+            assert other["main"]() != 0
+        assert not other["CACHE"].exists() or not json.loads(other["CACHE"].read_text())["states"]
     worker = Path(__file__).resolve().parents[1] / "bin/fcc-worker"
     subprocess.run(["bash", "-c", """source <(sed -n '/^free_all_down() {/,/^}/p' "$1")
         declare -F free_all_down >/dev/null && ! free_all_down""", "_", worker],

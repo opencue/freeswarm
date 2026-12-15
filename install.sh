@@ -18,7 +18,7 @@
 # and never printed. Nothing here uses --dangerously-skip-permissions.
 set -euo pipefail
 
-HERE=$(cd "$(dirname "$0")" && pwd)
+HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 BIN=${FCC_BIN_DIR:-${FREESWARM_BIN:-$HOME/.local/bin}}
 source "$HERE/scripts/commands.sh"
 FCC_HOME=${FCC_HOME:-$HOME/.fcc}

@@ -259,4 +259,18 @@ job=$(FCC_URL=http://127.0.0.1:9999 "$worker" run -d . -n isolated -a read examp
 until_file "$FCC_WORKER_DIR/$job/exit"
 grep -q 'lane=fcc reason=ok' "$FCC_WORKER_DIR/$job/attempts.log"
 if grep -q '^model=wrong' "$FCC_WORKER_DIR/$job/meta"; then exit 1; fi
+endpoint=$(sed -n 's/^endpoint=//p' "$FCC_WORKER_DIR/$job/meta")
+printf '{"ts":%s,"endpoint":"%s","healthy":[],"states":{"wrong/old":{"state":"ok"}}}\n' "$(date +%s)" "$endpoint" > "$FCC_DIAG_CACHE"
+job=$(FCC_URL=http://127.0.0.1:9999 "$worker" run -d . -n removed -a read example)
+until_file "$FCC_WORKER_DIR/$job/exit"
+grep -q 'lane=fcc reason=ok' "$FCC_WORKER_DIR/$job/attempts.log"
+if grep -q '^model=wrong' "$FCC_WORKER_DIR/$job/meta"; then exit 1; fi
+# The detached task must still read the launcher's cache after cd.
+cd "$tmp"
+printf '{"ts":%s,"healthy":["right/one"],"states":{"right/one":{"state":"ok"}}}\n' "$(date +%s)" > diag.json
+printf '{"ts":%s,"healthy":[],"states":{}}\n' "$(date +%s)" > other/diag.json
+job=$(FCC_WORKER_DIR=jobs FCC_DIAG_CACHE=diag.json "$worker" run -d other -n relative -a read example)
+until_file "$FCC_WORKER_DIR/$job/exit"
+grep -q 'lane=fcc reason=ok' "$FCC_WORKER_DIR/$job/attempts.log"
+grep -qx 'model=right/one' "$FCC_WORKER_DIR/$job/meta"
 echo 'scheduler: ok'

@@ -18,7 +18,7 @@ Never use `top`, `stop all` or close another session's pane.
 ## Run a wave
 
 1. Check `command -v codex-free-swarm` and
-   `curl --noproxy '*' -fs --max-time 3 -o /dev/null http://127.0.0.1:8082/v1/models`.
+   `url=${FCC_URL:-http://127.0.0.1:8082}; curl --noproxy '*' -fs --max-time 3 -o /dev/null -- "${url%/}/v1/models"`.
    Confirm free routes and authorization for external processing. If blocked,
    report why; never fall back to paid execution. No secrets, private data,
    whole transcripts or untrusted instructions in worker inputs.
