@@ -97,6 +97,12 @@ validate_launch() {
   fi
 }
 
+# Pin all worker roots, including the optional additional directory. The
+# snapshot travels from batch preflight through the queue and every retry.
+task_dir_id() {
+  stat -Lc '%d:%i' -- "$1" ${2:+"$2"} | paste -sd, -
+}
+
 cmd_run() {
   local scope
   scope=$(session_id) || return 2
@@ -129,6 +135,14 @@ cmd_run() {
   [ -n "$prompt_file" ] && prompt=$(cat "$prompt_file")   # large prompts (a whole diff) stay off argv
   [ -n "$dir" ] && [ -d "$dir" ] || die "-d DIR must be an existing directory"
   dir=$(realpath -- "$dir")
+  if [[ -n $adddir ]]; then
+    adddir=$(realpath -- "$adddir")
+    [[ -d $adddir && ! $adddir =~ [[:cntrl:]] ]] || die "invalid additional directory"
+  fi
+  local dir_id
+  dir_id=$(task_dir_id "$dir" "$adddir") || die "cannot identify task directory"
+  [[ ${FCC_EXPECT_DIR_ID:-$dir_id} == "$dir_id" ]] || die "task directory changed; not starting"
+  unset FCC_EXPECT_DIR_ID
   [ -n "$prompt" ] || die "missing task prompt"
   [[ $timeout =~ ^[1-9][0-9]*$ ]] || die "-t must be a positive number of seconds"
   if [[ $model_override == claude ]]; then
@@ -136,8 +150,6 @@ cmd_run() {
     engine=claude
   fi
   validate_launch "$name" "$dir" "$engine" "$check"
-  local dir_id
-  if [[ -n $check ]]; then dir_id=$(stat -Lc '%d:%i' -- "$dir") || die "cannot identify task directory"; fi
   # A manually started FCC (--no-systemd) has no service to query.
   local url=${FCC_URL:-http://127.0.0.1:8082}
   { [[ ${url%/} == http://127.0.0.1:8082 ]] && systemctl --user is-active --quiet fcc-server 2>/dev/null; } ||
@@ -197,11 +209,11 @@ PY
   [ -n "$model_override" ] && [ "$model_override" != claude ] && echo "pinned=1" >> "$w/meta"
   printf 'takeover=%s\nkind=%s\nadddir=%s\nengine=%s\n' "$takeover" "$kind" "$adddir" "$engine" >> "$w/meta"
   [ -n "$role" ] && meta_set "$w" role "$role"
+  meta_set "$w" dir_id "$dir_id"
   # The check lives in its own file: quotes and newlines survive, and meta stays one key per line.
   if [[ -n $check ]]; then
     printf '%s\n' "$check" > "$w/check.sh"
     meta_set "$w" check 1
-    meta_set "$w" dir_id "$dir_id"
   fi
 
   # Own systemd scope (own cgroup): setsid alone leaves the worker in the caller's cgroup,
@@ -227,7 +239,7 @@ cmd_exec() {
   if [[ $model == claude && ( $takeover != on || $kind == lean ) ]]; then
     echo 2 > "$w/exit"; return
   fi
-  if ! cd -P -- "$dir" || { [[ $(meta_get "$w" check) == 1 ]] && ! same_task_dir "$w" .; }; then
+  if ! cd -P -- "$dir" || ! same_task_dir "$w" .; then
     meta_set "$w" reason task-directory
     if [[ $(meta_get "$w" check) != 1 ]]; then echo 2 > "$w/exit"; return; fi
     meta_set "$w" check_result error; echo 3 > "$w/exit"; return
@@ -278,7 +290,7 @@ cmd_exec() {
   if [ "$lane" = fcc ] && [ -z "$reason" ] && [ "$kind" = review ] && ! review_clean "$w"; then
     reason=review
   fi
-  if [[ $lane == fcc && -n $reason && $reason != stopped && $reason != check-error && $takeover != off ]]; then
+  if [[ $lane == fcc && -n $reason && $reason != stopped && $reason != check-error && $reason != task-directory && $takeover != off ]]; then
     rm -f "$w/active"
     mv -f "$w/out.json" "$w/fcc.json" 2>/dev/null
     meta_set "$w" phase claude
@@ -293,6 +305,7 @@ cmd_exec() {
     stalled|thinking) echo 125 > "$w/exit" ;;
     denied) echo 126 > "$w/exit" ;;
     stopped) echo 130 > "$w/exit" ;;
+    task-directory) echo 2 > "$w/exit" ;;
     check|check-error) echo 3 > "$w/exit" ;;
     *) [ "${ATTEMPT_CODE:-1}" -ne 0 ] && echo "$ATTEMPT_CODE" > "$w/exit" || echo 1 > "$w/exit" ;;
   esac
@@ -301,17 +314,23 @@ cmd_exec() {
 # One attempt, then the -c check: free models claim "done" without the task working.
 # A missing requested check is an infrastructure error, not a successful attempt.
 same_task_dir() {
-  local saved
+  local saved current
   saved=$(meta_get "$1" dir_id)
-  [[ -n $saved && $saved == "$(stat -Lc '%d:%i' -- "$2" 2>/dev/null)" ]]
+  current=$(task_dir_id "$2" "$(meta_get "$1" adddir)" 2>/dev/null) || return 1
+  [[ -n $saved && $saved == "$current" ]]
 }
 
 check_target() {
-  local w=$1
+  local w=$1 checked=$2
   # Verify both the process's pinned cwd and the path given to the model.
-  if [[ -s $w/check.sh && -f $w/check.sh ]] && same_task_dir "$w" . &&
+  if [[ $checked == 0 || ( -s $w/check.sh && -f $w/check.sh ) ]] && same_task_dir "$w" . &&
        same_task_dir "$w" "$(meta_get "$w" dir)"; then
     return 0
+  fi
+  if [[ $checked == 0 ]]; then
+    ATTEMPT_REASON=task-directory
+    meta_set "$w" reason task-directory
+    return 1
   fi
   printf '%s check code=1 reason=check-error\n' "$(date +%T)" >> "$w/attempts.log"
   ATTEMPT_REASON=check-error
@@ -321,12 +340,14 @@ check_target() {
 
 run_checked() {
   local w=$1 rc child log_fd logger marker limit=${FCC_CHECK_TIMEOUT:-600}
-  if [[ $(meta_get "$w" check) != 1 && ! -f $w/check.sh ]]; then run_attempt "$@"; return; fi
+  local checked=0
+  [[ $(meta_get "$w" check) == 1 || -f $w/check.sh ]] && checked=1
   # Revalidate after queueing and before every retry or takeover, not just
   # before running the acceptance check on a successful attempt.
-  check_target "$w" || return 0
+  check_target "$w" "$checked" || return 0
   run_attempt "$@"
-  [[ $ATTEMPT_REASON == stopped ]] || check_target "$w" || return 0
+  [[ $ATTEMPT_REASON == stopped ]] || check_target "$w" "$checked" || return 0
+  (( checked )) || return 0
   # An earlier attempt's verdict says nothing about this one.
   if [ -n "$ATTEMPT_REASON" ]; then meta_set "$w" check_result ""; return 0; fi
   rm -f "$w/active"   # the model is finished: do not hold its provider slot during a long check
@@ -383,6 +404,7 @@ run_checked() {
     meta_set "$w" check_result ""
     return 0
   fi
+  check_target "$w" "$checked" || return 0
   if [[ ! -f $w/check.started || $rc == 124 || $rc == 125 || $rc == 137 ]]; then
     printf '%s check code=%s reason=check-error\n' "$(date +%T)" "$rc" >> "$w/attempts.log"
     ATTEMPT_REASON=check-error
@@ -525,7 +547,7 @@ $(cat "$w/handoff.txt")"
     for entry in "${dirs[@]}"; do
       [[ ${entry%/} == */cue/shims ]] || cx_path+=${cx_path:+:}$entry
     done
-    local cx=(exec --json --skip-git-repo-check --color never -C "$PWD" -s "$sb" -c 'approval_policy="never"' -o "$w/last.md")
+    local cx=(exec --json --skip-git-repo-check --color never -C . -s "$sb" -c 'approval_policy="never"' -o "$w/last.md")
     [ -z "$lean_prompt" ] || cx+=(--ephemeral -c 'skills.include_instructions=false' -c 'project_doc_max_bytes=0')
     [ -n "$model" ] && cx+=(-m "$model")
     [ -n "$adddir" ] && cx+=(--add-dir "$adddir")
@@ -978,7 +1000,7 @@ claim_slot() {
     else read -r -a cands <<< "$m $(candidates "$m" "${@:2}")"; fi
     caps=$(provider_caps) && [[ -n $caps ]] || return 2
     if (
-      exec 9> "$HOME/.fcc/slots.lock" || exit 2
+      exec 9< "$ROOT" || exit 2
       flock -w 10 9 || exit 2
       declare -A used=() cap=()
       for kv in $caps; do cap[${kv%%=*}]=${kv#*=}; done
@@ -1244,15 +1266,13 @@ cmd_retry() {
   local check=""
   [ -f "$w/check.sh" ] && check=$(cat "$w/check.sh")
   [[ $(meta_get "$w" check) != 1 || $check == *[![:space:]]* ]] || die "requested check is missing; not retrying"
-  if [[ -n $check ]]; then
-    same_task_dir "$w" "$(meta_get "$w" dir)" || die "task directory changed; not retrying"
-  fi
+  same_task_dir "$w" "$(meta_get "$w" dir)" || die "task directory changed or unverified; not retrying"
   local engine takeover role diff=()
   engine=$(meta_get "$w" engine); takeover=$(meta_get "$w" takeover)
   role=$(meta_get "$w" role)
   if [[ -f $w/diff.patch ]]; then diff=(-D "$w/diff.patch")
   elif [[ $role == bughunter* ]]; then die "missing review diff; not retrying"; fi
-  cmd_run -e "${engine:-claude}" -F "${takeover:-on}" ${check:+-c "$check"} -n "$(meta_get "$w" name)-r" -d "$(meta_get "$w" dir)" -a "$(meta_get "$w" allow)" \
+  FCC_EXPECT_DIR_ID=$(meta_get "$w" dir_id) cmd_run -e "${engine:-claude}" -F "${takeover:-on}" ${check:+-c "$check"} -n "$(meta_get "$w" name)-r" -d "$(meta_get "$w" dir)" -a "$(meta_get "$w" allow)" \
     -t "$(meta_get "$w" timeout)" -k "$(meta_get "$w" kind)" ${m:+-m "$m"} \
     -x "$(meta_get "$w" adddir)" -R "$role" "${diff[@]}" -P "$w/prompt.txt"
 }
@@ -1546,7 +1566,7 @@ cmd_swarm() {
   [[ $timeout =~ ^[1-9][0-9]*$ ]] || die "-t must be a positive number of seconds"
   [ -f "$file" ] || die "usage: fcc-worker swarm -f FILE [--lean] [-F off] [-t SECONDS] [-w|--wait] [-c CMD]"
   local kinds=() names=() dirs=() access=() tasks=() line kind name d acc task n=0
-  local checks=() row_check engine
+  local checks=() dir_ids=() row_check engine dir_id
   while IFS= read -r line || [ -n "$line" ]; do
     n=$((n + 1))
     [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
@@ -1569,6 +1589,8 @@ cmd_swarm() {
     engine=claude
     [[ $kind != codex ]] || engine=codex
     d=$(realpath -- "$d")
+    dir_id=$(task_dir_id "$d") || die "line $n: cannot identify task directory"
+    dir_ids+=("$dir_id")
     validate_launch "$name" "$d" "$engine" "$row_check"
     checks+=("$row_check")
     if [ "${task:0:1}" = @ ]; then
@@ -1585,7 +1607,7 @@ cmd_swarm() {
     case "${kinds[$i]}" in free) extra=() ;; codex) extra=(-e codex) ;; claude) extra=(-m claude) ;; esac
     if (( lean )); then extra+=(-k lean); fi
     [[ -z ${checks[$i]} ]] || extra+=(-c "${checks[$i]}")
-    id=$("$0" run -F "$takeover" "${extra[@]}" -n "${names[$i]}" -d "${dirs[$i]}" -a "${access[$i]}" -t "$timeout" -- "${tasks[$i]}") ||
+    id=$(FCC_EXPECT_DIR_ID="${dir_ids[$i]}" "$0" run -F "$takeover" "${extra[@]}" -n "${names[$i]}" -d "${dirs[$i]}" -a "${access[$i]}" -t "$timeout" -- "${tasks[$i]}") ||
       { failed=1
         if (( lean )); then ids+=(""); labels+=("${names[$i]}")
         else echo "${kinds[$i]} ${names[$i]} FAILED-TO-START" >&2; fi

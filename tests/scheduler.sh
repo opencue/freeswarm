@@ -33,6 +33,7 @@ printf '{"ts":%s,"healthy":["a/one"],"states":{"a/one":{"state":"ok"}}}\n' "$(da
 cat > "$tmp/model" <<'STUB'
 #!/usr/bin/env bash
 set -eu
+if [[ -f guard ]]; then touch "$HOME/ran-on-replacement"; exit 1; fi
 read -r task
 if [[ $PWD == */mixed && -z ${ANTHROPIC_BASE_URL:-} ]]; then touch taken-over; fi
 if [[ $PWD == */fallback && $task != *HANDOFF* ]]; then
@@ -45,6 +46,7 @@ if [[ -f reject-moved ]]; then echo called >> "$HOME/moved-calls"; exit 1; fi
 echo '{"type":"result","is_error":false,"result":"ok"}'
 STUB
 chmod +x "$tmp/model"
+ln -s "$tmp/model" "$tmp/fcc-codex"
 until_file() {
   for _ in {1..100}; do [[ -e $1 ]] && return; sleep .1; done
   echo "Timed out: $1" >&2; return 1
@@ -62,8 +64,24 @@ until_file "$FCC_WORKER_DIR/$q/queued"
 until_file "$FCC_WORKER_DIR/$q/exit"
 grep -qx 130 "$FCC_WORKER_DIR/$q/exit"
 [[ $("$worker" result "$q") == *stopped* ]]
+# Even writers without -c must remain bound to the tree at submission.
+mkdir "$tmp"/{queued-writer,another-tree}
+touch "$tmp"/{queued-writer,another-tree}/guard
+for engine in claude codex; do
+  job=$("$worker" run -k lean -e "$engine" -a write -d "$tmp/queued-writer" -n "queued-$engine" example)
+  until_file "$FCC_WORKER_DIR/$job/queued"
+done
+mv "$tmp/queued-writer" "$tmp/queued-original"
+ln -s "$tmp/another-tree" "$tmp/queued-writer"
 rm "$tmp/first/hold"
 until_file "$first/check.log"
+for dir in "$FCC_WORKER_DIR"/*-queued-{claude,codex}-*; do
+  until_file "$dir/exit"
+  grep -qx 2 "$dir/exit"
+  grep -qx reason=task-directory "$dir/meta"
+  if "$worker" retry "${dir##*/}" 2>/dev/null; then exit 1; fi
+done
+[[ ! -e $HOME/ran-on-replacement ]]
 # The model's slot is free even though its check has not completed.
 second=$("$worker" run -k lean -d . -n admitted -a read example)
 until_file "$FCC_WORKER_DIR/$second/exit"
@@ -159,6 +177,29 @@ grep -qx 3 "$FCC_WORKER_DIR/$job/exit"
 grep -qx 'check_result=error' "$FCC_WORKER_DIR/$job/meta"
 [[ $(wc -l < "$tmp/moved-calls") == 1 ]]
 if grep -qx phase=claude "$FCC_WORKER_DIR/$job/meta"; then exit 1; fi
+
+# Failed unchecked writer: no retry, takeover or manual rerun on another path.
+mkdir "$tmp/unchecked"
+touch "$tmp/unchecked"/{hold,reject-moved}
+job=$(FCC_FREE_RETRIES=1 "$worker" run -a write -d "$tmp/unchecked" -n unchecked example)
+until_file "$FCC_WORKER_DIR/$job/child"
+mv "$tmp/unchecked" "$tmp/unchecked-old"
+ln -s "$tmp/another-tree" "$tmp/unchecked"
+rm "$tmp/unchecked-old/hold"
+until_file "$FCC_WORKER_DIR/$job/exit"
+grep -qx 2 "$FCC_WORKER_DIR/$job/exit"
+[[ $(wc -l < "$tmp/moved-calls") == 2 && ! -e $HOME/ran-on-replacement ]]
+if "$worker" retry "$job" 2>/dev/null; then exit 1; fi
+
+# A passing check belongs to the original tree, not its replacement.
+mkdir "$tmp/mid-check"
+job=$("$worker" run -k lean -d "$tmp/mid-check" -n check-swap -a read -c 'sleep 2' example)
+until_file "$FCC_WORKER_DIR/$job/check.started"
+mv "$tmp/mid-check" "$tmp/mid-check-old"
+mkdir "$tmp/mid-check"
+until_file "$FCC_WORKER_DIR/$job/exit"
+grep -qx 3 "$FCC_WORKER_DIR/$job/exit"
+grep -qx 'check_result=error' "$FCC_WORKER_DIR/$job/meta"
 
 # An unrouted first attempt must respect provider limits once a model is known.
 export FCC_MAX_ACTIVE=2 FCC_MAX_WORKERS=1

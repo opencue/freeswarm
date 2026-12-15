@@ -7,6 +7,9 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 BIN=${FCC_BIN_DIR:-${FREESWARM_BIN:-$HOME/.local/bin}}
 [[ -x $BIN/fcc-diag ]] || { echo 'Install fcc-diag before registering a provider' >&2; exit 1; }
+# Serialize lookup, create/update and readback for this FCC configuration.
+exec 8< "$HOME/.fcc"
+flock -w 60 8 || { echo 'FCC registration already in progress' >&2; exit 1; }
 "$HERE/setup.sh" --check || { echo 'FreeLLMAPI service does not own a healthy loopback listener' >&2; exit 1; }
 python3 -I - "$HERE/../../bin/fcc-diag" <<'PY'
 import json, os, re, runpy, sys, urllib.request
@@ -64,4 +67,5 @@ if diag["first_key"](saved[0].get("api_keys")) != m.group(1).strip():
     sys.exit("Refresh the saved FreeLLMAPI key in FCC admin before rerouting")
 print("FreeLLMAPI registered")
 PY
+exec 8<&-
 "$BIN/fcc-diag" --auto

@@ -31,6 +31,9 @@ with tempfile.TemporaryDirectory() as home:
     assert stats == {"first": (0, 1), "second": (1, 1)}, stats
     assert diag["history_score"](stats, "first") < diag["history_score"](stats, "second")
     (job / "attempts.log").write_text(
+        "12:00:00 lane=fcc reason=failed code=1\n12:00:01 check code=1 reason=check-error\n")
+    assert diag["history_stats"]() == {"first": (0, 1)}
+    (job / "attempts.log").write_text(
         "12:00:00 lane=fcc reason=ok code=0\n12:00:01 check code=124 reason=check-error\n"
         "12:00:02 lane=fcc reason=ok code=0\n12:00:03 check code=1 reason=check-error\n"
     )

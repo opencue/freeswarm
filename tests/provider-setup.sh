@@ -4,15 +4,50 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
+node=$(command -v node)
 export HOME=$tmp PATH="$tmp/bin:$(getconf PATH)" FREELLMAPI_DIR="$tmp/src" FREELLMAPI_DATA="$tmp/data"
 export FCC_LANG=en PYTHONPATH=$tmp FCC_URL=http://127.0.0.1:8082 FCC_BIN_DIR=$tmp/custom
 mkdir -p "$tmp"/{bin,upstream/server,.fcc,custom}
+ln -s "$node" "$tmp/bin/test-node"
+# Run setup's actual JS bootstrap. Only the pinned server modules are
+# stand-ins; the choice of credentials to verify/import is production code.
+dist=$tmp/upstream/server/dist
+mkdir -p "$dist"/{db,services,lib}
+echo '{"type":"module"}' > "$dist/package.json"
+cat > "$dist/db/index.js" <<'JS'
+import {existsSync, readFileSync} from "node:fs";
+export const initialized = () => existsSync(process.env.FREEAPI_DB_PATH) &&
+    readFileSync(process.env.FREEAPI_DB_PATH, "utf8").trim() === "initialized";
+export function initDb() {
+    function all(platform, label) {
+        if (!initialized() || label !== "fcc") return [];
+        const key = {nvidia: "fixture-nim", openrouter: "fixture-legacy"}[platform];
+        const rows = [{encrypted_key: key}];
+        if (existsSync(process.env.HOME + "/duplicate")) rows.push({encrypted_key: "other"});
+        return rows;
+    }
+    return {prepare: () => ({all, get: (...args) => all(...args)[0]}), close() {}};
+}
+JS
+cat > "$dist/services/declarative-config.js" <<'JS'
+import {appendFileSync, writeFileSync} from "node:fs";
+export function applyDeclarativeConfig(config) {
+    if (!config.admin?.password || config.keys.map(k => k.key).join() !== "fixture-nim,fixture-legacy")
+        throw new Error("invalid import");
+    appendFileSync(process.env.HOME + "/imports", "imported\n");
+    writeFileSync(process.env.FREEAPI_DB_PATH, "initialized\n");
+}
+JS
+echo 'import {initialized} from "../db/index.js"; export const userCount = () => +initialized(), verifyCredentials = initialized;' > "$dist/services/auth.js"
+echo 'export const decrypt = key => key;' > "$dist/lib/crypto.js"
 ln -s /bin/true "$tmp/bin/sleep"
 cat > "$tmp/bin/systemctl" <<'STUB'
 #!/usr/bin/env bash
 echo "$2" >> "$HOME/service-actions"
 if [[ $2 == is-active ]]; then [[ ${WAS_ACTIVE:-0} == 1 ]]; exit; fi
 if [[ $2 == show ]]; then
+  if [[ $3 == --property=DropInPaths ]]; then echo "${DROPIN:-}"; exit; fi
+  if [[ $3 == --property=FragmentPath ]]; then echo "$HOME/.config/systemd/user/freellmapi.service"; exit; fi
   if [[ ${!#} == fcc-server.service ]]; then echo 1357; else echo 2468; fi
 fi
 STUB
@@ -44,12 +79,8 @@ if [[ $1 == --input-type=module ]]; then
   # Another setup must not be able to initialize the same directory while
   # the first is importing with its just-created key.
   if flock -n "$HOME/data" true; then exit 99; fi
-  /usr/bin/python3 -I -c 'import json,sys; c=json.load(sys.stdin); assert [e["key"] for e in c["keys"]]==["fixture-nim","fixture-legacy"] and c["admin"]["password"]'
   [[ ! -e $HOME/reject-import ]] || exit 1
-  if ! grep -qx initialized "$FREEAPI_DB_PATH" 2>/dev/null; then
-    echo imported >> "$HOME/imports"
-    echo initialized > "$FREEAPI_DB_PATH"
-  fi
+  exec test-node "$@"
 else
   echo "${FAKE_KEY:-fixture-unified}"
 fi
@@ -120,6 +151,13 @@ wait "$setup"
 grep -qx 'FREELLMAPI_KEY=fixture-rotated' "$tmp/data/.env"
 [[ $(grep -c '^FREELLMAPI_KEY=' "$tmp/data/.env") == 1 ]]
 cp "$tmp/data/.env" "$tmp/configured"
+touch "$tmp/duplicate"
+if extras/freellmapi/setup.sh >> "$tmp/log" 2>&1; then exit 1; fi
+rm "$tmp/duplicate"
+[[ $(wc -l < "$tmp/imports") == 1 ]]
+sed -i 's/fixture-nim/fixture-changed/' "$tmp/.fcc/.env"
+if extras/freellmapi/setup.sh >> "$tmp/log" 2>&1; then exit 1; fi
+sed -i 's/fixture-changed/fixture-nim/' "$tmp/.fcc/.env"
 if WAS_ACTIVE=1 FAKE_KEY='invalid key' extras/freellmapi/setup.sh >> "$tmp/log" 2>&1; then exit 1; fi
 [[ $(tail -1 "$tmp/service-actions") != stop ]]
 cmp "$tmp/data/.env" "$tmp/configured"
@@ -153,6 +191,16 @@ rm "$tmp/src/server/.env"
 cat > "$tmp/sitecustomize.py" <<'PY'
 import io, json, os, pathlib, urllib.request
 def mock(req, timeout):
+    import fcntl
+    with_fd = os.open(pathlib.Path.home() / ".fcc", os.O_RDONLY)
+    try:
+        fcntl.flock(with_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        pass
+    else:
+        raise AssertionError("registration without a lock")
+    finally:
+        os.close(with_fd)
     (pathlib.Path.home() / "requested").touch()
     assert req.full_url == "http://127.0.0.1:8082/admin/api/config/apply"
     mutation = json.loads(req.data)["custom_provider"]
@@ -180,6 +228,7 @@ urllib.request.build_opener = build
 urllib.request.urlopen = lambda *a, **k: (_ for _ in ()).throw(AssertionError("used default proxies"))
 PY
 if LISTENER=1234 extras/freellmapi/register-fcc.sh >> "$tmp/log" 2>&1; then exit 1; fi
+if DROPIN=/example/override.conf extras/freellmapi/setup.sh --check 2>/dev/null; then exit 1; fi
 cp -a "$tmp/data" "$tmp/other-data"
 if FREELLMAPI_DATA="$tmp/other-data" extras/freellmapi/register-fcc.sh >> "$tmp/log" 2>&1; then exit 1; fi
 if FREELLMAPI_DIR="$tmp/other-src" extras/freellmapi/setup.sh --check >> "$tmp/log" 2>&1; then exit 1; fi

@@ -77,6 +77,8 @@ def unit_path(path):
     return value.replace("%", "%%")
 unit = template.read_text().replace("%h/freellmapi", unit_path(src)).replace("%h/.freellmapi", unit_path(data))
 target = Path.home() / ".config/systemd/user/freellmapi.service"
+if any(target.with_name(target.name + ".d").glob("*.conf")):
+    sys.exit("Not using a freellmapi.service with local overrides")
 if target.is_symlink() or (target.exists() and (not target.is_file() or target.read_text() != unit)):
     sys.exit("Not replacing an existing freellmapi.service; check the user unit first")
 if sys.argv[4] == "install" and not target.exists():
@@ -85,7 +87,17 @@ if sys.argv[4] == "install" and not target.exists():
         f.write(unit)
 PY
 }
+# A matching file is not enough if the manager loaded a different unit
+# or merged drop-ins which change its command or environment.
+loaded_unit() {
+  local fragment overrides
+  fragment=$(systemctl --user show --property=FragmentPath --value freellmapi.service) || return 1
+  overrides=$(systemctl --user show --property=DropInPaths --value freellmapi.service) || return 1
+  [[ $fragment == "$HOME/.config/systemd/user/freellmapi.service" && -z $overrides ]] ||
+    { echo 'Unexpected FreeLLMAPI unit or drop-ins' >&2; return 1; }
+}
 service_unit check
+if [[ -f $HOME/.config/systemd/user/freellmapi.service ]]; then loaded_unit; fi
 if [[ ${1:-} == --check ]]; then
   [[ -f $HOME/.config/systemd/user/freellmapi.service ]] || exit 1
   router_healthy
@@ -203,8 +215,10 @@ const owns = () => verifyCredentials(config.admin.email, config.admin.password);
 if (!fresh && !owns()) throw new Error("Unrecognized database owner");
 const find = db.prepare("SELECT encrypted_key, iv, auth_tag FROM api_keys WHERE platform=? AND label=? AND base_url IS NULL");
 function missing(entry) {
-    const row = find.get(entry.platform, entry.label);
-    if (!row) return true;
+    const rows = find.all(entry.platform, entry.label);
+    if (!rows.length) return true;
+    if (rows.length !== 1) throw new Error("Ambiguous provider credentials");
+    const [row] = rows;
     if (decrypt(row.encrypted_key, row.iv, row.auth_tag) !== entry.key)
         throw new Error("Different provider credential");
     return false;
@@ -225,6 +239,7 @@ PY
 
 service_unit install
 systemctl --user daemon-reload
+loaded_unit
 tmp=""
 stop_failed_start() {
   (( was_active )) || systemctl --user stop freellmapi.service || :
