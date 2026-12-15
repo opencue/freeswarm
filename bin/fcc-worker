@@ -43,7 +43,7 @@
 # -t  hard timeout in seconds (default 900).
 #
 # Load (environment):
-#   FCC_MAX_ACTIVE   free workers active at once, all providers and sessions together (default 6);
+#   FCC_MAX_ACTIVE   free attempts across providers and sessions in one FCC_WORKER_DIR (default 6);
 #                    the rest wait as `queued`. Claude workers do not count.
 #   FCC_STALL        seconds without output before a free attempt is `stalled` (default 150)
 #   FCC_BACKOFF_MAX  extra seconds per attempt a silent worker may wait while its provider is
@@ -306,10 +306,27 @@ same_task_dir() {
   [[ -n $saved && $saved == "$(stat -Lc '%d:%i' -- "$2" 2>/dev/null)" ]]
 }
 
+check_target() {
+  local w=$1
+  # Verify both the process's pinned cwd and the path given to the model.
+  if [[ -s $w/check.sh && -f $w/check.sh ]] && same_task_dir "$w" . &&
+       same_task_dir "$w" "$(meta_get "$w" dir)"; then
+    return 0
+  fi
+  printf '%s check code=1 reason=check-error\n' "$(date +%T)" >> "$w/attempts.log"
+  ATTEMPT_REASON=check-error
+  meta_set "$w" check_result error
+  return 1
+}
+
 run_checked() {
   local w=$1 rc child log_fd logger marker limit=${FCC_CHECK_TIMEOUT:-600}
+  if [[ $(meta_get "$w" check) != 1 && ! -f $w/check.sh ]]; then run_attempt "$@"; return; fi
+  # Revalidate after queueing and before every retry or takeover, not just
+  # before running the acceptance check on a successful attempt.
+  check_target "$w" || return 0
   run_attempt "$@"
-  [[ $(meta_get "$w" check) == 1 || -f "$w/check.sh" ]] || return 0
+  [[ $ATTEMPT_REASON == stopped ]] || check_target "$w" || return 0
   # An earlier attempt's verdict says nothing about this one.
   if [ -n "$ATTEMPT_REASON" ]; then meta_set "$w" check_result ""; return 0; fi
   rm -f "$w/active"   # the model is finished: do not hold its provider slot during a long check
@@ -319,12 +336,6 @@ run_checked() {
     }
   fi
   check_count=$((check_count + 1))
-  if [[ ! -s $w/check.sh || ! -f $w/check.sh ]] || ! same_task_dir "$w" "$PWD"; then
-    printf '%s check code=1 reason=check-error\n' "$(date +%T)" >> "$w/attempts.log"
-    ATTEMPT_REASON=check-error
-    meta_set "$w" check_result error
-    return 0
-  fi
   # A trusted command can still run worker-edited code. Expose read-only
   # system tools and the task tree, not the supervisor's home, env or network.
   # Bind our pinned cwd, never resolve the worker-writable path a second time.
@@ -572,7 +583,7 @@ $task" < /dev/null > "$w/out.json" 2>> "$w/stderr.log" &
       credit=$((now - (prev > last ? prev : last)))
       (( credit <= backoff_max - backoff_used )) || credit=$((backoff_max - backoff_used))
       backoff_used=$((backoff_used + credit)); backoff_at=$((last + credit))
-      progress=$now
+      progress=$((progress + credit))
       if [ "$backoff_logged" = 0 ]; then
         printf '%s backoff provider=%s extended\n' "$(date +%T)" "$prov" >> "$w/attempts.log"
         backoff_logged=1
@@ -946,7 +957,7 @@ PY
 provider_caps() { provider_state ""; }
 provider_backing_off() { [[ -n $1 ]] && provider_state "$1"; }
 
-# Per-provider slots under a global cap (FCC_MAX_ACTIVE, default 6): the per-provider caps add
+# Per-provider slots under a per-root cap (FCC_MAX_ACTIVE, default 6): the per-provider caps add
 # up to far more than the free tiers bear at once. May switch to a model on a provider with
 # room. Only capacity contention is retryable; lock and I/O errors fail closed.
 claim_slot() {

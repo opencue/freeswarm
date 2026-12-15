@@ -43,6 +43,14 @@ with tempfile.TemporaryDirectory() as home:
     assert fallbacks(json.dumps(bad + [{"model": "a/b"}, "x/y"])) == ["a/b", "x/y"]
     assert fallbacks("a/b, x/y") == ["a/b", "x/y"]
     assert fallbacks("[invalid") == []
+    route = diag["reroute_fallbacks"]
+    assert route("a/b,x/y", ["x/y", "a/b"]) == "x/y,a/b"
+    row = {"model": "a/b", "reasoning": "inherit", "api_key_number": 1}
+    assert json.loads(route(json.dumps([row]), ["x/y", "a/b"])) == [{"model": "x/y"}, row]
+    for entries in ([row, row], [dict(row, reasoning="high")], [dict(row, api_key_number=2)],
+                    [dict(row, new_option=True)], bad):
+        assert route(json.dumps(entries), ["x/y"]) is None
+    assert route("[invalid", []) is None
     good = {"provider_id": "custom_test", "base_url": "http://127.0.0.1:3001/v1"}
     diag["ENV_CACHE"]["FCC_CUSTOM_PROVIDERS"] = json.dumps(
         bad + [{"provider_id": "incomplete"}, {"provider_id": [], "base_url": "x"}, good]

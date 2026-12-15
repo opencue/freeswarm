@@ -30,6 +30,7 @@ mkdir "$tmp/fault"
 cat > "$tmp/fault/mv" <<'STUB'
 #!/usr/bin/env bash
 if [[ ${!#} == "$FCC_BIN_DIR/codex-free-swarm" ]]; then
+  if flock -n "$FCC_BIN_DIR" true; then touch "$HOME/unlocked"; fi
   [[ ! -L $FCC_BIN_DIR/fcc-worker ]] || touch "$HOME/replaced"
   exit 1
 fi
@@ -40,8 +41,9 @@ if PATH="$tmp/fault:$PATH" ./install.sh --link-only --codex >"$tmp/install" 2>&1
 [[ -f $HOME/replaced ]]
 grep -qx original "$FCC_BIN_DIR/fcc-worker"
 [[ ! -L $FCC_BIN_DIR/fcc-worker && ! -e $FCC_BIN_DIR/fcc-diag && ! -e $skill ]]
+./install.sh --link-only --codex >"$tmp/concurrent" & install_pid=$!
 ./install.sh --link-only --codex
-./install.sh --link-only --codex
+wait "$install_pid"
 [[ $skill -ef skills/free-swarm && $FCC_BIN_DIR/codex-free-swarm -ef bin/codex-free-swarm ]]
 grep -qx original "$FCC_BIN_DIR"/fcc-worker.bak-*
 [[ ! -e $HOME/.fcc && ! -e $HOME/.config/systemd && ! -e $CLAUDE_CONFIG_DIR ]]
@@ -142,6 +144,10 @@ if command -v tmux >/dev/null; then
     echo "Missing $2 in $1" >&2; return 1
   }
   wait_text "$one" 'waiting for workers' thread-two
+  alt=$(FCC_WORKER_DIR="$tmp/alt" "$live" hud)
+  [[ $alt != "$one" && $("$live" hud status) == "$one" ]]
+  FCC_WORKER_DIR="$tmp/alt" "$live" hud close
+  [[ $("$live" hud status) == "$one" ]]
   for thread in thread-one thread-two; do
     dir=$FCC_WORKER_DIR/$thread
     mkdir "$dir"; echo $$ > "$dir/pid"
@@ -149,6 +155,18 @@ if command -v tmux >/dev/null; then
   done
   wait_text "$one" thread-one thread-two
   wait_text "$two" thread-two thread-one
+  # A crashed watcher returns in the same split, with the original session
+  # filter. No second batch (or external watchdog) is needed.
+  prior=$(tmux display-message -pt "$one" '#{pane_pid}')
+  kill -TERM "$prior"
+  for _ in {1..50}; do
+    pid=$(tmux display-message -pt "$one" '#{pane_pid}' 2>/dev/null || :)
+    [[ -n $pid && $pid != "$prior" ]] && break
+    sleep .1
+  done
+  [[ -n $pid && $pid != "$prior" && $("$live" hud status) == "$one" ]]
+  wait_text "$one" thread-one thread-two
+  [[ $(other_hud status) == "$two" ]]
   # /new and /resume can change the thread without restarting the client.
   # Rebind the existing pane; old-thread status and close cannot affect it.
   dir=$FCC_WORKER_DIR/thread-three
@@ -212,6 +230,7 @@ fi
 # An absent link should not strand its backup. A replacement must survive.
 rm "$FCC_BIN_DIR/fcc-worker" "$FCC_BIN_DIR/fcc-diag"
 echo replacement > "$FCC_BIN_DIR/fcc-diag"
+[[ ! -e $HOME/unlocked ]]
 ./uninstall.sh --link-only
 grep -qx replacement "$FCC_BIN_DIR/fcc-diag"
 [[ ! -L $skill && ! -L $FCC_BIN_DIR/codex-free-swarm && -f $tmp/preserved/SKILL.md ]]

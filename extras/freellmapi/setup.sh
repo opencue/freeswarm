@@ -20,11 +20,22 @@ router_healthy() {
 pid = runpy.run_path(sys.argv[1])["listener_pid"]("freellmapi", 3001)
 if not pid: sys.exit(1)
 print(pid)' "$HERE/../../bin/fcc-diag") || return 1
-  python3 -I -c 'import http.client,json,sys
+  # A healthy listener can still belong to an earlier build or data tree.
+  # Check the real cwd and open SQLite inode, not only the unit on disk.
+  python3 -I -c 'import http.client,json,os,sys
+pid,src,data = sys.argv[1:]
+proc = "/proc/" + pid
+def holds_db(fd):
+    try:
+        return os.path.samefile(fd.path, os.path.join(data, "freeapi.db"))
+    except OSError:
+        return False
+if not os.path.samefile(proc + "/cwd", src) or not any(map(holds_db, os.scandir(proc + "/fd"))):
+    sys.exit(1)
 c=http.client.HTTPConnection("127.0.0.1",3001,timeout=2)
 c.request("GET","/api/ping")
 r=c.getresponse()
-sys.exit(r.status != 200 or json.loads(r.read(4096)).get("status") != "ok")' || return 1
+sys.exit(r.status != 200 or json.loads(r.read(4096)).get("status") != "ok")' "$pid" "$SRC" "$DATA" || return 1
   [[ $(systemctl --user show --property=MainPID --value freellmapi.service) == "$pid" ]]
 }
 [[ $# == 0 || ( $# == 1 && $1 == --check ) ]] || { echo 'usage: setup.sh [--check]' >&2; exit 2; }
@@ -52,7 +63,6 @@ for name in (".env", "freeapi.db", "freeapi.db-shm", "freeapi.db-wal", "freeapi.
             or (name == ".env" and st.st_mode & 0o077)):
         sys.exit(f"Unsafe FreeLLMAPI file: {name}")
 PY
-if [[ ${1:-} == --check ]]; then router_healthy; exit; fi
 
 # Refuse a foreign unit before modifying any build or provider data.
 service_unit() {
@@ -76,6 +86,17 @@ if sys.argv[4] == "install" and not target.exists():
 PY
 }
 service_unit check
+if [[ ${1:-} == --check ]]; then
+  [[ -f $HOME/.config/systemd/user/freellmapi.service ]] || exit 1
+  router_healthy
+  exit
+fi
+was_active=0
+if systemctl --user is-active --quiet freellmapi.service; then
+  [[ -f $HOME/.config/systemd/user/freellmapi.service ]] && router_healthy ||
+    { echo 'Not replacing an unrelated or unhealthy running FreeLLMAPI service' >&2; exit 1; }
+  was_active=1
+fi
 # Never run npm or Git from a reused checkout. Build a fresh archive of the
 # pin. Reuse only the complete unchanged installation (including ignored files).
 upstream=https://github.com/tashfeenahmed/freellmapi.git
@@ -206,11 +227,11 @@ service_unit install
 systemctl --user daemon-reload
 tmp=""
 stop_failed_start() {
-  systemctl --user stop freellmapi.service || :
+  (( was_active )) || systemctl --user stop freellmapi.service || :
   [[ -z $tmp ]] || rm -f -- "$tmp"
 }
 trap stop_failed_start EXIT
-systemctl --user restart freellmapi.service 9<&-
+(( was_active )) || systemctl --user start freellmapi.service 9<&-
 
 # Wait for the server, then store the unified key next to the other secrets.
 for attempt in {1..30}; do

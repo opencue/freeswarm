@@ -52,6 +52,8 @@ install_commands() (
   # and contents match the receipt. A link belongs to us by target.
   stamp=freeswarm-$(realpath "$HERE" | sha256sum | cut -c1-16)
   mkdir -p "$BIN"
+  exec 8< "$BIN"
+  flock -w 120 8 || die "Another installer is using $BIN"
   stage=$(mktemp -d "$BIN/.freeswarm.XXXXXXXX")
   rollback() {
     for f in "${changed[@]}"; do

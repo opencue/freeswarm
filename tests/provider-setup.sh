@@ -11,6 +11,7 @@ ln -s /bin/true "$tmp/bin/sleep"
 cat > "$tmp/bin/systemctl" <<'STUB'
 #!/usr/bin/env bash
 echo "$2" >> "$HOME/service-actions"
+if [[ $2 == is-active ]]; then [[ ${WAS_ACTIVE:-0} == 1 ]]; exit; fi
 if [[ $2 == show ]]; then
   if [[ ${!#} == fcc-server.service ]]; then echo 1357; else echo 2468; fi
 fi
@@ -105,6 +106,11 @@ cmp "$tmp/data/.env" "$tmp/before"
 if grep -qx enable "$tmp/service-actions"; then exit 1; fi
 [[ ! -e $tmp/data/freellmapi.config.json && ! -e $tmp/unsafe ]]
 grep -qF "EnvironmentFile=$tmp/data/.env" "$tmp/.config/systemd/user/freellmapi.service"
+# Race two first-time key and database initializations, not two updates.
+mv "$tmp/data" "$tmp/failed-start"
+mv "$tmp/imports" "$tmp/imports.before"
+mkdir -m 700 "$tmp/data"
+cp "$tmp/failed-start/build.id" "$tmp/data/"
 FAKE_KEY=fixture-rotated extras/freellmapi/setup.sh >> "$tmp/log" & setup=$!
 FAKE_KEY=fixture-rotated extras/freellmapi/setup.sh >> "$tmp/log"
 wait "$setup"
@@ -114,6 +120,9 @@ wait "$setup"
 grep -qx 'FREELLMAPI_KEY=fixture-rotated' "$tmp/data/.env"
 [[ $(grep -c '^FREELLMAPI_KEY=' "$tmp/data/.env") == 1 ]]
 cp "$tmp/data/.env" "$tmp/configured"
+if WAS_ACTIVE=1 FAKE_KEY='invalid key' extras/freellmapi/setup.sh >> "$tmp/log" 2>&1; then exit 1; fi
+[[ $(tail -1 "$tmp/service-actions") != stop ]]
+cmp "$tmp/data/.env" "$tmp/configured"
 unit="$tmp/.config/systemd/user/freellmapi.service"
 mv "$unit" "$unit.saved"
 echo unrelated > "$unit"
@@ -171,6 +180,9 @@ urllib.request.build_opener = build
 urllib.request.urlopen = lambda *a, **k: (_ for _ in ()).throw(AssertionError("used default proxies"))
 PY
 if LISTENER=1234 extras/freellmapi/register-fcc.sh >> "$tmp/log" 2>&1; then exit 1; fi
+cp -a "$tmp/data" "$tmp/other-data"
+if FREELLMAPI_DATA="$tmp/other-data" extras/freellmapi/register-fcc.sh >> "$tmp/log" 2>&1; then exit 1; fi
+if FREELLMAPI_DIR="$tmp/other-src" extras/freellmapi/setup.sh --check >> "$tmp/log" 2>&1; then exit 1; fi
 if FCC_LISTENER=1234 extras/freellmapi/register-fcc.sh >> "$tmp/log" 2>&1; then exit 1; fi
 [[ ! -e $tmp/requested ]]
 cp "$tmp/.fcc/.env" "$tmp/before-register"

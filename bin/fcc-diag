@@ -185,6 +185,31 @@ def fallback_models(value):
     return [m.strip() for m in value.split(",") if m.strip()]
 
 
+def reroute_fallbacks(original, models):
+    """Keep FCC's format. A model-only ranking cannot represent custom lanes."""
+    original = (original or "").strip()
+    if not original.startswith("["):
+        return ",".join(models)
+    try:
+        rows = json.loads(original)
+    except ValueError:
+        return None
+    by_model = {}
+    for row in rows:
+        if isinstance(row, str):
+            row = {"model": row}
+        if not isinstance(row, dict):
+            return None
+        model = row.get("model")
+        # A promoted primary has nowhere to carry these preferences.
+        if (not isinstance(model, str) or not model.strip() or model in by_model
+                or set(row) - {"model", "reasoning", "api_key_number"}
+                or row.get("reasoning", "inherit") != "inherit" or row.get("api_key_number", 1) != 1):
+            return None
+        by_model[model] = row
+    return json.dumps([by_model.get(m, {"model": m}) for m in models])
+
+
 def server_ok():
     try:
         urllib.request.urlopen(HOST + "/v1/models", timeout=5)
@@ -473,7 +498,11 @@ def main():
         if [new_model] + fallbacks == chain:
             print("  auto: routing already optimal")
         else:
-            ok = apply({"MODEL": new_model, "MODEL_FALLBACKS": ",".join(fallbacks)})
+            routes = reroute_fallbacks(env.get("MODEL_FALLBACKS"), fallbacks)
+            if routes is None:
+                print("  auto: custom or invalid fallbacks — routing left unchanged")
+                return 0
+            ok = apply({"MODEL": new_model, "MODEL_FALLBACKS": routes})
             print(f"  auto: MODEL={new_model}  ({len(fallbacks)} fallbacks) → "
                   + (c("applied", "32") if ok else c("FAILED — check FCC admin", "31")))
             if not ok:

@@ -36,6 +36,25 @@ client_pid() {
   printf '%s' "$client"
 }
 
+# Let tmux restart a failed watcher in place. The hook is local to this
+# split, never fires on normal exit/kill-pane, and ignores a replacement
+# command. Stop a crash loop instead of spawning indefinitely.
+watch_failures() {
+  local p=$1 key=$2
+  tmux set-option -pF -t "$p" @fcc_start '#{pane_start_command}' \; \
+    set-option -p -t "$p" @fcc_retry 0 \; \
+    set-hook -p -t "$p" pane-died "
+      if-shell -Ft $p '#{==:#{@fcc_start},#{pane_start_command}}' {
+        if-shell -Ft $p '#{e|>:#{e|-:#{pane_dead_time},#{@fcc_retry}},3}' {
+          set-option -pF -t $p @fcc_retry '#{pane_dead_time}'
+          respawn-pane -t $p
+          set-option -pF -t $p @fcc_codex_hud '$key:#{pane_pid}'
+        } {
+          kill-pane -t $p
+        }
+      }" \; set-option -p -t "$p" remain-on-exit failed
+}
+
 hud() (
   local root token pane pid height zoom bottom left width leader_pid strip="" strip_height=""
   local rows top h owner old="" launch prepare=() restore=()
@@ -50,14 +69,15 @@ hud() (
       '#{pane_height} #{window_zoomed_flag} #{pane_bottom} #{pane_left} #{pane_width} #{pane_pid}') || return 1
   # Ownership survives /new or /resume, but not a user replacing the HUD
   # process. A stale thread's status/close must never touch its successor.
-  owner="$TMUX_PANE:$leader_pid"
+  owner="$TMUX_PANE:$leader_pid:$(printf '%s' "$root" | sha256sum | cut -c1-24)"
   local monitors
   monitors=$(tmux list-panes -t "$TMUX_PANE" -F '#{pane_id} #{pane_pid} #{pane_dead} #{@fcc_codex_hud} #{@fcc_codex_owner}') || return 1
   pane=$(awk -v key="$token" -v owner="$owner" '$3==0 && $4==key ":" $2 && $5==owner {print $1; exit}' <<< "$monitors")
   if [[ $action != close && -n $pane ]]; then printf '%s\n' "$pane"; return 0; fi
   [[ $action != status ]] || return 1
-  launch=(-e "FCC_SESSION_ID=$FCC_SESSION_ID" -e "FCC_WORKER_DIR=$root" -e "FCC_LANG=${FCC_LANG:-en}"
-          -e "FCC_HUD_CLIENT_PID=$(client_pid "$leader_pid")" "$worker" hud --watch)
+  # tmux respawn preserves argv but drops split-window's -e environment.
+  launch=(/usr/bin/env "FCC_SESSION_ID=$FCC_SESSION_ID" "FCC_WORKER_DIR=$root" "FCC_LANG=${FCC_LANG:-en}"
+          "FCC_HUD_CLIENT_PID=$(client_pid "$leader_pid")" "$worker" hud --watch)
 
   # Keep the OMX strip immediately below its leader, above the swarm HUD.
   read -r strip strip_height < <(tmux list-panes -t "$TMUX_PANE" \
@@ -102,6 +122,8 @@ hud() (
     if [[ $(tmux display-message -pt "$pane" '#{pane_pid}') == "$pid" ]]; then tmux kill-pane -t "$pane"; fi
     return 1
   fi
+  # Older tmux versions without pane-scoped hooks can still display a HUD.
+  watch_failures "$pane" "$token" 2>/dev/null || :
   printf '%s\n' "$pane"
 )
 

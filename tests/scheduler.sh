@@ -41,6 +41,7 @@ if [[ $PWD == */fallback && $task != *HANDOFF* ]]; then
 fi
 echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"read","name":"Read"}]}}'
 for _ in {1..120}; do [[ ! -e hold ]] && break; sleep .1; done
+if [[ -f reject-moved ]]; then echo called >> "$HOME/moved-calls"; exit 1; fi
 echo '{"type":"result","is_error":false,"result":"ok"}'
 STUB
 chmod +x "$tmp/model"
@@ -142,6 +143,22 @@ until_file "$FCC_WORKER_DIR/$job/exit"
 grep -qx 3 "$FCC_WORKER_DIR/$job/exit"
 grep -qx 'check_result=error' "$FCC_WORKER_DIR/$job/meta"
 if "$worker" retry "$job" 2>/dev/null; then exit 1; fi
+
+# A failed first attempt must not trigger a retry or paid takeover on a
+# replacement tree. All engines in this fixture use the same local stub.
+mkdir "$tmp/changed"
+touch "$tmp/changed"/{hold,reject-moved} "$tmp/replacement/reject-moved"
+printf '{"ts":%s,"healthy":["a/one","b/two"],"states":{"a/one":{"state":"ok"},"b/two":{"state":"ok"}}}\n' "$(date +%s)" > "$FCC_DIAG_CACHE"
+job=$(FCC_FREE_RETRIES=1 "$worker" run -d "$tmp/changed" -n changed -c true example)
+until_file "$FCC_WORKER_DIR/$job/child"
+mv "$tmp/changed" "$tmp/changed-original"
+ln -s "$tmp/replacement" "$tmp/changed"
+rm "$tmp/changed-original/hold"
+until_file "$FCC_WORKER_DIR/$job/exit"
+grep -qx 3 "$FCC_WORKER_DIR/$job/exit"
+grep -qx 'check_result=error' "$FCC_WORKER_DIR/$job/meta"
+[[ $(wc -l < "$tmp/moved-calls") == 1 ]]
+if grep -qx phase=claude "$FCC_WORKER_DIR/$job/meta"; then exit 1; fi
 
 # An unrouted first attempt must respect provider limits once a model is known.
 export FCC_MAX_ACTIVE=2 FCC_MAX_WORKERS=1

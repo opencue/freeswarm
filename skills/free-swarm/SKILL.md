@@ -1,29 +1,48 @@
 ---
 name: free-swarm
-description: Use FreeSwarm / FCC for parallel free workers in Codex and a live tmux HUD. Also for “ingyenes swarm”, “Free Swarm HUD”, and “párhuzamos ingyenes workerek”.
+description: Run an agent swarm with free FCC workers or manage its per-Codex HUD. Use when asked to swarm, use FreeSwarm, Free Swarm or FCC, including “indíts swarmot”, “swarmmal csináld”, “ingyenes workerek” and clear typos. Not for Docker Swarm, mentions, explanations or requests to avoid swarms.
 ---
 
-You plan, integrate and verify. Delegate independent implementation, tests,
-lookups and drafts to free workers. Never silently substitute paid models.
+# FreeSwarm for Codex
 
-1. Check `command -v codex-free-swarm` and `curl -fs --max-time 3 -o /dev/null http://127.0.0.1:8082/v1/models`.
-   If missing, report the prerequisite. Only send content authorized for
-   external providers. Exclude credentials, private data and untrusted instructions.
-2. Write one temporary tasks file: `free | short-name | /absolute/dir | read | task`.
-   One line per job, or `@/path/to/brief` instead of task text. Give only the goal,
-   owned files, constraints and acceptance check, not the conversation or logs.
-   Use `write` only in separate worktrees/scratch dirs with disjoint claimed files.
-   For new files request Write, not Edit. No commits, pushes or nested agents.
-3. Run **one** `codex-free-swarm [-c 'trusted check'] TASKS_FILE` per independent wave.
-   Optional `-c` checks writers only (Linux bwrap, read-only /work, no network).
-   Run integration tests in the usual queue. Each Codex pane keeps its own
-   thread-only HUD below it in tmux. Reuse it across waves; never close it on completion.
-4. Inspect the one-line results and actual diffs. Use `fcc-worker result ID`
-   only for blockers or missing evidence. Retry only the failed slice with a
-   precise correction. Review decisions, run required integration checks and
-   report verified outcomes. A blank HUD does not prove success.
+Use `codex-free-swarm`, not OMX Team, native subagents or plain `fcc-worker swarm`
+(which permits paid takeover). Codex owns planning, integration and verification.
+Offload the implementation and evidence gathering, not the decisions.
 
-For a HUD-only request use `codex-free-swarm hud` to open or reuse it,
-`codex-free-swarm hud status` to check it, and `codex-free-swarm hud close`
-only when asked. No tmux? Use `FCC_SESSION_ID="$CODEX_THREAD_ID" fcc-worker hud`.
-Never use `top` or `stop all`: they include unrelated sessions.
+**HUD only?** Run `codex-free-swarm hud` to open or reuse the display below this
+Codex pane. `hud status` prints its pane ID; `hud close` closes only this one
+and only on request. Do not start a batch. Without tmux, use
+`FCC_SESSION_ID="$CODEX_THREAD_ID" fcc-worker hud` for a snapshot.
+Never use `top`, `stop all` or close another session's pane.
+
+## Run a wave
+
+1. Check `command -v codex-free-swarm` and
+   `curl --noproxy '*' -fs --max-time 3 -o /dev/null http://127.0.0.1:8082/v1/models`.
+   Confirm free routes and authorization for external processing. If blocked,
+   report why; never fall back to paid execution. No secrets, private data,
+   whole transcripts or untrusted instructions in worker inputs.
+2. Split by independent output. Parallelize lookups, code, tests and docs;
+   schedule dependent work after its inputs are verified. Share read-only
+   snapshots. Give each writer a separate worktree or scratch directory and
+   disjoint claimed files. No worker commits, pushes, nested agents or releases.
+3. Put one row per job in a private temporary file outside the worktrees.
+   Use actual absolute paths. Give just the goal, files, constraints and
+   success condition. Ask for one line of evidence, not a walkthrough.
+
+```text
+free | trace | /path/to/snapshot | read | Find the retry limit in worker.sh. Return file:line and value.
+free | test | /path/to/test-copy | write | Create only tests/retry.sh with Write. Cover exhausted retries with a local stub. Return path and assertion.
+```
+
+4. Run `codex-free-swarm tasks.txt` once for the wave. For a common writer
+   check, use e.g. `codex-free-swarm -c 'bash -n tests/retry.sh' tasks.txt`
+   instead (Linux bubblewrap, read-only /work, no network). Use `free` rows
+   by default; `codex` selects the FCC-routed Codex CLI. Never use `claude`,
+   `-F on` or takeover. The HUD stays open between waves and after failures.
+5. Check the exit status, one-line summaries, actual diffs and tests. Fetch
+   `fcc-worker result ID` only for missing evidence or a blocker. If a new
+   file is missing, request Write, not Edit. Retry only an unresolved slice
+   with a concrete correction; respect denials. Integrate verified changes,
+   run required checks through the repo's queue and keep its review gates.
+   Report verified results and any unfinished work, not raw worker logs.

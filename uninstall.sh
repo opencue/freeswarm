@@ -4,6 +4,9 @@ set -u
 BIN=${FCC_BIN_DIR:-${FREESWARM_BIN:-$HOME/.local/bin}}; CLAUDE_DIR=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
 HERE=$(cd "$(dirname "$0")" && pwd)
 stamp=freeswarm-$(realpath "$HERE" | sha256sum | cut -c1-16)
+if [[ -d $BIN ]]; then
+  exec 8< "$BIN" && flock -w 120 8 || { echo "Another installer is using $BIN" >&2; exit 1; }
+fi
 skill=$HOME/.agents/skills/free-swarm
 if [[ -L $skill && $skill -ef $HERE/skills/free-swarm ]]; then rm -- "$skill"; fi
 for f in fcc-worker fcc-bughunter fcc-diag claude-fcc-hud fcc-serverstate fcc-statusline codex-free-swarm; do
@@ -24,6 +27,7 @@ for f in fcc-worker fcc-bughunter fcc-diag claude-fcc-hud fcc-serverstate fcc-st
   fi
   if [[ -f $receipt && ! -L $receipt ]]; then rm -- "$receipt" || exit 1; fi
 done
+exec 8<&-
 [[ ${1:-} == --link-only ]] && exit 0
 systemctl --user disable --now fcc-server 2>/dev/null; rm -f "$HOME/.config/systemd/user/fcc-server.service"
 systemctl --user daemon-reload 2>/dev/null

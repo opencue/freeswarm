@@ -41,7 +41,8 @@ Start a new Codex thread in your project and ask:
 Codex plans the split, runs one batch and verifies the evidence. In tmux,
 each Codex pane gets its **own HUD below it**, scoped to the current thread.
 It stays visible between batches, even after a failure. Repeated launches
-reuse it; closing it never stops workers or another pane's HUD. After
+reuse it; closing it never stops workers or another pane's HUD. Modern tmux
+can restart a failed viewer in place (with a crash-loop guard). After
 `/new` or `/resume`, the next launch reuses the pane for the new thread. On small
 panes the HUD trims step history before summarizing excess workers.
 
@@ -267,7 +268,8 @@ The default lean limit is 12 Claude Code turns per attempt.
 <details>
 <summary><b>Tuning</b></summary>
 
-- `FCC_MAX_ACTIVE` (6) limits concurrent free attempts across providers.
+- `FCC_MAX_ACTIVE` (6) limits concurrent free attempts across providers and
+  sessions sharing the same `FCC_WORKER_DIR`. Separate roots have separate caps.
 - `FCC_LEAN_MAX_TURNS` (12), `FCC_CHECK_TIMEOUT` (600 seconds), `FCC_BACKOFF_MAX` (300 seconds),
   `FCC_DIAG_HISTORY_DAYS` (7 days of worker history for ranking).
 - Slots: `FCC_MAX_NVIDIA_NIM` (3), `FCC_MAX_OPEN_ROUTER` (4), `FCC_MAX_CEREBRAS` (1), or
