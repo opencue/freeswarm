@@ -82,7 +82,12 @@ cat > "$tmp/fcc-codex" <<'FAKE'
 #!/usr/bin/env bash
 set -euo pipefail
 [[ $CODEX_HOME == "$FCC_CODEX_HOME" && $PATH != *"/cue/shims:"* ]]
-[[ $* == *"--ephemeral"* && $* == *"-s read-only"* && $* == *"skills.include_instructions=false"* ]]
+[[ $* == *"-s read-only"* ]]
+if [[ $* == *"--ephemeral"* ]]; then
+  [[ $* == *"skills.include_instructions=false"* ]]
+else
+  touch "$HOME/regular-read"
+fi
 echo '{"type":"item.completed","item":{"type":"command_execution","command":"ls"}}'
 echo '{"type":"item.completed","item":{"type":"agent_message","text":"read ok"}}'
 echo '{"type":"turn.completed"}'
@@ -91,6 +96,9 @@ chmod +x "$tmp/fcc-codex"
 echo "codex | cx | $tmp/read | read | Inspect" > "$HOME/tasks"
 bin/fcc-worker swarm --lean -f "$HOME/tasks" > "$tmp/summary"
 grep -q ' done check=- | read ok' "$tmp/summary"
+[[ ! -e $HOME/regular-read ]]
+bin/fcc-worker swarm -F off -w -f "$HOME/tasks" > "$tmp/summary"
+[[ -e $HOME/regular-read ]]
 
 mkdir "$tmp/mixed-denial"
 cat > "$HOME/tasks" <<EOF

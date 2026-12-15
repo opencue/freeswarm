@@ -242,17 +242,20 @@ def freellmapi_models():
     return []
 
 
-def router_pid():
-    """Only trust a single loopback listener owned by the user service."""
+def listener_pid(service, port):
+    """Verify which user service owns a local credential endpoint."""
     def output(*cmd):
         return subprocess.check_output(cmd, timeout=2, text=True, stderr=subprocess.DEVNULL).strip()
 
     try:
-        pid = output("systemctl", "--user", "show", "--property=MainPID", "--value", "freellmapi.service")
+        pid = output("systemctl", "--user", "show", "--property=MainPID", "--value", service + ".service")
         if not re.fullmatch(r"[1-9][0-9]*", pid):
             return None
-        listener = output("ss", "-H", "-ltnp", "sport = :3001")
-        if ("\n" not in listener and listener.split()[3:4] == ["127.0.0.1:3001"]
+        listener = output("ss", "-H", "-ltnp", f"sport = :{port}")
+        local = {f"127.0.0.1:{port}"}
+        if service == "fcc-server":  # FCC also binds the IPv4 wildcard by default.
+            local.add(f"0.0.0.0:{port}")
+        if ("\n" not in listener and len(listener.split()) > 3 and listener.split()[3] in local
                 and f"pid={pid}," in listener):
             return pid
     except (OSError, subprocess.SubprocessError):
@@ -266,7 +269,7 @@ def probe(model):
     if custom:
         if custom.get("api_format") != FREELLMAPI_FORMAT:
             return model, "skip", 0.0, "unsupported API format"
-        if custom["base_url"].rstrip("/") == FREELLMAPI_URL and not router_pid():
+        if custom["base_url"].rstrip("/") == FREELLMAPI_URL and not listener_pid("freellmapi", 3001):
             return model, "skip", 0.0, "unverified FreeLLMAPI listener"
         key = first_key(custom.get("api_keys") or [])
         url = custom["base_url"].rstrip("/") + "/chat/completions"
@@ -434,7 +437,8 @@ def main():
     # "All down" from local errors only (timeout, DNS, reset — no HTTP status from any provider)
     # while FCC itself served requests minutes ago is a probe failure, not dead models: mark it
     # suspect so fcc-worker does not send every free task to Claude on it.
-    suspect = False
+    unprobed = any(m and results[m][0] == "skip" for m in chain)
+    suspect = unprobed
     if not healthy and all(results[m][0] == "down" and not results[m][2].startswith("HTTP") for m in models):
         recent = log_stats(15)["ok"]
         if recent:
@@ -452,7 +456,7 @@ def main():
     tmp.write_text(json.dumps(cache_data))
     tmp.replace(CACHE)
     if auto:
-        if any(m and results[m][0] == "skip" for m in chain):
+        if unprobed:
             print("  auto: unprobed route — routing left unchanged")
             return 0
         if not healthy:

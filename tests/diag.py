@@ -56,7 +56,7 @@ with tempfile.TemporaryDirectory() as home:
     assert "custom_test/auto" in diag["freellmapi_models"]()
     listener = 'LISTEN 0 128 127.0.0.1:3001 0.0.0.0:* users:(("node",pid=2468,fd=3))'
     with patch("subprocess.check_output", side_effect=["2468", listener]):
-        assert diag["router_pid"]() == "2468"
+        assert diag["listener_pid"]("freellmapi", 3001) == "2468"
     with patch("urllib.request.build_opener") as client:
         for provider in [dict(router, api_keys="fixture"),
                          dict(good, api_keys="fixture", api_format="other", base_url="https://unused.invalid")]:
@@ -65,6 +65,16 @@ with tempfile.TemporaryDirectory() as home:
                 assert diag["probe"]("custom_test/auto")[1] == "skip"
         client.assert_not_called()
     assert diag["first_key"]([{"value": None}]) == ""
+    # An unprobeable custom route is not proof of an outage.
+    cache = Path(home, "diag.json")
+    env = {"MODEL": "custom_test/auto",
+           "FCC_CUSTOM_PROVIDERS": json.dumps([dict(good, api_format="other")])}
+    with patch.dict(diag["main"].__globals__, CACHE=cache, QUALITY=[], server_ok=lambda: True,
+                    env_values=lambda: env), patch("sys.argv", ["fcc-diag", "--auto"]), \
+            patch("subprocess.run"), patch("sys.stdout", new=io.StringIO()):
+        assert diag["main"]() == 0
+    result = json.loads(cache.read_text())
+    assert result["suspect"] and not result["healthy"]
     for reply, ok in [({"applied": True, "errors": []}, True),
                       ({"applied": True, "errors": ["MODEL"]}, False),
                       ({"applied": ["MODEL"]}, False), ({"applied": False}, False)]:

@@ -77,6 +77,9 @@ lean_access() {
   [[ $1 == read || $1 == write || $1 =~ ^(Read|Glob|Grep|Edit|Write)(,(Read|Glob|Grep|Edit|Write))*$ ]]
 }
 
+# Match whole file-editing tools, never the Write suffix of TodoWrite.
+can_edit() { [[ ,$1, =~ ,(Write|Edit|MultiEdit|NotebookEdit)[,\(] ]]; }
+
 # Called for every row before any work starts, and again for standalone runs.
 validate_launch() {
   local name=$1 dir=$2 engine=$3 check=$4
@@ -356,6 +359,7 @@ run_checked() {
     return 0
   elif [[ $2 == fcc && $takeover == on && -f $w/ctl.takeover ]]; then
     rm -f "$w/ctl.takeover"
+    printf '%s check code=%s reason=manual\n' "$(date +%T)" "$rc" >> "$w/attempts.log"
     ATTEMPT_REASON=manual
     meta_set "$w" check_result ""
     return 0
@@ -443,7 +447,7 @@ run_attempt() {
   fi
   preamble="You are a headless worker. Do exactly the task below inside $(pwd) and nothing else. \
 Do not spawn agents, subagents, workflows or other workers. Do not commit or push. \
-$( [ "${allow#*Edit}" = "$allow" ] && echo "This is a read-only task: you may run any command (tests, builds, pnpm, git log …) but do not modify files. " )\
+$( can_edit "$allow" || echo "This is a read-only task: you may run any command (tests, builds, pnpm, git log …) but do not modify files. " )\
 Your allowed tools are: $allow. If a call is denied, do NOT stop: do the same with an allowed tool \
 (Grep/Glob/Read instead of shell loops) and continue; mention it in the report. \
 (no shell redirection to write files unless Bash is allowed — use Write to create files, Edit to change them). \
@@ -494,7 +498,7 @@ $(cat "$w/handoff.txt")"
     codex=1; stall=${FCC_CODEX_STALL:-300}   # --json emits per item, not per token
     local home=${FCC_CODEX_HOME:-$HOME/.fcc/codex-home} sb=read-only cx_path="" entry
     mkdir -p "$home"; [ -f "$home/config.toml" ] || echo '# lean home for fcc-worker -e codex' > "$home/config.toml"
-    { [ "${allow#*Edit}" != "$allow" ] || [ "${allow#*Write}" != "$allow" ]; } && sb=workspace-write
+    can_edit "$allow" && sb=workspace-write
     # A guard wrapper may look up the next codex on PATH. Prepending its
     # directory alone would still send it through Cue and replace CODEX_HOME.
     local dirs=()
@@ -537,7 +541,7 @@ $task" < /dev/null > "$w/out.json" 2>> "$w/stderr.log" &
   start=$(date +%s)
   local think_stall=${FCC_THINK_STALL:-180} progress=$start off=0 size hit think think_at=0
   local watch_edits=0 hinted=0 failures=0 scanned=0 writes=""
-  if [[ -n $lean_prompt && $codex == 0 && ( ,$allow, == *,Edit,* || ,$allow, == *,Write,* ) ]]; then
+  if [[ -n $lean_prompt && $codex == 0 ]] && can_edit "$allow"; then
     watch_edits=1
   fi
   [[ "$think_stall" =~ ^[0-9]+$ ]] || think_stall=180
@@ -644,7 +648,7 @@ print(o+i, 1 if hit else 0, 1 if think else 0)' "$w/out.json" "$off" 2>/dev/null
     if [[ -z $ATTEMPT_REASON && $lane == fcc && ${FCC_REQUIRE_WRITES:-1} != 0 ]]; then
       if (( watch_edits )); then
         [[ $writes == wrote ]] || ATTEMPT_REASON=nowrites
-      elif [[ ,$allow, =~ ,(Write|Edit|MultiEdit)[,\(] ]] && [[ $(meta_get "$w" kind) != review ]] && ! wrote_files "$w"; then
+      elif can_edit "$allow" && [[ $(meta_get "$w" kind) != review ]] && ! wrote_files "$w"; then
         ATTEMPT_REASON=nowrites
       fi
     fi
@@ -902,7 +906,11 @@ try:
     if not os.path.exists(path) or time.time() - os.path.getmtime(path) > 5:
         subprocess.run([sys.argv[3]], capture_output=True, timeout=2, check=True)
     if time.time() - os.path.getmtime(path) <= 5:
-        st = json.load(open(path)).get("providers", {})
+        data = json.load(open(path))
+        rows = data.get("providers") if isinstance(data, dict) else None
+        if isinstance(rows, dict):
+            st = {k: v for k, v in rows.items() if isinstance(v, dict)
+                  and all(isinstance(v.get(field, 0), int) for field in ("429", "ok"))}
 except (OSError, ValueError, subprocess.SubprocessError):
     pass
 if sys.argv[4]:
@@ -949,7 +957,7 @@ claim_slot() {
     # A busy alternative must not send a retry back to a model that just failed.
     if [ "$(meta_get "$w" pinned)" = 1 ]; then cands=("$m")
     else read -r -a cands <<< "$m $(candidates "$m" "${@:2}")"; fi
-    caps=$(provider_caps)
+    caps=$(provider_caps) && [[ -n $caps ]] || return 2
     if (
       exec 9> "$HOME/.fcc/slots.lock" || exit 2
       flock -w 10 9 || exit 2
@@ -1065,9 +1073,14 @@ cmd_status() {
 }
 
 cmd_result() {
+  [[ ${1:-} != */* && ${1:-} != . && ${1:-} != .. ]] || die "invalid worker id"
   local w="$ROOT/${1:?ID}"; [ -d "$w" ] || die "no worker $1"
   if [[ ! -s $w/out.json ]]; then
-    echo "(no output yet)"
+    if [[ -f $w/exit ]]; then
+      printf '%s (no model output, exit %s)\n' "$(state_of "$w")" "$(cat "$w/exit")"
+    else
+      echo "(no output yet)"
+    fi
     return 0
   fi
   python3 -I -c 'import json,sys
@@ -1514,7 +1527,7 @@ cmd_swarm() {
   [[ $timeout =~ ^[1-9][0-9]*$ ]] || die "-t must be a positive number of seconds"
   [ -f "$file" ] || die "usage: fcc-worker swarm -f FILE [--lean] [-F off] [-t SECONDS] [-w|--wait] [-c CMD]"
   local kinds=() names=() dirs=() access=() tasks=() line kind name d acc task n=0
-  local checks=() row_check engine writable=',(write|Write|Edit),'
+  local checks=() row_check engine
   while IFS= read -r line || [ -n "$line" ]; do
     n=$((n + 1))
     [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
@@ -1531,7 +1544,7 @@ cmd_swarm() {
     if (( lean )); then lean_access "$acc" || die "line $n: invalid lean tool list"; fi
     row_check=""
     if (( lean )); then
-      [[ ,$acc, =~ $writable ]] && row_check=$check
+      if [[ $acc == write ]] || can_edit "$acc"; then row_check=$check; fi
     elif [[ $acc != read ]]; then row_check=$check
     fi
     engine=claude

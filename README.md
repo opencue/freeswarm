@@ -286,8 +286,9 @@ The default lean limit is 12 Claude Code turns per attempt.
   `FREELLMAPI_DIR` (default `~/freellmapi`). It builds a pinned Git archive,
   verifies the installed build on reruns, imports keys over stdin into the
   router database and installs a separate loopback-only user service. Registration
-  refuses to overwrite a different endpoint or mismatched key. Neither runs
-  during normal installation.
+  requires the local `fcc-server` systemd user service and verifies both
+  listeners before sending credentials. It refuses to overwrite a different
+  endpoint or mismatched key. Neither runs during normal installation.
 - [tmux popup](extras/tmux/freeswarm.tmux.conf): optional `prefix + F` for the
   all-session view. Codex's per-pane HUD does not need it.
 

@@ -77,12 +77,17 @@ hud() (
     tmux kill-pane -t "$pane" "${restore[@]}"
     return
   fi
-  (( height >= 12 && !zoom )) || return 1
+  (( !zoom )) || return 1
   old=$(awk -v owner="$owner" '$3==0 && $5==owner && $4 ~ ("^[0-9a-f]+:" $2 "$") {print $1; exit}' <<< "$monitors")
   if [[ -n $old ]]; then
+    # The first split used part of the original 12+ rows. Rebinding does
+    # not need room for another split; count the existing HUD as well.
+    h=$(tmux display-message -pt "$old" '#{pane_height}') || return 1
+    (( height + h + 1 >= 12 )) || return 1
     pane=$old
     pid=$(tmux respawn-pane -k -t "$pane" "${launch[@]}" \; display-message -pt "$pane" '#{pane_pid}') || return 1
   else
+    (( height >= 12 )) || return 1
     rows=$((height / 3))
     (( rows <= 12 )) || rows=12
     if [[ -n $strip ]]; then

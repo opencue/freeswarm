@@ -17,7 +17,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 router_healthy() {
   local pid
   pid=$(python3 -I -c 'import runpy,sys
-pid = runpy.run_path(sys.argv[1])["router_pid"]()
+pid = runpy.run_path(sys.argv[1])["listener_pid"]("freellmapi", 3001)
 if not pid: sys.exit(1)
 print(pid)' "$HERE/../../bin/fcc-diag") || return 1
   python3 -I -c 'import http.client,json,sys
@@ -85,7 +85,7 @@ if [[ -e $SRC ]]; then
   [[ -f $DATA/build.id && -d $SRC ]] || { echo 'Use a new FREELLMAPI_DIR, not an existing checkout.' >&2; exit 1; }
   digest=$(build_id "$SRC")
   [[ $(cat "$DATA/build.id") == "$revision $digest" ]] ||
-    { echo 'FreeLLMAPI build changed; set FREELLMAPI_DIR to a new path.' >&2; exit 1; }
+    { echo 'FreeLLMAPI build changed. Restore it, or stop the service and move the modified build aside before rerunning setup at the same path.' >&2; exit 1; }
 else
   mkdir -p "$(dirname "$SRC")"
   stage=$(mktemp -d "$SRC.stage.XXXXXXXX")

@@ -11,11 +11,17 @@ ln -s /bin/true "$tmp/bin/sleep"
 cat > "$tmp/bin/systemctl" <<'STUB'
 #!/usr/bin/env bash
 echo "$2" >> "$HOME/service-actions"
-if [[ $2 == show ]]; then echo 2468; fi
+if [[ $2 == show ]]; then
+  if [[ ${!#} == fcc-server.service ]]; then echo 1357; else echo 2468; fi
+fi
 STUB
 cat > "$tmp/bin/ss" <<'STUB'
 #!/usr/bin/env bash
-echo "LISTEN 0 128 127.0.0.1:3001 0.0.0.0:* users:((\"node\",pid=${LISTENER:-2468},fd=3))"
+if [[ ${!#} == 'sport = :8082' ]]; then
+  echo "LISTEN 0 128 127.0.0.1:8082 0.0.0.0:* users:((\"fcc-server\",pid=${FCC_LISTENER:-1357},fd=4))"
+else
+  echo "LISTEN 0 128 127.0.0.1:3001 0.0.0.0:* users:((\"node\",pid=${LISTENER:-2468},fd=3))"
+fi
 STUB
 printf '#!/bin/sh\ntouch "$HOME/built"\n' > "$tmp/bin/npm"
 cat > "$tmp/bin/git" <<'STUB'
@@ -155,6 +161,7 @@ urllib.request.build_opener = build
 urllib.request.urlopen = lambda *a, **k: (_ for _ in ()).throw(AssertionError("used default proxies"))
 PY
 if LISTENER=1234 extras/freellmapi/register-fcc.sh >> "$tmp/log" 2>&1; then exit 1; fi
+if FCC_LISTENER=1234 extras/freellmapi/register-fcc.sh >> "$tmp/log" 2>&1; then exit 1; fi
 [[ ! -e $tmp/requested ]]
 cp "$tmp/.fcc/.env" "$tmp/before-register"
 for invalid in '{}' '"bad"' '[12]' '[{}]'; do

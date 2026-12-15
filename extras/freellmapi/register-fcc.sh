@@ -15,8 +15,11 @@ m = re.search(r"^FREELLMAPI_KEY=(.*)$", open(os.path.join(data, ".env")).read(),
 if not m or not m.group(1).strip():
     sys.exit("no FREELLMAPI_KEY in .env — run setup.sh first")
 fcc = os.environ.get("FCC_URL", "http://127.0.0.1:8082").rstrip("/")
-if not re.fullmatch(r"http://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?", fcc):
-    sys.exit("FCC_URL must point to a local FCC server")
+endpoint = re.fullmatch(r"http://(?:127\.0\.0\.1|localhost):(\d{1,5})", fcc)
+if not endpoint or not 1 <= int(endpoint[1]) <= 65535:
+    sys.exit("FCC_URL must point to a local FCC server on 127.0.0.1:PORT")
+port = int(endpoint[1])
+fcc = f"http://127.0.0.1:{port}"
 diag = runpy.run_path(sys.argv[1])
 def stored():
     rows = json.loads(diag["env_values"]().get("FCC_CUSTOM_PROVIDERS") or "[]")
@@ -48,6 +51,8 @@ else:
 req = urllib.request.Request(fcc + "/admin/api/config/apply",
                              data=json.dumps({"values": {}, "custom_provider": mutation}).encode(),
                              headers={"Content-Type": "application/json"})
+if not diag["listener_pid"]("fcc-server", port):
+    sys.exit("Start the fcc-server user service before registration; unverified listener")
 d = json.load(diag["direct_request"](req, timeout=20))
 saved = stored()
 expected_id = existing[0]["provider_id"] if existing else d.get("custom_provider_id")

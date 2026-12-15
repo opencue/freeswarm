@@ -27,13 +27,17 @@ if ./install.sh --link-only --codex >"$tmp/install" 2>&1; then exit 1; fi
 rmdir "$FCC_BIN_DIR/codex-free-swarm"
 # A late link failure must restore the pre-existing command as well.
 mkdir "$tmp/fault"
-cat > "$tmp/fault/ln" <<'STUB'
+cat > "$tmp/fault/mv" <<'STUB'
 #!/usr/bin/env bash
-[[ ${!#} != */codex-free-swarm ]] || exit 1
-exec /bin/ln "$@"
+if [[ ${!#} == "$FCC_BIN_DIR/codex-free-swarm" ]]; then
+  [[ ! -L $FCC_BIN_DIR/fcc-worker ]] || touch "$HOME/replaced"
+  exit 1
+fi
+exec /bin/mv "$@"
 STUB
-chmod +x "$tmp/fault/ln"
+chmod +x "$tmp/fault/mv"
 if PATH="$tmp/fault:$PATH" ./install.sh --link-only --codex >"$tmp/install" 2>&1; then exit 1; fi
+[[ -f $HOME/replaced ]]
 grep -qx original "$FCC_BIN_DIR/fcc-worker"
 [[ ! -L $FCC_BIN_DIR/fcc-worker && ! -e $FCC_BIN_DIR/fcc-diag && ! -e $skill ]]
 ./install.sh --link-only --codex
@@ -192,6 +196,13 @@ if command -v tmux >/dev/null; then
   tmux kill-pane -t "$one"
   [[ $("$live" hud) != "$one" ]]
   "$live" hud close
+  # With a 12-row leader the first split leaves just 7 rows. Rebinding
+  # must not require another split or leave the old thread on display.
+  tmux resize-pane -t "$TMUX_PANE" -y 12
+  one=$("$live" hud)
+  [[ $(CODEX_THREAD_ID=thread-three "$live" hud) == "$one" ]]
+  wait_text "$one" thread-three thread-two
+  CODEX_THREAD_ID=thread-three "$live" hud close
 fi
 # An absent link should not strand its backup. A replacement must survive.
 rm "$FCC_BIN_DIR/fcc-worker" "$FCC_BIN_DIR/fcc-diag"

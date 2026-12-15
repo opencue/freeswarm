@@ -22,6 +22,9 @@ printf '{"providers":{"a":{"retry":true},"quiet":{"last":null,"ok":0,"429":0}}}\
   export HELPERS=$tmp
   source <(sed -n '/^max_workers() {/,/^# Per-provider slots/p' "$worker")
   provider_backing_off a
+  # Ignore malformed provider statistics without losing configured limits.
+  printf '{"providers":{"a":{"retry":true},"quiet":null,"bad":{"429":"?"}}}\n' > "$tmp/.fcc/serverstate.json"
+  [[ " $(FCC_MAX_ACTIVE=6 FCC_MAX_CEREBRAS=2 provider_caps) " == *' cerebras=2 '* ]]
   if provider_backing_off quiet; then echo 'backoff without throttling' >&2; exit 1; fi
   touch -d '2 minutes ago' "$tmp/.fcc/serverstate.json"
   if provider_backing_off a; then echo 'stale backoff' >&2; exit 1; fi
@@ -57,6 +60,7 @@ until_file "$FCC_WORKER_DIR/$q/queued"
 "$worker" stop "$q" >/dev/null
 until_file "$FCC_WORKER_DIR/$q/exit"
 grep -qx 130 "$FCC_WORKER_DIR/$q/exit"
+[[ $("$worker" result "$q") == *stopped* ]]
 rm "$tmp/first/hold"
 until_file "$first/check.log"
 # The model's slot is free even though its check has not completed.
@@ -107,6 +111,7 @@ until_file "$dir/check.started"
 "$worker" takeover "$job" >/dev/null
 until_file "$dir/exit"
 grep -qx 'takeover_reason=manual' "$dir/meta"
+grep -q 'check .*reason=manual' "$dir/attempts.log"
 grep -qx 'check_result=pass' "$dir/meta"
 grep -qx 0 "$dir/exit"
 
