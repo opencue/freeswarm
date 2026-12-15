@@ -182,7 +182,12 @@ cmd_run() {
   esac
   local prompt="${1:-}"
   # Large review prompts stay off argv, including on manual retries.
-  if [[ -n $prompt_file ]]; then read_text "$prompt_file" prompt || die "cannot read task prompt"; fi
+  if [[ $prompt_file == - ]]; then
+    IFS= read -r -d '' prompt && die "invalid NUL in task prompt"
+    prompt=${prompt%$'\n'}
+  elif [[ -n $prompt_file ]]; then
+    read_text "$prompt_file" prompt || die "cannot read task prompt"
+  fi
   if [[ -n $diff_file ]]; then [[ -f $diff_file && ! -L $diff_file ]] || die "invalid review diff"; fi
   [ -n "$dir" ] && [ -d "$dir" ] || die "-d DIR must be an existing directory"
   dir=$(canonical_path -- "$dir") || return 2
@@ -251,7 +256,8 @@ PY
     cands=$(candidates)
     if [ -n "$cands" ]; then
       for w2 in "$ROOT"/*/; do is_running "${w2%/}" && running=$((running + 1)); done
-      local arr=($cands)
+      local arr
+      read -r -a arr <<< "$cands"
       # round-robin over the ok models only; limited ones join when nothing ok is left
       local okn; okn=$(python3 -I -c 'import json,os,sys
 d=json.load(open(sys.argv[1]))
@@ -315,7 +321,10 @@ cmd_exec() {
     }
   fi
   dir=$(meta_get "$w" dir); allow=$(meta_get "$w" allow); timeout=$(meta_get "$w" timeout)
-  model=$(meta_get "$w" model); takeover=$(meta_get "$w" takeover); kind=$(meta_get "$w" kind)
+  # Only an explicit launch can select the paid lane here. Scheduler
+  # selections are free models, and the job's own meta is just telemetry.
+  model=$(sed -n 's/^model=//p' "$ROOT/.checks/${w##*/}.policy")
+  takeover=$(meta_get "$w" takeover); kind=$(meta_get "$w" kind)
   adddir=$(meta_get "$w" adddir)
   echo $$ > "$w/pid"
   # The EXIT trap can run after cmd_exec's local variables have gone away.
@@ -361,7 +370,7 @@ cmd_exec() {
     meta_set "$w" check_result ""
     rm -f "$w/active"
     meta_set "$w" switched_from "$(slot_model "$w") ($reason)"
-    meta_set "$w" model "$next"
+    meta_set "$w" model "$next" || { echo 3 > "$w/exit"; return; }
     claim_slot "$w" "${tried[@]}" || { echo $? > "$w/exit"; return; }
     if [ "$takeover" != off ] && [ -f "$w/ctl.takeover" ]; then
       rm -f "$w/ctl.takeover" "$w/active"; reason=manual; meta_set "$w" takeover_reason manual; break
@@ -409,7 +418,8 @@ launch_policy() {
   # The scheduler appends model and phase updates; only the original
   # model and immutable fields are part of the launch record.
   [[ -f $1/meta && ! -L $1/meta ]] &&
-    LC_ALL=C awk '/^(dir|dir_id|adddir|allow|engine|kind|takeover|endpoint|timeout|role|pinned|check|name|session)=/ ||
+    LC_ALL=C awk '/^model=claude$/ && seen { exit 1 }
+      /^(dir|dir_id|adddir|allow|engine|kind|takeover|endpoint|timeout|role|pinned|check|name|session)=/ ||
       (/^model=/ && !seen++)' "$1/meta" || return 1
   # Record identity and bytes, including whether a review diff was attached.
   # Open without following links and fingerprint that same open descriptor.
@@ -677,10 +687,9 @@ End with a short report: files changed, commands run, what is verified, what is 
     # --bare removes Write, Glob and Grep even when --allowedTools names them.
     # Keep the actual tools for writers and lean workers without loading user
     # skills, project memory, MCP or provider credentials.
-    lane_env+=(-u ANTHROPIC_CUSTOM_HEADERS -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CODE_USE_BEDROCK
-               -u CLAUDE_CODE_USE_VERTEX -u CLAUDE_CODE_USE_FOUNDRY)
+    lane_env=(env -i HOME="$HOME" PATH="$PATH" LANG=C.UTF-8 FCC_HOME="$FCC_HOME"
+              FCC_DIAG_CACHE="$FCC_DIAG_CACHE" CLAUDE_CONFIG_DIR="$w/claude-home")
     if [[ -n $lean_prompt || ,$allow, == *,Write[,\(]* ]]; then
-      lane_env+=(-u CLAUDE_CODE_SIMPLE CLAUDE_CONFIG_DIR="$w/claude-home")
       lane_args+=(--safe-mode --restricted --disable-slash-commands --no-session-persistence
                   --permission-mode dontAsk --tools "${tools[@]%%(*}")
     else
@@ -725,11 +734,12 @@ $( [ "$sb" = read-only ] && echo "This is a read-only task: you may run commands
 End with a short report: files changed, commands run, what is verified, what is not."
     rm -f "$w/last.md"
     [ -z "$lean_prompt" ] || preamble="$lean_prompt Sandbox: $sb."
-    setsid env -u CLAUDE_CODE_SESSION_ID -u ANTHROPIC_CUSTOM_HEADERS CODEX_HOME="$home" PATH="$cx_path" \
-      CODEX_HUD_LABEL="$(meta_get "$w" name)" fcc-codex "${cx[@]}" "$preamble
+    setsid env -i HOME="$HOME" PATH="$cx_path" LANG=C.UTF-8 FCC_HOME="$FCC_HOME" \
+      CODEX_HOME="$home" FCC_CODEX_HOME="$home" \
+      CODEX_HUD_LABEL="$(meta_get "$w" name)" fcc-codex "${cx[@]}" - <<< "$preamble
 
 TASK:
-$task" < /dev/null > "$w/out.json" 2>> "$w/stderr.log" &
+$task" > "$w/out.json" 2>> "$w/stderr.log" &
     child=$!; fd7=none   # codex exec takes no follow-up messages: inbox stays queued
   else
     rm -f "$w/in.fifo"; mkfifo "$w/in.fifo"
@@ -781,7 +791,8 @@ $task" < /dev/null > "$w/out.json" 2>> "$w/stderr.log" &
       fi
       (( now - backoff_at < stall )) || ATTEMPT_REASON=stalled
     elif (( now - last >= stall )); then ATTEMPT_REASON=stalled
-    elif [ "$think_stall" -gt 0 ]; then
+    fi
+    if [[ -z $ATTEMPT_REASON && $think_stall -gt 0 ]]; then
       # Progress = anything but reasoning: answer text, a tool call or its result, the final result.
       # Only whole new lines are scanned (no overlap, no half-written event).
       size=$(stat -c %s "$w/out.json" 2>/dev/null || echo 0)
@@ -1083,16 +1094,30 @@ sys.exit(0 if time.time()-d.get("ts",0)<900 and not d.get("healthy") and not d.g
 meta_get() {
   local file=$1/meta policy=$ROOT/.checks/${1##*/}.policy
   case $2 in
-    model)
-      # Only unpinned workers may switch models while waiting for a slot.
-      if [[ -f $policy && ! -L $policy ]] && grep -Eqx 'pinned=1|model=claude' "$policy"; then file=$policy; fi ;;
+    model|reserved_model)
+      # Use only the original launch or a supervisor-recorded free switch.
+      # Never let an append inside a job change its provider or cost.
+      if [[ -f $policy && ! -L $policy ]]; then
+        file=$policy
+        if [[ -f $policy.selection && ! -L $policy.selection ]] && ! grep -Eqx 'pinned=1|model=claude' "$policy"; then
+          file=$policy.selection
+        fi
+      fi ;;
     dir|dir_id|adddir|allow|engine|kind|takeover|endpoint|timeout|role|pinned|check|name|session)
       # Use the supervisor's values even between two policy checks.
       if [[ -f $policy && ! -L $policy ]]; then file=$policy; fi ;;
   esac
   sed -n "s/^$2=//p" "$file" 2>/dev/null | tail -1
 }
-meta_set() { printf '%s=%s\n' "$2" "$3" >> "$1/meta"; }
+meta_set() {
+  if [[ $2 == model || $2 == reserved_model ]]; then
+    local policy=$ROOT/.checks/${1##*/}.policy tmp
+    [[ -f $policy && ! -L $policy && ! -L $ROOT/.checks && $3 != claude && ! $3 =~ [[:cntrl:]] ]] || return 1
+    tmp=$(mktemp "$policy.XXXXXXXX") || return 1
+    printf '%s=%s\n' "$2" "$3" > "$tmp" && mv -T -- "$tmp" "$policy.selection" || return 1
+  fi
+  printf '%s=%s\n' "$2" "$3" >> "$1/meta"
+}
 
 # The configured default is a capacity hint, not a CLI override. Let FCC
 # resolve its own fallback preferences if no explicit model was selected.
@@ -1118,7 +1143,8 @@ except Exception: cool = {}
 rank = {"ok": 0, "slow": 1, "limited": 2}
 order = d.get("ranked") or list(d.get("states", {}))
 st = d.get("states", {})
-ms = [m for m in order if (st.get(m) or {}).get("state") in rank and m not in skip and cool.get(m, 0) < time.time()]
+ms = [m for m in order if isinstance(m, str) and m != "claude" and m.split() == [m]
+      and (st.get(m) or {}).get("state") in rank and m not in skip and cool.get(m, 0) < time.time()]
 ms.sort(key=lambda m: rank[st[m]["state"]])
 print(" ".join(ms))
 PY
@@ -1518,7 +1544,7 @@ cmd_clean() {
     [ -f "$w/exit" ] || continue
     if [ -n "$(find "$w/exit" -mtime +"$((days - 1))" -print 2>/dev/null)" ] || [ "$days" = 0 ]; then
       rm -rf -- "$w"
-      [[ -L $ROOT/.checks ]] || rm -f -- "$ROOT/.checks/${w##*/}" "$ROOT/.checks/${w##*/}.policy"
+      [[ -L $ROOT/.checks ]] || rm -f -- "$ROOT/.checks/${w##*/}" "$ROOT/.checks/${w##*/}.policy"{,.selection}
       n=$((n + 1))
     fi
   done
@@ -1848,7 +1874,7 @@ cmd_swarm() {
     case "${kinds[$i]}" in free) extra=() ;; codex) extra=(-e codex) ;; claude) extra=(-m claude) ;; esac
     if (( lean )); then extra+=(-k lean); fi
     [[ -z ${checks[$i]} ]] || extra+=(-c "${checks[$i]}")
-    id=$(FCC_EXPECT_DIR_ID="${dir_ids[$i]}" "$0" run -F "$takeover" "${extra[@]}" -n "${names[$i]}" -d "${dirs[$i]}" -a "${access[$i]}" -t "$timeout" -- "${tasks[$i]}") ||
+    id=$(FCC_EXPECT_DIR_ID="${dir_ids[$i]}" "$0" run -F "$takeover" "${extra[@]}" -n "${names[$i]}" -d "${dirs[$i]}" -a "${access[$i]}" -t "$timeout" -P - <<< "${tasks[$i]}") ||
       { failed=1
         if (( lean )); then ids+=(""); labels+=("${names[$i]}")
         else echo "${kinds[$i]} ${names[$i]} FAILED-TO-START" >&2; fi

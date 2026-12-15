@@ -131,8 +131,17 @@ cmp "$HOME/example.patch" "$FCC_WORKER_DIR/$retry/diff.patch"
 # Refuse changed contents, even at the same inode, and also same-byte
 # replacements, symlinks, missing inputs and an injected review diff.
 cannot_retry() {
+  local before=("$FCC_WORKER_DIR"/*/) after
   if bin/fcc-worker retry "$1" >/dev/null 2>&1; then echo "accepted altered input" >&2; exit 1; fi
+  after=("$FCC_WORKER_DIR"/*/)
+  [[ ${#before[@]} == "${#after[@]}" ]]
 }
+untrusted=$(bin/fcc-worker run -n tampered-paid -d "$PWD" example)
+echo model=claude >> "$FCC_WORKER_DIR/$untrusted/meta"
+bin/fcc-worker _exec "$FCC_WORKER_DIR/$untrusted"
+grep -qx 3 "$FCC_WORKER_DIR/$untrusted/exit"
+[[ ! -e $FCC_WORKER_DIR/$untrusted/attempts.log ]]
+cannot_retry "$untrusted"
 for file in prompt.txt diff.patch; do
   input="$FCC_WORKER_DIR/$id/$file"
   cp "$input" "$HOME/copy"

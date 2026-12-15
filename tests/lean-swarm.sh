@@ -9,6 +9,7 @@ export HOME=$tmp FCC_WORKER_DIR="$tmp/.fcc/workers" FCC_SESSION_ID=test
 export FCC_DIAG_CACHE="$HOME/.fcc/diag.json" FCC_MAX_ACTIVE=6 FCC_FREE_RETRIES=1
 export FCC_CLAUDE_BIN="$tmp/fake" FCC_REQUIRE_WRITES=1 FCC_LEAN_MAX_TURNS=8
 export FCC_BIN_DIR="$tmp" FCC_TEST_SECRET=private-sentinel
+export NVIDIA_API_KEY=sentinel GH_TOKEN=sentinel OPENAI_API_KEY=sentinel ANTHROPIC_CUSTOM_HEADERS=sentinel
 unset TMUX TMUX_PANE FCC_URL FCC_HOME
 mkdir -p "$HOME/.fcc" "$tmp"/{read,write,repair,recheck,failed,denied,fixed,partial,recovered,pending,malformed}
 echo 'open("unexpected-import", "w").close()' > "$tmp/write/json.py"
@@ -48,6 +49,7 @@ cat > "$FCC_CLAUDE_BIN" <<'FAKE'
 #!/usr/bin/env bash
 set -euo pipefail
 IFS= read -r task
+[[ -z ${FCC_TEST_SECRET:-}${NVIDIA_API_KEY:-}${GH_TOKEN:-}${OPENAI_API_KEY:-}${ANTHROPIC_CUSTOM_HEADERS:-} ]]
 [[ $ANTHROPIC_API_KEY == fcc-local && $* != *--bare* && $* == *"--max-turns 8"* ]]
 [[ $* == *"--system-prompt "* && $* == *"--permission-mode dontAsk"* ]]
 case ${PWD##*/} in
@@ -103,7 +105,11 @@ cat > "$tmp/fcc-codex" <<'FAKE'
 #!/usr/bin/env bash
 set -euo pipefail
 [[ $CODEX_HOME == "$FCC_CODEX_HOME" && $PATH != *"/cue/shims:"* ]]
+[[ -z ${FCC_TEST_SECRET:-}${NVIDIA_API_KEY:-}${GH_TOKEN:-}${OPENAI_API_KEY:-}${ANTHROPIC_CUSTOM_HEADERS:-} ]]
 [[ $* == *"-s read-only"* ]]
+[[ ${!#} == - ]]
+cat > "$HOME/received"
+grep -q 'end-of-brief' "$HOME/received"
 if [[ $* == *"--ephemeral"* ]]; then
   [[ $* == *"skills.include_instructions=false"* ]]
 else
@@ -115,8 +121,12 @@ echo '{"type":"turn.completed"}'
 FAKE
 chmod +x "$tmp/fcc-codex"
 ln -s /bin/true "$tmp/codex"
-echo "codex | cx | $tmp/read | read | Inspect" > "$HOME/tasks"
+# Larger than Linux's common per-argument limit. Both the scheduler and
+# the Codex launcher must keep the actual task off their command lines.
+printf '%0140000d\nend-of-brief\n' 0 > "$tmp/brief"
+echo "codex | cx | $tmp/read | read | @$tmp/brief" > "$HOME/tasks"
 bin/fcc-worker swarm --lean -f "$HOME/tasks" > "$tmp/summary"
+tail -2 "$HOME/received" | cmp - "$tmp/brief"
 grep -q ' done check=- | read ok' "$tmp/summary"
 [[ ! -e $HOME/regular-read ]]
 bin/fcc-worker swarm -F off -w -f "$HOME/tasks" > "$tmp/summary"
@@ -207,8 +217,9 @@ echo "free | startup | $tmp/startup | write | create marker" > "$tmp/startup-tas
 if bin/fcc-worker swarm --lean -c true -f "$tmp/startup-task" > "$tmp/summary"; then exit 1; fi
 grep -q 'startup-.* check-error check=error' "$tmp/summary"
 terminal() {
-  local d=("$FCC_WORKER_DIR"/[0-9]*-[0-9]*-"$1"-[0-9]*/)
+  local d=("$FCC_WORKER_DIR"/????-??????-"$1"-[0-9]*/)
   [[ ${#d[@]} == 1 && $(<"$d/exit") == "$2" ]]
+  grep -Fxq "name=$1" "$d/meta"
   [[ $(grep -c 'lane=fcc ' "$d/attempts.log") == "$3" ]]
 }
 terminal denied 126 1

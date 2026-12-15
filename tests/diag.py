@@ -27,6 +27,11 @@ with tempfile.TemporaryDirectory() as home:
             patch.dict(diag["probe"].__globals__, direct_request=lambda *_a, **_kw: io.BytesIO(b'{}')):
         assert diag["probe"]("nvidia_nim/example")[1] == "bad-output"
         unsafe.assert_not_called()
+    custom = {"fixture": {"api_format": diag["FREELLMAPI_FORMAT"], "base_url": "https://fixture.invalid",
+                          "api_keys": ["test"]}}
+    with patch.dict(diag["probe"].__globals__, custom_providers=lambda: custom,
+                    direct_request=lambda *_a, **_kw: io.BytesIO(b'{"choices":[null]}')):
+        assert diag["probe"]("fixture/model")[1] == "bad-output"
     # Even a cold streak on every live model isn't a provider outage.
     live = {"first": ("ok", 1, ""), "second": ("slow", 2, ""), "dead": ("down", 1, "")}
     hist = {"first": (0, 10), "second": (1, 10)}
@@ -60,6 +65,13 @@ with tempfile.TemporaryDirectory() as home:
     assert diag["history_stats"]() == {}
     (job / "meta").write_text("model=first\nendpoint=remote\n")
     assert diag["history_stats"]() == {}
+    (job / "meta").write_text("model=\nreserved_model=first\ncheck=1\n")
+    (job / "attempts.log").write_text(
+        "12:00:00 lane=fcc reason=ok code=0\n12:00:01 check code=0\n"
+        "12:00:02 check code=1 reason=check-error\n")
+    assert diag["history_stats"]() == {"first": (1, 1)}
+    (job / "attempts.log").write_text("12:00:00 lane=fcc reason=failed code=1\n")
+    assert diag["history_stats"]() == {"first": (0, 1)}
     bad = [None, 42, [], {}, {"model": False}, {"model": []}, "", " "]
     fallbacks = diag["fallback_models"]
     assert fallbacks(json.dumps(bad + [{"model": "a/b"}, "x/y"])) == ["a/b", "x/y"]
