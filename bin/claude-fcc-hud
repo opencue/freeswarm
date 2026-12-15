@@ -570,32 +570,49 @@ def enhance_step(step, quiet, think, text, model):
 
 
 print(paint("●", "35") + " " + paint(L(f"FCC swarm (ingyenes) · {len(rows)} fut", f"FCC swarm (free) · {len(rows)} running"), "1;35"))
+# Reserve the header on each redraw. A long-lived pane may have been opened
+# for one worker and now need to show a whole wave, plus diagnostics.
+height = os.environ.get("FCC_HUD_ROWS", "")
+available = int(height) - 1 if re.fullmatch(r"[1-9][0-9]{0,4}", height) else None
+if available == 0:
+    sys.exit(0)
+if available and len(rows) > available:
+    hidden = len(rows) - available + 1
+    rows = rows[:available - 1]
+else:
+    hidden = 0
+per_worker = available // len(rows) if available and rows else None
 for i, (name, model, phase, act, tools, quiet, elapsed, diag, think, text, model_raw, sent) in enumerate(rows):
     last = i == len(rows) - 1
     branch, stem = ("└─", "   ") if last else ("├─", "│  ")
     dot = paint("◉", "33") if phase == "claude" else paint("◯", "35")
     mtxt, ttxt = model, timer(elapsed)
-    fixed = len(f"{branch} X {'' } · {mtxt} · ⚙ {tools} · {ttxt}")
-    shown_name = fit(name, max(4, width - fixed))
+    fixed = len(f"{branch} X  ·  · ⚙ {tools} · {ttxt}")
+    mtxt = fit(mtxt, max(1, width - fixed - min(12, len(name))))
+    shown_name = fit(name, max(4, width - fixed - len(mtxt)))
     head = (f"{branch} {dot} {paint(shown_name, '1;35' if phase != 'claude' else '1;33')}"
             f" {paint('·', '2')} {paint(mtxt, '1;36' if phase != 'claude' else '1;33')}"
             f" {paint('·', '2')} {paint('⚙ ' + str(tools), '1')} {paint('·', '2')} {paint(ttxt, '33')}")
+    print(head)
+    if per_worker == 1:
+        continue
     try:
         nsteps = max(1, int(os.environ.get("FCC_HUD_STEPS", "4")))
     except ValueError:
         nsteps = 4
-    # A persistent pane can show a different number of workers each wave.
-    height = os.environ.get("FCC_HUD_ROWS", "")
-    if height.isdigit():
-        nsteps = min(nsteps, max(1, (int(height) - 1) // len(rows) - 1))
+    if per_worker:
+        if per_worker < 3:
+            sent = diag = ""
+        elif per_worker == 3 and diag:
+            sent = ""
+        nsteps = min(nsteps, per_worker - 1 - bool(sent) - bool(diag))
     raw = act[-nsteps:]
     shown = [tr_step(x) for x in raw]
     # A failed call the worker moved past (a later call ran) is shown as recovered, not as a failure.
     recovered = {j for j, x in enumerate(raw) if x.startswith("✗ ")
                  and any(y.startswith("végrehajtja: ") for y in raw[j + 1:])}
-    print(head)
     if sent:
-        print(paint(stem + "✉ " + L("üzenet: ", "msg: ") + fit(sent, 40), '2'))
+        print(paint(fit(stem + "✉ " + L("üzenet: ", "msg: ") + fit(sent, 40), width), '2'))
     if diag:
         print(paint(stem, '2') + paint('⚕ ' + fit(tr(diag), max(10, width - 12)), '33'))
     for j, step in enumerate(shown):
@@ -620,3 +637,5 @@ for i, (name, model, phase, act, tools, quiet, elapsed, diag, think, text, model
                 print(f"{lead}{paint('⊘', '2')} {paint(fit(step[2:], max(10, room - 2)), '2')}")
             else:
                 print(f"{lead}{paint('✓', '32')} {fit(step, max(10, room - 2))}")
+if hidden:
+    print(paint(L(f"… még {hidden}", f"… {hidden} more"), "2"))

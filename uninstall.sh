@@ -7,16 +7,18 @@ stamp=freeswarm-$(realpath "$HERE" | sha256sum | cut -c1-16)
 skill=$HOME/.agents/skills/free-swarm
 if [[ -L $skill && $skill -ef $HERE/skills/free-swarm ]]; then rm -- "$skill"; fi
 for f in fcc-worker fcc-bughunter fcc-diag claude-fcc-hud fcc-serverstate fcc-statusline codex-free-swarm; do
-  if [[ -L $BIN/$f ]]; then
-    [[ $BIN/$f -ef $HERE/bin/$f ]] || continue
-    backup=$BIN/$f.bak-$stamp
-    if [[ -f $backup || -L $backup ]]; then
-      mv -T -- "$backup" "$BIN/$f" || exit 1
-    else
-      rm -- "$BIN/$f" || exit 1
-    fi
-  elif [[ ${1:-} != --link-only ]]; then
-    rm -f -- "$BIN/$f"
+  dest=$BIN/$f
+  backup=$dest.bak-$stamp
+  if [[ -L $dest ]]; then
+    [[ $dest -ef $HERE/bin/$f || $(readlink -- "$dest") == "$HERE/bin/$f" ]] || continue
+  elif [[ -e $dest ]]; then
+    [[ ${1:-} != --link-only ]] || continue
+    [[ ! $dest -ef $HERE/bin/$f ]] || continue
+  fi
+  if [[ -f $backup || -L $backup ]]; then
+    mv -T -- "$backup" "$dest" || exit 1
+  else
+    rm -f -- "$dest" || exit 1
   fi
 done
 [[ ${1:-} == --link-only ]] && exit 0

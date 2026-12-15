@@ -30,7 +30,7 @@
 #   fcc-worker log ID            # raw stderr/stdout of one worker
 #   fcc-worker help              # short cheatsheet (also -h, --help, no arguments)
 #   fcc-worker top               # live view of every worker (all sessions); keys: s stop,
-#                                # t takeover, r retry on Claude, m msg, ? help, q quit
+#                                # t takeover, r retry (keeps free-only policy), m msg, ? help, q quit
 #   fcc-worker stop ID|all       # stop worker(s) — no Claude takeover
 #   fcc-worker takeover ID|all   # hand running free worker(s) to Claude now
 #   fcc-worker msg ID|all "text"  # send a message to a running worker
@@ -127,6 +127,7 @@ cmd_run() {
   dir=$(realpath -- "$dir")
   [ -n "$prompt" ] || die "missing task prompt"
   [[ $timeout =~ ^[1-9][0-9]*$ ]] || die "-t must be a positive number of seconds"
+  [[ $model_override != claude ]] || engine=claude
   validate_launch "$name" "$dir" "$engine" "$check"
   # A manually started FCC (--no-systemd) has no service to query.
   local url=${FCC_URL:-http://127.0.0.1:8082}
@@ -156,6 +157,9 @@ PY
   # Refresh model health first if the cache is missing or older than 15 min
   # (only on launch; flock stops parallel launches from probing at once).
   local cache_file="${FCC_DIAG_CACHE:-$HOME/.fcc/diag.json}"
+  # A custom worker root or hand-started server may not have created it.
+  mkdir -p -- "$HOME/.fcc"
+  command -v flock >/dev/null || die "flock is required for slot reservations"
   if [ "$model_override" != claude ] && { [ ! -f "$cache_file" ] || [ $(( $(date +%s) - $(stat -c %Y "$cache_file") )) -gt 900 ]; }; then
     # Non-blocking: a foreground probe took 75-90 s and the caller got killed mid-probe
     # (lost worker, 2026-12-08). Route on the stale cache now; the refresh lands for the next launch.
@@ -214,7 +218,9 @@ cmd_exec() {
   if [ "$lane" = fcc ] && [ "$takeover" != off ] && free_all_down; then
     lane=claude; meta_set "$w" takeover_reason nofree
   fi
-  if [ "$lane" = fcc ] && ! claim_slot "$w"; then echo 130 > "$w/exit"; return; fi
+  if [ "$lane" = fcc ]; then
+    claim_slot "$w" || { echo $? > "$w/exit"; return; }
+  fi
   model=$(meta_get "$w" model)
   if [ "$lane" = fcc ] && [ "$takeover" != off ] && [ -f "$w/ctl.takeover" ]; then  # taken over while queued
     rm -f "$w/ctl.takeover" "$w/active"; lane=claude; meta_set "$w" phase claude; meta_set "$w" takeover_reason manual
@@ -233,11 +239,10 @@ cmd_exec() {
     [ -n "$next" ] || break
     mv -f "$w/out.json" "$w/fcc.json" 2>/dev/null
     handoff "$w" "$reason" > "$w/handoff.txt"
+    rm -f "$w/active"
     meta_set "$w" switched_from "$(meta_get "$w" model) ($reason)"
     meta_set "$w" model "$next"
-    meta_set "$w" unrouted 0
-    rm -f "$w/active"
-    claim_slot "$w" "${tried[@]}" || { reason=stopped; break; }
+    claim_slot "$w" "${tried[@]}" || { echo $? > "$w/exit"; return; }
     if [ "$takeover" != off ] && [ -f "$w/ctl.takeover" ]; then
       rm -f "$w/ctl.takeover" "$w/active"; reason=manual; meta_set "$w" takeover_reason manual; break
     fi
@@ -271,14 +276,20 @@ cmd_exec() {
 }
 
 # One attempt, then the -c check: free models claim "done" without the task working.
-# Without check.sh this is just run_attempt. A failed check sets ATTEMPT_REASON=check.
+# A missing requested check is an infrastructure error, not a successful attempt.
 run_checked() {
   local w=$1 rc child log_fd logger marker limit=${FCC_CHECK_TIMEOUT:-600}
   run_attempt "$@"
-  [ -f "$w/check.sh" ] || return 0
+  [[ $(meta_get "$w" check) == 1 || -f "$w/check.sh" ]] || return 0
   # An earlier attempt's verdict says nothing about this one.
   if [ -n "$ATTEMPT_REASON" ]; then meta_set "$w" check_result ""; return 0; fi
   rm -f "$w/active"   # the model is finished: do not hold its provider slot during a long check
+  if [[ ! -s $w/check.sh || ! -f $w/check.sh ]]; then
+    printf '%s check code=1 reason=check-error\n' "$(date +%T)" >> "$w/attempts.log"
+    ATTEMPT_REASON=check-error
+    meta_set "$w" check_result error
+    return 0
+  fi
   # A trusted command can still run worker-edited code. Expose read-only
   # system tools and the task tree, not the supervisor's home, env or network.
   [[ $limit =~ ^[1-9][0-9]*$ ]] || limit=600
@@ -298,7 +309,9 @@ run_checked() {
     --ro-bind /usr /usr --ro-bind /bin /bin --ro-bind-try /lib /lib --ro-bind-try /lib64 /lib64 \
     --proc /proc --dev /dev --tmpfs /tmp --ro-bind "$PWD" /work --chdir /work \
     --ro-bind "$w/check.sh" /check.sh /bin/bash --noprofile --norc -c \
-      'printf +; exec /bin/bash --noprofile --norc /check.sh' < /dev/null >&"$log_fd" 2>&1 &
+      'printf +; /bin/bash --noprofile --norc /check.sh; rc=$?
+       # Reserve timeout(1) statuses for the supervisor, not test failures.
+       case $rc in 124|125|137) exit 1 ;; *) exit "$rc" ;; esac' < /dev/null >&"$log_fd" 2>&1 &
   child=$!
   exec {log_fd}>&-
   while kill -0 "$child" 2>/dev/null; do
@@ -373,7 +386,7 @@ for line in open(sys.argv[1], errors="replace"):
                 if name == "Edit" and "File does not exist." in str(b.get("content")):
                     missing[path] = missing.get(path, 0) + 1
 status = "wrote" if written else "nowrites"
-print(max(missing.values(), default=0), "denied" if denied else "failed" if failed else status)
+print(max(missing.values(), default=0), "denied" if denied else "failed" if failed or calls else status)
 PY
 }
 
@@ -880,32 +893,27 @@ provider_backing_off() { [[ -n $1 ]] && provider_state "$1"; }
 
 # Per-provider slots under a global cap (FCC_MAX_ACTIVE, default 6): the per-provider caps add
 # up to far more than the free tiers bear at once. May switch to a model on a provider with
-# room. 1 = stopped
+# room. Only capacity contention is retryable; lock and I/O errors fail closed.
 claim_slot() {
-  local w=$1 max total_max d m p cands c routed
+  local w=$1 max total_max d m p cands c orig caps
   max=$(max_workers)
   total_max=${FCC_MAX_ACTIVE:-6}
   [[ "$total_max" =~ ^[1-9][0-9]*$ ]] || total_max=6
   while :; do
-    [ -f "$w/ctl.stop" ] && { rm -f "$w/queued"; return 1; }
+    [ -f "$w/ctl.stop" ] && { rm -f "$w/queued"; return 130; }
     [ -f "$w/ctl.takeover" ] && [ "$(meta_get "$w" takeover)" != off ] && { rm -f "$w/queued"; return 0; }
-    m=$(meta_get "$w" model); routed=1
-    # No routing info: use the server's own MODEL (its fallbacks still apply); only the global
-    # cap applies. "unrouted" survives queue retries, after meta model has been filled in.
-    if [ -z "$m" ] || [ "$(meta_get "$w" unrouted)" = 1 ]; then
-      if [ -z "$m" ]; then
-        m=$(sed -n 's/^MODEL=//p' "$HOME/.fcc/.env" 2>/dev/null | tail -1)
-        [ -n "$m" ] && meta_set "$w" model "$m"
-        meta_set "$w" unrouted 1
-      fi
-      routed=0
+    orig=$(meta_get "$w" model); m=$orig
+    # A cold cache needn't mean an unknown provider. Reconsider on every poll.
+    if [[ -z $m ]]; then
+      m=$(sed -n 's/^MODEL=//p' "$HOME/.fcc/.env" 2>/dev/null | tail -1 | tr -d "\"'\r")
     fi
     # A busy alternative must not send a retry back to a model that just failed.
-    if [ "$(meta_get "$w" pinned)" = 1 ]; then cands=$m; else cands="$m $(candidates "$m" "${@:2}")"; fi
-    local caps; caps=$(provider_caps)
-    if c=$(
-      exec 9> "$HOME/.fcc/slots.lock"
-      flock -w 10 9 || exit 1
+    if [ "$(meta_get "$w" pinned)" = 1 ]; then cands=("$m")
+    else read -r -a cands <<< "$m $(candidates "$m" "${@:2}")"; fi
+    caps=$(provider_caps)
+    if (
+      exec 9> "$HOME/.fcc/slots.lock" || exit 2
+      flock -w 10 9 || exit 2
       declare -A used=() cap=()
       for kv in $caps; do cap[${kv%%=*}]=${kv#*=}; done
       total=0
@@ -915,17 +923,28 @@ claim_slot() {
         total=$((total + 1))
         p=$(meta_get "$d" model); p=${p%%/*}; [ -n "$p" ] && used[$p]=$(( ${used[$p]:-0} + 1 ))
       done
-      [ "$total" -lt "$total_max" ] || exit 1
-      [ "$routed" = 1 ] || { touch "$w/active"; echo "$m"; exit 0; }
-      for c in $cands; do
+      [ "$total" -lt "$total_max" ] || exit 75
+      # Only a genuinely unknown server default uses just the global cap.
+      if (( ! ${#cands[@]} )); then touch "$w/active"; exit $?; fi
+      for c in "${cands[@]}"; do
         p=${c%%/*}
-        if [ "${used[$p]:-0}" -lt "${cap[$p]:-$max}" ]; then touch "$w/active"; echo "$c"; exit 0; fi
+        [[ -n $p ]] || exit 2
+        if [ "${used[$p]:-0}" -lt "${cap[$p]:-$max}" ]; then
+          # Publish the actual provider before making the reservation visible.
+          if [[ $c != "$orig" ]]; then
+            [[ -z $m || $m == "$c" ]] || meta_set "$w" switched_from "$m (provider full)" || exit 2
+            meta_set "$w" model "$c" || exit 2
+          fi
+          touch "$w/active"; exit $?
+        fi
       done
-      exit 1
+      exit 75
     ); then
       rm -f "$w/queued"
-      [ "$c" != "$m" ] && { meta_set "$w" switched_from "$m (provider full)"; meta_set "$w" model "$c"; }
       return 0
+    elif [[ $? != 75 ]]; then
+      echo 'Could not reserve a provider slot' >&2
+      return 2
     fi
     [ -f "$w/queued" ] || date +%s > "$w/queued"
     sleep 3
@@ -1143,6 +1162,7 @@ cmd_retry() {
   if [ "${1:-}" = -m ]; then m=${2:?model}; fi
   local check=""
   [ -f "$w/check.sh" ] && check=$(cat "$w/check.sh")
+  [[ $(meta_get "$w" check) != 1 || -n $check ]] || die "requested check is missing; not retrying"
   local engine takeover
   engine=$(meta_get "$w" engine); takeover=$(meta_get "$w" takeover)
   cmd_run -e "${engine:-claude}" -F "${takeover:-on}" ${check:+-c "$check"} -n "$(meta_get "$w" name)-r" -d "$(meta_get "$w" dir)" -a "$(meta_get "$w" allow)" \
@@ -1233,7 +1253,7 @@ top_action() {  # s|t|m|r [running ID...]
     s) label=stop ;;
     t) label=takeover ;;
     m) label=msg ;;
-    r) label="retry→claude"; want=finished ;;
+    r) label="retry (free-only → FCC; mixed → Claude)"; want=finished ;;
   esac
   if [ "$want" = running ]; then
     ids=("$@")
@@ -1263,7 +1283,12 @@ top_action() {  # s|t|m|r [running ID...]
             s) cmd_stop "$PICK" ;;
             t) cmd_takeover "$PICK" ;;
             m) cmd_msg "$PICK" "$text" ;;
-            r) cmd_retry "$PICK" -m claude ;;
+            r)
+              if [[ $(meta_get "$ROOT/$PICK" takeover) == off || $(meta_get "$ROOT/$PICK" kind) == lean ]]; then
+                printf 'FCC '; cmd_retry "$PICK"
+              else
+                printf 'Claude '; cmd_retry "$PICK" -m claude
+              fi ;;
           esac 2>&1
         )
         rc=$?
@@ -1279,7 +1304,7 @@ top_action() {  # s|t|m|r [running ID...]
 }
 
 cmd_hud() {
-  local scope worker renderer target name window payload out previous="" height
+  local scope worker renderer target name window payload out previous="" height columns
   [[ $# -le 1 ]] || die "usage: fcc-worker hud [--watch|--open]"
   scope=$(session_id) || return 2
   [[ -n "$scope" ]] || die "no session: set FCC_SESSION_ID or run inside Codex or Claude Code"
@@ -1316,7 +1341,8 @@ cmd_hud() {
     fi
     height=""
     [[ ${1:-} != --watch ]] || height=$(tput lines 2>/dev/null || :)
-    if ! out=$(COLUMNS=$(tput cols 2>/dev/null || echo 100) FCC_HUD_ROWS="$height" "$renderer" <<< "$payload"); then
+    columns=$(tput cols 2>/dev/null || echo 100)
+    if ! out=$(COLUMNS="$columns" FCC_HUD_ROWS="$height" "$renderer" <<< "$payload"); then
       [[ ${1:-} == --watch ]] || return 1
       out=$(t 'Free Swarm · újrapróbálkozás…' 'Free Swarm · retrying display…')
     fi
@@ -1327,9 +1353,11 @@ cmd_hud() {
     if [[ -z $out ]]; then
       out=$(printf '\033[1;35m● %s\033[0m' "$(t 'FCC swarm (ingyenes) · várakozás workerekre' 'FCC swarm (free) · waiting for workers')")
     fi
-    if [[ $out != "$previous" ]]; then
-      printf '\033[H\033[2J%s' "$out"
-      previous=$out
+    if [[ "$height:$columns:$out" != "$previous" ]]; then
+      # Clip instead of scrolling the header off-screen on a narrow resize
+      # or when the terminal gives a Unicode glyph more than one cell.
+      printf '\033[?7l\033[H\033[2J%s\033[?7h' "$out"
+      previous="$height:$columns:$out"
     fi
     sleep 1
   done
@@ -1354,7 +1382,7 @@ cmd_top() {  # live view of ALL workers (every session); q or Ctrl-C to quit
       printf '%s\n\n' "${out:-$(t "nincs futó worker" "no running workers")}"
       [ ${#ids[@]} = 0 ] || { top_list "${ids[@]}"; echo; }
       printf '\033[2m%s · %s\033[0m' "$(date +%T)" \
-        "$(t "s leállít · t átvétel · r újra→claude · m üzenet · ? súgó · q kilép" "s stop · t takeover · r retry→claude · m msg · ? help · q quit")"
+        "$(t "s leállít · t átvétel · r újra · m üzenet · ? súgó · q kilép" "s stop · t takeover · r retry · m msg · ? help · q quit")"
     )
     printf '\033[H%s\033[K\033[J' "${frame//$'\n'/$'\033[K\n'}"
     if [ ! -t 0 ]; then sleep 1; continue; fi
@@ -1380,7 +1408,7 @@ lean_summary() {
   local w=$1 status=$2 check reason
   check=$(meta_get "$w" check_result)
   reason=$(meta_get "$w" reason)
-  [[ -n $check || ! -f $w/check.sh ]] || check=not-run
+  [[ -n $check || $(meta_get "$w" check) != 1 ]] || check=not-run
   python3 -I - "$w" "$status" "${check:--}" "$reason" <<'PY'
 import json, os, sys
 w, status, check, reason = sys.argv[1:]

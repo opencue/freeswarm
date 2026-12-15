@@ -10,7 +10,7 @@ export FCC_DIAG_CACHE="$HOME/.fcc/diag.json" FCC_MAX_ACTIVE=6 FCC_FREE_RETRIES=1
 export FCC_CLAUDE_BIN="$tmp/fake" FCC_REQUIRE_WRITES=1 FCC_LEAN_MAX_TURNS=8
 export FCC_BIN_DIR="$tmp" FCC_TEST_SECRET=private-sentinel
 unset TMUX TMUX_PANE
-mkdir -p "$HOME/.fcc" "$tmp"/{read,write,repair,recheck,failed,denied,fixed,partial,recovered}
+mkdir -p "$HOME/.fcc" "$tmp"/{read,write,repair,recheck,failed,denied,fixed,partial,recovered,pending}
 echo 'open("unexpected-import", "w").close()' > "$tmp/write/json.py"
 ln -s /bin/true "$tmp/systemctl"
 ln -s /bin/false "$tmp/systemd-run"
@@ -35,8 +35,12 @@ case ${PWD##*/} in
     echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"read","name":"Read"}]}}' ;;
   denied)
     sed 's/File does not exist\./Permission denied/' "$HOME/missing.jsonl" ;;
-  partial|recovered)
-    head -2 "$HOME/missing.jsonl" | sed 's/File does not exist\./String not found/'
+  partial|recovered|pending)
+    if [[ $PWD == */pending ]]; then
+      head -1 "$HOME/missing.jsonl"
+    else
+      head -2 "$HOME/missing.jsonl" | sed 's/File does not exist\./String not found/'
+    fi
     sed -n '3s/lean-swarm.sh/another.sh/p' "$HOME/missing.jsonl"
     echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tool_2","is_error":false}]}}'
     if [[ $PWD == */recovered ]]; then
@@ -93,10 +97,12 @@ grep -q 'fixed-.* done ' "$tmp/summary"
 
 cat > "$HOME/tasks" <<EOF
 free | partial | $tmp/partial | write | repair two files
+free | pending | $tmp/pending | write | one result went missing
 free | recovered | $tmp/recovered | write | repair two files
 EOF
 if FCC_FREE_RETRIES=0 bin/fcc-worker swarm --lean -f "$HOME/tasks" > "$tmp/summary"; then exit 1; fi
 grep -q 'partial-.*reason=write-failed' "$tmp/summary"
+grep -q 'pending-.*reason=write-failed' "$tmp/summary"
 grep -q 'recovered-.* done ' "$tmp/summary"
 
 cat > "$HOME/tasks" <<EOF

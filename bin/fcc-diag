@@ -146,6 +146,19 @@ def history_score(stats, model):
     return score if n >= HISTORY_MIN_N else min(score, 0.5)
 
 
+def bench_models(results, hist):
+    """Past task failures can demote a live route, not cause a paid fallback."""
+    live = [m for m, result in results.items() if result[0] in ("ok", "slow")]
+    poor = set()
+    for model in live:
+        ok, n = hist.get(model, (0, 0))
+        if n >= POOR_MIN_N and ok / n < POOR_RATE:
+            poor.add(model)
+    if live and len(poor) == len(live):
+        poor.remove(max(live, key=lambda m: (history_score(hist, m), results[m][0] == "ok")))
+    return poor
+
+
 def first_key(value):
     """First API key: FCC >= 6.19 stores a JSON array, older a comma list."""
     if isinstance(value, str) and value.strip().startswith("["):
@@ -361,11 +374,9 @@ def main():
         results = {m: r for m, *r in ex.map(probe, models)}
     rank = {m: i for i, m in enumerate(QUALITY)}
     hist = history_stats()
-    # Probe-healthy but poor on real tasks: benched (state "poor"; fcc-worker never starts on it).
-    for m in models:
-        ok, n = hist.get(m, (0, 0))
-        if results[m][0] in ("ok", "slow") and n >= POOR_MIN_N and ok / n < POOR_RATE:
-            results[m] = ("poor", results[m][1], f"real tasks {ok}/{n} ok")
+    for m in bench_models(results, hist):
+        ok, n = hist[m]
+        results[m] = ("poor", results[m][1], f"real tasks {ok}/{n} ok")
     for m in sorted(models, key=lambda m: rank.get(m, 99)):
         state, took, why = results[m]
         col = {"ok": "32", "slow": "33"}.get(state, "31")

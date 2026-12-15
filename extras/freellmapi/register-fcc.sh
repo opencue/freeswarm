@@ -7,6 +7,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 BIN=${FCC_BIN_DIR:-${FREESWARM_BIN:-$HOME/.local/bin}}
 [[ -x $BIN/fcc-diag ]] || { echo 'Install fcc-diag before registering a provider' >&2; exit 1; }
+"$HERE/setup.sh" --check || { echo 'FreeLLMAPI service does not own a healthy loopback listener' >&2; exit 1; }
 python3 -I - "$HERE/../../bin/fcc-diag" <<'PY'
 import json, os, re, runpy, sys, urllib.request
 data = os.environ.get("FREELLMAPI_DATA", os.path.expanduser("~/.freellmapi"))

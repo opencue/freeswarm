@@ -12,6 +12,12 @@ with tempfile.TemporaryDirectory() as home:
     jobs = Path(home, "jobs")
     os.environ.update(HOME=home, FCC_WORKER_DIR=str(jobs), FCC_LANG="en")
     diag = runpy.run_path(str(Path(__file__).resolve().parents[1] / "bin/fcc-diag"))
+    # Even a cold streak on every live model isn't a provider outage.
+    live = {"first": ("ok", 1, ""), "second": ("slow", 2, ""), "dead": ("down", 1, "")}
+    hist = {"first": (0, 10), "second": (1, 10)}
+    assert diag["bench_models"](live, hist) == {"first"}
+    assert diag["bench_models"](live, {"first": (0, 10)}) == {"first"}
+    assert diag["bench_models"]({"dead": live["dead"]}, hist) == set()
     job = jobs / "a"
     job.mkdir(parents=True)
     (job / "meta").write_text("model=first\nswitched_from=first (check)\nmodel=second\n")

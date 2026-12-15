@@ -3,35 +3,67 @@
 # 127.0.0.1:3001, import the provider keys already in ~/.fcc/.env, and run it as a
 # systemd user service. Re-running is safe: the existing .env and database are kept.
 #
-#   FREELLMAPI_DIR   source checkout   (default ~/freellmapi)
+#   FREELLMAPI_DIR   dedicated build   (default ~/freellmapi)
 #   FREELLMAPI_DATA  data + secrets    (default ~/.freellmapi)
 set -euo pipefail
-SRC=${FREELLMAPI_DIR:-$HOME/freellmapi}
+SRC=$(realpath -m -- "${FREELLMAPI_DIR:-$HOME/freellmapi}")
 DATA=$(realpath -m -- "${FREELLMAPI_DATA:-$HOME/.freellmapi}")
-[[ $DATA != *[[:cntrl:]]* ]] || { echo 'Invalid data path' >&2; exit 1; }
+[[ ! $DATA$SRC =~ [[:cntrl:]] && $DATA/ != "$SRC/"* && $SRC/ != "$DATA/"* ]] ||
+  { echo 'Use separate build and data directories' >&2; exit 1; }
 HERE=$(cd "$(dirname "$0")" && pwd)
 
-# Do not execute npm scripts from a floating branch or an unrelated checkout.
-upstream=https://github.com/tashfeenahmed/freellmapi.git
-revision=dc8228cd45f498ffe37f20920af480207cc3745e
-export GIT_NO_REPLACE_OBJECTS=1
-if [[ ! -e $SRC ]]; then
-  git init -q "$SRC"
-  git -C "$SRC" remote add origin "$upstream"
-  git -C "$SRC" fetch --depth 1 origin "$revision"
-  git -C "$SRC" checkout -q --detach "$revision"
-fi
-if [[ ! -d $SRC/.git || $(git -C "$SRC" remote get-url origin) != "$upstream" ||
-      $(git -C "$SRC" rev-parse HEAD) != "$revision" || -e $SRC/.npmrc ]]; then
-  echo "Expected a clean $upstream at $revision. Set FREELLMAPI_DIR to a new path." >&2
-  exit 1
-fi
-changes=$(git -C "$SRC" status --porcelain --untracked-files=normal)
-[[ -z $changes ]] || { echo 'FreeLLMAPI checkout has local changes; not building.' >&2; exit 1; }
-(cd "$SRC" && npm ci --no-audit --no-fund && npm run build)
-
+# Don't hand a credential to an unrelated service already using port 3001.
+router_healthy() {
+  local pid
+  pid=$(systemctl --user show --property=MainPID --value freellmapi.service) || return 1
+  [[ $pid =~ ^[1-9][0-9]*$ ]] || return 1
+  ss -H -ltnp 'sport = :3001' | awk -v pid="$pid" '
+    $4 == "127.0.0.1:3001" && index($0, "pid=" pid ",") {found=1}
+    END {exit !(found && NR==1)}' || return 1
+  python3 -I -c 'import http.client,json,sys
+c=http.client.HTTPConnection("127.0.0.1",3001,timeout=2)
+c.request("GET","/api/ping")
+r=c.getresponse()
+sys.exit(r.status != 200 or json.loads(r.read(4096)).get("status") != "ok")' || return 1
+  [[ $(systemctl --user show --property=MainPID --value freellmapi.service) == "$pid" ]]
+}
+if [[ ${1:-} == --check ]]; then router_healthy; exit; fi
+[[ $# == 0 ]] || { echo 'usage: setup.sh [--check]' >&2; exit 2; }
+command -v ss >/dev/null || { echo 'Install iproute2 (ss) first.' >&2; exit 1; }
 umask 077
 mkdir -p "$DATA"
+# Never run npm or Git from a reused checkout. Build a fresh archive of the
+# pin. Reuse only the complete unchanged installation (including ignored files).
+upstream=https://github.com/tashfeenahmed/freellmapi.git
+revision=dc8228cd45f498ffe37f20920af480207cc3745e
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY TAR_OPTIONS
+export GIT_NO_REPLACE_OBJECTS=1
+build_id() {
+  tar --sort=name --mtime=@0 -C "$1" -cf - . | sha256sum | cut -d' ' -f1
+}
+if [[ -e $SRC ]]; then
+  [[ -f $DATA/build.id && -d $SRC ]] || { echo 'Use a new FREELLMAPI_DIR, not an existing checkout.' >&2; exit 1; }
+  digest=$(build_id "$SRC")
+  [[ $(cat "$DATA/build.id") == "$revision $digest" ]] ||
+    { echo 'FreeLLMAPI build changed; set FREELLMAPI_DIR to a new path.' >&2; exit 1; }
+else
+  mkdir -p "$(dirname "$SRC")"
+  stage=$(mktemp -d "$SRC.stage.XXXXXXXX")
+  trap 'rm -rf -- "$stage"' EXIT
+  git init -q --bare --template= "$stage/upstream"
+  git -C "$stage/upstream" fetch --depth 1 "$upstream" "$revision"
+  [[ $(git -C "$stage/upstream" rev-parse FETCH_HEAD) == "$revision" ]] || exit 1
+  mkdir "$stage/build"
+  git -C "$stage/upstream" archive --format=tar "$revision" | tar -xf - -C "$stage/build"
+  (cd "$stage/build" && npm ci --no-audit --no-fund && npm run build)
+  digest=$(build_id "$stage/build")
+  mv -nT -- "$stage/build" "$SRC"
+  [[ ! -e $stage/build ]] || exit 1
+  printf '%s %s\n' "$revision" "$digest" > "$DATA/build.id"
+  rm -rf -- "$stage"
+  trap - EXIT
+fi
+
 if [ ! -f "$DATA/.env" ]; then
   if [[ -e $DATA/freeapi.db || -e $DATA/freellmapi.config.json ]]; then
     echo 'Restore the original FreeLLMAPI .env before using existing data.' >&2; exit 1
@@ -55,10 +87,26 @@ EOF
 fi
 # Import over stdin, never through an extra plaintext config or argv. A
 # failed import can be repeated until a healthy service yields a unified key.
-if [[ -f $DATA/freellmapi.config.json ]] || grep -q '^FREEAPI_CONFIG_PATH=.' "$DATA/.env"; then
+if [[ -f $DATA/freellmapi.config.json ]]; then
   echo 'Existing declarative config: migrate it in FreeLLMAPI before setup. No secrets removed.' >&2
   exit 1
 fi
+python3 -I - "$DATA/.env" <<'PY'
+from pathlib import Path
+import sys
+path = Path(sys.argv[1])
+required = {"HOST":"127.0.0.1", "PORT":"3001", "NODE_ENV":"production",
+            "FREEAPI_DB_PATH":str(path.parent / "freeapi.db")}
+allowed = required.keys() | {"ENCRYPTION_KEY", "FREELLMAPI_ADMIN_EMAIL", "FREELLMAPI_ADMIN_PASSWORD", "FREELLMAPI_KEY"}
+values = {}
+for line in path.read_text().splitlines():
+    name, sep, value = line.partition("=")
+    if not sep or name in values or name not in allowed or "\\" in value:
+        sys.exit("Unexpected FreeLLMAPI environment; review the service settings")
+    values[name] = value
+if not required.items() <= values.items() or not values.get("ENCRYPTION_KEY"):
+    sys.exit("Expected the configured database and a loopback-only service on port 3001")
+PY
 if [[ ! -s $DATA/freeapi.db ]] || ! grep -q '^FREELLMAPI_KEY=.' "$DATA/.env"; then
   python3 -I - "$HERE/../../bin/fcc-diag" "$DATA/.env" "$SRC/server" <<'PY'
 import json, os, runpy, subprocess, sys
@@ -74,6 +122,8 @@ cfg = {"admin": {"email": admin.get("FREELLMAPI_ADMIN_EMAIL", "admin@localhost.l
        "keys": [{"platform": p, "key": key, "label": "fcc"}
                 for p, e in pairs if (key := diag["first_key"](env.get(e, "")))],
        "routing": {"strategy": "balanced"}}
+if not cfg["keys"]:
+    sys.exit("No supported FCC provider keys to import")
 bootstrap = """
 import {readFileSync} from "node:fs";
 import {initDb} from "./dist/db/index.js";
@@ -109,12 +159,12 @@ unit = template.read_text().replace("%h/freellmapi", unit_path(src)).replace("%h
 (Path.home() / ".config/systemd/user/freellmapi.service").write_text(unit)
 PY
 systemctl --user daemon-reload
-systemctl --user enable --now freellmapi.service
+systemctl --user enable freellmapi.service
 systemctl --user restart freellmapi.service
 
 # Wait for the server, then store the unified key next to the other secrets.
 for attempt in {1..30}; do
-  python3 -I -c 'import urllib.request;urllib.request.urlopen("http://127.0.0.1:3001/health",timeout=2)' 2>/dev/null && break
+  router_healthy 2>/dev/null && break
   if (( attempt == 30 )); then echo 'FreeLLMAPI health check failed' >&2; exit 1; fi
   sleep 1
 done

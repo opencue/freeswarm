@@ -41,7 +41,8 @@ Start a new Codex thread in your project and ask:
 Codex plans the split, runs one batch and verifies the evidence. In tmux,
 each Codex pane gets its **own HUD below it**, scoped to the current thread.
 It stays visible between batches, even after a failure. Repeated launches
-reuse it; closing it never stops workers or another pane's HUD.
+reuse it; closing it never stops workers or another pane's HUD. On small
+panes the HUD trims step history before summarizing excess workers.
 
 ```bash
 codex-free-swarm hud          # open or reuse this pane's monitor
@@ -277,8 +278,10 @@ The default lean limit is 12 Claude Code turns per attempt.
 
 - [FreeLLMAPI](https://github.com/tashfeenahmed/freellmapi): review
   [setup.sh](extras/freellmapi/setup.sh) and [register-fcc.sh](extras/freellmapi/register-fcc.sh)
-  before running them. Setup builds a pinned checkout, imports keys over stdin
-  into the router database and installs a separate user service. Registration
+  before running them. Setup needs Linux, systemd, iproute2 and a fresh
+  `FREELLMAPI_DIR` (default `~/freellmapi`). It builds a pinned Git archive,
+  verifies the installed build on reruns, imports keys over stdin into the
+  router database and installs a separate loopback-only user service. Registration
   refuses to overwrite a different endpoint or mismatched key. Neither runs
   during normal installation.
 - [tmux popup](extras/tmux/freeswarm.tmux.conf): optional `prefix + F` for the

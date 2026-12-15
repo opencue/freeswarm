@@ -11,6 +11,8 @@ cleanup() {
 trap cleanup EXIT
 export HOME=$tmp FCC_BIN_DIR="$tmp/bin" CLAUDE_CONFIG_DIR="$tmp/claude" FCC_CLAUDE_BIN=/bin/true
 unset FCC_SESSION_ID CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID TMUX TMUX_PANE OMX_SESSION_ID
+unset FCC_WORKER_DIR FCC_DIAG_CACHE FCC_URL FCC_HOME FREESWARM_BIN FCC_HUD_CLIENT_PID
+export FCC_LANG=en
 skill="$HOME/.agents/skills/free-swarm"
 mkdir -p "$FCC_BIN_DIR" "$skill"
 echo keep > "$skill/SKILL.md"
@@ -107,6 +109,9 @@ if command -v tmux >/dev/null; then
   # Two Codex panes in a single window, including concurrent opens, idle
   # redraws, independent session filters and loss of one watcher.
   export FCC_WORKER_DIR=$tmp/workers
+  # A previous global monitor must not widen a new private display.
+  tmux set-environment -g FCC_HUD_ALL 1
+  tmux set-environment -g FCC_HUD_FORCE_ALIVE 1
   live=$FCC_BIN_DIR/codex-free-swarm
   other_hud() { TMUX_PANE=$other CODEX_THREAD_ID=thread-two "$live" hud "$@"; }
   "$live" hud > "$tmp/a" & a=$!
@@ -135,6 +140,24 @@ if command -v tmux >/dev/null; then
   done
   wait_text "$one" thread-one thread-two
   wait_text "$two" thread-two thread-one
+  # A full six-worker wave must not scroll the HUD header out of view.
+  for i in {2..6}; do
+    dir=$FCC_WORKER_DIR/job-$i
+    mkdir "$dir"; echo $$ > "$dir/pid"
+    printf 'session=thread-one\nname=worker-%s\nkind=lean\n' "$i" > "$dir/meta"
+  done
+  wait_text "$one" worker-6 thread-two
+  [[ $(tmux capture-pane -pt "$one") == *'FCC swarm (free) · 6 running'* ]]
+  # A split terminal shouldn't wrap a long Codex model onto a second row.
+  tmux resize-window -t "$TMUX_PANE" -x 42
+  for i in {2..6}; do
+    printf 'engine=codex\nmodel=sample/really-very-long-model-name\n' >> "$FCC_WORKER_DIR/job-$i/meta"
+  done
+  wait_text "$one" 'Codex' thread-two
+  [[ $(tmux capture-pane -pt "$one") == *'FCC swarm (free) · 6 running'* ]]
+  wait_text "$one" worker-6 thread-two
+  tmux resize-window -t "$TMUX_PANE" -x 120
+  for i in {2..6}; do touch "$FCC_WORKER_DIR/job-$i/exit"; done
   touch "$FCC_WORKER_DIR/thread-one/exit"
   wait_text "$one" 'waiting for workers' thread-one
   tmux select-pane -t "$other"
@@ -149,8 +172,33 @@ if command -v tmux >/dev/null; then
   [[ $("$live" hud) != "$one" ]]
   "$live" hud close
 fi
+# An absent link should not strand its backup. A replacement must survive.
+rm "$FCC_BIN_DIR/fcc-worker" "$FCC_BIN_DIR/fcc-diag"
+echo replacement > "$FCC_BIN_DIR/fcc-diag"
 ./uninstall.sh --link-only
+grep -qx replacement "$FCC_BIN_DIR/fcc-diag"
 [[ ! -L $skill && ! -L $FCC_BIN_DIR/codex-free-swarm && -f $tmp/preserved/SKILL.md ]]
 [[ ! -L $FCC_BIN_DIR/fcc-worker ]]
 grep -qx original "$FCC_BIN_DIR/fcc-worker"
+
+# A full install must replace owned links with real copies. Fake uv and
+# the credentials inside an empty environment; never touch services or APIs.
+mkdir -p "$tmp/full" "$tmp/free-claude-code"
+cat > "$tmp/full/uv" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+  --version) echo 'uv fixture' ;;
+  'tool list') echo 'free-claude-code fixture' ;;
+  'tool dir') echo "$HOME" ;;
+  'tool upgrade '*) ;;
+  *) exit 2 ;;
+esac
+STUB
+chmod +x "$tmp/full/uv"
+export FCC_BIN_DIR="$tmp/full"
+./install.sh --link-only > /dev/null
+env -i HOME="$HOME" PATH="$tmp/full:$(getconf PATH)" FCC_BIN_DIR="$tmp/full" FCC_CLAUDE_BIN=/bin/true \
+  NVIDIA_NIM_API_KEY=fixture ./install.sh --no-systemd --no-route --no-claude --yes --no-test --no-tmux > "$tmp/full-log"
+[[ ! -L $tmp/full/fcc-worker ]]
+cmp "$tmp/full/fcc-worker" bin/fcc-worker
 echo 'codex batch: ok'

@@ -71,15 +71,16 @@ install_commands() (
   fi
   for f in "${COMMANDS[@]}"; do
     dest=$BIN/$f
-    [[ $dest -ef $HERE/bin/$f ]] && continue
+    # A full installation upgrades checkout links to standalone copies.
     if (( LINK_ONLY )); then
+      [[ $dest -ef $HERE/bin/$f ]] && continue
       if [[ -e $dest || -L $dest ]]; then
         mv -- "$dest" "$dest.bak-$stamp"
       fi
       changed+=("$f")
       ln -sT -- "$HERE/bin/$f" "$dest"
       if [[ -e $dest.bak-$stamp || -L $dest.bak-$stamp ]]; then ok "backed up $dest.bak-$stamp"; fi
-    else
+    elif [[ -L $dest || ! $dest -ef $HERE/bin/$f ]]; then
       install -m 755 "$HERE/bin/$f" "$dest"
     fi
   done

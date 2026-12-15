@@ -85,6 +85,17 @@ grep -q 'check code=9' "$dir/attempts.log"
 job=$(FCC_CHECK_TIMEOUT=1 "$worker" run -k lean -d . -n timeout -a read -c 'sleep 10' example)
 until_file "$FCC_WORKER_DIR/$job/exit"
 grep -q 'reason=check-error' "$FCC_WORKER_DIR/$job/attempts.log"
+job=$("$worker" run -k lean -d . -n fail -a read -c 'exit 124' example)
+until_file "$FCC_WORKER_DIR/$job/exit"
+grep -qx 'check_result=fail' "$FCC_WORKER_DIR/$job/meta"
+touch hold
+job=$("$worker" run -k lean -d . -n missing -a read -c 'exit 0' example)
+until_file "$FCC_WORKER_DIR/$job/active"
+rm "$FCC_WORKER_DIR/$job/check.sh" hold
+until_file "$FCC_WORKER_DIR/$job/exit"
+grep -qx 3 "$FCC_WORKER_DIR/$job/exit"
+grep -qx 'check_result=error' "$FCC_WORKER_DIR/$job/meta"
+if "$worker" retry "$job" 2>/dev/null; then exit 1; fi
 
 # An unrouted first attempt must respect provider limits once a model is known.
 export FCC_MAX_ACTIVE=2 FCC_MAX_WORKERS=1
@@ -101,4 +112,21 @@ grep -qx 'model=b/two' "$FCC_WORKER_DIR/$fallback/meta"
 rm hold
 until_file "$FCC_WORKER_DIR/$fallback/exit"
 grep -qx 0 "$FCC_WORKER_DIR/$fallback/exit"
+until_file "$FCC_WORKER_DIR/$busy/exit"
+# Cold cache with a known default still has a per-provider cap.
+echo '{}' > "$FCC_DIAG_CACHE"
+touch hold
+busy=$("$worker" run -k lean -d . -n busy-default -a read example)
+until_file "$FCC_WORKER_DIR/$busy/active"
+job=$("$worker" run -k lean -d . -n wait-default -a read example)
+until_file "$FCC_WORKER_DIR/$job/queued"
+[[ ! -e $FCC_WORKER_DIR/$job/active ]]
+rm hold
+until_file "$FCC_WORKER_DIR/$job/exit"
+until_file "$FCC_WORKER_DIR/$busy/exit"
+# FCC_WORKER_DIR outside ~/.fcc, a manual server and no existing config.
+mkdir "$tmp/empty"
+job=$(HOME=$tmp/empty "$worker" run -k lean -d . -n fresh-home -a read example)
+until_file "$FCC_WORKER_DIR/$job/exit"
+grep -qx 0 "$FCC_WORKER_DIR/$job/exit"
 echo 'scheduler: ok'

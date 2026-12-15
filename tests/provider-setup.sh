@@ -6,16 +6,25 @@ tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 export HOME=$tmp PATH="$tmp/bin:$(getconf PATH)" FREELLMAPI_DIR="$tmp/src" FREELLMAPI_DATA="$tmp/data"
 export FCC_LANG=en PYTHONPATH=$tmp FCC_URL=http://127.0.0.1:8082 FCC_BIN_DIR=$tmp/custom
-mkdir -p "$tmp"/{bin,src/.git,src/server,.fcc,custom}
-for stub in systemctl sleep; do ln -s /bin/true "$tmp/bin/$stub"; done
+mkdir -p "$tmp"/{bin,upstream/server,.fcc,custom}
+ln -s /bin/true "$tmp/bin/sleep"
+cat > "$tmp/bin/systemctl" <<'STUB'
+#!/usr/bin/env bash
+if [[ $2 == show ]]; then echo 2468; fi
+STUB
+cat > "$tmp/bin/ss" <<'STUB'
+#!/usr/bin/env bash
+echo "LISTEN 0 128 127.0.0.1:3001 0.0.0.0:* users:((\"node\",pid=${LISTENER:-2468},fd=3))"
+STUB
 printf '#!/bin/sh\ntouch "$HOME/built"\n' > "$tmp/bin/npm"
 cat > "$tmp/bin/git" <<'STUB'
 #!/usr/bin/env bash
-[[ $1 == -C && $2 == "$FREELLMAPI_DIR" ]] || exit 1
+[[ $1 != init ]] || exit 0
+[[ $1 == -C && $2 != "$FREELLMAPI_DIR" ]] || exit 1
 case $3 in
-  remote) echo "${ORIGIN:-https://github.com/tashfeenahmed/freellmapi.git}" ;;
+  fetch) [[ $* == *https://github.com/tashfeenahmed/freellmapi.git* ]] ;;
   rev-parse) echo "${REV:-dc8228cd45f498ffe37f20920af480207cc3745e}" ;;
-  status) echo "${DIRTY:-}" ;;
+  archive) tar -C "$HOME/upstream" -cf - . ;;
   *) exit 1 ;;
 esac
 STUB
@@ -40,22 +49,23 @@ STUB
 cat > "$tmp/bin/python3" <<'STUB'
 #!/usr/bin/env bash
 if [[ $1 == -I ]]; then shift; fi # allow the isolated test site's urllib mock below
-if [[ $1 == -c && $2 == */health* ]]; then exit "${HEALTH:-0}"; fi
+if [[ $1 == -c && $2 == */api/ping* ]]; then exit "${HEALTH:-0}"; fi
 for arg; do [[ $arg != fixture-* ]] || exit 99; done
 exec /usr/bin/python3 "$@"
 STUB
 printf '#!/bin/sh\ntouch "$HOME/routed"\n' > "$FCC_BIN_DIR/fcc-diag"
-chmod +x "$tmp/bin/"{node,openssl,python3,git,npm} "$FCC_BIN_DIR/fcc-diag"
+chmod +x "$tmp/bin/"{node,openssl,python3,git,npm,ss,systemctl} "$FCC_BIN_DIR/fcc-diag"
 cat > "$tmp/.fcc/.env" <<'ENV'
 NVIDIA_NIM_API_KEY='[{"value":"fixture-nim"}]'
 OPENROUTER_API_KEY=fixture-legacy,unused
 EXTRA=$(touch "$HOME/unsafe")
 FCC_CUSTOM_PROVIDERS='[{"display_name":"Other","provider_id":"custom_0123456789abcdef0123456789abcdef"}]'
 ENV
-for bad in ORIGIN=wrong REV=wrong DIRTY=modified; do
-  if env "$bad" extras/freellmapi/setup.sh > "$tmp/log" 2>&1; then exit 1; fi
-  [[ ! -e $tmp/built ]]
-done
+mkdir "$tmp/src"
+if extras/freellmapi/setup.sh > "$tmp/log" 2>&1; then exit 1; fi
+rmdir "$tmp/src"
+if REV=wrong extras/freellmapi/setup.sh > "$tmp/log" 2>&1; then exit 1; fi
+[[ ! -e $tmp/built ]]
 if RNG_FAIL=1 extras/freellmapi/setup.sh > "$tmp/log" 2>&1; then exit 1; fi
 [[ ! -f $tmp/data/.env && ! -e $tmp/data/freellmapi.config.json ]]
 touch "$tmp/reject-import"
@@ -64,6 +74,11 @@ if extras/freellmapi/setup.sh >> "$tmp/log" 2>&1; then exit 1; fi
 rm "$tmp/reject-import"
 [[ $(stat -c %a "$tmp/data/.env") == 600 ]]
 cp "$tmp/data/.env" "$tmp/before"
+mv "$tmp/.fcc/.env" "$tmp/keys"
+touch "$tmp/.fcc/.env"
+if extras/freellmapi/setup.sh >> "$tmp/log" 2>&1; then exit 1; fi
+[[ ! -e $tmp/imports ]]
+mv "$tmp/keys" "$tmp/.fcc/.env"
 if HEALTH=1 extras/freellmapi/setup.sh >> "$tmp/log" 2>&1; then exit 1; fi
 cmp "$tmp/data/.env" "$tmp/before"
 [[ ! -e $tmp/data/freellmapi.config.json && ! -e $tmp/unsafe ]]
@@ -73,6 +88,17 @@ FAKE_KEY=fixture-rotated extras/freellmapi/setup.sh >> "$tmp/log"
 ! grep -R -qE 'fixture-(nim|legacy)' "$tmp/data" || exit 1
 grep -qx 'FREELLMAPI_KEY=fixture-rotated' "$tmp/data/.env"
 [[ $(grep -c '^FREELLMAPI_KEY=' "$tmp/data/.env") == 1 ]]
+cp "$tmp/data/.env" "$tmp/configured"
+for extra in HOST=0.0.0.0 PORT=3002 FREEAPI_DB_PATH=/wrong NODE_OPTIONS=--version; do
+  echo "$extra" >> "$tmp/data/.env"
+  if extras/freellmapi/setup.sh >> "$tmp/log" 2>&1; then exit 1; fi
+  cp "$tmp/configured" "$tmp/data/.env"
+done
+if LISTENER=1234 extras/freellmapi/setup.sh >> "$tmp/log" 2>&1; then exit 1; fi
+cmp "$tmp/data/.env" "$tmp/configured"
+touch "$tmp/src/server/.env"
+if extras/freellmapi/setup.sh >> "$tmp/log" 2>&1; then exit 1; fi
+rm "$tmp/src/server/.env"
 cat > "$tmp/sitecustomize.py" <<'PY'
 import io, json, os, pathlib, urllib.request
 def mock(req, timeout):
@@ -94,6 +120,8 @@ def mock(req, timeout):
     return io.BytesIO(json.dumps({"applied": True, "custom_provider_id": pid}).encode())
 urllib.request.urlopen = mock
 PY
+if LISTENER=1234 extras/freellmapi/register-fcc.sh >> "$tmp/log" 2>&1; then exit 1; fi
+[[ ! -e $tmp/requested ]]
 if extras/freellmapi/register-fcc.sh >> "$tmp/log" 2>&1; then exit 1; fi
 [[ ! -e $tmp/routed ]]
 STORE=1 extras/freellmapi/register-fcc.sh >> "$tmp/log"
