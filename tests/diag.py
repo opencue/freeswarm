@@ -23,6 +23,11 @@ with tempfile.TemporaryDirectory() as home:
     stats = diag["history_stats"]()
     assert stats == {"first": (0, 1), "second": (1, 1)}, stats
     assert diag["history_score"](stats, "first") < diag["history_score"](stats, "second")
+    (job / "attempts.log").write_text(
+        "12:00:00 lane=fcc reason=ok code=0\n12:00:01 check code=124 reason=check-error\n"
+        "12:00:02 lane=fcc reason=ok code=0\n12:00:03 check code=1 reason=check-error\n"
+    )
+    assert diag["history_stats"]() == {}
     bad = [None, 42, [], {}, {"model": False}, {"model": []}, "", " "]
     fallbacks = diag["fallback_models"]
     assert fallbacks(json.dumps(bad + [{"model": "a/b"}, "x/y"])) == ["a/b", "x/y"]

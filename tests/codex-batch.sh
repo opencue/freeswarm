@@ -9,7 +9,7 @@ cleanup() {
   rm -rf -- "$tmp"
 }
 trap cleanup EXIT
-export HOME=$tmp FCC_BIN_DIR="$tmp/bin" CLAUDE_CONFIG_DIR="$tmp/claude"
+export HOME=$tmp FCC_BIN_DIR="$tmp/bin" CLAUDE_CONFIG_DIR="$tmp/claude" FCC_CLAUDE_BIN=/bin/true
 unset FCC_SESSION_ID CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID TMUX TMUX_PANE OMX_SESSION_ID
 skill="$HOME/.agents/skills/free-swarm"
 mkdir -p "$FCC_BIN_DIR" "$skill"
@@ -51,7 +51,7 @@ if "$FCC_BIN_DIR/codex-free-swarm" "$file" 2>"$tmp/error"; then exit 1; fi
 grep -q 'claude is not allowed' "$tmp/error"
 ! compgen -G "$HOME/.fcc/workers/*-first-*" >/dev/null || exit 1
 
-# Give a private test copy a stub sibling, exercising CLI quoting and HUD cleanup.
+# Give a private test copy a stub sibling, exercising CLI quoting and HUD lifetime.
 mkdir "$tmp/cli"
 cp bin/codex-free-swarm "$tmp/cli/"
 cat > "$tmp/cli/fcc-worker" <<'STUB'
@@ -80,21 +80,77 @@ run_check() {
 }
 run_check
 if command -v tmux >/dev/null; then
-  TMUX_PANE=$(tmux -S "$socket" -f /dev/null new-session -dP -x 120 -y 48 -F '#{pane_id}' 'sleep 30')
+  export PATH="$(getconf PATH):$PATH"
+  TMUX_PANE=$(tmux -S "$socket" -f /dev/null new-session -dP -x 120 -y 80 -F '#{pane_id}' 'sleep 60')
   export TMUX_PANE TMUX="$socket,1,0"
+  cli="$tmp/cli/codex-free-swarm"
   before=$(tmux list-panes -F '#{pane_id} #{pane_height} #{pane_active}')
   run_check
+  # A failed batch must not tear down the pane. Re-opening reuses it.
+  monitor=$("$cli" hud status)
+  [[ $monitor == %* && $("$cli" hud) == "$monitor" ]]
+  run_check
+  [[ $("$cli" hud status) == "$monitor" ]]
+  "$cli" hud close
   [[ $(tmux list-panes -F '#{pane_id} #{pane_height} #{pane_active}') == "$before" ]]
   # With another session below us, keep the OMX strip immediately after
   # Codex and put the monitor below both, without resizing that neighbour.
   export OMX_SESSION_ID=test
-  tmux split-window -d -v -l 14 -t "$TMUX_PANE" 'sleep 30'
-  tmux split-window -d -v -l 2 -t "$TMUX_PANE" 'sleep 30 # omx hud'
+  other=$(tmux split-window -d -v -l 38 -t "$TMUX_PANE" -P -F '#{pane_id}' 'sleep 60')
+  tmux split-window -d -v -l 2 -t "$TMUX_PANE" 'sleep 60 # omx hud'
+  tmux split-window -d -v -l 2 -t "$other" 'sleep 60 # omx hud'
   before=$(tmux list-panes -F '#{pane_id} #{pane_height} #{pane_active}')
   rm "$HOME/watching"
   run_check
+  "$cli" hud close
   [[ $(tmux list-panes -F '#{pane_id} #{pane_height} #{pane_active}') == "$before" ]]
+  # Two Codex panes in a single window, including concurrent opens, idle
+  # redraws, independent session filters and loss of one watcher.
+  export FCC_WORKER_DIR=$tmp/workers
+  live=$FCC_BIN_DIR/codex-free-swarm
+  other_hud() { TMUX_PANE=$other CODEX_THREAD_ID=thread-two "$live" hud "$@"; }
+  "$live" hud > "$tmp/a" & a=$!
+  "$live" hud > "$tmp/b" & b=$!
+  other_hud > "$tmp/c" & c=$!
+  wait "$a"; wait "$b"; wait "$c"
+  cmp "$tmp/a" "$tmp/b"
+  one=$(cat "$tmp/a"); two=$(cat "$tmp/c")
+  [[ $one != "$two" && $(tmux list-panes | wc -l) == 6 ]]
+  top() { tmux display-message -pt "$1" '#{pane_top}'; }
+  (( $(top "$TMUX_PANE") < $(top "$one") && $(top "$one") < $(top "$other") && $(top "$other") < $(top "$two") ))
+  wait_text() {
+    local content
+    for _ in {1..75}; do
+      content=$(tmux capture-pane -pt "$1")
+      if [[ $content == *"$2"* && $content != *"$3"* ]]; then return; fi
+      sleep .1
+    done
+    echo "Missing $2 in $1" >&2; return 1
+  }
+  wait_text "$one" 'waiting for workers' thread-two
+  for thread in thread-one thread-two; do
+    dir=$FCC_WORKER_DIR/$thread
+    mkdir "$dir"; echo $$ > "$dir/pid"
+    printf 'session=%s\nname=%s\n' "$thread" "$thread" > "$dir/meta"
+  done
+  wait_text "$one" thread-one thread-two
+  wait_text "$two" thread-two thread-one
+  touch "$FCC_WORKER_DIR/thread-one/exit"
+  wait_text "$one" 'waiting for workers' thread-one
+  tmux select-pane -t "$other"
+  "$live" hud close
+  [[ $(other_hud status) == "$two" ]]
+  [[ $(tmux display-message -pt "$other" '#{pane_active}') == 1 ]]
+  other_hud close
+  tmux select-pane -t "$TMUX_PANE"
+  [[ $(tmux list-panes -F '#{pane_id} #{pane_height} #{pane_active}') == "$before" ]]
+  one=$("$live" hud)
+  tmux kill-pane -t "$one"
+  [[ $("$live" hud) != "$one" ]]
+  "$live" hud close
 fi
 ./uninstall.sh --link-only
 [[ ! -L $skill && ! -L $FCC_BIN_DIR/codex-free-swarm && -f $tmp/preserved/SKILL.md ]]
+[[ ! -L $FCC_BIN_DIR/fcc-worker ]]
+grep -qx original "$FCC_BIN_DIR/fcc-worker"
 echo 'codex batch: ok'

@@ -24,6 +24,7 @@ if bin/fcc-worker hud --open --watch 2>/dev/null; then exit 1; fi
 
 # Exercise real registration, without ever starting a provider or health probe.
 export PATH="$FCC_WORKER_DIR:$PATH" FCC_DIAG_CACHE="$FCC_WORKER_DIR/cache"
+export FCC_CLAUDE_BIN=/bin/true
 echo '{}' > "$FCC_DIAG_CACHE"
 for cmd in setsid systemctl systemd-run fcc-codex; do ln -s /bin/true "$FCC_WORKER_DIR/$cmd"; done
 if FCC_SESSION_ID=$'bad\nsession=other' bin/fcc-worker run -n invalid -d "$PWD" example 2>/dev/null; then exit 1; fi
@@ -33,6 +34,16 @@ echo "claude | paid | $PWD | read | example" >> "$FCC_WORKER_DIR/tasks"
 if bin/fcc-worker swarm -F off -f "$FCC_WORKER_DIR/tasks" 2>"$FCC_WORKER_DIR/error"; then exit 1; fi
 grep -q 'claude is not allowed' "$FCC_WORKER_DIR/error"
 if bin/fcc-worker swarm -f "$FCC_WORKER_DIR/tasks" extra -F off 2>/dev/null; then exit 1; fi
+! compgen -G "$FCC_WORKER_DIR/*-first-*" >/dev/null || exit 1
+echo "free | first | $PWD | read | example" > "$FCC_WORKER_DIR/tasks"
+echo "free | unsafe | $HOME | write | example" >> "$FCC_WORKER_DIR/tasks"
+if bin/fcc-worker swarm -F off -c true -f "$FCC_WORKER_DIR/tasks" 2>"$FCC_WORKER_DIR/error"; then exit 1; fi
+! compgen -G "$FCC_WORKER_DIR/*-first-*" >/dev/null || exit 1
+echo "free | first | $PWD | read | example" > "$FCC_WORKER_DIR/tasks"
+echo "codex | absent | $PWD | write | example" >> "$FCC_WORKER_DIR/tasks"
+mv "$FCC_WORKER_DIR/fcc-codex" "$FCC_WORKER_DIR/hidden-codex"
+if PATH="$FCC_WORKER_DIR:$(getconf PATH)" bin/fcc-worker swarm -F off -f "$FCC_WORKER_DIR/tasks" 2>/dev/null; then exit 1; fi
+mv "$FCC_WORKER_DIR/hidden-codex" "$FCC_WORKER_DIR/fcc-codex"
 ! compgen -G "$FCC_WORKER_DIR/*-first-*" >/dev/null || exit 1
 echo "free | second | $PWD | read | -Fon" > "$FCC_WORKER_DIR/tasks"
 echo "codex | third | $PWD | Read,Glob,Grep | example" >> "$FCC_WORKER_DIR/tasks"

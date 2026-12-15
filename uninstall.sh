@@ -3,11 +3,18 @@
 set -u
 BIN=${FCC_BIN_DIR:-${FREESWARM_BIN:-$HOME/.local/bin}}; CLAUDE_DIR=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
 HERE=$(cd "$(dirname "$0")" && pwd)
+stamp=freeswarm-$(realpath "$HERE" | sha256sum | cut -c1-16)
 skill=$HOME/.agents/skills/free-swarm
 if [[ -L $skill && $skill -ef $HERE/skills/free-swarm ]]; then rm -- "$skill"; fi
 for f in fcc-worker fcc-bughunter fcc-diag claude-fcc-hud fcc-serverstate fcc-statusline codex-free-swarm; do
   if [[ -L $BIN/$f ]]; then
-    [[ $BIN/$f -ef $HERE/bin/$f ]] && rm -- "$BIN/$f"
+    [[ $BIN/$f -ef $HERE/bin/$f ]] || continue
+    backup=$BIN/$f.bak-$stamp
+    if [[ -f $backup || -L $backup ]]; then
+      mv -T -- "$backup" "$BIN/$f" || exit 1
+    else
+      rm -- "$BIN/$f" || exit 1
+    fi
   elif [[ ${1:-} != --link-only ]]; then
     rm -f -- "$BIN/$f"
   fi

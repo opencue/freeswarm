@@ -17,11 +17,12 @@ ln -s /bin/true "$tmp/systemctl"
 ln -s /bin/false "$tmp/systemd-run"
 ln -s /bin/true "$tmp/tmux"
 ln -s /bin/false "$tmp/fcc-serverstate"
-printf '{"providers":{"a":{"retry":true}}}\n' > "$tmp/.fcc/serverstate.json"
+printf '{"providers":{"a":{"retry":true},"quiet":{"last":null,"ok":0,"429":0}}}\n' > "$tmp/.fcc/serverstate.json"
 (
   export HELPERS=$tmp
   source <(sed -n '/^max_workers() {/,/^# Per-provider slots/p' "$worker")
   provider_backing_off a
+  if provider_backing_off quiet; then echo 'backoff without throttling' >&2; exit 1; fi
   touch -d '2 minutes ago' "$tmp/.fcc/serverstate.json"
   if provider_backing_off a; then echo 'stale backoff' >&2; exit 1; fi
 )
@@ -30,6 +31,10 @@ cat > "$tmp/model" <<'STUB'
 #!/usr/bin/env bash
 set -eu
 read -r task
+if [[ $PWD == */fallback && $task != *HANDOFF* ]]; then
+  printf '{"ts":%s,"states":{"b/two":{"state":"ok"}}}\n' "$(date +%s)" > "$FCC_DIAG_CACHE"
+  exit 1
+fi
 echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"read","name":"Read"}]}}'
 for _ in {1..120}; do [[ ! -e hold ]] && break; sleep .1; done
 echo '{"type":"result","is_error":false,"result":"ok"}'
@@ -67,4 +72,33 @@ until_file "$FCC_WORKER_DIR/$retry/check.log"
 "$worker" stop "$retry" >/dev/null
 until_file "$FCC_WORKER_DIR/$retry/exit"
 grep -qx 130 "$FCC_WORKER_DIR/$retry/exit"
+
+# Limit check output while a noisy command is still running, not only on exit.
+job=$("$worker" run -k lean -d . -n noisy -a read -c 'printf "%0800000d" 0; echo END; sleep 2; exit 9' example)
+dir=$FCC_WORKER_DIR/$job
+until_file "$dir/check.log"
+sleep .5
+(( $(stat -c %s "$dir/check.log") <= 65536 ))
+until_file "$dir/exit"
+grep -q 'check code=9' "$dir/attempts.log"
+[[ $(tail -c 4 "$dir/check.log") == END ]]
+job=$(FCC_CHECK_TIMEOUT=1 "$worker" run -k lean -d . -n timeout -a read -c 'sleep 10' example)
+until_file "$FCC_WORKER_DIR/$job/exit"
+grep -q 'reason=check-error' "$FCC_WORKER_DIR/$job/attempts.log"
+
+# An unrouted first attempt must respect provider limits once a model is known.
+export FCC_MAX_ACTIVE=2 FCC_MAX_WORKERS=1
+mkdir "$tmp/fallback"
+printf '{"ts":%s,"states":{"b/two":{"state":"ok"}}}\n' "$(date +%s)" > "$FCC_DIAG_CACHE"
+touch hold
+busy=$("$worker" run -k lean -d . -n busy -a read example)
+until_file "$FCC_WORKER_DIR/$busy/active"
+echo 'MODEL=a/one' > "$tmp/.fcc/.env"
+echo '{}' > "$FCC_DIAG_CACHE"
+fallback=$(FCC_FREE_RETRIES=1 "$worker" run -k lean -d "$tmp/fallback" -n fallback -a read example)
+until_file "$FCC_WORKER_DIR/$fallback/queued"
+grep -qx 'model=b/two' "$FCC_WORKER_DIR/$fallback/meta"
+rm hold
+until_file "$FCC_WORKER_DIR/$fallback/exit"
+grep -qx 0 "$FCC_WORKER_DIR/$fallback/exit"
 echo 'scheduler: ok'

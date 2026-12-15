@@ -493,8 +493,10 @@ def diag_label(info):
 rows = []
 if ROOT.is_dir():
     for worker in sorted(ROOT.iterdir()):
+        if not (os.environ.get("FCC_HUD_FORCE_ALIVE") or alive(worker)):
+            continue
         info = meta(worker / "meta")
-        if (info.get("session") != session and not os.environ.get("FCC_HUD_ALL")) or not (os.environ.get("FCC_HUD_FORCE_ALIVE") or alive(worker)):
+        if info.get("session") != session and not os.environ.get("FCC_HUD_ALL"):
             continue
         started = int(info["started"]) if info.get("started", "").isdigit() else int(time.time())
         model_raw = info.get("model", "")
@@ -509,7 +511,7 @@ if ROOT.is_dir():
         think = text = ""
         if (worker / "queued").exists():
             try: since = time.time() - float((worker / "queued").read_text().strip())
-            except ValueError: since = 0.0
+            except (OSError, ValueError): since = 0.0
             act, tools, quiet = [f"⏳ sorban vár szabad helyre ({timer(since)})"], 0, 0.0
         elif "kind" not in info:  # launched by an older fcc-worker: plain JSON, no live events
             act, tools, quiet = ["régi formátum — csak a végén látszik"], "?", 0.0
@@ -582,6 +584,10 @@ for i, (name, model, phase, act, tools, quiet, elapsed, diag, think, text, model
         nsteps = max(1, int(os.environ.get("FCC_HUD_STEPS", "4")))
     except ValueError:
         nsteps = 4
+    # A persistent pane can show a different number of workers each wave.
+    height = os.environ.get("FCC_HUD_ROWS", "")
+    if height.isdigit():
+        nsteps = min(nsteps, max(1, (int(height) - 1) // len(rows) - 1))
     raw = act[-nsteps:]
     shown = [tr_step(x) for x in raw]
     # A failed call the worker moved past (a later call ran) is shown as recovered, not as a failure.

@@ -16,13 +16,14 @@ lookups and drafts to free workers. Never silently substitute paid models.
    For new files request Write, not Edit. No commits, pushes or nested agents.
 3. Run **one** `codex-free-swarm [-c 'trusted check'] TASKS_FILE` per independent wave.
    Optional `-c` checks writers only (Linux bwrap, read-only /work, no network).
-   Run integration tests in the usual queue. The thread-only HUD appears below Codex
-   in tmux. No need to poll, open another window or paste transcripts.
+   Run integration tests in the usual queue. Each Codex pane keeps its own
+   thread-only HUD below it in tmux. Reuse it across waves; never close it on completion.
 4. Inspect the one-line results and actual diffs. Use `fcc-worker result ID`
    only for blockers or missing evidence. Retry only the failed slice with a
    precise correction. Review decisions, run required integration checks and
    report verified outcomes. A blank HUD does not prove success.
 
-For a HUD-only request, use `FCC_SESSION_ID="$CODEX_THREAD_ID" fcc-worker hud`
-for a snapshot or `fcc-worker hud --watch` in a pane below the current one.
+For a HUD-only request use `codex-free-swarm hud` to open or reuse it,
+`codex-free-swarm hud status` to check it, and `codex-free-swarm hud close`
+only when asked. No tmux? Use `FCC_SESSION_ID="$CODEX_THREAD_ID" fcc-worker hud`.
 Never use `top` or `stop all`: they include unrelated sessions.

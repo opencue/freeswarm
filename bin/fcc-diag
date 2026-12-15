@@ -97,7 +97,7 @@ def env_values():
 # (kimi-k3.1-pro: 1 ok in 20, 2026-12-11), so history ranks healthy models and benches poor ones.
 HISTORY_DAYS = float(os.environ.get("FCC_DIAG_HISTORY_DAYS", "7"))
 POOR_MIN_N, POOR_RATE = 8, 0.25
-NEUTRAL = {"manual", "stopped"}   # user actions say nothing about the model
+NEUTRAL = {"manual", "stopped", "check-error"}  # user actions and local infrastructure
 
 
 def history_stats():

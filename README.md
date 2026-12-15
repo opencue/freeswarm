@@ -39,10 +39,20 @@ Start a new Codex thread in your project and ask:
 > Give me file:line evidence and verify any gaps yourself.
 
 Codex plans the split, runs one batch and verifies the evidence. In tmux,
-the temporary HUD appears **below the current Codex pane**, tracks only this
-thread and closes when the batch finishes. A zoomed pane or one shorter than
-20 rows is left alone. No tmux? The command still works;
-use `fcc-worker hud` for a snapshot or `fcc-worker hud --watch` in the same session.
+each Codex pane gets its **own HUD below it**, scoped to the current thread.
+It stays visible between batches, even after a failure. Repeated launches
+reuse it; closing it never stops workers or another pane's HUD.
+
+```bash
+codex-free-swarm hud          # open or reuse this pane's monitor
+codex-free-swarm hud status   # print its tmux pane ID if open
+codex-free-swarm hud close    # close only this monitor
+```
+
+The monitor follows the Codex process (or the owning pane outside Codex).
+The next batch reopens a closed monitor. A zoomed pane or one with fewer
+than 12 rows is left alone. Batches also run without tmux; use
+`fcc-worker hud` for a snapshot or `fcc-worker hud --watch` in the same session.
 
 Try this in a FreeSwarm checkout, from a Codex shell (outside Codex, set
 a unique `FCC_SESSION_ID` for your session):
@@ -178,7 +188,9 @@ Python ≥ 3.10, [uv](https://docs.astral.sh/uv/), the Claude Code CLI, and at l
 No keys are stored in this repo. The installer asks for yours, or reads them from the
 environment or an existing `~/.fcc/.env`, and writes them only to `~/.fcc/.env`.
 Options: `--codex`, `--link-only`, `--yes`, `--no-systemd`, `--no-claude`, `--no-tmux`, `--no-test`, `--no-route`.
-Remove links from this checkout with `./uninstall.sh --link-only`. For the full install, use `./uninstall.sh` (`--purge` also deletes `~/.fcc`).
+Remove this checkout's links and restore commands it backed up with
+`./uninstall.sh --link-only`. For the full install, use `./uninstall.sh`
+(`--purge` also deletes `~/.fcc`).
 
 `install.sh` patches one validation in the installed FCC so it accepts
 `thinking.display: "updates"`, which current Claude Code sends. Re-run it after upgrading FCC.
@@ -192,7 +204,8 @@ fcc-worker run -n docs -d ~/scratch/docs -a write -t 900 "Write a README for ./t
 fcc-worker run -n find -d ~/repo -a read "Where is the retry logic for uploads? file:line"
 fcc-worker run -n hard -d ~/wt/feature -a write -m claude "…"   # real Claude in the same swarm
 fcc-worker run -e codex -n x -d ~/wt/x -a write "…"            # free attempt as Codex CLI
-codex-free-swarm [-c CMD] tasks.txt  # lean + temporary Codex HUD
+codex-free-swarm [-c CMD] tasks.txt  # lean + persistent Codex HUD
+codex-free-swarm hud [open|status|close]
 fcc-worker swarm --lean -f tasks.txt [-c CMD]
 fcc-worker hud [--watch|--open]       # this session; --open creates a separate tmux window
 fcc-worker swarm -f tasks.txt [-t SEC] [-w]   # mixed swarm; -w waits, exit 0 only if all done
@@ -264,10 +277,12 @@ The default lean limit is 12 Claude Code turns per attempt.
 
 - [FreeLLMAPI](https://github.com/tashfeenahmed/freellmapi): review
   [setup.sh](extras/freellmapi/setup.sh) and [register-fcc.sh](extras/freellmapi/register-fcc.sh)
-  before running them. They install a separate local router, import provider keys
-  and register it with FCC. Neither runs during normal installation.
+  before running them. Setup builds a pinned checkout, imports keys over stdin
+  into the router database and installs a separate user service. Registration
+  refuses to overwrite a different endpoint or mismatched key. Neither runs
+  during normal installation.
 - [tmux popup](extras/tmux/freeswarm.tmux.conf): optional `prefix + F` for the
-  all-session view. Codex's temporary HUD does not need it.
+  all-session view. Codex's per-pane HUD does not need it.
 
 ## Star history
 

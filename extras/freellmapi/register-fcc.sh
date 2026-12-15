@@ -7,7 +7,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 BIN=${FCC_BIN_DIR:-${FREESWARM_BIN:-$HOME/.local/bin}}
 [[ -x $BIN/fcc-diag ]] || { echo 'Install fcc-diag before registering a provider' >&2; exit 1; }
-python3 - "$HERE/../../bin/fcc-diag" <<'PY'
+python3 -I - "$HERE/../../bin/fcc-diag" <<'PY'
 import json, os, re, runpy, sys, urllib.request
 data = os.environ.get("FREELLMAPI_DATA", os.path.expanduser("~/.freellmapi"))
 m = re.search(r"^FREELLMAPI_KEY=(.*)$", open(os.path.join(data, ".env")).read(), re.M)
@@ -30,6 +30,11 @@ values = {"display_name": "FreeLLMAPI", "base_url": "http://127.0.0.1:3001/v1",
 # A new provider takes its key as {"revision": null, "entries": [...]}; an update keeps the
 # saved key (changing it needs the revision the Admin UI holds, so do that in /admin).
 if existing:
+    provider = existing[0]
+    if any(provider.get(k) != values[k] for k in ("base_url", "api_format")):
+        sys.exit("Different provider named FreeLLMAPI; resolve the conflict in FCC admin first")
+    if diag["first_key"](provider.get("api_keys")) != m.group(1).strip():
+        sys.exit("Refresh the saved FreeLLMAPI key in FCC admin before rerouting")
     mutation = {"action": "update", "provider_id": existing[0]["provider_id"], "values": values}
 else:
     keys = {"revision": None, "entries": [{"value": m.group(1).strip()}]}

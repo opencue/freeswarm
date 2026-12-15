@@ -47,12 +47,15 @@ fi
 install_commands() (
   local f dest stamp
   local changed=()
-  stamp=$(date +%Y%m%d-%H%M%S)-$$
+  # Reserve a deterministic backup for this checkout, so uninstall can
+  # restore the exact original without guessing from timestamps.
+  stamp=freeswarm-$(realpath "$HERE" | sha256sum | cut -c1-16)
   mkdir -p "$BIN"
   if (( LINK_ONLY )); then
     for f in "${COMMANDS[@]}"; do
       [[ -x $HERE/bin/$f ]] || die "Missing command: $f"
       [[ ! -d $BIN/$f ]] || die "Not replacing directory: $BIN/$f"
+      [[ $BIN/$f -ef $HERE/bin/$f ]] && continue
       [[ ! -e $BIN/$f.bak-$stamp && ! -L $BIN/$f.bak-$stamp ]] || die "Backup already exists for $f"
     done
     rollback() {

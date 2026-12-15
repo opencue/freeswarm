@@ -77,6 +77,22 @@ lean_access() {
   [[ $1 == read || $1 == write || $1 =~ ^(Read|Glob|Grep|Edit|Write)(,(Read|Glob|Grep|Edit|Write))*$ ]]
 }
 
+# Called for every row before any work starts, and again for standalone runs.
+validate_launch() {
+  local name=$1 dir=$2 engine=$3 check=$4
+  [[ -n $name && $name != */* && ! $name$dir =~ [[:cntrl:]] ]] || die "invalid worker name or path"
+  case $engine in
+    codex) command -v fcc-codex >/dev/null || die "fcc-codex not found (free-claude-code)" ;;
+    claude) command -v "${FCC_CLAUDE_BIN:-$HOME/.local/bin/claude}" >/dev/null || die "Claude Code CLI not found" ;;
+    *) die "-e must be claude or codex" ;;
+  esac
+  if [[ -n $check ]]; then
+    command -v bwrap >/dev/null || die "-c requires bubblewrap (bwrap); refusing an unsandboxed check"
+    [[ $dir != / && $HOME/ != "$dir/"* && $ROOT/ != "$dir/"* && $dir/ != "$ROOT/"* ]] ||
+      die "-c requires a dedicated task directory"
+  fi
+}
+
 cmd_run() {
   local scope
   scope=$(session_id) || return 2
@@ -107,15 +123,11 @@ cmd_run() {
   esac
   local prompt="${1:-}"
   [ -n "$prompt_file" ] && prompt=$(cat "$prompt_file")   # large prompts (a whole diff) stay off argv
-  case "$engine" in claude|codex) ;; *) die "-e must be claude or codex" ;; esac
-  [ "$engine" = codex ] && { command -v fcc-codex >/dev/null || die "fcc-codex not found (free-claude-code)"; }
   [ -n "$dir" ] && [ -d "$dir" ] || die "-d DIR must be an existing directory"
   dir=$(realpath -- "$dir")
   [ -n "$prompt" ] || die "missing task prompt"
-  if [[ -n $check ]]; then
-    command -v bwrap >/dev/null || die "-c requires bubblewrap (bwrap); refusing an unsandboxed check"
-    [[ $dir != / && $HOME/ != "$dir/"* && $ROOT/ != "$dir/"* ]] || die "-c requires a dedicated task directory"
-  fi
+  [[ $timeout =~ ^[1-9][0-9]*$ ]] || die "-t must be a positive number of seconds"
+  validate_launch "$name" "$dir" "$engine" "$check"
   # A manually started FCC (--no-systemd) has no service to query.
   local url=${FCC_URL:-http://127.0.0.1:8082}
   { [[ ${url%/} == http://127.0.0.1:8082 ]] && systemctl --user is-active --quiet fcc-server 2>/dev/null; } ||
@@ -123,7 +135,7 @@ cmd_run() {
     die "fcc-server is not running (start fcc-server or its systemd user service)"
   # FCC silently routes an unknown model to its default: reject a pinned -m it does not list.
   if [ -n "$model_override" ] && [ "$model_override" != claude ]; then
-    local known; known=$(python3 - "${FCC_URL:-http://127.0.0.1:8082}" "$model_override" <<'PY' 2>/dev/null
+    local known; known=$(python3 -I - "${FCC_URL:-http://127.0.0.1:8082}" "$model_override" <<'PY' 2>/dev/null
 import json, sys, urllib.request
 base, want = sys.argv[1].rstrip("/"), sys.argv[2]
 names = set()
@@ -161,7 +173,7 @@ PY
       for w2 in "$ROOT"/*/; do is_running "${w2%/}" && running=$((running + 1)); done
       local arr=($cands)
       # round-robin over the ok models only; limited ones join when nothing ok is left
-      local okn; okn=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(sum(1 for m in sys.argv[2:] if d["states"][m]["state"]=="ok"))' "${FCC_DIAG_CACHE:-$HOME/.fcc/diag.json}" "${arr[@]}" 2>/dev/null || echo 0)
+      local okn; okn=$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(sum(1 for m in sys.argv[2:] if d["states"][m]["state"]=="ok"))' "${FCC_DIAG_CACHE:-$HOME/.fcc/diag.json}" "${arr[@]}" 2>/dev/null || echo 0)
       [ "${okn:-0}" -ge 2 ] && arr=("${arr[@]:0:$okn}")
       model="${arr[$((running % ${#arr[@]}))]}"
     fi
@@ -215,7 +227,7 @@ cmd_exec() {
   [[ "$tries" =~ ^[0-9]+$ ]] || tries=1
   [ "$(meta_get "$w" pinned)" = 1 ] && tries=0
   while [ "$lane" = fcc ] && [ "$tries" -gt 0 ] && { [ "$takeover" != off ] || [ "$kind" = lean ]; } &&
-        case "$reason" in stalled|thinking|timeout|failed|notools|nowrites|missing-edit|check) true ;; *) false ;; esac; do
+        case "$reason" in stalled|thinking|timeout|failed|notools|nowrites|missing-edit|write-failed|check) true ;; *) false ;; esac; do
     tries=$((tries - 1))
     next=$(candidates "${tried[@]}" | awk '{print $1}')
     [ -n "$next" ] || break
@@ -223,6 +235,7 @@ cmd_exec() {
     handoff "$w" "$reason" > "$w/handoff.txt"
     meta_set "$w" switched_from "$(meta_get "$w" model) ($reason)"
     meta_set "$w" model "$next"
+    meta_set "$w" unrouted 0
     rm -f "$w/active"
     claim_slot "$w" "${tried[@]}" || { reason=stopped; break; }
     if [ "$takeover" != off ] && [ -f "$w/ctl.takeover" ]; then
@@ -237,7 +250,7 @@ cmd_exec() {
   if [ "$lane" = fcc ] && [ -z "$reason" ] && [ "$kind" = review ] && ! review_clean "$w"; then
     reason=review
   fi
-  if [ "$lane" = fcc ] && [ -n "$reason" ] && [ "$reason" != stopped ] && [ "$takeover" != off ]; then
+  if [[ $lane == fcc && -n $reason && $reason != stopped && $reason != check-error && $takeover != off ]]; then
     rm -f "$w/active"
     mv -f "$w/out.json" "$w/fcc.json" 2>/dev/null
     meta_set "$w" phase claude
@@ -252,7 +265,7 @@ cmd_exec() {
     stalled|thinking) echo 125 > "$w/exit" ;;
     denied) echo 126 > "$w/exit" ;;
     stopped) echo 130 > "$w/exit" ;;
-    check) echo 3 > "$w/exit" ;;
+    check|check-error) echo 3 > "$w/exit" ;;
     *) [ "${ATTEMPT_CODE:-1}" -ne 0 ] && echo "$ATTEMPT_CODE" > "$w/exit" || echo 1 > "$w/exit" ;;
   esac
 }
@@ -260,7 +273,7 @@ cmd_exec() {
 # One attempt, then the -c check: free models claim "done" without the task working.
 # Without check.sh this is just run_attempt. A failed check sets ATTEMPT_REASON=check.
 run_checked() {
-  local w=$1 rc child limit=${FCC_CHECK_TIMEOUT:-600}
+  local w=$1 rc child log_fd logger marker limit=${FCC_CHECK_TIMEOUT:-600}
   run_attempt "$@"
   [ -f "$w/check.sh" ] || return 0
   # An earlier attempt's verdict says nothing about this one.
@@ -269,13 +282,25 @@ run_checked() {
   # A trusted command can still run worker-edited code. Expose read-only
   # system tools and the task tree, not the supervisor's home, env or network.
   [[ $limit =~ ^[1-9][0-9]*$ ]] || limit=600
+  # Stream into a bounded tail, not an ever-growing file. A single start
+  # byte distinguishes sandbox startup errors from a failing test.
+  rm -f -- "$w/check.started"
+  exec {log_fd}> >(
+    {
+      IFS= read -r -N 1 marker || marker=""
+      if [[ $marker == + ]]; then touch "$w/check.started"; else printf %s "$marker"; fi
+      cat
+    } | tail -c 65536 > "$w/check.log"
+  )
+  logger=$!
   setsid env -i PATH=/usr/bin:/bin HOME=/tmp LANG=C.UTF-8 \
     timeout -k 2 "$limit" "$(command -v bwrap)" --unshare-all --new-session --die-with-parent \
     --ro-bind /usr /usr --ro-bind /bin /bin --ro-bind-try /lib /lib --ro-bind-try /lib64 /lib64 \
     --proc /proc --dev /dev --tmpfs /tmp --ro-bind "$PWD" /work --chdir /work \
-    --ro-bind "$w/check.sh" /check.sh /bin/bash --noprofile --norc /check.sh \
-    < /dev/null > "$w/check.log" 2>&1 &
+    --ro-bind "$w/check.sh" /check.sh /bin/bash --noprofile --norc -c \
+      'printf +; exec /bin/bash --noprofile --norc /check.sh' < /dev/null >&"$log_fd" 2>&1 &
   child=$!
+  exec {log_fd}>&-
   while kill -0 "$child" 2>/dev/null; do
     if [[ -f $w/ctl.stop ]]; then
       kill -TERM "$child" 2>/dev/null
@@ -285,11 +310,17 @@ run_checked() {
   done
   wait "$child"
   rc=$?
-  tail -c 65536 "$w/check.log" > "$w/check.log.tmp" && mv -f "$w/check.log.tmp" "$w/check.log"
+  wait "$logger" || rc=125
   if [[ -f $w/ctl.stop ]]; then
     printf '%s check code=%s reason=stopped\n' "$(date +%T)" "$rc" >> "$w/attempts.log"
     ATTEMPT_REASON=stopped
     meta_set "$w" check_result stopped
+    return 0
+  fi
+  if [[ ! -f $w/check.started || $rc == 124 || $rc == 125 || $rc == 137 ]]; then
+    printf '%s check code=%s reason=check-error\n' "$(date +%T)" "$rc" >> "$w/attempts.log"
+    ATTEMPT_REASON=check-error
+    meta_set "$w" check_result error
     return 0
   fi
   printf '%s check code=%s\n' "$(date +%T)" "$rc" >> "$w/attempts.log"
@@ -310,15 +341,15 @@ review_clean() {
 
 # stdin text → one stream-json user message line on stdout.
 json_user_msg() {
-  python3 -c 'import json,sys; print(json.dumps({"type":"user","message":{"role":"user","content":sys.stdin.read()}}))'
+  python3 -I -c 'import json,sys; print(json.dumps({"type":"user","message":{"role":"user","content":sys.stdin.read()}}))'
 }
 
-# Count unresolved missing-file Edits per path and confirm actual write results.
+# Count unresolved errors per path and confirm actual write results.
 # A tool request alone is not evidence that the file changed.
 edit_status() {
-  python3 - "$1" <<'PY'
+  python3 -I - "$1" <<'PY'
 import json, sys
-calls, missing = {}, {}
+calls, missing, failed = {}, {}, set()
 written = denied = False
 for line in open(sys.argv[1], errors="replace"):
     try: event = json.loads(line)
@@ -333,12 +364,16 @@ for line in open(sys.argv[1], errors="replace"):
             if not isinstance(path, str) or not path: continue
             if not b.get("is_error"):
                 missing.pop(path, None)
+                failed.discard(path)
                 written = True
             elif "permission denied" in str(b.get("content")).lower():
                 denied = True
-            elif name == "Edit" and "File does not exist." in str(b.get("content")):
-                missing[path] = missing.get(path, 0) + 1
-print(max(missing.values(), default=0), "denied" if denied else "wrote" if written else "nowrites")
+            else:
+                failed.add(path)
+                if name == "Edit" and "File does not exist." in str(b.get("content")):
+                    missing[path] = missing.get(path, 0) + 1
+status = "wrote" if written else "nowrites"
+print(max(missing.values(), default=0), "denied" if denied else "failed" if failed else status)
 PY
 }
 
@@ -486,7 +521,7 @@ $task" < /dev/null > "$w/out.json" 2>> "$w/stderr.log" &
       # Only whole new lines are scanned (no overlap, no half-written event).
       size=$(stat -c %s "$w/out.json" 2>/dev/null || echo 0)
       if [ "$size" -gt "$off" ]; then
-        read -r off hit think < <(python3 -c 'import re,sys
+        read -r off hit think < <(python3 -I -c 'import re,sys
 f=open(sys.argv[1],"rb"); o=int(sys.argv[2]); f.seek(o); b=f.read(); i=b.rfind(b"\n")+1; b=b[:i]
 hit=re.search(rb"\"(text_delta|input_json_delta|tool_use|tool_result)\"|\"type\":\"(user|result)\"", b)
 think=re.search(rb"\"thinking_delta\"|\"type\":\"thinking\"", b)
@@ -541,7 +576,8 @@ print(o+i, 1 if hit else 0, 1 if think else 0)' "$w/out.json" "$off" 2>/dev/null
   if (( watch_edits )) && [[ -z $ATTEMPT_REASON ]]; then
     read -r failures writes < <(edit_status "$w/out.json") || ATTEMPT_REASON=failed
     if [[ $writes == denied ]]; then ATTEMPT_REASON=denied
-    elif (( failures )); then ATTEMPT_REASON=missing-edit; fi
+    elif (( failures )); then ATTEMPT_REASON=missing-edit
+    elif [[ $writes == failed ]]; then ATTEMPT_REASON=write-failed; fi
   fi
   if [ -z "$ATTEMPT_REASON" ]; then
     local rc=0; last_result_ok "$w/out.json" || rc=$?
@@ -550,7 +586,7 @@ print(o+i, 1 if hit else 0, 1 if think else 0)' "$w/out.json" "$off" 2>/dev/null
     # BugHunter reviews the diff in its prompt and is told to use no tools: zero calls is correct.
     case "$(meta_get "$w" role)" in bughunter*) [ "$rc" -eq 3 ] && rc=0 ;; esac
     if [ "$ATTEMPT_CODE" -ne 0 ] || [ "$rc" -eq 1 ]; then ATTEMPT_REASON=failed
-    elif [ "$rc" -eq 2 ]; then meta_set "$w" denied_calls "$(grep -a '"type":"result"' "$w/out.json" | tail -1 | python3 -c 'import json,sys; print(len(json.loads(sys.stdin.read()).get("permission_denials") or []))' 2>/dev/null)"
+    elif [ "$rc" -eq 2 ]; then meta_set "$w" denied_calls "$(grep -a '"type":"result"' "$w/out.json" | tail -1 | python3 -I -c 'import json,sys; print(len(json.loads(sys.stdin.read()).get("permission_denials") or []))' 2>/dev/null)"
       [ "$(meta_get "$w" kind)" = lean ] && ATTEMPT_REASON=denied
     elif [ "$rc" -eq 3 ]; then ATTEMPT_REASON=notools; fi
     # A free write task that reports "done" without changing anything made it up.
@@ -568,7 +604,7 @@ print(o+i, 1 if hit else 0, 1 if think else 0)' "$w/out.json" "$off" 2>/dev/null
 # codex exec --json events in $1/out.json (+ -o last.md) → a stream-json "result" line on stdout.
 # is_error unless a turn completed and none failed; tool_calls counts commands/edits/MCP calls.
 codex_result() {
-  python3 - "$1/out.json" "$1/last.md" "$2" "$3" <<'PY' 2>/dev/null
+  python3 -I - "$1/out.json" "$1/last.md" "$2" "$3" <<'PY' 2>/dev/null
 import json, sys, time
 path, last, code, start = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
 text, err, turns, calls, failed = "", "", 0, 0, False
@@ -598,7 +634,7 @@ PY
 stall_diag() {
   local w=$1 reason=$2
   local short
-  short=$(python3 - "$w" "$reason" "$HOME/.fcc" "$(meta_get "$w" model)" "$(meta_get "$w" started)" \
+  short=$(python3 -I - "$w" "$reason" "$HOME/.fcc" "$(meta_get "$w" model)" "$(meta_get "$w" started)" \
             "$(ls -d "$ROOT"/*/ 2>/dev/null | while read -r d; do is_running "${d%/}" && echo x; done | wc -l)" <<'PY' 2>/dev/null
 import collections, json, os, re, sys, time
 from datetime import datetime
@@ -688,7 +724,7 @@ PY
 
 # Handoff note for Claude: what the free worker already did, so it continues instead of restarting.
 handoff() {
-  python3 - "$1/fcc.json" "$2" "$1/inbox.sent" "$(meta_get "$1" kind)" <<'PY' 2>/dev/null
+  python3 -I - "$1/fcc.json" "$2" "$1/inbox.sent" "$(meta_get "$1" kind)" <<'PY' 2>/dev/null
 import json, sys
 path, reason = sys.argv[1], sys.argv[2]
 touched, cmds, last = [], [], ""
@@ -738,7 +774,7 @@ PY
 # 3 = claimed done without a single real tool call (tool use written as text)
 # (a weak model that keeps trying tools it was not granted has not done the task).
 last_result_ok() {
-  python3 -c 'import json,sys
+  python3 -I -c 'import json,sys
 lines=[l for l in open(sys.argv[1],errors="replace").read().splitlines() if l.strip()]
 d=json.loads(lines[-1]) if lines else {}
 if d.get("type")!="result" or d.get("is_error"): sys.exit(1)
@@ -760,7 +796,7 @@ wrote_files() {
 # True when a fresh diag cache (<15 min, the refresh interval) says no free model is healthy
 # and fcc-diag did not flag that verdict as suspect (all probes failed locally while FCC served).
 free_all_down() {
-  python3 -c 'import json,sys,time
+  python3 -I -c 'import json,sys,time
 d=json.load(open(sys.argv[1]))
 sys.exit(0 if time.time()-d.get("ts",0)<900 and not d.get("healthy") and not d.get("suspect") else 1)' \
     "${FCC_DIAG_CACHE:-$HOME/.fcc/diag.json}" 2>/dev/null
@@ -772,7 +808,7 @@ meta_set() { printf '%s=%s\n' "$2" "$3" >> "$1/meta"; }
 # Free models worth trying, best first: ok > slow > limited (429 is temporary; FCC's own
 # fallback chain absorbs it), never down / bad-output / cooling down. Args: models to skip.
 candidates() {
-  python3 - "${FCC_DIAG_CACHE:-$HOME/.fcc/diag.json}" "$HOME/.fcc/cooldown.json" "$@" <<'PY' 2>/dev/null
+  python3 -I - "${FCC_DIAG_CACHE:-$HOME/.fcc/diag.json}" "$HOME/.fcc/cooldown.json" "$@" <<'PY' 2>/dev/null
 import json, sys, time
 cache, coolf, skip = sys.argv[1], sys.argv[2], set(sys.argv[3:])
 try: d = json.load(open(cache))
@@ -803,7 +839,7 @@ max_workers() {
 # Override: FCC_MAX_NVIDIA_NIM / FCC_MAX_OPEN_ROUTER / FCC_MAX_CEREBRAS, or FCC_MAX_WORKERS
 # for all. A provider that answered mostly 429 in the last minute gets 2 fewer slots (min 1).
 provider_state() {
-  python3 - "$(max_workers)" "${FCC_MAX_WORKERS:-}" "$HELPERS/fcc-serverstate" "$1" <<'PY' 2>/dev/null
+  python3 -I - "$(max_workers)" "${FCC_MAX_WORKERS:-}" "$HELPERS/fcc-serverstate" "$1" <<'PY' 2>/dev/null
 import json, os, subprocess, sys, time
 base, forced = int(sys.argv[1]), sys.argv[2]
 caps = {"nvidia_nim": 3, "open_router": 4, "cerebras": 1}
@@ -819,7 +855,7 @@ except (OSError, ValueError, subprocess.SubprocessError):
     pass
 if sys.argv[4]:
     s = st.get(sys.argv[4])
-    backing_off = s and (s.get("retry") or s.get("last") is None or s.get("429", 0) > s.get("ok", 0))
+    backing_off = s and (s.get("retry") or s.get("429", 0) > s.get("ok", 0))
     sys.exit(0 if backing_off else 1)
 for p in set(caps) | set(st):
     def num(v, d):
@@ -903,7 +939,7 @@ ui_lang() {
   if [ -z "$v" ]; then
     for d in "${CLAUDE_CONFIG_DIR:-}" "$HOME/.claude"; do
       [ -n "$d" ] && [ -f "$d/settings.json" ] || continue
-      v=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("language",""))' "$d/settings.json" 2>/dev/null)
+      v=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("language",""))' "$d/settings.json" 2>/dev/null)
       [ -n "$v" ] && break
     done
   fi
@@ -937,10 +973,11 @@ state_of() {
   if [ "$code" = 130 ]; then echo stopped; return; fi
   # check_result too: a worker without -c may exit 3 for its own reasons.
   if [ "$code" = 3 ] && [ "$(meta_get "$w" check_result)" = fail ]; then echo check-failed; return; fi
+  if [ "$code" = 3 ] && [ "$(meta_get "$w" check_result)" = error ]; then echo check-error; return; fi
   if grep -q '^kind=' "$w/meta" 2>/dev/null; then
     [ "$code" = 0 ] && echo done || echo "failed($code)"; return
   fi
-  if python3 -c 'import json,sys; d=json.loads(open(sys.argv[1]).read().strip().splitlines()[-1]); sys.exit(1 if d.get("is_error") else 0)' "$w/out.json" 2>/dev/null; then
+  if python3 -I -c 'import json,sys; d=json.loads(open(sys.argv[1]).read().strip().splitlines()[-1]); sys.exit(1 if d.get("is_error") else 0)' "$w/out.json" 2>/dev/null; then
     echo done
   else
     echo "failed($code)"
@@ -971,7 +1008,7 @@ cmd_status() {
 
 cmd_result() {
   local w="$ROOT/${1:?ID}"; [ -d "$w" ] || die "no worker $1"
-  python3 -c 'import json,sys
+  python3 -I -c 'import json,sys
 raw=open(sys.argv[1]).read().strip()
 try:
     d=json.loads(raw.splitlines()[-1]); print(d.get("result","")); print("\n[turns=%s duration=%ss error=%s]"%(d.get("num_turns"),round((d.get("duration_ms") or 0)/1000),d.get("is_error")))
@@ -984,7 +1021,7 @@ except Exception: print(raw[-2000:] or "(no output yet)")' "$w/out.json"
   local checked; checked=$(meta_get "$w" check_result)
   if [ -n "$checked" ]; then
     echo; echo "--- check: $checked ---"
-    [ "$checked" != fail ] || printf 'Local check log: %s/check.log\n' "$w"
+    [[ $checked != fail && $checked != error ]] || printf 'Local check log: %s/check.log\n' "$w"
   fi
 }
 
@@ -1242,7 +1279,7 @@ top_action() {  # s|t|m|r [running ID...]
 }
 
 cmd_hud() {
-  local scope worker renderer target name window payload out
+  local scope worker renderer target name window payload out previous="" height
   [[ $# -le 1 ]] || die "usage: fcc-worker hud [--watch|--open]"
   scope=$(session_id) || return 2
   [[ -n "$scope" ]] || die "no session: set FCC_SESSION_ID or run inside Codex or Claude Code"
@@ -1272,14 +1309,28 @@ cmd_hud() {
     ''|--watch) ;;
     *) die "usage: fcc-worker hud [--watch|--open]" ;;
   esac
-  payload=$(python3 -c 'import json,sys; print(json.dumps({"session_id":sys.argv[1]}))' "$scope")
+  payload=$(python3 -I -c 'import json,sys; print(json.dumps({"session_id":sys.argv[1]}))' "$scope")
   while :; do
-    out=$(COLUMNS=$(tput cols 2>/dev/null || echo 100) "$renderer" <<< "$payload")
+    if [[ -n ${FCC_HUD_CLIENT_PID:-} && ${1:-} == --watch ]]; then
+      kill -0 "$FCC_HUD_CLIENT_PID" 2>/dev/null || return 0
+    fi
+    height=""
+    [[ ${1:-} != --watch ]] || height=$(tput lines 2>/dev/null || :)
+    if ! out=$(COLUMNS=$(tput cols 2>/dev/null || echo 100) FCC_HUD_ROWS="$height" "$renderer" <<< "$payload"); then
+      [[ ${1:-} == --watch ]] || return 1
+      out=$(t 'Free Swarm · újrapróbálkozás…' 'Free Swarm · retrying display…')
+    fi
     if [[ "${1:-}" != --watch ]]; then
       [[ -z "$out" ]] || printf '%s\n' "$out"
       return 0
     fi
-    printf '\033[H\033[2J%s\n' "${out:-$(t 'Free Swarm · várakozás workerekre' 'Free Swarm · waiting for workers')}"
+    if [[ -z $out ]]; then
+      out=$(printf '\033[1;35m● %s\033[0m' "$(t 'FCC swarm (ingyenes) · várakozás workerekre' 'FCC swarm (free) · waiting for workers')")
+    fi
+    if [[ $out != "$previous" ]]; then
+      printf '\033[H\033[2J%s' "$out"
+      previous=$out
+    fi
     sleep 1
   done
 }
@@ -1330,7 +1381,7 @@ lean_summary() {
   check=$(meta_get "$w" check_result)
   reason=$(meta_get "$w" reason)
   [[ -n $check || ! -f $w/check.sh ]] || check=not-run
-  python3 - "$w" "$status" "${check:--}" "$reason" <<'PY'
+  python3 -I - "$w" "$status" "${check:--}" "$reason" <<'PY'
 import json, os, sys
 w, status, check, reason = sys.argv[1:]
 summary = f"{os.path.basename(w)} {status} check={check}"
@@ -1379,6 +1430,7 @@ cmd_swarm() {
   [[ $timeout =~ ^[1-9][0-9]*$ ]] || die "-t must be a positive number of seconds"
   [ -f "$file" ] || die "usage: fcc-worker swarm -f FILE [--lean] [-F off] [-t SECONDS] [-w|--wait] [-c CMD]"
   local kinds=() names=() dirs=() access=() tasks=() line kind name d acc task n=0
+  local checks=() row_check engine writable=',(write|Write|Edit),'
   while IFS= read -r line || [ -n "$line" ]; do
     n=$((n + 1))
     [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
@@ -1393,6 +1445,16 @@ cmd_swarm() {
     d="${d/#\~/$HOME}"; [ -d "$d" ] || die "line $n: no such directory: $d"
     [ -n "$acc" ] || acc=read
     if (( lean )); then lean_access "$acc" || die "line $n: invalid lean tool list"; fi
+    row_check=""
+    if (( lean )); then
+      [[ ,$acc, =~ $writable ]] && row_check=$check
+    elif [[ $acc != read ]]; then row_check=$check
+    fi
+    engine=claude
+    [[ $kind != codex ]] || engine=codex
+    d=$(realpath -- "$d")
+    validate_launch "$name" "$d" "$engine" "$row_check"
+    checks+=("$row_check")
     if [ "${task:0:1}" = @ ]; then
       local bf="${task:1}"; bf="${bf/#\~/$HOME}"
       [ -f "$bf" ] || die "line $n: no such brief file: $bf"
@@ -1403,17 +1465,10 @@ cmd_swarm() {
   done < "$file"
   [ ${#kinds[@]} -gt 0 ] || die "no tasks in $file"
   local i id extra failed=0 ids=() labels=()
-  local writable=',(write|Write|Edit),'
   for i in "${!kinds[@]}"; do
     case "${kinds[$i]}" in free) extra=() ;; codex) extra=(-e codex) ;; claude) extra=(-m claude) ;; esac
-    if (( lean )); then
-      extra+=(-k lean)
-      if [[ -n $check && ,${access[$i]}, =~ $writable ]]; then
-        extra+=(-c "$check")
-      fi
-    elif [[ -n $check && ${access[$i]} != read ]]; then
-      extra+=(-c "$check")
-    fi
+    if (( lean )); then extra+=(-k lean); fi
+    [[ -z ${checks[$i]} ]] || extra+=(-c "${checks[$i]}")
     id=$("$0" run -F "$takeover" "${extra[@]}" -n "${names[$i]}" -d "${dirs[$i]}" -a "${access[$i]}" -t "$timeout" -- "${tasks[$i]}") ||
       { failed=1
         if (( lean )); then ids+=(""); labels+=("${names[$i]}")

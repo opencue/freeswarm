@@ -1,11 +1,20 @@
 #!/usr/bin/env bash
-# Codex owns the conversation; FCC runs only the tasks in this batch.
+# One persistent HUD per Codex pane and thread. Batch lifetime is independent.
 set -euo pipefail
-extra=()
-if [[ ${1:-} == -c && -n ${2:-} ]]; then extra=(-c "$2"); shift 2; fi
-if [[ $# != 1 || ! -f $1 ]]; then
-  echo 'usage: codex-free-swarm [-c CMD] TASKS_FILE   # free | NAME | DIR | Read,Glob,Grep | TASK' >&2
+usage() {
+  echo 'usage: codex-free-swarm [-c CMD] TASKS_FILE | hud [open|status|close]' >&2
   exit 2
+}
+action=batch
+extra=()
+if [[ ${1:-} == hud ]]; then
+  (( $# <= 2 )) || usage
+  action=${2:-open}
+  case $action in open|status|close) ;; *) usage ;; esac
+else
+  if [[ ${1:-} == -c && -n ${2:-} ]]; then extra=(-c "$2"); shift 2; fi
+  [[ $# == 1 && -f $1 ]] || usage
+  file=$(realpath -- "$1")
 fi
 export FCC_SESSION_ID="${CODEX_THREAD_ID:-${FCC_SESSION_ID:-}}"
 [[ -n $FCC_SESSION_ID && ! $FCC_SESSION_ID =~ [[:cntrl:]] ]] || {
@@ -13,46 +22,82 @@ export FCC_SESSION_ID="${CODEX_THREAD_ID:-${FCC_SESSION_ID:-}}"
   exit 2
 }
 worker="$(dirname "$(realpath "$0")")/fcc-worker"
-file=$(realpath -- "$1")
 
-# A detached split leaves the prompt and the OMX status pane in place. Do not
-# close a replacement pane if the user closed or respawned the monitor.
-close_hud() {
-  if [[ $(tmux display-message -p -t "$pane" '#{pane_pid}' 2>/dev/null) == "$pid" ]]; then
-    # tmux can give a closed pane's rows to the next session. Restore only
-    # our unchanged layout, never undo a user resize while the batch ran.
-    local restore=()
-    if [[ $(tmux display-message -pt "$TMUX_PANE" '#{window_layout}' 2>/dev/null) == "$layout" ]]; then
-      restore=(\; resize-pane -t "$TMUX_PANE" -y "$height")
+# The short-lived shell issuing a batch is not the lifetime of the Codex
+# client. Use its ancestor when it belongs to this pane, else the pane PID.
+client_pid() {
+  local p=$PPID client=$1 parent name
+  while [[ $p -gt 1 && $p != "$1" && -r /proc/$p/status ]]; do
+    read -r name parent < <(awk '/^Name:/{n=$2} /^PPid:/{print n,$2}' "/proc/$p/status" 2>/dev/null) || break
+    [[ $name != codex ]] || client=$p
+    p=$parent
+  done
+  [[ $p == "$1" ]] || client=$1
+  printf '%s' "$client"
+}
+
+hud() (
+  local root token pane pid height zoom bottom left width leader_pid strip="" strip_height=""
+  local rows top h prepare=() restore=()
+  [[ -n ${TMUX:-} && -n ${TMUX_PANE:-} ]] || return 1
+  root=$(realpath -m -- "${FCC_WORKER_DIR:-$HOME/.fcc/workers}") || return 1
+  mkdir -p -- "$root" || return 1
+  # Only serialize lookup and split, never the workers themselves.
+  exec 9>"$root/.codex-hud.lock" || return 1
+  flock -w 5 9 || return 1
+  token=$(printf '%s\0%s\0%s' "$TMUX_PANE" "$FCC_SESSION_ID" "$root" | sha256sum | cut -c1-24)
+  read -r height zoom bottom left width leader_pid < <(tmux display-message -pt "$TMUX_PANE" \
+      '#{pane_height} #{window_zoomed_flag} #{pane_bottom} #{pane_left} #{pane_width} #{pane_pid}') || return 1
+  # Respect a user's respawned/replaced pane even if it kept our option.
+  pane=$(tmux list-panes -t "$TMUX_PANE" -F '#{pane_id} #{pane_pid} #{pane_dead} #{@fcc_codex_hud}' |
+    awk -v key="$token" '$3==0 && $4==key ":" $2 {print $1; exit}')
+  if [[ $action != close && -n $pane ]]; then printf '%s\n' "$pane"; return 0; fi
+  [[ $action != status ]] || return 1
+
+  # Keep the OMX strip immediately below its leader, above the swarm HUD.
+  read -r strip strip_height < <(tmux list-panes -t "$TMUX_PANE" \
+    -F '#{pane_id} #{pane_height} #{pane_top} #{pane_left} #{pane_width} #{?#{m:*omx*hud*,#{pane_start_command}},1,0}' |
+    awk -v top="$((bottom + 2))" -v x="$left" -v w="$width" \
+      '$3==top && $4==x && $5==w && $6 && $2<=3 {print $1, $2; exit}') || :
+  if [[ $action == close ]]; then
+    [[ -n $pane ]] || return 0
+    # Return our current rows to this client, not the next session. Never
+    # replay a saved window layout: other Codex panes may have opened HUDs.
+    read -r top h < <(tmux display-message -pt "$pane" '#{pane_top} #{pane_height}') || return 1
+    [[ -z $strip ]] || bottom=$((bottom + strip_height + 1))
+    if (( top == bottom + 2 )); then
+      restore=(\; resize-pane -t "$TMUX_PANE" -y "$((height + h + 1))")
       [[ -z $strip ]] || restore+=(\; resize-pane -t "$strip" -y "$strip_height")
     fi
-    tmux kill-pane -t "$pane" "${restore[@]}" 2>/dev/null || :
+    tmux kill-pane -t "$pane" "${restore[@]}"
+    return
   fi
-}
-if [[ -n ${TMUX:-} && -n ${TMUX_PANE:-} ]] &&
-   read -r height zoom bottom left width < <(tmux display-message -pt "$TMUX_PANE" \
-      '#{pane_height} #{window_zoomed_flag} #{pane_bottom} #{pane_left} #{pane_width}') &&
-   (( height >= 20 && !zoom )); then
-  count=$(awk '!/^[[:space:]]*(#|$)/ {n++} END {print n+0}' "$file")
+  (( height >= 12 && !zoom )) || return 1
   rows=$((height / 3))
-  (( rows <= 2 + count * 5 )) || rows=$((2 + count * 5))
-  steps=$(( (rows - 2) / (count > 0 ? count : 1) - 1 ))
-  # Always below Codex. If OMX owns the next two rows, keep them adjacent
-  # to the leader so its reconciler does not move the HUD to another pane.
-  strip="" strip_height="" prepare=()
-  if read -r strip strip_height < <(tmux list-panes -t "$TMUX_PANE" \
-      -F '#{pane_id} #{pane_height} #{pane_top} #{pane_left} #{pane_width} #{?#{m:*omx*hud*,#{pane_start_command}},1,0}' |
-      awk -v top="$((bottom + 2))" -v x="$left" -v w="$width" \
-        '$3==top && $4==x && $5==w && $6 && $2<=3 {print $1, $2; exit}'); then
+  (( rows <= 12 )) || rows=12
+  if [[ -n $strip ]]; then
     prepare=(resize-pane -t "$TMUX_PANE" -y "$((height - rows - 1))" \;)
   fi
-  if read -r pane pid < <(tmux "${prepare[@]}" split-window -d -v -l "$rows" -t "${strip:-$TMUX_PANE}" -P -F '#{pane_id} #{pane_pid}' \
-      -e "FCC_SESSION_ID=$FCC_SESSION_ID" -e "FCC_WORKER_DIR=$(realpath -m "${FCC_WORKER_DIR:-$HOME/.fcc/workers}")" \
-      -e "FCC_LANG=${FCC_LANG:-en}" -e "FCC_HUD_STEPS=$((steps > 0 ? steps : 1))" "$worker" hud --watch); then
-    layout=$(tmux display-message -pt "$TMUX_PANE" '#{window_layout}')
-    trap close_hud EXIT
-  elif [[ -n $strip ]]; then
-    tmux resize-pane -t "$TMUX_PANE" -y "$height" 2>/dev/null || :
+  if ! read -r pane pid < <(tmux "${prepare[@]}" split-window -d -v -l "$rows" -t "${strip:-$TMUX_PANE}" -P -F '#{pane_id} #{pane_pid}' \
+      -e "FCC_SESSION_ID=$FCC_SESSION_ID" -e "FCC_WORKER_DIR=$root" -e "FCC_LANG=${FCC_LANG:-en}" \
+      -e "FCC_HUD_CLIENT_PID=$(client_pid "$leader_pid")" "$worker" hud --watch); then
+    [[ -z $strip ]] || tmux resize-pane -t "$TMUX_PANE" -y "$height" 2>/dev/null
+    return 1
   fi
+  if ! tmux set-option -p -t "$pane" @fcc_codex_hud "$token:$pid"; then
+    if [[ $(tmux display-message -pt "$pane" '#{pane_pid}') == "$pid" ]]; then tmux kill-pane -t "$pane"; fi
+    return 1
+  fi
+  printf '%s\n' "$pane"
+)
+
+if [[ $action != batch ]]; then
+  if ! hud; then
+    [[ $action == status ]] || echo 'HUD needs an unzoomed tmux pane with at least 12 rows.' >&2
+    exit 1
+  fi
+  exit 0
 fi
-"$worker" swarm --lean -f "$file" "${extra[@]}"
+# A missing, zoomed or small tmux pane must not block a batch.
+hud >/dev/null || :
+exec "$worker" swarm --lean -f "$file" "${extra[@]}"
