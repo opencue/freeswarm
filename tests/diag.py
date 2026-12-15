@@ -9,6 +9,9 @@ import subprocess
 import tempfile
 from unittest.mock import patch
 
+if not __debug__:
+    raise SystemExit("Run diagnostic tests without Python optimization (-O)")
+
 with tempfile.TemporaryDirectory() as home:
     jobs = Path(home, "jobs")
     os.environ.update(HOME=home, FCC_WORKER_DIR=str(jobs), FCC_LANG="en")
@@ -130,13 +133,15 @@ with tempfile.TemporaryDirectory() as home:
     check_worker_cache("cerebras/fixture")
     # Protect a configured fallback's preferences even when its bare model
     # probes fastest. Never expose a candidate from an unapplied ranking.
-    for reason in ("custom", "report", "rejected", "offline"):
+    for reason in ("custom", "report", "invalid", "rejected", "offline"):
         config = {"MODEL": "nvidia_nim/absent", "PROVIDER_MAX_CONCURRENCY": "not-a-number"}
         if reason in ("custom", "report"):
             config["MODEL_FALLBACKS"] = '[{"model":"cerebras/fixture","api_key_number":2}]'
+        if reason == "invalid":
+            config["MODEL_FALLBACKS"] = '[bad'
         cache.write_text('{"previous":true}')
         def decline(values):
-            assert reason not in ("custom", "report")
+            assert reason not in ("custom", "report", "invalid")
             assert json.loads(cache.read_text()) == {"previous": True}
             if reason == "offline":
                 raise OSError("offline")
@@ -145,7 +150,8 @@ with tempfile.TemporaryDirectory() as home:
                         env_values=lambda: config, probe=local_probe, apply=decline), \
                 patch("sys.argv", ["fcc-diag"] if reason == "report" else ["fcc-diag", "--auto"]), \
                 patch("subprocess.run"), patch("sys.stdout", new=io.StringIO()):
-            assert diag["main"]() == (0 if reason in ("custom", "report") else 1)
+            status = diag["main"]()
+            assert status == {"custom": 2, "invalid": 2, "report": 0}.get(reason, 1)
         check_worker_cache()
     profile = Path(home, "custom")
     with patch.dict(os.environ, FCC_HOME=str(profile), FCC_WORKER_DIR=""):

@@ -548,7 +548,8 @@ def main():
     routes = reroute_fallbacks(env.get("MODEL_FALLBACKS"), fallbacks)
     if routes is None:
         print("  custom or invalid fallbacks — routing left unchanged")
-        return keep_defaults()
+        # A caller requesting an update must know it was not applied.
+        return keep_defaults(2 if auto else 0)
     # A local installation may have a healthy alternative to a keyless
     # template default. A remote server can have its own credentials.
     skipped = any(m and results[m][0] == "skip" for m in chain)

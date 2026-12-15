@@ -206,12 +206,13 @@ No keys are stored in this repo. The installer asks for yours, or reads them fro
 environment or an existing `~/.fcc/.env`, and writes them only to `~/.fcc/.env`.
 Options: `--codex`, `--link-only`, `--yes`, `--no-systemd`, `--no-claude`, `--no-tmux`, `--no-test`, `--no-route`.
 Remove this checkout's links and restore commands it backed up with
-`./uninstall.sh --link-only`. For the full install, use `./uninstall.sh`
-from the same checkout. `--purge` only removes a data directory created by this
+`./install.sh --uninstall --link-only`. For the full install, use
+`./install.sh --uninstall` from the same checkout.
+`--purge` only removes a data directory created by this
 install, not pre-existing data. The default is `~/.fcc`. If you use your own
 server and `--no-systemd`, export the same absolute `FCC_HOME` before running
-the installer, workers, diagnostics and HUD. Both uninstall forms call
-`./install.sh --uninstall`, which stops the managed service before removing
+the installer, workers, diagnostics and HUD. The compatibility wrapper
+`./uninstall.sh` delegates to the same command. It stops the managed service before removing
 a full install. If stopping it fails, commands and data stay in place. The installer
 backs up pre-existing commands. Links already pointing to the checkout
 are not adopted. Uninstall preserves files you have edited
@@ -291,6 +292,9 @@ The default lean limit is 12 Claude Code turns per attempt.
   sessions sharing the same `FCC_WORKER_DIR`. Separate roots have separate caps.
 - `FCC_LEAN_MAX_TURNS` (12), `FCC_CHECK_TIMEOUT` (600 seconds), `FCC_BACKOFF_MAX` (300 seconds),
   `FCC_DIAG_HISTORY_DAYS` (7 days of worker history for ranking).
+  Provider backoff can extend the silence window but never the hard `-t` deadline.
+  If a custom or invalid fallback list prevents an update, `fcc-diag --auto`
+  returns 2 and workers leave the route to the server.
 - Slots: `FCC_MAX_NVIDIA_NIM` (3), `FCC_MAX_OPEN_ROUTER` (4), `FCC_MAX_CEREBRAS` (1), or
   `FCC_MAX_WORKERS` for all. These are capped by the server's `PROVIDER_MAX_CONCURRENCY`.
 - `FCC_STALL` (seconds of silence before a stall, 150), `FCC_FREE_RETRIES` (1),
@@ -312,6 +316,8 @@ The default lean limit is 12 Claude Code turns per attempt.
   requires the local `fcc-server` systemd user service and verifies both
   listeners before sending credentials. It refuses to overwrite a different
   endpoint or mismatched key. Neither runs during normal installation.
+  Setup will not stop an unhealthy active router. Verify the unit and stop
+  your own service before rerunning setup to repair it.
 - [tmux popup](extras/tmux/freeswarm.tmux.conf): optional `prefix + F` for the
   all-session view. Codex's per-pane HUD does not need it.
 

@@ -19,7 +19,9 @@
 # and never printed. Nothing here uses --dangerously-skip-permissions.
 set -euo pipefail
 
-HERE=$(dirname -- "$(realpath -- "$0")")
+script=$(realpath -e -- "$0")
+[[ $script == /* ]] || exit 1
+HERE=${script%/*}
 BIN=${FCC_BIN_DIR:-${FREESWARM_BIN:-$HOME/.local/bin}}
 source "$HERE/scripts/commands.sh"
 CLAUDE_DIR=${CLAUDE_CONFIG_DIR:-$HOME/.claude}

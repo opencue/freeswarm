@@ -181,7 +181,9 @@ cmd_run() {
     write|full) allow="Read,Glob,Grep,Edit,MultiEdit,Write,NotebookEdit,Bash,WebFetch,WebSearch,TodoWrite" ;;
   esac
   local prompt="${1:-}"
-  [ -n "$prompt_file" ] && prompt=$(cat "$prompt_file")   # large prompts (a whole diff) stay off argv
+  # Large review prompts stay off argv, including on manual retries.
+  if [[ -n $prompt_file ]]; then read_text "$prompt_file" prompt || die "cannot read task prompt"; fi
+  if [[ -n $diff_file ]]; then [[ -f $diff_file && ! -L $diff_file ]] || die "invalid review diff"; fi
   [ -n "$dir" ] && [ -d "$dir" ] || die "-d DIR must be an existing directory"
   dir=$(canonical_path -- "$dir") || return 2
   if [[ -n $adddir ]]; then
@@ -226,7 +228,7 @@ PY
   local id; id="$(date +%m%d-%H%M%S)-${name}-$$"
   local w="$ROOT/$id"; mkdir -m 700 -- "$w"
   printf '%s\n' "$prompt" > "$w/prompt.txt"
-  [ -n "$diff_file" ] && cp "$diff_file" "$w/diff.patch"
+  [ -n "$diff_file" ] && cp -P -- "$diff_file" "$w/diff.patch"
 
   # Refresh model health first if the cache is missing or older than 15 min
   # (only on launch; flock stops parallel launches from probing at once).
@@ -279,6 +281,12 @@ if d.get("endpoint","local")==os.environ["FCC_ROUTE_ID"]:
   fi
   (set -C; umask 077; launch_policy "$w" > "$ROOT/.checks/$id.policy") ||
     die "could not record launch policy"
+  if [[ -n ${FCC_EXPECT_INPUTS:-} ]]; then
+    # Check what actually got copied, not just the preflight paths.
+    [[ $(grep '^input_sha=' "$ROOT/.checks/$id.policy") == "$FCC_EXPECT_INPUTS" ]] ||
+      die "task inputs changed while retrying"
+    unset FCC_EXPECT_INPUTS
+  fi
 
   # Own systemd scope (own cgroup): setsid alone leaves the worker in the caller's cgroup,
   # so a killed/timed-out caller took it down with it (lost worker, 2026-12-08).
@@ -293,7 +301,14 @@ if d.get("endpoint","local")==os.environ["FCC_ROUTE_ID"]:
 # Internal: runs detached (setsid) so the worker survives the caller's shell.
 cmd_exec() {
   local w=$1 dir allow timeout model takeover kind adddir check_count=0 trusted_check=""
+  local trusted_prompt handoff_note="" digest
   valid_policy "$w" || { echo 3 > "$w/exit"; return; }
+  # Hold the authorized prompt through queueing, free retries and takeover.
+  if ! read_text "$w/prompt.txt" trusted_prompt ||
+     ! digest=$(printf '%s\n' "$trusted_prompt" | sha256sum) ||
+     ! grep -Fxq "input_sha=prompt.txt:${digest%% *}" "$ROOT/.checks/${w##*/}.policy"; then
+    echo 3 > "$w/exit"; return
+  fi
   if has_check "$w"; then
     read_check "$w" trusted_check || {
       meta_set "$w" check_result error; echo 3 > "$w/exit"; return
@@ -331,7 +346,7 @@ cmd_exec() {
   run_checked "$w" "$lane" "$timeout" "$model" "$allow" "$adddir"; reason=$ATTEMPT_REASON
   [ "$lane" = fcc ] && case "$reason" in stalled|thinking|timeout|failed|notools|nowrites) stall_diag "$w" "$reason" ;; esac
   # Another free model first (FCC_FREE_RETRIES, default 1; not for a pinned -m model), then Claude.
-  local tries=${FCC_FREE_RETRIES:-1} tried=("$model") next
+  local tries=${FCC_FREE_RETRIES:-1} tried=("$(slot_model "$w")") next
   [[ "$tries" =~ ^[0-9]+$ ]] || tries=1
   [ "$(meta_get "$w" pinned)" = 1 ] && tries=0
   while [ "$lane" = fcc ] && [ "$tries" -gt 0 ] && { [ "$takeover" != off ] || [ "$kind" = lean ]; } &&
@@ -340,12 +355,12 @@ cmd_exec() {
     next=$(candidates "${tried[@]}" | awk '{print $1}')
     [ -n "$next" ] || break
     mv -f "$w/out.json" "$w/fcc.json" 2>/dev/null
-    handoff "$w" "$reason" > "$w/handoff.txt"
+    save_handoff "$w" "$reason"
     # A queued retry may never start. Keep its verdict separate from the
     # previous attempt (which is still recorded in attempts.log).
     meta_set "$w" check_result ""
     rm -f "$w/active"
-    meta_set "$w" switched_from "$(meta_get "$w" model) ($reason)"
+    meta_set "$w" switched_from "$(slot_model "$w") ($reason)"
     meta_set "$w" model "$next"
     claim_slot "$w" "${tried[@]}" || { echo $? > "$w/exit"; return; }
     if [ "$takeover" != off ] && [ -f "$w/ctl.takeover" ]; then
@@ -365,7 +380,7 @@ cmd_exec() {
     mv -f "$w/out.json" "$w/fcc.json" 2>/dev/null
     meta_set "$w" phase claude
     meta_set "$w" takeover_reason "$reason"
-    handoff "$w" "$reason" > "$w/handoff.txt"
+    save_handoff "$w" "$reason"
     run_checked "$w" claude "$timeout" "" "$allow" "$adddir"; reason=$ATTEMPT_REASON
   fi
   [ "$kind" = lean ] && meta_set "$w" reason "$reason"
@@ -395,7 +410,30 @@ launch_policy() {
   # model and immutable fields are part of the launch record.
   [[ -f $1/meta && ! -L $1/meta ]] &&
     LC_ALL=C awk '/^(dir|dir_id|adddir|allow|engine|kind|takeover|endpoint|timeout|role|pinned|check|name|session)=/ ||
-      (/^model=/ && !seen++)' "$1/meta"
+      (/^model=/ && !seen++)' "$1/meta" || return 1
+  # Record identity and bytes, including whether a review diff was attached.
+  # Open without following links and fingerprint that same open descriptor.
+  python3 -I - "$1" <<'PY'
+import hashlib, os, stat, sys
+for name in ("prompt.txt", "diff.patch"):
+    try:
+        fd = os.open(os.path.join(sys.argv[1], name), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        if name == "diff.patch":
+            continue
+        sys.exit(1)
+    except OSError:
+        sys.exit(1)
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode):
+        sys.exit(1)
+    digest = hashlib.sha256()
+    with os.fdopen(fd, "rb") as src:
+        for chunk in iter(lambda: src.read(65536), b""):
+            digest.update(chunk)
+    print(f"input_id={name}:{info.st_dev}:{info.st_ino}")
+    print(f"input_sha={name}:{digest.hexdigest()}")
+PY
 }
 
 valid_policy() {
@@ -420,12 +458,18 @@ valid_check() {
   [[ $(<"$receipt") == "$signature" ]] && cmp -s -- "$file" - <<<"$2"
 }
 
-read_check() {
-  local file=$1/check.sh command
-  [[ -f $file && ! -L $file ]] || return 1
+read_text() {
+  local bytes
+  [[ -f $1 && ! -L $1 ]] || return 1
   # Preserve command substitution's trailing newlines with a final marker.
-  command=$(cat -- "$file" && printf .) || return 1
-  command=${command%$'\n.'}
+  bytes=$(cat -- "$1" && printf .) || return 1
+  bytes=${bytes%.}
+  printf -v "$2" '%s' "${bytes%$'\n'}"
+}
+
+read_check() {
+  local command
+  read_text "$1/check.sh" command || return 1
   valid_check "$1" "$command" || return 1
   printf -v "$2" '%s' "$command"
 }
@@ -654,10 +698,10 @@ End with a short report: files changed, commands run, what is verified, what is 
     fi
   fi
   : > "$w/out.json"
-  local task; task=$(cat "$w/prompt.txt")
-  [ -s "$w/handoff.txt" ] && task="$task
+  local task=$trusted_prompt
+  [[ -n $handoff_note ]] && task="$task
 
-$(cat "$w/handoff.txt")"
+$handoff_note"
   [ -f "$w/start.mark" ] || touch "$w/start.mark"   # first attempt: later retries count earlier writes too
   local child start now last fd7 codex=0
   if [ "$lane" = fcc ] && [ "$(meta_get "$w" engine)" = codex ]; then
@@ -713,7 +757,7 @@ $task" < /dev/null > "$w/out.json" 2>> "$w/stderr.log" &
   { [ "$lane" = fcc ] && [ "$codex" = 0 ]; } || think_stall=0   # codex --json has no thinking deltas
   local backoff_max=${FCC_BACKOFF_MAX:-300} backoff_used=0 backoff_logged=0 backoff_at=0 prov prev credit
   [[ "$backoff_max" =~ ^[0-9]+$ ]] || backoff_max=300
-  prov=$(meta_get "$w" model); prov=${prov%%/*}
+  prov=$(slot_model "$w"); prov=${prov%%/*}
   now=$start
   ATTEMPT_REASON=""; ATTEMPT_CODE=0
   while kill -0 "$child" 2>/dev/null; do
@@ -723,6 +767,7 @@ $task" < /dev/null > "$w/out.json" 2>> "$w/stderr.log" &
     [ "$backoff_at" -gt "$last" ] && last=$backoff_at
     if [ -f "$w/ctl.stop" ]; then ATTEMPT_REASON=stopped
     elif [ -f "$w/ctl.takeover" ] && [ "$lane" = fcc ] && [ "$(meta_get "$w" takeover)" != off ]; then ATTEMPT_REASON=manual; rm -f "$w/ctl.takeover"
+    # -t is always a wall-clock deadline. Backoff only grants silence credit.
     elif [ $((now - start)) -ge "$timeout" ]; then ATTEMPT_REASON=timeout
     elif [[ $lane == fcc ]] && (( now > last && backoff_used < backoff_max )) && provider_backing_off "$prov"; then
       # Count only silence during this poll, even before the normal timeout.
@@ -854,7 +899,7 @@ PY
 stall_diag() {
   local w=$1 reason=$2
   local short
-  short=$(python3 -I - "$w" "$reason" "$route_home" "$(meta_get "$w" model)" "$(meta_get "$w" started)" \
+  short=$(python3 -I - "$w" "$reason" "$route_home" "$(slot_model "$w")" "$(meta_get "$w" started)" \
             "$(ls -d "$ROOT"/*/ 2>/dev/null | while read -r d; do is_running "${d%/}" && echo x; done | wc -l)" <<'PY' 2>/dev/null
 import collections, json, os, re, sys, time
 from datetime import datetime
@@ -944,6 +989,12 @@ PY
 )
   [ -n "$short" ] && meta_set "$w" stall_diag "$short"
   setsid -f flock -n "$route_home/diag.lock" "$HELPERS/fcc-diag" --auto >/dev/null 2>&1 < /dev/null || true
+}
+
+# The log is evidence, not the input for the next attempt.
+save_handoff() {
+  handoff_note=$(handoff "$1" "$2") || handoff_note=""
+  [[ -L $1/handoff.txt ]] || printf '%s\n' "$handoff_note" > "$1/handoff.txt"
 }
 
 # Handoff note for Claude: what the free worker already did, so it continues instead of restarting.
@@ -1043,6 +1094,14 @@ meta_get() {
 }
 meta_set() { printf '%s=%s\n' "$2" "$3" >> "$1/meta"; }
 
+# The configured default is a capacity hint, not a CLI override. Let FCC
+# resolve its own fallback preferences if no explicit model was selected.
+slot_model() {
+  local model
+  model=$(meta_get "$1" model)
+  if [[ -n $model ]]; then printf '%s\n' "$model"; else meta_get "$1" reserved_model; fi
+}
+
 # Free models worth trying, best first: ok > slow > limited (429 is temporary; FCC's own
 # fallback chain absorbs it), never down / bad-output / cooling down. Args: models to skip.
 candidates() {
@@ -1070,8 +1129,14 @@ PY
 # provider is full moves to a model on a provider with room; only when every provider is
 # full does it wait ("queued") instead of piling up in the server queue and looking stalled.
 max_workers() {
-  local n=${FCC_MAX_WORKERS:-$(sed -n 's/^PROVIDER_MAX_CONCURRENCY=//p' "${route_home:-$HOME/.fcc}/.env" 2>/dev/null | tail -1)}
-  [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -gt 0 ] && echo "$n" || echo 4
+  local cap n=${FCC_MAX_WORKERS:-}
+  cap=$(sed -n 's/^[[:space:]]*PROVIDER_MAX_CONCURRENCY[[:space:]]*=[[:space:]]*//p' \
+    "${route_home:-$HOME/.fcc}/.env" 2>/dev/null | tail -1) || cap=""
+  cap=${cap%"${cap##*[![:space:]]}"}
+  if [[ $cap == \"*\" || $cap == \'*\' ]]; then cap=${cap:1:-1}; fi
+  [[ $n =~ ^[1-9][0-9]{0,8}$ ]] || n=""
+  if [[ $cap =~ ^[1-9][0-9]{0,8}$ ]] && [[ -z $n || $cap -lt $n ]]; then n=$cap; fi
+  echo "${n:-4}"
 }
 # Slots per provider. Defaults follow what the free tiers bear for Claude Code traffic
 # (one request per tool step): nvidia_nim 3, open_router 4, cerebras 1 (5 req/min).
@@ -1115,7 +1180,7 @@ for p in set(caps) | set(st):
     s = st.get(p) or {}
     if s.get("429", 0) > s.get("ok", 0):
         n = max(1, n - 2)
-    out[p] = n
+    out[p] = min(base, n)
 print(" ".join(f"{k}={v}" for k, v in out.items()))
 PY
 }
@@ -1160,7 +1225,7 @@ claim_slot() {
         total=$((total + 1))
         endpoint=$(meta_get "$d" endpoint)
         [[ ${endpoint:-local} == "$FCC_ROUTE_ID" ]] || continue
-        p=$(meta_get "$d" model); p=${p%%/*}; [ -n "$p" ] && used[$p]=$(( ${used[$p]:-0} + 1 ))
+        p=$(slot_model "$d"); p=${p%%/*}; [ -n "$p" ] && used[$p]=$(( ${used[$p]:-0} + 1 ))
       done
       [ "$total" -lt "$total_max" ] || exit 75
       # Only a genuinely unknown server default uses just the global cap.
@@ -1170,7 +1235,9 @@ claim_slot() {
         [[ -n $p ]] || exit 2
         if [ "${used[$p]:-0}" -lt "${cap[$p]:-$max}" ]; then
           # Publish the actual provider before making the reservation visible.
-          if [[ $c != "$orig" ]]; then
+          if [[ -z $orig && $c == "$m" ]]; then
+            meta_set "$w" reserved_model "$c" || exit 2
+          elif [[ $c != "$orig" ]]; then
             [[ -z $m || $m == "$c" ]] || meta_set "$w" switched_from "$m (provider full)" || exit 2
             meta_set "$w" model "$c" || exit 2
           fi
@@ -1435,7 +1502,10 @@ cmd_retry() {
   role=$(meta_get "$w" role)
   if [[ -f $w/diff.patch ]]; then diff=(-D "$w/diff.patch")
   elif [[ $role == bughunter* ]]; then die "missing review diff; not retrying"; fi
-  FCC_EXPECT_DIR_ID=$(meta_get "$w" dir_id) cmd_run -e "${engine:-claude}" -F "${takeover:-on}" ${check:+-c "$check"} -n "$(meta_get "$w" name)-r" -d "$(meta_get "$w" dir)" -a "$(meta_get "$w" allow)" \
+  local expected
+  expected=$(grep '^input_sha=' "$ROOT/.checks/${w##*/}.policy") || die "missing retry input hashes"
+  FCC_EXPECT_INPUTS="$expected" FCC_EXPECT_DIR_ID=$(meta_get "$w" dir_id) \
+    cmd_run -e "${engine:-claude}" -F "${takeover:-on}" ${check:+-c "$check"} -n "$(meta_get "$w" name)-r" -d "$(meta_get "$w" dir)" -a "$(meta_get "$w" allow)" \
     -t "$(meta_get "$w" timeout)" -k "$(meta_get "$w" kind)" ${m:+-m "$m"} \
     -x "$(meta_get "$w" adddir)" -R "$role" "${diff[@]}" -P "$w/prompt.txt"
 }
@@ -1750,6 +1820,7 @@ cmd_swarm() {
     fi
     d="${d/#\~/$HOME}"; [ -d "$d" ] || die "line $n: no such directory: $d"
     [ -n "$acc" ] || acc=read
+    [[ ! $acc =~ [[:cntrl:]] ]] || die "line $n: invalid control character in ACCESS"
     if (( lean )); then lean_access "$acc" || die "line $n: invalid lean tool list"; fi
     row_check=""
     if (( lean )); then

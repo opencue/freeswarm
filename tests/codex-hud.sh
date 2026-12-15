@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-export FCC_WORKER_DIR="$(mktemp -d)" FCC_LANG=en CODEX_THREAD_ID=thread-one
+FCC_WORKER_DIR=$(mktemp -d)
+export FCC_WORKER_DIR FCC_LANG=en CODEX_THREAD_ID=thread-one
 trap 'rm -rf -- "$FCC_WORKER_DIR"' EXIT
 unset FCC_SESSION_ID CLAUDE_CODE_SESSION_ID FCC_URL FCC_HOME FCC_BIN_DIR FREESWARM_BIN TMUX TMUX_PANE
 export HOME="$FCC_WORKER_DIR/home" PATH="$(getconf PATH):$PATH"
@@ -82,6 +83,9 @@ mv "$FCC_WORKER_DIR/fcc-codex" "$FCC_WORKER_DIR/hidden-codex"
 if PATH="$FCC_WORKER_DIR:$(getconf PATH)" bin/fcc-worker swarm -F off -f "$FCC_WORKER_DIR/tasks" 2>/dev/null; then exit 1; fi
 mv "$FCC_WORKER_DIR/hidden-codex" "$FCC_WORKER_DIR/fcc-codex"
 ! compgen -G "$FCC_WORKER_DIR/*-first-*" >/dev/null || exit 1
+printf 'free | first | %s | read | example\ncodex | malformed | %s | Re\rad | example\n' "$PWD" "$PWD" > "$FCC_WORKER_DIR/tasks"
+if bin/fcc-worker swarm -F off -f "$FCC_WORKER_DIR/tasks" 2>/dev/null; then exit 1; fi
+! compgen -G "$FCC_WORKER_DIR/*-first-*" >/dev/null || exit 1
 echo "free | second | $PWD | read | -Fon" > "$FCC_WORKER_DIR/tasks"
 echo "codex | third | $PWD | Read,Glob,Grep | example" >> "$FCC_WORKER_DIR/tasks"
 bin/fcc-worker swarm -F off -f "$FCC_WORKER_DIR/tasks"
@@ -104,12 +108,17 @@ explicit=("$FCC_WORKER_DIR"/*-explicit-*/)
 grep -qx 'pinned=1' "$explicit/meta"
 echo 1 > "$explicit/exit"
 echo 'model=other/free' >> "$explicit/meta"
-paid_retry=$(bin/fcc-worker retry "$(basename "$explicit")")
-grep -qx 'model=claude' "$FCC_WORKER_DIR/$paid_retry/meta"
+check_explicit_retry() {
+  local paid_retry
+  paid_retry=$(bin/fcc-worker retry "$(basename "$explicit")")
+  [[ $(sed -n 's/^model=//p' "$FCC_WORKER_DIR/$paid_retry/meta") == claude ]]
+  grep -qx 'pinned=1' "$FCC_WORKER_DIR/.checks/$paid_retry.policy"
+  grep -qx 'engine=claude' "$FCC_WORKER_DIR/.checks/$paid_retry.policy"
+}
+check_explicit_retry
 # A receipt from before explicit Claude launches were marked as pinned.
 sed -i '/^pinned=/d' "$explicit/meta" "$FCC_WORKER_DIR/.checks/$(basename "$explicit").policy"
-paid_retry=$(bin/fcc-worker retry "$(basename "$explicit")")
-grep -qx 'model=claude' "$FCC_WORKER_DIR/$paid_retry/meta"
+check_explicit_retry
 
 # Retry must preserve the evidence and validator, not just the prompt.
 echo diff > "$HOME/example.patch"
@@ -119,6 +128,28 @@ retry=$(bin/fcc-worker retry "$id")
 grep -qx 'role=bughunter-truncated' "$FCC_WORKER_DIR/$retry/meta"
 grep -Fxq "adddir=$HOME" "$FCC_WORKER_DIR/$retry/meta"
 cmp "$HOME/example.patch" "$FCC_WORKER_DIR/$retry/diff.patch"
+# Refuse changed contents, even at the same inode, and also same-byte
+# replacements, symlinks, missing inputs and an injected review diff.
+cannot_retry() {
+  if bin/fcc-worker retry "$1" >/dev/null 2>&1; then echo "accepted altered input" >&2; exit 1; fi
+}
+for file in prompt.txt diff.patch; do
+  input="$FCC_WORKER_DIR/$id/$file"
+  cp "$input" "$HOME/copy"
+  echo changed > "$input"
+  cannot_retry "$id"
+  cat "$HOME/copy" > "$input"
+  mv "$input" "$HOME/saved"
+  cannot_retry "$id"
+  ln -s "$HOME/saved" "$input"
+  cannot_retry "$id"
+  unlink "$input"
+  mv "$HOME/copy" "$input"
+  cannot_retry "$id"
+  mv "$HOME/saved" "$input"
+done
+echo diff > "$explicit/diff.patch"
+cannot_retry "$(basename "$explicit")"
 
 # A queued stop has no model output, but wait still reports every job.
 rm "$FCC_WORKER_DIR/setsid"

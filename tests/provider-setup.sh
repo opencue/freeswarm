@@ -264,6 +264,7 @@ rm "$FREELLMAPI_DIR/changed-build"
 [[ ! -e $tmp/requested ]]
 cp "$tmp/.fcc/.env" "$tmp/before-register"
 for invalid in '{}' '"bad"' '[12]' '[{}]'; do
+  cp "$tmp/before-register" "$tmp/.fcc/.env"
   echo "FCC_CUSTOM_PROVIDERS='$invalid'" >> "$tmp/.fcc/.env"
   if extras/freellmapi/register-fcc.sh >> "$tmp/log" 2>&1; then exit 1; fi
   [[ ! -e $tmp/requested ]]

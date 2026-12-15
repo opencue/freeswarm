@@ -229,6 +229,18 @@ if command -v tmux >/dev/null; then
   CODEX_THREAD_ID=thread-three "$live" hud close
 fi
 # An absent link should not strand its backup. A replacement must survive.
+(
+  root=$PWD
+  mkdir "$tmp/failed-resolution"
+  cd "$tmp/failed-resolution"
+  ln -s /bin/false realpath
+  echo 'touch invoked-in-cwd' > install.sh
+  mkdir scripts
+  echo 'touch sourced-in-cwd; exit 1' > scripts/commands.sh
+  if PATH="$PWD:$PATH" "$root/uninstall.sh" --link-only; then exit 1; fi
+  if PATH="$PWD:$PATH" "$root/install.sh" --link-only; then exit 1; fi
+  [[ ! -e invoked-in-cwd && ! -e sourced-in-cwd ]]
+)
 rm "$FCC_BIN_DIR/fcc-worker" "$FCC_BIN_DIR/fcc-diag"
 echo replacement > "$FCC_BIN_DIR/fcc-diag"
 [[ ! -e $HOME/unlocked ]]
@@ -260,6 +272,9 @@ grep -qx original "$FCC_BIN_DIR/fcc-worker"
 
 # A full install must replace owned links with real copies. Fake uv and
 # the credentials inside an empty environment; never touch services or APIs.
+# Isolate the worker data created by the CLI tests above. The later
+# foreign-unit purge test must pass the data ownership check first.
+if [[ -d $tmp/.fcc ]]; then mv "$tmp/.fcc" "$tmp/cli-profile"; fi
 mkdir -p "$tmp/full" "$tmp/free-claude-code"
 cat > "$tmp/full/uv" <<'STUB'
 #!/usr/bin/env bash
@@ -309,7 +324,8 @@ unit="$tmp/.config/systemd/user/fcc-server.service"
 mkdir -p "$(dirname "$unit")"
 cp systemd/fcc-server.service "$unit"
 # A matching template, even byte-for-byte, is not proof of ownership.
-if isolated ./uninstall.sh --purge; then exit 1; fi
+if isolated ./uninstall.sh --purge 2>"$tmp/refusal"; then exit 1; fi
+grep -q 'Not removing an unowned or modified service' "$tmp/refusal"
 [[ -f $unit && ! -e $tmp/disabled && -e $tmp/.fcc/.env ]]
 rm "$unit"
 isolated ./install.sh --no-route --no-claude --yes --no-test --no-tmux

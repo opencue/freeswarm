@@ -28,6 +28,12 @@ printf '{"providers":{"a":{"retry":true},"quiet":{"last":null,"ok":0,"429":0}}}\
   if provider_backing_off quiet; then echo 'backoff without throttling' >&2; exit 1; fi
   touch -d '2 minutes ago' "$tmp/.fcc/serverstate.json"
   if provider_backing_off a; then echo 'stale backoff' >&2; exit 1; fi
+  printf 'PROVIDER_MAX_CONCURRENCY = "1" \r\n' > "$tmp/.fcc/.env"
+  [[ $(FCC_MAX_WORKERS=6 max_workers) == 1 ]]
+  [[ " $(FCC_MAX_CEREBRAS=3 provider_caps) " == *' cerebras=1 '* ]]
+  echo "PROVIDER_MAX_CONCURRENCY='2'" > "$tmp/.fcc/.env"
+  [[ $(max_workers) == 2 && $(FCC_MAX_WORKERS=1 max_workers) == 1 ]]
+  rm "$tmp/.fcc/.env"
 )
 printf '{"ts":%s,"healthy":["a/one"],"states":{"a/one":{"state":"ok"}}}\n' "$(date +%s)" > "$FCC_DIAG_CACHE"
 # Even if a queued retry has lost its model hint, the configured default
@@ -54,6 +60,7 @@ set -eu
 if [[ -f guard ]]; then touch "$HOME/ran-on-replacement"; exit 1; fi
 if [[ -n ${ANTHROPIC_BASE_URL:-} && -n ${ANTHROPIC_CUSTOM_HEADERS:-} ]]; then exit 67; fi
 read -r task
+if [[ $task == *default-only* && ( " $* " == *' --model '* || " $* " == *' -m '* ) ]]; then exit 64; fi
 if [[ $task == *headers-write* ]]; then touch written; fi
 if [[ $PWD == */mixed && -z ${ANTHROPIC_BASE_URL:-} ]]; then touch taken-over; fi
 if [[ $PWD == */fallback && $task != *HANDOFF* ]]; then
@@ -307,14 +314,18 @@ until_file "$FCC_WORKER_DIR/$busy/exit"
 # Cold cache with a known default still has a per-provider cap.
 echo '{}' > "$FCC_DIAG_CACHE"
 touch hold
-busy=$("$worker" run -k lean -d . -n busy-default -a read example)
+busy=$("$worker" run -k lean -d . -n busy-default -a read default-only)
 until_file "$FCC_WORKER_DIR/$busy/active"
-job=$("$worker" run -k lean -d . -n wait-default -a read example)
+grep -qx 'reserved_model=a/one' "$FCC_WORKER_DIR/$busy/meta"
+echo '{"server_defaults":true,"states":{"other/model":{"state":"ok"}}}' > "$FCC_DIAG_CACHE"
+job=$("$worker" run -k lean -d . -n wait-default -a read default-only)
 until_file "$FCC_WORKER_DIR/$job/queued"
 [[ ! -e $FCC_WORKER_DIR/$job/active ]]
 rm hold
 until_file "$FCC_WORKER_DIR/$job/exit"
 until_file "$FCC_WORKER_DIR/$busy/exit"
+grep -qx 0 "$FCC_WORKER_DIR/$job/exit"
+grep -qx 0 "$FCC_WORKER_DIR/$busy/exit"
 # FCC_WORKER_DIR outside ~/.fcc, a manual server and no existing config.
 mkdir "$tmp/empty"
 job=$(HOME=$tmp/empty "$worker" run -k lean -d . -n fresh-home -a read example)
