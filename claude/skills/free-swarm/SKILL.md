@@ -13,7 +13,7 @@ category: orchestration
 
 Run a swarm of **headless Claude Code workers on free models** through the local
 Free Claude Code (FCC) proxy. The main session stays planner and verifier; the
-workers do the bounded, checkable pieces. Nothing here spends Claude or Codex quota.
+workers do the bounded, checkable pieces. The main session uses its usual quota.
 
 ## Preconditions (check once, fast)
 
@@ -24,7 +24,7 @@ command -v fcc-worker                   # the launcher
 
 - Not active → `systemctl --user restart fcc-server`, then re-check.
 - `fcc-worker` or the service missing → FCC is not installed on this machine. Say so
-  in one line and fall back to the normal swarm lane (Codex, then Claude agents).
+  in one line and stop. Never silently substitute paid agents.
 - Models, fallbacks and keys live in `~/.fcc/.env` (Admin UI:
   http://127.0.0.1:8082/admin). Never print or echo API keys.
 
@@ -43,7 +43,24 @@ one provider's rate limit does not throttle the whole swarm. Pin one with `-m <m
 Upstream 429/503 counts are normal on free tiers; act only if the client-facing success
 rate drops below ~95%.
 
-## Protocol
+## Default protocol: free only
+
+Plan and verify here. Send only authorized, non-secret inputs. Give independent
+workers short briefs with owned files and acceptance criteria. Use separate
+worktrees for writes. Launch one batch, one row per independent task:
+
+```text
+free | routes | /path/to/repo | read | Find the entry point; return file:line
+free | docs | /path/to/worktree | write | Update the setup example in README.md
+```
+
+Run `fcc-worker swarm --lean -f tasks.txt [-c 'trusted local check']`.
+This waits, checks writers, retries on free models only and returns one short
+line per worker. No paid takeover. Read the actual changes, inspect `result ID`
+only for missing evidence or errors, and run integration checks yourself.
+Do not use the paid options below unless the user requests mixed mode.
+
+## Optional protocol: mixed mode with paid takeover
 
 1. **Split** the work into independent tasks with **disjoint files/dirs**. State the
    split in one short list before launching. Default 3, max 4 at once

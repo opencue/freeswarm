@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Codex owns the conversation; FCC runs only the tasks in this batch.
+set -euo pipefail
+extra=()
+if [[ ${1:-} == -c && -n ${2:-} ]]; then extra=(-c "$2"); shift 2; fi
+if [[ $# != 1 || ! -f $1 ]]; then
+  echo 'usage: codex-free-swarm [-c CMD] TASKS_FILE   # free | NAME | DIR | Read,Glob,Grep | TASK' >&2
+  exit 2
+fi
+export FCC_SESSION_ID="${CODEX_THREAD_ID:-${FCC_SESSION_ID:-}}"
+[[ -n $FCC_SESSION_ID && ! $FCC_SESSION_ID =~ [[:cntrl:]] ]] || {
+  echo 'Run from Codex or set a private FCC_SESSION_ID.' >&2
+  exit 2
+}
+worker="$(dirname "$(realpath "$0")")/fcc-worker"
+file=$(realpath -- "$1")
+
+# A detached split leaves the prompt and the OMX status pane in place. Do not
+# close a replacement pane if the user closed or respawned the monitor.
+close_hud() {
+  if [[ $(tmux display-message -p -t "$pane" '#{pane_pid}' 2>/dev/null) == "$pid" ]]; then
+    # tmux can give a closed pane's rows to the next session. Restore only
+    # our unchanged layout, never undo a user resize while the batch ran.
+    local restore=()
+    if [[ $(tmux display-message -pt "$TMUX_PANE" '#{window_layout}' 2>/dev/null) == "$layout" ]]; then
+      restore=(\; resize-pane -t "$TMUX_PANE" -y "$height")
+      [[ -z $strip ]] || restore+=(\; resize-pane -t "$strip" -y "$strip_height")
+    fi
+    tmux kill-pane -t "$pane" "${restore[@]}" 2>/dev/null || :
+  fi
+}
+if [[ -n ${TMUX:-} && -n ${TMUX_PANE:-} ]] &&
+   read -r height zoom bottom left width < <(tmux display-message -pt "$TMUX_PANE" \
+      '#{pane_height} #{window_zoomed_flag} #{pane_bottom} #{pane_left} #{pane_width}') &&
+   (( height >= 20 && !zoom )); then
+  count=$(awk '!/^[[:space:]]*(#|$)/ {n++} END {print n+0}' "$file")
+  rows=$((height / 3))
+  (( rows <= 2 + count * 5 )) || rows=$((2 + count * 5))
+  steps=$(( (rows - 2) / (count > 0 ? count : 1) - 1 ))
+  # Always below Codex. If OMX owns the next two rows, keep them adjacent
+  # to the leader so its reconciler does not move the HUD to another pane.
+  strip="" strip_height="" prepare=()
+  if read -r strip strip_height < <(tmux list-panes -t "$TMUX_PANE" \
+      -F '#{pane_id} #{pane_height} #{pane_top} #{pane_left} #{pane_width} #{?#{m:*omx*hud*,#{pane_start_command}},1,0}' |
+      awk -v top="$((bottom + 2))" -v x="$left" -v w="$width" \
+        '$3==top && $4==x && $5==w && $6 && $2<=3 {print $1, $2; exit}'); then
+    prepare=(resize-pane -t "$TMUX_PANE" -y "$((height - rows - 1))" \;)
+  fi
+  if read -r pane pid < <(tmux "${prepare[@]}" split-window -d -v -l "$rows" -t "${strip:-$TMUX_PANE}" -P -F '#{pane_id} #{pane_pid}' \
+      -e "FCC_SESSION_ID=$FCC_SESSION_ID" -e "FCC_WORKER_DIR=$(realpath -m "${FCC_WORKER_DIR:-$HOME/.fcc/workers}")" \
+      -e "FCC_LANG=${FCC_LANG:-en}" -e "FCC_HUD_STEPS=$((steps > 0 ? steps : 1))" "$worker" hud --watch); then
+    layout=$(tmux display-message -pt "$TMUX_PANE" '#{window_layout}')
+    trap close_hud EXIT
+  elif [[ -n $strip ]]; then
+    tmux resize-pane -t "$TMUX_PANE" -y "$height" 2>/dev/null || :
+  fi
+fi
+"$worker" swarm --lean -f "$file" "${extra[@]}"

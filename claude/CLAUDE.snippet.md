@@ -1,7 +1,13 @@
 ## Free worker lane — FCC (free-swarm)
 
 Free Claude Code (`fcc-server`, user service on 127.0.0.1:8082) runs headless Claude Code
-workers on free models (NVIDIA NIM, OpenRouter, Cerebras), with automatic fallback.
+workers on free models (NVIDIA NIM, OpenRouter, Cerebras).
+
+- Default for free work: `fcc-worker swarm --lean -f tasks.txt [-c 'trusted check']`.
+  Plan and verify here. Give workers independent, checkable slices in separate worktrees.
+  Lean waits, retries on free models only, and returns one line per task. No paid takeover.
+  Read the actual diff; open `result ID` only for missing evidence or a failure.
+  The mixed and paid options below require explicit authorization.
 
 - Use it for EASY / SEARCH / MECHANICAL work: summaries, lookups, boilerplate, docs, simple
   scoped edits with a clear check. You (the main session) stay planner and verifier.
@@ -16,7 +22,7 @@ workers on free models (NVIDIA NIM, OpenRouter, Cerebras), with automatic fallba
   (KIND `free|codex|claude`, TASK text or `@brief.md`, `#` = comment). All lines are validated before any worker starts;
   `-w` waits, prints each result and exits 0 only if all are done.
 - Control: `fcc-worker status|top|result <id>|log <id>|stop <id|all>|takeover <id|all>|msg <id|all> "text"|retry <id> [-m claude]|clean|diag`.
-- Max 4 workers at once, disjoint files per worker, never edit in a repo's primary checkout.
+- Respect the configured slots, disjoint files per worker, never edit in a repo's primary checkout.
   A worker's "done" is a claim: read its diff and run the check yourself.
 - Free review: `fcc-worker review -d <worktree> -b <base>` (ends with VERDICT: CLEAN|BLOCKED). Default role (`auto`) is the
   GitGuardex BugHunter when gitguardex is installed, otherwise classic; BugHunter = (prompt + validator from gitguardex's bug-hunter.js via `fcc-bughunter`); CLEAN only when no

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# free-swarm installer — Free Claude Code (FCC) as a cheap worker lane for Claude Code.
+# FreeSwarm installer — Free Claude Code (FCC) workers for Claude Code and Codex.
 #
 #   ./install.sh                 # interactive: asks for the provider keys it does not find
 #   NVIDIA_NIM_API_KEY=… OPENROUTER_API_KEY=… CEREBRAS_API_KEY=… ./install.sh --yes
@@ -8,6 +8,8 @@
 #   --yes            never prompt (keys only from the environment / existing ~/.fcc/.env)
 #   --no-systemd     do not install the always-on user service (run `fcc-server` yourself)
 #   --no-claude      do not touch ~/.claude (skill, CLAUDE.md block, status line)
+#   --codex          link the Codex skill under ~/.agents/skills (keep this checkout)
+#   --link-only      link commands for an existing FCC; no services, keys or Claude config
 #   --no-tmux        do not touch ~/.tmux.conf
 #   --no-test        skip the live smoke test
 #   --no-route       do not probe models / change the server's model routing
@@ -17,15 +19,18 @@
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
-BIN=${FCC_BIN_DIR:-$HOME/.local/bin}
+BIN=${FCC_BIN_DIR:-${FREESWARM_BIN:-$HOME/.local/bin}}
+COMMANDS=(fcc-worker fcc-bughunter fcc-diag claude-fcc-hud fcc-serverstate fcc-statusline codex-free-swarm)
+CODEX_SKILL=$HOME/.agents/skills/free-swarm
 FCC_HOME=${FCC_HOME:-$HOME/.fcc}
 CLAUDE_DIR=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
-YES=0 SYSTEMD=1 CLAUDE=1 TMUX_CONF=1 TEST=1 ROUTE=1
+YES=0 SYSTEMD=1 CLAUDE=1 TMUX_CONF=1 TEST=1 ROUTE=1 CODEX=0 LINK_ONLY=0
 for a in "$@"; do
   case "$a" in
     --yes|-y) YES=1 ;; --no-systemd) SYSTEMD=0 ;; --no-claude) CLAUDE=0 ;;
+    --codex) CODEX=1 ;; --link-only) LINK_ONLY=1 ;;
     --no-tmux) TMUX_CONF=0 ;; --no-test) TEST=0 ;; --no-route) ROUTE=0 ;;
-    -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,19p' "$0"; exit 0 ;;
     *) echo "unknown option: $a" >&2; exit 2 ;;
   esac
 done
@@ -34,6 +39,42 @@ step() { printf '\n\033[1;35m▸ %s\033[0m\n' "$*"; }
 ok()   { printf '  \033[32m✓\033[0m %s\n' "$*"; }
 warn() { printf '  \033[33m!\033[0m %s\n' "$*"; }
 die()  { printf '  \033[31m✗ %s\033[0m\n' "$*" >&2; exit 1; }
+
+if (( CODEX )) && [[ -e $CODEX_SKILL || -L $CODEX_SKILL ]] && [[ ! $CODEX_SKILL -ef $HERE/skills/free-swarm ]]; then
+  die "Not replacing an existing skill: $CODEX_SKILL"
+fi
+
+install_commands() {
+  local f dest stamp
+  stamp=$(date +%Y%m%d-%H%M%S)-$$
+  mkdir -p "$BIN"
+  for f in "${COMMANDS[@]}"; do
+    dest=$BIN/$f
+    [[ $dest -ef $HERE/bin/$f ]] && continue
+    if (( LINK_ONLY )); then
+      if [[ -e $dest || -L $dest ]]; then
+        [[ ! -d $dest ]] || die "Not replacing directory: $dest"
+        mv -- "$dest" "$dest.bak-$stamp"
+        ok "backed up $dest.bak-$stamp"
+      fi
+      ln -s "$HERE/bin/$f" "$dest"
+    else
+      install -m 755 "$HERE/bin/$f" "$dest"
+    fi
+  done
+  ok "${COMMANDS[*]}"
+  if (( CODEX )); then
+    mkdir -p "$(dirname "$CODEX_SKILL")"
+    [[ $CODEX_SKILL -ef $HERE/skills/free-swarm ]] || ln -s "$HERE/skills/free-swarm" "$CODEX_SKILL"
+    ok "Codex: start a new thread and use \$free-swarm"
+  fi
+}
+
+if (( LINK_ONLY )); then
+  install_commands
+  command -v fcc-server >/dev/null || warn "Requires an existing Free Claude Code installation."
+  exit 0
+fi
 
 # Replace (or append) a marked block in a text file.
 put_block() {  # file marker content
@@ -94,9 +135,7 @@ fi
 
 # ---------------------------------------------------------------- 3. scripts
 step "Worker scripts → $BIN"
-mkdir -p "$BIN"
-for f in fcc-worker fcc-bughunter fcc-diag claude-fcc-hud fcc-serverstate fcc-statusline; do install -m 755 "$HERE/bin/$f" "$BIN/$f"; done
-ok "fcc-worker fcc-bughunter fcc-diag claude-fcc-hud fcc-serverstate fcc-statusline"
+install_commands
 if "$BIN/fcc-bughunter" which >/dev/null 2>&1; then
   ok "fcc-worker review: GitGuardex BugHunter role (gitguardex found)"
 else
@@ -110,9 +149,12 @@ mkdir -p "$FCC_HOME"; touch "$FCC_HOME/.env"; chmod 600 "$FCC_HOME/.env"
 grep -q '^FCC_CONFIG_SCHEMA=' "$FCC_HOME/.env" || printf 'FCC_CONFIG_SCHEMA=1\n' >> "$FCC_HOME/.env"
 have_key() { grep -qE "^$1=.+" "$FCC_HOME/.env"; }
 set_env() {  # KEY VALUE — upsert without echoing the value
-  python3 - "$FCC_HOME/.env" "$1" "$2" <<'PY'
-import sys
-path, key, val = sys.argv[1:4]
+  python3 - "$FCC_HOME/.env" "$1" 3<<<"$2" <<'PY'
+import os, sys
+path, key = sys.argv[1:]
+val = os.fdopen(3).read().rstrip("\n")
+if "\n" in val or "\r" in val:
+    sys.exit("Expected a single-line .env value")
 lines = open(path).read().splitlines()
 lines = [l for l in lines if not l.startswith(key + "=")] + [f"{key}={val}"]
 open(path, "w").write("\n".join(lines) + "\n")
@@ -208,7 +250,9 @@ if [ $TEST = 1 ] && curl -fs -o /dev/null http://127.0.0.1:8082/v1/models; then
 fi
 
 step "Done"
+if (( CODEX )); then echo '  In a new Codex thread, ask $free-swarm or use codex-free-swarm tasks.txt (no paid takeover).'; fi
 cat <<EOF
+  fcc-worker swarm --lean -f tasks.txt    wait and report one line per free worker
   fcc-worker run -n NAME -d DIR -a read|write "task"   start a worker (free model, Claude takeover)
   fcc-worker top        live view (tmux: prefix + F)
   fcc-worker diag       server, load, errors, model health   (--auto re-routes)

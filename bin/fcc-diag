@@ -83,8 +83,86 @@ def env_values():
         for line in ENV.read_text().splitlines():
             k, sep, v = line.partition("=")
             if sep and not line.startswith("#"):
-                out[k.strip()] = v.strip().strip('"')
+                v = v.strip()
+                if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
+                    v = v[1:-1]
+                    if line.split("=", 1)[1].strip()[0] == '"':
+                        v = v.replace('\\"', '"').replace("\\\\", "\\")
+                out[k.strip()] = v
     return out
+
+
+# Real worker outcomes (attempts.log) per model over the last FCC_DIAG_HISTORY_DAYS (7).
+# The probe is one small tool call; on real tasks some "ok" models stall most of the time
+# (kimi-k3.1-pro: 1 ok in 20, 2026-12-11), so history ranks healthy models and benches poor ones.
+HISTORY_DAYS = float(os.environ.get("FCC_DIAG_HISTORY_DAYS", "7"))
+POOR_MIN_N, POOR_RATE = 8, 0.25
+NEUTRAL = {"manual", "stopped"}   # user actions say nothing about the model
+
+
+def history_stats():
+    root = Path.home() / ".fcc" / "workers"
+    cutoff = time.time() - HISTORY_DAYS * 86400
+    stats = {}
+    for w in root.glob("*/"):
+        log, meta = w / "attempts.log", w / "meta"
+        try:
+            if log.stat().st_mtime < cutoff:
+                continue
+            lines = meta.read_text(errors="replace").splitlines()
+            attempts = [dict(x.split("=", 1) for x in l.split()[1:] if "=" in x)
+                        for l in log.read_text(errors="replace").splitlines() if "lane=" in l]
+        except OSError:
+            continue
+        # Models of the free attempts in order: each retry logs "switched_from=<model> (<reason>)";
+        # "(provider full)" is a slot switch before an attempt, not an attempt.
+        seq = [v.split(" (")[0] for k, _, v in (l.partition("=") for l in lines)
+               if k == "switched_from" and not v.endswith("(provider full)")]
+        final = [v for k, _, v in (l.partition("=") for l in lines) if k == "model"]
+        seq += final[-1:]
+        free = [a for a in attempts if a.get("lane") == "fcc"]
+        for model, a in zip(seq, free):
+            reason = a.get("reason", "")
+            if not model or model == "claude" or reason in NEUTRAL:
+                continue
+            ok, n = stats.get(model, (0, 0))
+            stats[model] = (ok + (reason == "ok"), n + 1)
+    return stats
+
+
+HISTORY_MIN_N = 10
+
+
+def history_score(stats, model):
+    ok, n = stats.get(model, (0, 0))
+    score = (ok + 1) / (n + 2)   # Laplace: 0.5 with no history
+    # A few lucky tasks must not put a new model ahead of proven ones: capped at neutral
+    # until it has HISTORY_MIN_N attempts (the round-robin keeps feeding it tasks).
+    return score if n >= HISTORY_MIN_N else min(score, 0.5)
+
+
+def first_key(value):
+    """First API key: FCC >= 6.19 stores a JSON array, older a comma list."""
+    if isinstance(value, str) and value.strip().startswith("["):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return ""
+    if isinstance(value, list):
+        first = value[0] if value else ""
+        return (first.get("value", "") if isinstance(first, dict) else str(first)).strip()
+    return (value or "").split(",")[0].strip()
+
+
+def fallback_models(value):
+    """MODEL_FALLBACKS as model refs: FCC >= 6.19 stores a JSON array, older a comma list."""
+    value = (value or "").strip()
+    if value.startswith("["):
+        try:
+            return [e["model"] if isinstance(e, dict) else e for e in json.loads(value)]
+        except ValueError:
+            return []
+    return [m.strip() for m in value.split(",") if m.strip()]
 
 
 def server_ok():
@@ -105,14 +183,39 @@ PROVIDERS = {
 ENV_CACHE = {}
 
 
+# FreeLLMAPI (custom FCC provider, local router at :3001): its tool-capable models join
+# the routing pool after the direct providers above.
+FREELLMAPI_NAME = "FreeLLMAPI"
+FREELLMAPI_MODELS = ["gpt-oss-120b", "qwen3.6-27b", "llama-3.3-70b", "auto"]
+
+
+def custom_providers():
+    try:
+        return {d["provider_id"]: d for d in json.loads(ENV_CACHE.get("FCC_CUSTOM_PROVIDERS") or "[]")}
+    except ValueError:
+        return {}
+
+
+def freellmapi_models():
+    for pid, d in custom_providers().items():
+        if d.get("display_name") == FREELLMAPI_NAME:
+            return [f"{pid}/{m}" for m in FREELLMAPI_MODELS]
+    return []
+
+
 def probe(model):
     provider, _, upstream = model.partition("/")
-    if provider not in PROVIDERS:
+    custom = custom_providers().get(provider)
+    if custom:
+        key = first_key(custom.get("api_keys") or [])
+        url = custom["base_url"].rstrip("/") + "/chat/completions"
+    elif provider not in PROVIDERS:
         return model, "skip", 0.0, "no direct probe"
-    url, key_name = PROVIDERS[provider]
-    key = ENV_CACHE.get(key_name, "").split(",")[0].strip()
+    else:
+        url, key_name = PROVIDERS[provider]
+        key = first_key(ENV_CACHE.get(key_name, ""))
     if not key:
-        return model, "no-key", 0.0, key_name
+        return model, "no-key", 0.0, provider
     tools = [{"type": "function", "function": {"name": t["name"], "description": t["description"],
                                                 "parameters": t["input_schema"]}} for t in TOOLS]
     body = {"model": upstream, "max_tokens": 1500, "tools": tools,
@@ -180,7 +283,7 @@ def apply(values):
                                  data=json.dumps({"values": values}).encode(),
                                  headers={"Content-Type": "application/json"})
     d = json.load(urllib.request.urlopen(req, timeout=15))
-    return d.get("applied"), d.get("errors")
+    return bool(d.get("applied"))
 
 
 def main():
@@ -198,7 +301,7 @@ def main():
 
     env = env_values()
     ENV_CACHE.update(env)
-    chain = [env.get("MODEL", "")] + [m for m in env.get("MODEL_FALLBACKS", "").split(",") if m]
+    chain = [env.get("MODEL", "")] + fallback_models(env.get("MODEL_FALLBACKS"))
     keys = [k[:-8].lower() for k in env if k.endswith("_API_KEY")]
     conc = env.get("PROVIDER_MAX_CONCURRENCY", "2")
     print(f"  providers   {', '.join(keys) or '—'}   concurrency {conc}   read-timeout {env.get('HTTP_READ_TIMEOUT', '120')}s")
@@ -236,21 +339,30 @@ def main():
     if quick:
         return 0
 
+    QUALITY.extend(m for m in freellmapi_models() if m not in QUALITY)
     models = list(dict.fromkeys([m for m in chain if m] + QUALITY))
     print(f"  probing {len(models)} models (≤{PROBE_TIMEOUT}s, parallel)…")
     with cf.ThreadPoolExecutor(len(models)) as ex:
         results = {m: r for m, *r in ex.map(probe, models)}
     rank = {m: i for i, m in enumerate(QUALITY)}
+    hist = history_stats()
+    # Probe-healthy but poor on real tasks: benched (state "poor"; fcc-worker never starts on it).
+    for m in models:
+        ok, n = hist.get(m, (0, 0))
+        if results[m][0] in ("ok", "slow") and n >= POOR_MIN_N and ok / n < POOR_RATE:
+            results[m] = ("poor", results[m][1], f"real tasks {ok}/{n} ok")
     for m in sorted(models, key=lambda m: rank.get(m, 99)):
         state, took, why = results[m]
         col = {"ok": "32", "slow": "33"}.get(state, "31")
         mark = "★" if m == chain[0] else " "
-        print(f"   {mark} {c(state.ljust(10), col)} {took:5.1f}s  {m} {why}")
+        ok, n = hist.get(m, (0, 0))
+        real = f"{ok}/{n} {ok / n:4.0%}" if n else "—"
+        print(f"   {mark} {c(state.ljust(10), col)} {took:5.1f}s  tasks {real:>10}  {m} {why}")
 
     def order_key(m):
         state = results[m][0]
-        tier = 0 if state == "ok" else 1 if state == "slow" else 2 if state == "limited" else 3
-        return (tier, rank.get(m, 99))
+        tier = {"ok": 0, "slow": 1, "poor": 2, "limited": 3}.get(state, 4)
+        return (tier, -history_score(hist, m), rank.get(m, 99))
 
     best = sorted(models, key=order_key)
     healthy = [m for m in best if results[m][0] in ("ok", "slow")]
@@ -284,9 +396,11 @@ def main():
         if [new_model] + fallbacks == chain:
             print("  auto: routing already optimal")
         else:
-            ok, errors = apply({"MODEL": new_model, "MODEL_FALLBACKS": ",".join(fallbacks)})
+            ok = apply({"MODEL": new_model, "MODEL_FALLBACKS": ",".join(fallbacks)})
             print(f"  auto: MODEL={new_model}  ({len(fallbacks)} fallbacks) → "
-                  + (c("applied", "32") if ok else c(f"FAILED {errors}", "31")))
+                  + (c("applied", "32") if ok else c("FAILED — check FCC admin", "31")))
+            if not ok:
+                return 1
     return 0
 
 

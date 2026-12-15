@@ -1,10 +1,20 @@
 #!/usr/bin/env bash
 # Remove free-swarm. Keeps ~/.fcc (keys, worker logs) unless --purge.
 set -u
-BIN=${FCC_BIN_DIR:-$HOME/.local/bin}; CLAUDE_DIR=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
+BIN=${FCC_BIN_DIR:-${FREESWARM_BIN:-$HOME/.local/bin}}; CLAUDE_DIR=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
+HERE=$(cd "$(dirname "$0")" && pwd)
+skill=$HOME/.agents/skills/free-swarm
+if [[ -L $skill && $skill -ef $HERE/skills/free-swarm ]]; then rm -- "$skill"; fi
+for f in fcc-worker fcc-bughunter fcc-diag claude-fcc-hud fcc-serverstate fcc-statusline codex-free-swarm; do
+  if [[ -L $BIN/$f ]]; then
+    [[ $BIN/$f -ef $HERE/bin/$f ]] && rm -- "$BIN/$f"
+  elif [[ ${1:-} != --link-only ]]; then
+    rm -f -- "$BIN/$f"
+  fi
+done
+[[ ${1:-} == --link-only ]] && exit 0
 systemctl --user disable --now fcc-server 2>/dev/null; rm -f "$HOME/.config/systemd/user/fcc-server.service"
 systemctl --user daemon-reload 2>/dev/null
-rm -f "$BIN"/{fcc-worker,fcc-bughunter,fcc-diag,claude-fcc-hud,fcc-serverstate,fcc-statusline}
 rm -rf "$CLAUDE_DIR/skills/free-swarm"
 python3 - "$CLAUDE_DIR/CLAUDE.md" "$HOME/.tmux.conf" <<'PY'
 import os, re, sys
