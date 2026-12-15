@@ -10,13 +10,17 @@ Quality order (best first) comes from real coding benchmarks on this machine;
 edit QUALITY to change it. Keys are never printed.
 """
 import concurrent.futures as cf
+import hashlib
+import http.client
 import json
 import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -50,11 +54,17 @@ if _ui_lang() == "en":
                 a[i] = x
         _p(*a, **k)
 
-HOST = "http://127.0.0.1:8082"
-ENV = Path.home() / ".fcc/.env"
-LOG = Path.home() / ".fcc/logs/server.log"
-WORKERS = Path.home() / ".fcc/workers"
-CACHE = Path(os.getenv("FCC_DIAG_CACHE", Path.home() / ".fcc/diag.json"))
+DEFAULT_HOST = "http://127.0.0.1:8082"
+HOST = (os.environ.get("FCC_URL") or DEFAULT_HOST).rstrip("/")
+ENDPOINT = "local" if HOST == DEFAULT_HOST else hashlib.sha256(HOST.encode()).hexdigest()[:24]
+FCC_HOME = Path(os.getenv("FCC_HOME") or Path.home() / ".fcc").resolve()
+ROUTE_HOME = FCC_HOME
+if ENDPOINT != "local":
+    ROUTE_HOME = ROUTE_HOME / "endpoints" / ENDPOINT
+ENV = ROUTE_HOME / ".env"
+LOG = ROUTE_HOME / "logs/server.log"
+WORKERS = Path(os.getenv("FCC_WORKER_DIR") or FCC_HOME / "workers")
+CACHE = Path(os.getenv("FCC_DIAG_CACHE") or ROUTE_HOME / "diag.json")
 
 # Best → worst for agentic coding (tool use + code), measured 2026-12-07.
 QUALITY = [
@@ -83,8 +93,143 @@ def env_values():
         for line in ENV.read_text().splitlines():
             k, sep, v = line.partition("=")
             if sep and not line.startswith("#"):
-                out[k.strip()] = v.strip().strip('"')
+                v = v.strip()
+                if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
+                    v = v[1:-1]
+                    if line.split("=", 1)[1].strip()[0] == '"':
+                        v = v.replace('\\"', '"').replace("\\\\", "\\")
+                out[k.strip()] = v
     return out
+
+
+# Real worker outcomes (attempts.log) per model over the last FCC_DIAG_HISTORY_DAYS (7).
+# The probe is one small tool call; on real tasks some "ok" models stall most of the time
+# (kimi-k3.1-pro: 1 ok in 20, 2026-12-11), so history ranks healthy models and benches poor ones.
+try:
+    HISTORY_DAYS = float(os.environ.get("FCC_DIAG_HISTORY_DAYS", "7"))
+except ValueError:
+    HISTORY_DAYS = 7
+if not 0 <= HISTORY_DAYS < float("inf"):
+    HISTORY_DAYS = 7
+POOR_MIN_N, POOR_RATE = 8, 0.25
+NEUTRAL = {"manual", "stopped", "check-error"}  # user actions and local infrastructure
+
+
+def history_stats():
+    cutoff = time.time() - HISTORY_DAYS * 86400
+    stats = {}
+    for w in WORKERS.glob("*/"):
+        log, meta = w / "attempts.log", w / "meta"
+        try:
+            if log.stat().st_mtime < cutoff:
+                continue
+            lines = meta.read_text(errors="replace").splitlines()
+            if next((l[9:] for l in lines if l.startswith("endpoint=")), "local") != ENDPOINT:
+                continue
+            checked = "check=1" in lines
+            attempts = []
+            for line in log.read_text(errors="replace").splitlines():
+                fields = dict(x.split("=", 1) for x in line.split() if "=" in x)
+                if "lane" in fields:
+                    attempts.append(fields)
+                elif attempts and attempts[-1].get("reason") == "ok" and " check " in line:
+                    # The check follows its attempt; an apparent success may not have passed.
+                    attempts[-1]["checked"] = True
+                    if fields.get("reason") or fields.get("code") != "0":
+                        attempts[-1]["reason"] = fields.get("reason", "check")
+        except OSError:
+            continue
+        # Models of the free attempts in order: each retry logs "switched_from=<model> (<reason>)";
+        # "(provider full)" is a slot switch before an attempt, not an attempt.
+        seq = [v.split(" (")[0] for k, _, v in (l.partition("=") for l in lines)
+               if k == "switched_from" and not v.endswith("(provider full)")]
+        final = [v for k, _, v in (l.partition("=") for l in lines) if k == "model"]
+        seq += final[-1:]
+        free = [a for a in attempts if a.get("lane") == "fcc"]
+        for model, a in zip(seq, free):
+            reason = a.get("reason", "")
+            if checked and reason == "ok" and not a.get("checked"):
+                continue
+            if not model or model == "claude" or reason in NEUTRAL:
+                continue
+            ok, n = stats.get(model, (0, 0))
+            stats[model] = (ok + (reason == "ok"), n + 1)
+    return stats
+
+
+HISTORY_MIN_N = 10
+
+
+def history_score(stats, model):
+    ok, n = stats.get(model, (0, 0))
+    score = (ok + 1) / (n + 2)   # Laplace: 0.5 with no history
+    # A few lucky tasks must not put a new model ahead of proven ones: capped at neutral
+    # until it has HISTORY_MIN_N attempts (the round-robin keeps feeding it tasks).
+    return score if n >= HISTORY_MIN_N else min(score, 0.5)
+
+
+def bench_models(results, hist):
+    """Past task failures can demote a live route, not cause a paid fallback."""
+    live = [m for m, result in results.items() if result[0] in ("ok", "slow")]
+    poor = set()
+    for model in live:
+        ok, n = hist.get(model, (0, 0))
+        if n >= POOR_MIN_N and ok / n < POOR_RATE:
+            poor.add(model)
+    if live and len(poor) == len(live):
+        poor.remove(max(live, key=lambda m: (history_score(hist, m), results[m][0] == "ok")))
+    return poor
+
+
+def first_key(value):
+    """First API key: FCC >= 6.19 stores a JSON array, older a comma list."""
+    if isinstance(value, str) and value.strip().startswith("["):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return ""
+    if isinstance(value, list):
+        first = value[0] if value else ""
+        key = first.get("value") if isinstance(first, dict) else first
+        return key.strip() if isinstance(key, str) else ""
+    return value.split(",")[0].strip() if isinstance(value, str) else ""
+
+
+def fallback_models(value):
+    """MODEL_FALLBACKS as model refs: FCC >= 6.19 stores a JSON array, older a comma list."""
+    value = (value or "").strip()
+    if value.startswith("["):
+        try:
+            models = (e.get("model") if isinstance(e, dict) else e for e in json.loads(value))
+            return [m.strip() for m in models if isinstance(m, str) and m.strip()]
+        except ValueError:
+            return []
+    return [m.strip() for m in value.split(",") if m.strip()]
+
+
+def reroute_fallbacks(original, models):
+    """Keep FCC's format. A model-only ranking cannot represent custom lanes."""
+    original = (original or "").strip()
+    if not original.startswith("["):
+        return ",".join(models)
+    try:
+        rows = json.loads(original)
+    except ValueError:
+        return None
+    by_model = {}
+    for row in rows:
+        if isinstance(row, str):
+            row = {"model": row}
+        if not isinstance(row, dict):
+            return None
+        model = row.get("model")
+        # A promoted primary has nowhere to carry these preferences.
+        if (not isinstance(model, str) or not model.strip() or model in by_model
+                or set(row) - {"model", "reasoning", "api_key_number"}
+                or row.get("reasoning", "inherit") != "inherit" or row.get("api_key_number", 1) != 1):
+            return None
+        by_model[model] = row
+    return json.dumps([by_model.get(m, {"model": m}) for m in models])
 
 
 def server_ok():
@@ -105,14 +250,95 @@ PROVIDERS = {
 ENV_CACHE = {}
 
 
+# FreeLLMAPI (custom FCC provider, local router at :3001): its tool-capable models join
+# the routing pool after the direct providers above.
+FREELLMAPI_NAME = "FreeLLMAPI"
+FREELLMAPI_URL = "http://127.0.0.1:3001/v1"
+FREELLMAPI_FORMAT = "openai_chat"
+FREELLMAPI_MODELS = ["gpt-oss-120b", "qwen3.6-27b", "llama-3.3-70b", "auto"]
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+def direct_request(req, timeout):
+    # Local credentials must never leave the machine. Keep configured
+    # HTTPS proxies for external providers, but never follow redirects.
+    url = urllib.parse.urlsplit(req.full_url)
+    handlers = [NoRedirect()]
+    if url.scheme != "https" or url.hostname in ("localhost", "127.0.0.1", "::1"):
+        handlers.append(urllib.request.ProxyHandler({}))
+    return urllib.request.build_opener(*handlers).open(req, timeout=timeout)
+
+
+def custom_providers():
+    try:
+        rows = json.loads(ENV_CACHE.get("FCC_CUSTOM_PROVIDERS") or "[]")
+    except (TypeError, ValueError):
+        return {}
+    if not isinstance(rows, list):
+        return {}
+    return {d["provider_id"]: d for d in rows if isinstance(d, dict)
+            and isinstance(d.get("provider_id"), str) and d["provider_id"].strip()
+            and isinstance(d.get("base_url"), str) and d["base_url"].startswith(("http://", "https://"))
+            and (d.get("display_name") != FREELLMAPI_NAME or
+                 (d["base_url"] == FREELLMAPI_URL and d.get("api_format") == FREELLMAPI_FORMAT))}
+
+
+def freellmapi_models():
+    for pid, d in custom_providers().items():
+        if d.get("display_name") == FREELLMAPI_NAME:
+            models = d.get("model_ids", FREELLMAPI_MODELS)
+            return [f"{pid}/{m}" for m in FREELLMAPI_MODELS if isinstance(models, list) and m in models]
+    return []
+
+
+def listener_pid(service, port):
+    """Verify which user service owns a local credential endpoint."""
+    def output(*cmd):
+        return subprocess.check_output(cmd, timeout=2, text=True, stderr=subprocess.DEVNULL).strip()
+
+    try:
+        pid = output("systemctl", "--user", "show", "--property=MainPID", "--value", service + ".service")
+        if not re.fullmatch(r"[1-9][0-9]*", pid):
+            return None
+        listener = output("ss", "-H", "-ltnp", f"sport = :{port}")
+        local = {f"127.0.0.1:{port}"}
+        if service == "fcc-server":  # FCC also binds the IPv4 wildcard by default.
+            local.add(f"0.0.0.0:{port}")
+        if ("\n" not in listener and len(listener.split()) > 3 and listener.split()[3] in local
+                and f"pid={pid}," in listener):
+            return pid
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return None
+
+
 def probe(model):
     provider, _, upstream = model.partition("/")
-    if provider not in PROVIDERS:
+    custom = custom_providers().get(provider)
+    if custom:
+        if custom.get("api_format") != FREELLMAPI_FORMAT:
+            return model, "skip", 0.0, "unsupported API format"
+        base = custom["base_url"].rstrip("/")
+        if base == FREELLMAPI_URL:
+            if not listener_pid("freellmapi", 3001):
+                return model, "skip", 0.0, "unverified FreeLLMAPI listener"
+        elif not base.startswith("https://"):
+            return model, "skip", 0.0, "custom probe requires HTTPS"
+        key = first_key(custom.get("api_keys") or [])
+        if not key:
+            return model, "skip", 0.0, "custom provider may allow anonymous access"
+        url = base + "/chat/completions"
+    elif provider not in PROVIDERS:
         return model, "skip", 0.0, "no direct probe"
-    url, key_name = PROVIDERS[provider]
-    key = ENV_CACHE.get(key_name, "").split(",")[0].strip()
+    else:
+        url, key_name = PROVIDERS[provider]
+        key = first_key(ENV_CACHE.get(key_name, ""))
     if not key:
-        return model, "no-key", 0.0, key_name
+        return model, "no-key", 0.0, provider
     tools = [{"type": "function", "function": {"name": t["name"], "description": t["description"],
                                                 "parameters": t["input_schema"]}} for t in TOOLS]
     body = {"model": upstream, "max_tokens": 1500, "tools": tools,
@@ -123,7 +349,7 @@ def probe(model):
                                           "User-Agent": "fcc-diag"})
     start = time.time()
     try:
-        r = json.load(urllib.request.urlopen(req, timeout=PROBE_TIMEOUT))
+        r = json.load(direct_request(req, timeout=PROBE_TIMEOUT))
         took = time.time() - start
         calls = (r.get("choices") or [{}])[0].get("message", {}).get("tool_calls") or []
         ok = any("def is_prime" in (c.get("function", {}).get("arguments") or "") for c in calls)
@@ -180,7 +406,17 @@ def apply(values):
                                  data=json.dumps({"values": values}).encode(),
                                  headers={"Content-Type": "application/json"})
     d = json.load(urllib.request.urlopen(req, timeout=15))
-    return d.get("applied"), d.get("errors")
+    return isinstance(d, dict) and d.get("applied") is True and not d.get("errors")
+
+
+def write_cache(data):
+    with tempfile.NamedTemporaryFile(mode="w", dir=CACHE.parent, delete=False) as out:
+        try:
+            json.dump(data, out)
+            out.close()
+            os.replace(out.name, CACHE)
+        finally:
+            Path(out.name).unlink(missing_ok=True)
 
 
 def main():
@@ -188,19 +424,35 @@ def main():
     quick = "--quick" in sys.argv
     print(c("FCC diag", "1;35"), datetime.now().strftime("%H:%M:%S"))
 
-    active = subprocess.run(["systemctl", "--user", "is-active", "fcc-server"],
-                            capture_output=True, text=True).stdout.strip()
+    try:
+        active = subprocess.run(["systemctl", "--user", "is-active", "fcc-server"],
+                                capture_output=True, text=True).stdout.strip()
+    except FileNotFoundError:
+        active = "no systemd"
     up = server_ok()
     print(f"  server      {c(active, '32' if active == 'active' else '31')}  api {c('up', '32') if up else c('DOWN', '31')}")
     if not up:
         print("  → systemctl --user restart fcc-server ; journalctl --user -u fcc-server -n 50")
         return 2
 
+    if ENDPOINT != "local" and not ENV.is_file():
+        # A caller-supplied cache may belong to another endpoint: never
+        # erase it simply because a configuration has gone away.
+        try:
+            previous = json.loads(CACHE.read_text())
+        except (OSError, ValueError):
+            previous = None
+        if isinstance(previous, dict) and previous.get("endpoint") == ENDPOINT:
+            write_cache({"endpoint": ENDPOINT, "ts": 0, "states": {}, "suspect": True})
+        print(f"  no endpoint configuration at {ENV}; keeping server defaults")
+        return 2 if auto else 0
     env = env_values()
     ENV_CACHE.update(env)
-    chain = [env.get("MODEL", "")] + [m for m in env.get("MODEL_FALLBACKS", "").split(",") if m]
+    chain = [env.get("MODEL", "")] + fallback_models(env.get("MODEL_FALLBACKS"))
     keys = [k[:-8].lower() for k in env if k.endswith("_API_KEY")]
     conc = env.get("PROVIDER_MAX_CONCURRENCY", "2")
+    if not re.fullmatch(r"[1-9][0-9]{0,8}", conc):
+        conc = "2"
     print(f"  providers   {', '.join(keys) or '—'}   concurrency {conc}   read-timeout {env.get('HTTP_READ_TIMEOUT', '120')}s")
 
     rows = running_workers()
@@ -236,21 +488,28 @@ def main():
     if quick:
         return 0
 
+    QUALITY.extend(m for m in freellmapi_models() if m not in QUALITY)
     models = list(dict.fromkeys([m for m in chain if m] + QUALITY))
     print(f"  probing {len(models)} models (≤{PROBE_TIMEOUT}s, parallel)…")
     with cf.ThreadPoolExecutor(len(models)) as ex:
         results = {m: r for m, *r in ex.map(probe, models)}
     rank = {m: i for i, m in enumerate(QUALITY)}
+    hist = history_stats()
+    for m in bench_models(results, hist):
+        ok, n = hist[m]
+        results[m] = ("poor", results[m][1], f"real tasks {ok}/{n} ok")
     for m in sorted(models, key=lambda m: rank.get(m, 99)):
         state, took, why = results[m]
         col = {"ok": "32", "slow": "33"}.get(state, "31")
         mark = "★" if m == chain[0] else " "
-        print(f"   {mark} {c(state.ljust(10), col)} {took:5.1f}s  {m} {why}")
+        ok, n = hist.get(m, (0, 0))
+        real = f"{ok}/{n} {ok / n:4.0%}" if n else "—"
+        print(f"   {mark} {c(state.ljust(10), col)} {took:5.1f}s  tasks {real:>10}  {m} {why}")
 
     def order_key(m):
         state = results[m][0]
-        tier = 0 if state == "ok" else 1 if state == "slow" else 2 if state == "limited" else 3
-        return (tier, rank.get(m, 99))
+        tier = {"ok": 0, "slow": 1, "poor": 2, "limited": 3}.get(state, 4)
+        return (tier, -history_score(hist, m), rank.get(m, 99))
 
     best = sorted(models, key=order_key)
     healthy = [m for m in best if results[m][0] in ("ok", "slow")]
@@ -259,7 +518,12 @@ def main():
     # "All down" from local errors only (timeout, DNS, reset — no HTTP status from any provider)
     # while FCC itself served requests minutes ago is a probe failure, not dead models: mark it
     # suspect so fcc-worker does not send every free task to Claude on it.
-    suspect = False
+    # The server may have credentials that are not on this client. Neither
+    # a missing local key nor a skipped probe demonstrates an outage.
+    unprobed = any(m and results[m][0] in ("skip", "no-key") for m in chain)
+    if not any(chain) and (ENDPOINT != "local" or not healthy):
+        unprobed = True
+    suspect = unprobed
     if not healthy and all(results[m][0] == "down" and not results[m][2].startswith("HTTP") for m in models):
         recent = log_stats(15)["ok"]
         if recent:
@@ -271,22 +535,45 @@ def main():
     # write cache
     states = {m: {"state": results[m][0], "seconds": round(results[m][1], 2), "detail": results[m][2]}
               for m in models}
-    cache_data = {"ts": int(time.time()), "ranked": best, "healthy": healthy, "states": states,
+    cache_data = {"ts": int(time.time()), "endpoint": ENDPOINT, "ranked": best, "healthy": healthy, "states": states,
                   "suspect": suspect}
-    tmp = CACHE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(cache_data))
-    tmp.replace(CACHE)
+    # Health results are useful even when a model-only worker override
+    # would lose the server's fallback preferences. Publish a ranking to
+    # workers only after any requested configuration change has succeeded.
+    def keep_defaults(status=0):
+        write_cache(dict(cache_data, server_defaults=True, suspect=True))
+        return status
+
+    fallbacks = [m for m in best[1:] if results[m][0] not in ("skip", "no-key")]
+    routes = reroute_fallbacks(env.get("MODEL_FALLBACKS"), fallbacks)
+    if routes is None:
+        print("  custom or invalid fallbacks — routing left unchanged")
+        # A caller requesting an update must know it was not applied.
+        return keep_defaults(2 if auto else 0)
+    # A local installation may have a healthy alternative to a keyless
+    # template default. A remote server can have its own credentials.
+    skipped = any(m and results[m][0] == "skip" for m in chain)
+    if skipped or (unprobed and (ENDPOINT != "local" or not healthy)):
+        print("  unprobed route — routing left unchanged")
+        return keep_defaults()
     if auto:
         if not healthy:
+            write_cache(cache_data)
             print(c("  auto: no healthy model — routing left unchanged", "31"))
             return 1
-        new_model, fallbacks = best[0], best[1:]
+        new_model = best[0]
         if [new_model] + fallbacks == chain:
             print("  auto: routing already optimal")
         else:
-            ok, errors = apply({"MODEL": new_model, "MODEL_FALLBACKS": ",".join(fallbacks)})
+            try:
+                ok = apply({"MODEL": new_model, "MODEL_FALLBACKS": routes})
+            except (OSError, ValueError, http.client.HTTPException):
+                ok = False
             print(f"  auto: MODEL={new_model}  ({len(fallbacks)} fallbacks) → "
-                  + (c("applied", "32") if ok else c(f"FAILED {errors}", "31")))
+                  + (c("applied", "32") if ok else c("FAILED — check FCC admin", "31")))
+            if not ok:
+                return keep_defaults(1)
+    write_cache(cache_data)
     return 0
 
 

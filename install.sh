@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# free-swarm installer — Free Claude Code (FCC) as a cheap worker lane for Claude Code.
+# FreeSwarm installer — Free Claude Code (FCC) workers for Claude Code and Codex.
 #
 #   ./install.sh                 # interactive: asks for the provider keys it does not find
 #   NVIDIA_NIM_API_KEY=… OPENROUTER_API_KEY=… CEREBRAS_API_KEY=… ./install.sh --yes
@@ -8,24 +8,37 @@
 #   --yes            never prompt (keys only from the environment / existing ~/.fcc/.env)
 #   --no-systemd     do not install the always-on user service (run `fcc-server` yourself)
 #   --no-claude      do not touch ~/.claude (skill, CLAUDE.md block, status line)
+#   --codex          link the Codex skill under ~/.agents/skills (keep this checkout)
+#   --link-only      link commands for an existing FCC; no services, keys or Claude config
 #   --no-tmux        do not touch ~/.tmux.conf
 #   --no-test        skip the live smoke test
 #   --no-route       do not probe models / change the server's model routing
+#   --uninstall      remove this checkout's install (also available via uninstall.sh)
 #
 # Safe to re-run: every step is idempotent. Keys are written only to ~/.fcc/.env (mode 600)
 # and never printed. Nothing here uses --dangerously-skip-permissions.
 set -euo pipefail
 
-HERE=$(cd "$(dirname "$0")" && pwd)
-BIN=${FCC_BIN_DIR:-$HOME/.local/bin}
-FCC_HOME=${FCC_HOME:-$HOME/.fcc}
+script=$(realpath -e -- "$0")
+[[ $script == /* ]] || exit 1
+HERE=${script%/*}
+BIN=${FCC_BIN_DIR:-${FREESWARM_BIN:-$HOME/.local/bin}}
+source "$HERE/scripts/commands.sh"
 CLAUDE_DIR=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
-YES=0 SYSTEMD=1 CLAUDE=1 TMUX_CONF=1 TEST=1 ROUTE=1
+if [[ ${1:-} == --uninstall ]]; then
+  shift
+  uninstall_freeswarm "$@"
+  exit 0
+fi
+export FCC_HOME=${FCC_HOME:-$HOME/.fcc}
+[[ $FCC_HOME = /* ]] || FCC_HOME=$PWD/$FCC_HOME
+YES=0 SYSTEMD=1 CLAUDE=1 TMUX_CONF=1 TEST=1 ROUTE=1 CODEX=0 LINK_ONLY=0
 for a in "$@"; do
   case "$a" in
     --yes|-y) YES=1 ;; --no-systemd) SYSTEMD=0 ;; --no-claude) CLAUDE=0 ;;
+    --codex) CODEX=1 ;; --link-only) LINK_ONLY=1 ;;
     --no-tmux) TMUX_CONF=0 ;; --no-test) TEST=0 ;; --no-route) ROUTE=0 ;;
-    -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,19p' "$0"; exit 0 ;;
     *) echo "unknown option: $a" >&2; exit 2 ;;
   esac
 done
@@ -35,23 +48,17 @@ ok()   { printf '  \033[32m✓\033[0m %s\n' "$*"; }
 warn() { printf '  \033[33m!\033[0m %s\n' "$*"; }
 die()  { printf '  \033[31m✗ %s\033[0m\n' "$*" >&2; exit 1; }
 
-# Replace (or append) a marked block in a text file.
-put_block() {  # file marker content
-  local file=$1 mark=$2 body=$3
-  mkdir -p "$(dirname "$file")"; touch "$file"
-  python3 - "$file" "$mark" "$body" <<'PY'
-import re, sys
-path, mark, body = sys.argv[1:4]
-start, end = f"# >>> {mark} >>>", f"# <<< {mark} <<<"
-if path.endswith(".md"):
-    start, end = f"<!-- {mark}:start -->", f"<!-- {mark}:end -->"
-text = open(path).read()
-block = f"{start}\n{body.rstrip()}\n{end}\n"
-pat = re.compile(re.escape(start) + r".*?" + re.escape(end) + r"\n?", re.S)
-text = pat.sub(lambda _: block, text) if pat.search(text) else text.rstrip("\n") + ("\n\n" if text.strip() else "") + block
-open(path, "w").write(text)
-PY
-}
+if (( CODEX )) && [[ -e $CODEX_SKILL || -L $CODEX_SKILL ]] && [[ ! $CODEX_SKILL -ef $HERE/skills/free-swarm ]]; then
+  die "Not replacing an existing skill: $CODEX_SKILL"
+fi
+
+
+if (( LINK_ONLY )); then
+  lock_commands
+  install_commands
+  command -v fcc-server >/dev/null || warn "Requires an existing Free Claude Code installation."
+  exit 0
+fi
 
 # ---------------------------------------------------------------- 1. prerequisites
 step "Prerequisites"
@@ -94,9 +101,14 @@ fi
 
 # ---------------------------------------------------------------- 3. scripts
 step "Worker scripts → $BIN"
-mkdir -p "$BIN"
-for f in fcc-worker fcc-bughunter fcc-diag claude-fcc-hud fcc-serverstate fcc-statusline; do install -m 755 "$HERE/bin/$f" "$BIN/$f"; done
-ok "fcc-worker fcc-bughunter fcc-diag claude-fcc-hud fcc-serverstate fcc-statusline"
+lock_commands
+if [[ $SYSTEMD == 1 ]]; then
+  [[ $FCC_HOME == "$HOME/.fcc" ]] || die 'A custom FCC_HOME requires --no-systemd; the service uses ~/.fcc.'
+  if [[ -e $unit || -L $unit ]]; then
+    owns_service || die "Not replacing an unowned or modified service: $unit (use --no-systemd)"
+  fi
+fi
+install_commands
 if "$BIN/fcc-bughunter" which >/dev/null 2>&1; then
   ok "fcc-worker review: GitGuardex BugHunter role (gitguardex found)"
 else
@@ -106,13 +118,17 @@ case ":$PATH:" in *":$BIN:"*) ;; *) warn "$BIN is not on PATH — add it to your
 
 # ---------------------------------------------------------------- 4. provider keys
 step "Provider keys (free tiers) → $FCC_HOME/.env"
-mkdir -p "$FCC_HOME"; touch "$FCC_HOME/.env"; chmod 600 "$FCC_HOME/.env"
+manage_data init
+touch "$FCC_HOME/.env"; chmod 600 "$FCC_HOME/.env"
 grep -q '^FCC_CONFIG_SCHEMA=' "$FCC_HOME/.env" || printf 'FCC_CONFIG_SCHEMA=1\n' >> "$FCC_HOME/.env"
 have_key() { grep -qE "^$1=.+" "$FCC_HOME/.env"; }
 set_env() {  # KEY VALUE — upsert without echoing the value
-  python3 - "$FCC_HOME/.env" "$1" "$2" <<'PY'
-import sys
-path, key, val = sys.argv[1:4]
+  python3 - "$FCC_HOME/.env" "$1" 3<<<"$2" <<'PY'
+import os, sys
+path, key = sys.argv[1:]
+val = os.fdopen(3).read().rstrip("\n")
+if "\n" in val or "\r" in val:
+    sys.exit("Expected a single-line .env value")
 lines = open(path).read().splitlines()
 lines = [l for l in lines if not l.startswith(key + "=")] + [f"{key}={val}"]
 open(path, "w").write("\n".join(lines) + "\n")
@@ -140,8 +156,15 @@ have_key MODEL || set_env MODEL "nvidia_nim/moonshotai/kimi-k3.1-pro"   # fcc-di
 if [ $SYSTEMD = 1 ] && command -v systemctl >/dev/null && systemctl --user show-environment >/dev/null 2>&1; then
   step "systemd user service fcc-server (always on)"
   mkdir -p "$HOME/.config/systemd/user"
-  install -m 644 "$HERE/systemd/fcc-server.service" "$HOME/.config/systemd/user/fcc-server.service"
+  if [[ ! -e $unit ]]; then
+    (set -C; cat "$HERE/systemd/fcc-server.service" > "$unit")
+    chmod 644 "$unit"
+    receipt=$(mktemp "$BIN/.unit.XXXXXXXX")
+    { stat -c '%d:%i' -- "$unit"; sha256sum < "$unit"; } > "$receipt"
+    mv -T -- "$receipt" "$unit_receipt"
+  fi
   systemctl --user daemon-reload
+  owns_service || die "Not enabling a different fcc-server unit"
   systemctl --user enable fcc-server >/dev/null 2>&1
   systemctl --user restart fcc-server
   for _ in $(seq 1 30); do curl -fs -o /dev/null http://127.0.0.1:8082/v1/models && break; sleep 1; done
@@ -162,37 +185,18 @@ fi
 # ---------------------------------------------------------------- 7. Claude Code integration
 if [ $CLAUDE = 1 ]; then
   step "Claude Code integration ($CLAUDE_DIR)"
-  mkdir -p "$CLAUDE_DIR/skills/free-swarm"
-  install -m 644 "$HERE/claude/skills/free-swarm/SKILL.md" "$CLAUDE_DIR/skills/free-swarm/SKILL.md"
-  ok "skill free-swarm (triggers: \"free swarm\", \"ingyenes\", \"free workers\")"
-  put_block "$CLAUDE_DIR/CLAUDE.md" free-swarm "$(cat "$HERE/claude/CLAUDE.snippet.md")"
-  ok "CLAUDE.md: free worker lane rules"
-  S="$CLAUDE_DIR/settings.json"
-  current=$(python3 -c 'import json,sys
-try: print((json.load(open(sys.argv[1])).get("statusLine") or {}).get("command",""))
-except Exception: print("")' "$S")
-  if [ -z "$current" ]; then
-    python3 - "$S" "$BIN/fcc-statusline" <<'PY'
-import json, os, sys
-path, cmd = sys.argv[1:3]
-d = json.load(open(path)) if os.path.exists(path) and os.path.getsize(path) else {}
-d["statusLine"] = {"type": "command", "command": cmd}
-json.dump(d, open(path, "w"), indent=2); open(path, "a").write("\n")
-PY
-    ok "status line → fcc-statusline (live worker HUD)"
-  elif grep -q claude-fcc-hud "$current" 2>/dev/null || [ "$current" = "$BIN/fcc-statusline" ]; then
-    ok "status line already shows the HUD"
-  else
-    warn "you already have a status line ($current). Add these two lines to it for the HUD:"
-    printf '      fcc=$(printf %%s "$input" | "%s/claude-fcc-hud" 2>/dev/null)\n      [ -n "$fcc" ] && printf "\\n%%s" "$fcc"\n' "$BIN"
-  fi
+  integration install skill "$CLAUDE_DIR/skills/free-swarm/SKILL.md" "$HERE/claude/skills/free-swarm/SKILL.md"
+  integration install claude "$CLAUDE_DIR/CLAUDE.md" "$HERE/claude/CLAUDE.snippet.md"
+  integration install status "$CLAUDE_DIR/settings.json" "$BIN/fcc-statusline"
 fi
 
 # ---------------------------------------------------------------- 8. tmux
 if [ $TMUX_CONF = 1 ] && command -v tmux >/dev/null; then
   step "tmux (status badge + prefix F popup)"
-  put_block "$HOME/.tmux.conf" free-swarm "$(grep -v '^#' "$HERE/tmux/fcc.tmux.conf")"
-  tmux source-file "$HOME/.tmux.conf" 2>/dev/null && ok "reloaded running tmux" || ok "~/.tmux.conf updated"
+  updated=$(integration install tmux "$HOME/.tmux.conf" "$HERE/tmux/fcc.tmux.conf")
+  if [[ -n $updated ]]; then
+    tmux source-file "$HOME/.tmux.conf" 2>/dev/null && ok "reloaded running tmux" || ok "~/.tmux.conf updated"
+  fi
 fi
 
 # ---------------------------------------------------------------- 9. smoke test
@@ -208,7 +212,9 @@ if [ $TEST = 1 ] && curl -fs -o /dev/null http://127.0.0.1:8082/v1/models; then
 fi
 
 step "Done"
+if (( CODEX )); then echo '  In a new Codex thread, ask $free-swarm or use codex-free-swarm tasks.txt (no paid takeover).'; fi
 cat <<EOF
+  fcc-worker swarm --lean -f tasks.txt    wait and report one line per free worker
   fcc-worker run -n NAME -d DIR -a read|write "task"   start a worker (free model, Claude takeover)
   fcc-worker top        live view (tmux: prefix + F)
   fcc-worker diag       server, load, errors, model health   (--auto re-routes)

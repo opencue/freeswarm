@@ -1,0 +1,238 @@
+#!/usr/bin/env bash
+# Real scheduler, fake model. No credentials, real service or network calls.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+export PATH="$tmp:$(getconf PATH):$PATH"
+export HOME=$tmp FCC_WORKER_DIR="$tmp/.fcc/workers" FCC_SESSION_ID=test
+export FCC_DIAG_CACHE="$HOME/.fcc/diag.json" FCC_MAX_ACTIVE=6 FCC_FREE_RETRIES=1
+export FCC_CLAUDE_BIN="$tmp/fake" FCC_REQUIRE_WRITES=1 FCC_LEAN_MAX_TURNS=8
+export FCC_BIN_DIR="$tmp" FCC_TEST_SECRET=private-sentinel
+unset TMUX TMUX_PANE FCC_URL FCC_HOME
+mkdir -p "$HOME/.fcc" "$tmp"/{read,write,repair,recheck,failed,denied,fixed,partial,recovered,pending,malformed}
+echo 'open("unexpected-import", "w").close()' > "$tmp/write/json.py"
+ln -s /bin/true "$tmp/systemctl"
+ln -s /bin/false "$tmp/systemd-run"
+ln -s /bin/true "$tmp/tmux"
+printf '{"ts":%s,"states":{"a/one":{"state":"ok"},"b/two":{"state":"ok"}}}\n' "$(date +%s)" > "$FCC_DIAG_CACHE"
+cat > "$tmp/missing.jsonl" <<'JSON'
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tool_1","name":"Edit","input":{"file_path":"/fixture/lean-swarm.sh","old_string":"","new_string":""}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tool_1","is_error":true,"content":"<tool_use_error>File does not exist.</tool_use_error>"}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tool_2","name":"Edit","input":{"file_path":"/fixture/lean-swarm.sh","old_string":"","new_string":""}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tool_2","is_error":true,"content":"<tool_use_error>File does not exist.</tool_use_error>"}]}}
+JSON
+
+# Claude can omit is_error on success, but an empty tool_result is not
+# a successful write without a matching structured edit receipt.
+(
+  source <(sed -n '/^edit_status() {/,/^}/p' bin/fcc-worker)
+  sed -n '1s/"Edit"/"Write"/p' "$tmp/missing.jsonl" > "$tmp/receipt.jsonl"
+  echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tool_1"}]}}' >> "$tmp/receipt.jsonl"
+  [[ $(edit_status "$tmp/receipt.jsonl") == '0 failed' ]]
+  sed -i '2s/{/{"tool_use_result":{"type":"create","filePath":"\/fixture\/lean-swarm.sh","structuredPatch":[]},/' "$tmp/receipt.jsonl"
+  [[ $(edit_status "$tmp/receipt.jsonl") == '0 wrote' ]]
+  # Complete lines only: a split result must trigger once, not again on every delta.
+  head -1 "$tmp/missing.jsonl" > "$tmp/live.jsonl"
+  pos=$(stat -c %s "$tmp/live.jsonl")
+  sed -n '2p' "$tmp/missing.jsonl" | head -c -1 >> "$tmp/live.jsonl"
+  [[ $(edit_status "$tmp/live.jsonl" 0) == "0 unchanged $pos" ]]
+  printf '\n' >> "$tmp/live.jsonl"
+  size=$(stat -c %s "$tmp/live.jsonl")
+  [[ $(edit_status "$tmp/live.jsonl" "$pos") == "1 failed $size" ]]
+  echo '{"type":"stream_event"}' >> "$tmp/live.jsonl"
+  [[ $(edit_status "$tmp/live.jsonl" "$size") == "0 unchanged $(stat -c %s "$tmp/live.jsonl")" ]]
+)
+
+cat > "$FCC_CLAUDE_BIN" <<'FAKE'
+#!/usr/bin/env bash
+set -euo pipefail
+IFS= read -r task
+[[ $ANTHROPIC_API_KEY == fcc-local && $* != *--bare* && $* == *"--max-turns 8"* ]]
+[[ $* == *"--system-prompt "* && $* == *"--permission-mode dontAsk"* ]]
+case ${PWD##*/} in
+  read)
+    [[ $* == *"--tools Read Glob Grep"* && $* != *Bash* ]]
+    echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"read","name":"Read"}]}}' ;;
+  denied)
+    sed 's/File does not exist\./Permission denied/' "$HOME/missing.jsonl" ;;
+  mixed-denial)
+    head -2 "$HOME/missing.jsonl"
+    echo '{"type":"result","is_error":true,"permission_denials":[{"tool_name":"Write"}]}'
+    exit 1 ;;
+  partial|recovered|pending|malformed)
+    if [[ $PWD == */pending ]]; then
+      head -1 "$HOME/missing.jsonl"
+    elif [[ $PWD == */malformed ]]; then
+      head -2 "$HOME/missing.jsonl" | sed 's/"file_path"/"not_file_path"/'
+    else
+      head -2 "$HOME/missing.jsonl" | sed 's/File does not exist\./String not found/'
+    fi
+    sed -n '3s/lean-swarm.sh/another.sh/p' "$HOME/missing.jsonl"
+    echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tool_2","is_error":false}]}}'
+    if [[ $PWD == */recovered ]]; then
+      sed -n '3s/tool_2/tool_3/p' "$HOME/missing.jsonl"
+      echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tool_3","is_error":false}]}}'
+    fi ;;
+  fixed)
+    head -2 "$HOME/missing.jsonl"
+    sed -n '3s/"Edit"/"Write"/p' "$HOME/missing.jsonl"
+    echo ok > marker
+    echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tool_2","is_error":false,"content":"done"}]}}' ;;
+  *)
+    [[ $* == *'--tools Read Glob Grep Edit Write'* ]]
+    if [[ $PWD == */repair && $task != *HANDOFF* ]]; then
+      cat "$HOME/missing.jsonl"
+      # A weak model can still claim success after two failed Edits.
+    else
+      if [[ $PWD == */repair ]]; then [[ $task == *Write* ]]; fi
+      if [[ $PWD != */recheck || $task == *HANDOFF* ]]; then echo ok > marker; fi
+      echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"write","name":"Write","input":{"file_path":"marker"}}]}}'
+      echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"write","is_error":false,"content":"done"}]}}'
+    fi ;;
+esac
+python3 -I -c 'import json; print(json.dumps({"type":"result","is_error":False,"result":"ok\n\033[31m" + "long reply "*400}))'
+FAKE
+chmod +x "$FCC_CLAUDE_BIN"
+
+# Codex workers must retain FCC's own isolated home, not re-enter Cue through
+# the user's shim after a local guard wrapper resolves the next codex on PATH.
+mkdir -p "$tmp/cue/shims"
+export PATH="$tmp/cue/shims:$PATH" FCC_CODEX_HOME="$tmp/codex-home"
+cat > "$tmp/fcc-codex" <<'FAKE'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $CODEX_HOME == "$FCC_CODEX_HOME" && $PATH != *"/cue/shims:"* ]]
+[[ $* == *"-s read-only"* ]]
+if [[ $* == *"--ephemeral"* ]]; then
+  [[ $* == *"skills.include_instructions=false"* ]]
+else
+  touch "$HOME/regular-read"
+fi
+echo '{"type":"item.completed","item":{"type":"command_execution","command":"ls"}}'
+echo '{"type":"item.completed","item":{"type":"agent_message","text":"read ok"}}'
+echo '{"type":"turn.completed"}'
+FAKE
+chmod +x "$tmp/fcc-codex"
+ln -s /bin/true "$tmp/codex"
+echo "codex | cx | $tmp/read | read | Inspect" > "$HOME/tasks"
+bin/fcc-worker swarm --lean -f "$HOME/tasks" > "$tmp/summary"
+grep -q ' done check=- | read ok' "$tmp/summary"
+[[ ! -e $HOME/regular-read ]]
+bin/fcc-worker swarm -F off -w -f "$HOME/tasks" > "$tmp/summary"
+[[ -e $HOME/regular-read ]]
+
+mkdir "$tmp/mixed-denial"
+cat > "$HOME/tasks" <<EOF
+free | denied | $tmp/denied | write | create marker
+free | mixed-denial | $tmp/mixed-denial | write | create marker
+free | fixed | $tmp/fixed | write | create marker
+EOF
+if bin/fcc-worker swarm --lean -f "$HOME/tasks" > "$tmp/summary"; then exit 1; fi
+head -1 "$tmp/summary" | grep -Eq '^[0-9]+-[0-9]+-denied-[0-9]+ .*denied'
+grep -q 'mixed-denial-.*denied' "$tmp/summary"
+! compgen -G "$FCC_WORKER_DIR/*-mixed-denial-*/handoff.txt" >/dev/null || exit 1
+grep -q 'fixed-.* done ' "$tmp/summary"
+[[ ! -e $tmp/denied/marker && ! -e $FCC_WORKER_DIR/$(head -1 "$tmp/summary" | cut -d' ' -f1)/handoff.txt ]]
+
+cat > "$HOME/tasks" <<EOF
+free | partial | $tmp/partial | write | repair two files
+free | pending | $tmp/pending | write | one result went missing
+free | malformed | $tmp/malformed | write | edit did not identify file
+free | recovered | $tmp/recovered | write | repair two files
+EOF
+if FCC_FREE_RETRIES=0 bin/fcc-worker swarm --lean -f "$HOME/tasks" > "$tmp/summary"; then exit 1; fi
+grep -q 'partial-.*reason=write-failed' "$tmp/summary"
+grep -q 'pending-.*reason=write-failed' "$tmp/summary"
+grep -q 'malformed-.*reason=write-failed' "$tmp/summary"
+grep -q 'recovered-.* done ' "$tmp/summary"
+
+cat > "$HOME/tasks" <<EOF
+free | reader | $tmp/read | read | -Fon
+free | writer | $tmp/write | write | create marker
+EOF
+for flags in '--lean -F on' '-F on --lean' '--lean -F on -F off' '--lean -F typo'; do
+  if bin/fcc-worker swarm $flags -f "$HOME/tasks" 2>/dev/null; then exit 1; fi
+done
+if bin/fcc-worker swarm --lean -F '' -f "$HOME/tasks" 2>/dev/null; then exit 1; fi
+sed 's/| write |/| --unknown |/' "$HOME/tasks" > "$tmp/invalid"
+if bin/fcc-worker swarm --lean -f "$tmp/invalid" 2>/dev/null; then exit 1; fi
+! compgen -G "$FCC_WORKER_DIR/*-reader-*" >/dev/null || exit 1
+output=$(bin/fcc-worker swarm --lean -f "$HOME/tasks" -c 'test -s marker && test -z "${FCC_TEST_SECRET:-}" && ! touch from-check 2>/dev/null')
+mapfile -t lines <<< "$output"
+[[ ${#lines[@]} == 2 && ${lines[0]} == *' done check=- '* && ${lines[1]} == *' done check=pass '* ]]
+for line in "${lines[@]}"; do
+  (( ${#line} <= 240 ))
+  [[ ! $line =~ [[:cntrl:]] ]]
+done
+grep -qx -- '-Fon' "$FCC_WORKER_DIR"/*-reader-*/prompt.txt
+grep -qx 'allow=Read,Glob,Grep' "$FCC_WORKER_DIR"/*-reader-*/meta
+[[ ! -e "$tmp/read/marker" && ! -e "$tmp/write/from-check" && ! -e "$tmp/write/unexpected-import" ]]
+id=${lines[1]%% *}
+[[ $(bin/fcc-worker result "$id" | wc -c) -gt 4000 ]]
+if bin/fcc-worker retry "$id" -m claude 2>/dev/null; then exit 1; fi
+
+echo "free | repair | $tmp/repair | write | create marker" > "$HOME/tasks"
+bin/fcc-worker swarm -f "$HOME/tasks" --lean > "$tmp/summary"
+grep -q ' done check=- ' "$tmp/summary"
+test -s "$tmp/repair/marker"
+grep -q 'missing-edit' "$FCC_WORKER_DIR"/*-repair-*/attempts.log
+echo "free | unresolved | $tmp/repair | write | create marker" > "$HOME/tasks"
+if FCC_FREE_RETRIES=0 bin/fcc-worker swarm --lean -f "$HOME/tasks" > "$tmp/summary"; then exit 1; fi
+grep -q 'unresolved-.*reason=missing-edit' "$tmp/summary"
+
+cat > "$HOME/tasks" <<EOF
+free | recheck | $tmp/recheck | Read,Glob,Grep,Edit,Write | create marker
+free | failed | $tmp/failed | write | expected failure
+EOF
+touch "$tmp/failed/reject"
+if bin/fcc-worker swarm --lean -c 'test -s marker && test ! -e reject || { printf "%06000d" 0; echo private-log; exit 1; }' -f "$HOME/tasks" > "$tmp/summary"; then
+  exit 1
+fi
+grep -q ' done check=pass ' "$tmp/summary"
+grep -q ' check-failed check=fail' "$tmp/summary"
+! grep -q private-log "$tmp/summary" || exit 1
+recheck=("$FCC_WORKER_DIR"/*-recheck-*/)
+grep -q private-log "$recheck/check.1.log"
+[[ -f $recheck/check.log && ! -s $recheck/check.log ]]
+# A sandbox startup failure must not trigger another model or a paid retry.
+mkdir "$tmp/startup"
+cat > "$tmp/bwrap" <<'STUB'
+#!/usr/bin/env bash
+[[ $1 == --help ]] || exit 1
+echo --ro-bind-fd
+STUB
+chmod +x "$tmp/bwrap"
+echo "free | startup | $tmp/startup | write | create marker" > "$tmp/startup-task"
+if bin/fcc-worker swarm --lean -c true -f "$tmp/startup-task" > "$tmp/summary"; then exit 1; fi
+grep -q 'startup-.* check-error check=error' "$tmp/summary"
+terminal() {
+  local d=("$FCC_WORKER_DIR"/[0-9]*-[0-9]*-"$1"-[0-9]*/)
+  [[ ${#d[@]} == 1 && $(<"$d/exit") == "$2" ]]
+  [[ $(grep -c 'lane=fcc ' "$d/attempts.log") == "$3" ]]
+}
+terminal denied 126 1
+terminal fixed 0 1
+terminal partial 1 1
+terminal recovered 0 1
+terminal repair 0 2
+terminal unresolved 1 1
+terminal recheck 0 2
+terminal failed 3 2
+terminal startup 3 1
+for d in "$FCC_WORKER_DIR"/*-*/; do
+  grep -qx 'takeover=off' "$d/meta"
+  [[ ! -e $d/active && ! -e $d/queued ]]
+  ! grep -q 'lane=claude' "$d/attempts.log" || exit 1
+  if [[ -f $d/handoff.txt ]]; then
+    [[ $(wc -c < "$d/handoff.txt") -lt 1800 ]]
+    ! grep -Eq 'private-log|test -s marker' "$d/handoff.txt" || exit 1
+    [[ $(grep '^model=' "$d/meta" | sort -u | wc -l) == 2 ]]
+  fi
+done
+ln -sfn /bin/false "$tmp/systemctl"
+ln -s /bin/false "$tmp/curl"
+if bin/fcc-worker swarm --lean -f "$HOME/tasks" > "$tmp/summary" 2>/dev/null; then exit 1; fi
+[[ $(grep -c 'failed-to-start' "$tmp/summary") == 2 ]]
+[[ $(head -1 "$tmp/summary") == recheck* && $(tail -1 "$tmp/summary") == failed* ]]
+echo 'lean swarm: ok'

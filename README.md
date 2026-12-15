@@ -1,79 +1,155 @@
 <div align="center">
 
-# free-swarm
+# FreeSwarm
 
-**Claude plans. Free models do the work.**
+**Codex or Claude Code plans and verifies. Free workers run in parallel.**
 
-Parallel Claude Code workers on free NVIDIA NIM, OpenRouter and Cerebras models,<br>
-built on [Free Claude Code](https://github.com/Alishahryar1/free-claude-code), with Claude as the safety net.
+Run small, checkable tasks through [Free Claude Code](https://github.com/Alishahryar1/free-claude-code) (FCC).<br>
+Get a live terminal HUD and one short result per task.
 
 [![MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-[![Release](https://img.shields.io/github/v/release/opencue/free-cc-swarm)](https://github.com/opencue/free-cc-swarm/releases)
+[![Release](https://img.shields.io/github/v/release/opencue/freeswarm)](https://github.com/opencue/freeswarm/releases)
 [![Built on Free Claude Code](https://img.shields.io/badge/built%20on-Free%20Claude%20Code-d97757)](https://github.com/Alishahryar1/free-claude-code)
+[![Codex CLI](https://img.shields.io/badge/for-Codex%20CLI-14866d)](https://github.com/openai/codex)
 [![Claude Code](https://img.shields.io/badge/for-Claude%20Code-8a63d2)](https://docs.anthropic.com/en/docs/claude-code)
 
-<img src="assets/demo-v2.svg" alt="free-swarm HUD: workers start, hit a 429, switch model, Claude takes over" width="820">
+<img src="assets/demo-v2.svg" alt="Mixed mode HUD: workers start, hit a 429, switch model, Claude takes over" width="820">
 
 </div>
-
-## Why
-
-Claude Code's subagents all run on Claude and spend your Claude quota. One session has one API
-endpoint, so a subagent can't go anywhere else.
-
-free-swarm gives every worker **its own process and its own free model**. Your main Claude
-session plans and checks the work. Claude only steps in when a free worker gets stuck.
-
-| | Claude Code subagents | free-swarm |
-|---|---|---|
-| Runs on | Claude | free models, Claude as fallback |
-| Costs | your Claude quota | free tiers |
-| Stuck worker | no handover | next free model, then Claude, with a handoff note |
-| Live view | agent panel | status line + tmux: model, steps, provider state |
 
 ## Quick start
 
 ```bash
-git clone https://github.com/opencue/free-cc-swarm && cd free-cc-swarm && ./install.sh
+git clone https://github.com/opencue/freeswarm.git
+cd freeswarm
+./install.sh --codex              # full setup: Claude Code + Codex
 ```
 
-Then, in Claude Code:
+**Already running FCC?** Use `./install.sh --link-only --codex` **instead**.
+It links the commands and the Codex skill without changing provider keys,
+services, Claude settings or tmux config. Keep this checkout in place.
+For a fresh Codex-only setup, use `./install.sh --codex --no-claude`.
+You still need the Claude Code CLI for `free` rows.
 
-> **free swarm:** summarize every module in `src/` into `docs/`
+## Use it in Codex CLI
 
-Already running Free Claude Code? The installer keeps your keys and only adds the swarm.
+Start a new Codex thread in your project and ask:
+
+> $free-swarm Find the retry logic and check its test coverage in parallel.
+> Give me file:line evidence and verify any gaps yourself.
+
+Codex plans the split, runs one batch and verifies the evidence. In tmux,
+each Codex pane gets its **own HUD below it**, scoped to the current thread.
+It stays visible between batches, even after a failure. Repeated launches
+reuse it; closing it never stops workers or another pane's HUD. Modern tmux
+can restart a failed viewer in place (with a crash-loop guard). After
+`/new` or `/resume`, the next launch reuses the pane for the new thread. On small
+panes the HUD trims step history before summarizing excess workers.
+Older Codex integrations get the same inline panel automatically when they
+start `fcc-worker run` or `fcc-worker swarm`. In Codex, `fcc-worker hud --open`
+also opens or reuses this split instead of hiding it in another window.
+This only changes the display; use `codex-free-swarm` for free-only execution.
+
+```bash
+codex-free-swarm hud          # open or reuse this pane's monitor
+codex-free-swarm hud status   # print its tmux pane ID if open
+codex-free-swarm hud close    # close only this monitor
+```
+
+The monitor follows the Codex process (or the owning pane outside Codex).
+The next batch reopens a closed monitor. A zoomed pane or one with fewer
+than 12 rows is left alone. Batches also run without tmux; use
+`fcc-worker hud` for a snapshot or `fcc-worker hud --watch` in the same session.
+
+Try this in a FreeSwarm checkout, from a Codex shell (outside Codex, set
+a unique `FCC_SESSION_ID` for your session):
+
+```bash
+cat > tasks.txt <<'EOF'
+free | retries | . | read | Find where free retries stop in bin/fcc-worker. Return file:line.
+free | tests   | . | read | Locate the retry regression in tests/. Return file:line.
+EOF
+codex-free-swarm tasks.txt
+```
+
+Codex as **leader** does not require Codex as **worker**. A `free` row uses
+Claude Code CLI with an FCC model. A `codex` row uses `fcc-codex exec`
+with an FCC model and a separate Codex home. Install Codex CLI for that engine.
+In Claude Code, ask for **free swarm** or use the same batch command below.
+
+For a separate FCC server set `FCC_URL` and use `free` rows. The Codex
+worker engine uses local FCC settings and rejects custom endpoints. The
+default server keeps `~/.fcc`; other servers use `~/.fcc/endpoints/<id>`,
+where the ID is the first 24 hex digits of the URL's SHA-256 without trailing
+slashes. Run `fcc-diag` to see the required configuration path. Without its
+own `.env` a new endpoint uses server defaults, never local credentials or
+the default server's health history.
+
+## Lean mode: no paid takeover
+
+`codex-free-swarm [-c CMD] tasks.txt` wraps `fcc-worker swarm --lean -f tasks.txt [-c CMD]`.
+Lean mode validates all rows, rejects `claude`, waits for the batch, and
+returns a nonzero status if any worker fails. Only another free worker can
+take over. Normal `swarm` without `--lean` is **mixed mode** and may use paid Claude.
+
+- Let the main model decide scope and review the combined diff. Put independent
+  work in separate directories or worktrees. Give each worker a short task,
+  files it owns and a concrete check, not the entire conversation.
+- On `free` rows, lean `read` exposes Read, Glob and Grep; `write` adds Edit
+  and Write, **not** Bash. An explicit subset such as `Read,Grep` is also valid.
+  Codex workers instead use the CLI's read-only or
+  workspace-write sandbox. These modes are not a substitute for isolating sensitive files.
+- For writers, add a trusted local check, e.g.
+  `codex-free-swarm -c 'bash -n bin/fcc-worker' tasks.txt`. Only `-c` requires
+  Linux bubblewrap (`bwrap`) with `--ro-bind-fd`; checks never fall back to
+  an unsandboxed shell.
+  Use a dedicated, non-sensitive task directory. It is mounted read-only at
+  `/work`, with system tools, a temporary home and no network. Run full builds
+  and integration tests separately through the project's usual test queue.
+  A failed check can trigger a free retry. Only the failure status is passed
+  on, not the command or its output. See the worker's local `check.log`
+  and `check.1.log`, `check.2.log`, … for earlier attempts.
+- Read one line per task (at most 240 characters). `check=-` means no check
+  ran. Inspect `fcc-worker result ID` for details; run integration tests and
+  any required independent review before merging.
+
+**Cost boundary:** FreeSwarm does not change your leader's subscription or
+provider limits. Configure FCC and any custom routes for free tiers only.
+Workers send their inputs to those providers. Do not include secrets or
+private data without permission.
 
 ## How routing works
 
 ```mermaid
 flowchart LR
-    You["🧠 Claude Code<br/>plans · verifies"] --> W["⚙️ free workers"]
+    You["🧠 Codex / Claude Code<br/>plans · verifies"] --> W["⚙️ free workers"]
     W --> R{"router<br/>healthy model<br/>+ free slot"}
     R --> FCC["Free Claude Code<br/>proxy"]
     FCC --> P["NVIDIA NIM<br/>OpenRouter<br/>Cerebras"]
-    W -. stuck .-> CL["🛟 next free model,<br/>then Claude"]
+    W -. stuck .-> R2["Next free model"]
+    R2 -. mixed mode only .-> CL["Paid Claude"]
 ```
 
 1. **Probe:** `fcc-diag --auto` tests every free model and ranks the healthy ones.
-2. **Spread:** each worker gets a different model, within each provider's slot limit
+2. **Spread:** workers rotate over healthy models, within each provider's slot limit
    (NVIDIA 3 · OpenRouter 4 · Cerebras 1). If a provider is full, the worker moves to one with room.
 3. **Proxy:** Free Claude Code turns the request into the provider's API and retries on 429.
-4. **Recover:** a stuck worker moves to another free model, then to Claude. Each move comes with
-   a note on what was already done.
+4. **Recover:** try another healthy free model with a handoff. In lean mode, stop there.
+   Mixed mode may escalate to paid Claude.
 
 ## What you get
 
 | | |
 |---|---|
-| ⚡ **Parallel free workers** | `fcc-worker run -a read\|write "task"`, full shell, no `--dangerously-skip-permissions` |
+| ⚡ **Parallel free workers** | `fcc-worker run -d DIR -a read\|write "task"`, full shell, no `--dangerously-skip-permissions` |
 | 🤖 **Codex engine** | `fcc-worker run -e codex ...` runs the free attempt as Codex CLI (`fcc-codex exec`) in a lean `~/.fcc/codex-home`; same routing, retry and Claude takeover; shows as `Codex · <model>`, no `msg` |
 | 🐝 **Mixed swarm** | `fcc-worker swarm -f tasks.txt -w`: free Claude Code, free Codex and real Claude workers from one file, validated before anything starts |
 | 🧭 **Smart routing** | health probes, per-provider slots, queue, model cooldown |
-| 🛟 **Never stuck** | stall diagnosis → next free model → Claude takeover |
-| 👀 **Live HUD** | Claude Code status line and `tmux` (`prefix + F`): model, last steps, provider 429s |
+| 🛟 **Recovery** | stall diagnosis → next free model → optional paid takeover in mixed mode |
+| 👀 **Live HUD** | Thread-scoped Codex pane, Claude Code status line and `tmux` (`prefix + F`): model, last steps, provider 429s |
 | 💬 **Steer while it runs** | `fcc-worker msg <id> "also update the tests"` |
 | 🔍 **Free code review** | `fcc-worker review -b origin/main`, ends with `VERDICT: CLEAN\|BLOCKED` |
-| 🧩 **Claude Code skill** | say *"free swarm: …"* and Claude splits, launches and verifies |
+| 🧩 **Skills** | `$free-swarm` in Codex, *"free swarm: …"* in Claude Code |
 
 **`fcc-worker top`**: every worker of every session, live
 
@@ -117,7 +193,7 @@ read the NVIDIA, OpenRouter and Cerebras terms.
 ./install.sh            # or let Claude do it: SETUP_WITH_CLAUDE.md
 ```
 
-Linux with a systemd user session (macOS: `--no-systemd`, start `fcc-server` yourself),
+Linux with `fcc-server` running (systemd user service or manually on port 8082),
 Python ≥ 3.10, [uv](https://docs.astral.sh/uv/), the Claude Code CLI, and at least one free key:
 
 | Provider | Key | Get it |
@@ -128,8 +204,20 @@ Python ≥ 3.10, [uv](https://docs.astral.sh/uv/), the Claude Code CLI, and at l
 
 No keys are stored in this repo. The installer asks for yours, or reads them from the
 environment or an existing `~/.fcc/.env`, and writes them only to `~/.fcc/.env`.
-Options: `--yes`, `--no-systemd`, `--no-claude`, `--no-tmux`, `--no-test`, `--no-route`.
-Remove with `./uninstall.sh` (`--purge` also deletes `~/.fcc`).
+Options: `--codex`, `--link-only`, `--yes`, `--no-systemd`, `--no-claude`, `--no-tmux`, `--no-test`, `--no-route`.
+Remove this checkout's links and restore commands it backed up with
+`./install.sh --uninstall --link-only`. For the full install, use
+`./install.sh --uninstall` from the same checkout.
+`--purge` only removes a data directory created by this
+install, not pre-existing data. The default is `~/.fcc`. If you use your own
+server and `--no-systemd`, export the same absolute `FCC_HOME` before running
+the installer, workers, diagnostics and HUD. The compatibility wrapper
+`./uninstall.sh` delegates to the same command. It stops the managed service before removing
+a full install. If stopping it fails, commands and data stay in place. The installer
+backs up pre-existing commands. Links already pointing to the checkout
+are not adopted. Uninstall preserves files you have edited
+or replaced instead of overwriting them with the backup. It removes Claude and
+tmux integrations only if this checkout installed them and the files are unchanged.
 
 `install.sh` patches one validation in the installed FCC so it accepts
 `thinking.display: "updates"`, which current Claude Code sends. Re-run it after upgrading FCC.
@@ -143,6 +231,10 @@ fcc-worker run -n docs -d ~/scratch/docs -a write -t 900 "Write a README for ./t
 fcc-worker run -n find -d ~/repo -a read "Where is the retry logic for uploads? file:line"
 fcc-worker run -n hard -d ~/wt/feature -a write -m claude "…"   # real Claude in the same swarm
 fcc-worker run -e codex -n x -d ~/wt/x -a write "…"            # free attempt as Codex CLI
+codex-free-swarm [-c CMD] tasks.txt  # lean + persistent Codex HUD
+codex-free-swarm hud [open|status|close]
+fcc-worker swarm --lean -f tasks.txt [-c CMD]
+fcc-worker hud [--watch|--open]       # --open: split below Codex, separate window outside Codex
 fcc-worker swarm -f tasks.txt [-t SEC] [-w]   # mixed swarm; -w waits, exit 0 only if all done
 fcc-worker top                     # live view, all sessions (tmux: prefix + F)
 fcc-worker status | result ID | log ID
@@ -166,10 +258,9 @@ codex  | refactor | ~/wt/b | write | @brief-b.md
 claude | auth-fix | ~/wt/c | write | @brief-c.md
 ```
 
-`-a read` gives the worker Read, Glob, Grep, web access and the full shell (tests, builds, any
-CLI), and tells it not to modify files. `-a write` adds Edit and Write: use it only in a
-worktree or scratch dir. A denied call never fails the task; the worker continues with another
-tool. Workers never commit, never push, and cannot spawn agents.
+In regular `run` and mixed mode, `read` requests the full shell and tells the worker
+not to edit files; it is **not** an enforced read-only sandbox. `write` adds Edit and
+Write. Give writers separate worktrees. Workers are instructed not to commit or push.
 </details>
 
 <details>
@@ -185,17 +276,25 @@ tool. Workers never commit, never push, and cannot spawn agents.
    Claude Code would send its own model name, which FCC does not know.
 5. On a stall, timeout, error, a "done" without tool calls, or a write task that reports
    "done" but changed no file (`FCC_REQUIRE_WRITES=0` turns this off), it tries one more free
-   model (`FCC_FREE_RETRIES`), then Claude.
+   model (`FCC_FREE_RETRIES`), then Claude only in mixed mode. Plain `-F off` disables both
+   automatic takeover and free retries; use `--lean` to keep free retries.
 
 **Cooldown:** a model that is itself at fault sits out for 10 minutes. A provider-wide 429 storm
 lowers that provider's slots instead. The last two usable models are never cooled.
-**Budget:** a Claude Code request carries a ~20k-token prompt, so a Cerebras free key
-(30k tokens/min) serves about one request per minute. Treat Cerebras as a fallback.
+**Budget:** brief size, enabled tools and model output all affect provider usage.
+The default lean limit is 12 Claude Code turns per attempt.
 </details>
 
 <details>
 <summary><b>Tuning</b></summary>
 
+- `FCC_MAX_ACTIVE` (6) limits concurrent free attempts across providers and
+  sessions sharing the same `FCC_WORKER_DIR`. Separate roots have separate caps.
+- `FCC_LEAN_MAX_TURNS` (12), `FCC_CHECK_TIMEOUT` (600 seconds), `FCC_BACKOFF_MAX` (300 seconds),
+  `FCC_DIAG_HISTORY_DAYS` (7 days of worker history for ranking).
+  Provider backoff can extend the silence window but never the hard `-t` deadline.
+  If a custom or invalid fallback list prevents an update, `fcc-diag --auto`
+  returns 2 and workers leave the route to the server.
 - Slots: `FCC_MAX_NVIDIA_NIM` (3), `FCC_MAX_OPEN_ROUTER` (4), `FCC_MAX_CEREBRAS` (1), or
   `FCC_MAX_WORKERS` for all. These are capped by the server's `PROVIDER_MAX_CONCURRENCY`.
 - `FCC_STALL` (seconds of silence before a stall, 150), `FCC_FREE_RETRIES` (1),
@@ -205,17 +304,34 @@ lowers that provider's slots instead. The last two usable models are never coole
 - Worker files: `~/.fcc/workers/<id>/{meta,out.json,attempts.log,diag.txt}`.
 </details>
 
+## Optional integrations
+
+- [FreeLLMAPI](https://github.com/tashfeenahmed/freellmapi): review
+  [setup.sh](extras/freellmapi/setup.sh) and [register-fcc.sh](extras/freellmapi/register-fcc.sh)
+  before running them. Both require the default local FCC profile (`~/.fcc`).
+  Setup needs Linux, systemd, iproute2 and a fresh
+  `FREELLMAPI_DIR` (default `~/freellmapi`). It builds a pinned Git archive,
+  verifies the installed build on reruns, imports keys over stdin into the
+  router database and installs a separate loopback-only user service. Registration
+  requires the local `fcc-server` systemd user service and verifies both
+  listeners before sending credentials. It refuses to overwrite a different
+  endpoint or mismatched key. Neither runs during normal installation.
+  Setup will not stop an unhealthy active router. Verify the unit and stop
+  your own service before rerunning setup to repair it.
+- [tmux popup](extras/tmux/freeswarm.tmux.conf): optional `prefix + F` for the
+  all-session view. Codex's per-pane HUD does not need it.
+
 ## Star history
 
-<a href="https://star-history.com/#opencue/free-cc-swarm&Date">
+<a href="https://star-history.com/#opencue/freeswarm&Date">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=opencue/free-cc-swarm&type=Date&theme=dark" />
-    <img alt="Star history" src="https://api.star-history.com/svg?repos=opencue/free-cc-swarm&type=Date" width="600" />
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=opencue/freeswarm&type=Date&theme=dark" />
+    <img alt="Star history" src="https://api.star-history.com/svg?repos=opencue/freeswarm&type=Date" width="600" />
   </picture>
 </a>
 
 <div align="center">
 
-MIT · Not affiliated with Anthropic, NVIDIA, OpenRouter or Cerebras.
+MIT · Not affiliated with OpenAI, Anthropic, NVIDIA, OpenRouter or Cerebras.
 
 </div>

@@ -24,6 +24,7 @@ function locate() {
   // The installed gx runtime first: the same code the `gx` gate runs.
   try {
     const root = execFileSync('npm', ['root', '-g'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    candidates.push(path.join(root, 'gitguardex/src/review/bug-hunter.js'));
     candidates.push(path.join(root, '@imdeadpool/guardex/src/review/bug-hunter.js'));
   } catch (_e) { /* npm missing: fall through */ }
   candidates.push(path.join(os.homedir(), 'Documents/gitguardex/package/gitguardex/src/review/bug-hunter.js'));

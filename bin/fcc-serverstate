@@ -13,7 +13,7 @@ TAIL = 512 * 1024
 
 
 def main():
-    home = os.path.expanduser("~/.fcc")
+    home = os.getenv("FCC_ROUTE_HOME") or os.getenv("FCC_HOME") or os.path.expanduser("~/.fcc")
     ap = argparse.ArgumentParser()
     ap.add_argument("--log", default=os.path.join(home, "logs", "server.log"))
     ap.add_argument("--out", default=os.path.join(home, "serverstate.json"))

@@ -1,0 +1,15 @@
+[Unit]
+Description=FreeLLMAPI router (free LLM aggregator, used by fcc-server)
+After=network-online.target
+
+[Service]
+UMask=0077
+WorkingDirectory=%h/freellmapi
+EnvironmentFile=%h/.freellmapi/.env
+ExecStart=/usr/bin/env node server/dist/index.js
+# Always: the gx memory guard stops node jobs with SIGTERM (clean exit 0) under memory pressure.
+Restart=always
+RestartSec=15
+
+[Install]
+WantedBy=default.target
