@@ -125,6 +125,11 @@ if command -v tmux >/dev/null; then
   cmp "$tmp/a" "$tmp/b"
   one=$(cat "$tmp/a"); two=$(cat "$tmp/c")
   [[ $one != "$two" && $(tmux list-panes | wc -l) == 6 ]]
+  owner=$(tmux show-options -pqv -t "$one" @fcc_codex_owner)
+  tmux set-option -p -t "$one" @fcc_codex_owner "$TMUX_PANE:0"
+  if "$live" hud status; then exit 1; fi
+  "$live" hud close
+  tmux set-option -p -t "$one" @fcc_codex_owner "$owner"
   top() { tmux display-message -pt "$1" '#{pane_top}'; }
   (( $(top "$TMUX_PANE") < $(top "$one") && $(top "$one") < $(top "$other") && $(top "$other") < $(top "$two") ))
   wait_text() {

@@ -29,6 +29,13 @@ export PATH="$FCC_WORKER_DIR:$PATH" FCC_DIAG_CACHE="$FCC_WORKER_DIR/cache"
 export FCC_CLAUDE_BIN=/bin/true
 echo '{}' > "$FCC_DIAG_CACHE"
 for cmd in setsid systemctl systemd-run fcc-codex; do ln -s /bin/true "$FCC_WORKER_DIR/$cmd"; done
+missing=$FCC_WORKER_DIR/missing
+mkdir "$missing"
+printf 'dir=%s\nkind=task\n' "$HOME/not-found" > "$missing/meta"
+bin/fcc-worker _exec "$missing" 2>/dev/null
+grep -qx 2 "$missing/exit"
+grep -qx 'reason=task-directory' "$missing/meta"
+if grep -q '^check_result=' "$missing/meta"; then exit 1; fi
 if FCC_SESSION_ID=$'bad\nsession=other' bin/fcc-worker run -n invalid -d "$PWD" example 2>/dev/null; then exit 1; fi
 if CODEX_THREAD_ID=$'bad\rvalue' bin/fcc-worker hud 2>/dev/null; then exit 1; fi
 echo "free | first | $PWD | read | example" > "$FCC_WORKER_DIR/tasks"

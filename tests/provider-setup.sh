@@ -40,10 +40,15 @@ cat > "$tmp/bin/node" <<'STUB'
 set -eu
 [[ $* != *fixture-* ]] || exit 99
 if [[ $1 == --input-type=module ]]; then
+  # Another setup must not be able to initialize the same directory while
+  # the first is importing with its just-created key.
+  if flock -n "$HOME/data" true; then exit 99; fi
   /usr/bin/python3 -I -c 'import json,sys; c=json.load(sys.stdin); assert [e["key"] for e in c["keys"]]==["fixture-nim","fixture-legacy"] and c["admin"]["password"]'
   [[ ! -e $HOME/reject-import ]] || exit 1
-  echo imported >> "$HOME/imports"
-  echo db > "$FREEAPI_DB_PATH"
+  if ! grep -qx initialized "$FREEAPI_DB_PATH" 2>/dev/null; then
+    echo imported >> "$HOME/imports"
+    echo initialized > "$FREEAPI_DB_PATH"
+  fi
 else
   echo "${FAKE_KEY:-fixture-unified}"
 fi
@@ -100,7 +105,9 @@ cmp "$tmp/data/.env" "$tmp/before"
 if grep -qx enable "$tmp/service-actions"; then exit 1; fi
 [[ ! -e $tmp/data/freellmapi.config.json && ! -e $tmp/unsafe ]]
 grep -qF "EnvironmentFile=$tmp/data/.env" "$tmp/.config/systemd/user/freellmapi.service"
+FAKE_KEY=fixture-rotated extras/freellmapi/setup.sh >> "$tmp/log" & setup=$!
 FAKE_KEY=fixture-rotated extras/freellmapi/setup.sh >> "$tmp/log"
+wait "$setup"
 [[ $(wc -l < "$tmp/imports") == 1 && $(tail -1 "$tmp/service-actions") == enable ]]
 [[ -s $tmp/imports && ! -e $tmp/data/freellmapi.config.json ]]
 ! grep -R -qE 'fixture-(nim|legacy)' "$tmp/data" || exit 1
@@ -119,6 +126,9 @@ mv "$tmp/data/freeapi.db" "$tmp/previous-db"
 (umask 077; echo db > "$tmp/data/freeapi.db")
 FAKE_KEY=fixture-rotated extras/freellmapi/setup.sh >> "$tmp/log"
 [[ $(wc -l < "$tmp/imports") == 2 ]]
+echo replacement > "$tmp/data/freeapi.db"
+FAKE_KEY=fixture-rotated extras/freellmapi/setup.sh >> "$tmp/log"
+[[ $(wc -l < "$tmp/imports") == 3 ]]
 cmp "$tmp/data/.env" "$tmp/configured"
 for extra in HOST=0.0.0.0 PORT=3002 FREEAPI_DB_PATH=/wrong NODE_OPTIONS=--version; do
   echo "$extra" >> "$tmp/data/.env"

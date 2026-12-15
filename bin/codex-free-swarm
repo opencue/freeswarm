@@ -53,7 +53,7 @@ hud() (
   owner="$TMUX_PANE:$leader_pid"
   local monitors
   monitors=$(tmux list-panes -t "$TMUX_PANE" -F '#{pane_id} #{pane_pid} #{pane_dead} #{@fcc_codex_hud} #{@fcc_codex_owner}') || return 1
-  pane=$(awk -v key="$token" '$3==0 && $4==key ":" $2 {print $1; exit}' <<< "$monitors")
+  pane=$(awk -v key="$token" -v owner="$owner" '$3==0 && $4==key ":" $2 && $5==owner {print $1; exit}' <<< "$monitors")
   if [[ $action != close && -n $pane ]]; then printf '%s\n' "$pane"; return 0; fi
   [[ $action != status ]] || return 1
   launch=(-e "FCC_SESSION_ID=$FCC_SESSION_ID" -e "FCC_WORKER_DIR=$root" -e "FCC_LANG=${FCC_LANG:-en}"

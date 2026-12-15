@@ -94,7 +94,8 @@ take over. Normal `swarm` without `--lean` is **mixed mode** and may use paid Cl
   `/work`, with system tools, a temporary home and no network. Run full builds
   and integration tests separately through the project's usual test queue.
   A failed check can trigger a free retry. Only the failure status is passed
-  on, not the command or its output. See the worker's local `check.log`.
+  on, not the command or its output. See the worker's local `check.log`
+  and `check.1.log`, `check.2.log`, … for earlier attempts.
 - Read one line per task (at most 240 characters). `check=-` means no check
   ran. Inspect `fcc-worker result ID` for details; run integration tests and
   any required independent review before merging.

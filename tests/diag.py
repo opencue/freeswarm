@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import subprocess
 import tempfile
 from unittest.mock import patch
 
@@ -59,7 +60,9 @@ with tempfile.TemporaryDirectory() as home:
         assert diag["listener_pid"]("freellmapi", 3001) == "2468"
     with patch("urllib.request.build_opener") as client:
         for provider in [dict(router, api_keys="fixture"),
-                         dict(good, api_keys="fixture", api_format="other", base_url="https://unused.invalid")]:
+                         dict(good, api_keys="fixture", api_format="other", base_url="https://unused.invalid"),
+                         dict(good, api_format="openai_chat", base_url="https://anonymous.invalid"),
+                         dict(good, api_keys="fixture", api_format="openai_chat", base_url="http://unused.invalid")]:
             diag["ENV_CACHE"]["FCC_CUSTOM_PROVIDERS"] = json.dumps([provider])
             with patch("subprocess.check_output", side_effect=["1234", listener]):
                 assert diag["probe"]("custom_test/auto")[1] == "skip"
@@ -75,6 +78,10 @@ with tempfile.TemporaryDirectory() as home:
         assert diag["main"]() == 0
     result = json.loads(cache.read_text())
     assert result["suspect"] and not result["healthy"]
+    worker = Path(__file__).resolve().parents[1] / "bin/fcc-worker"
+    subprocess.run(["bash", "-c", """source <(sed -n '/^free_all_down() {/,/^}/p' "$1")
+        declare -F free_all_down >/dev/null && ! free_all_down""", "_", worker],
+        check=True, env=dict(os.environ, FCC_DIAG_CACHE=str(cache)))
     for reply, ok in [({"applied": True, "errors": []}, True),
                       ({"applied": True, "errors": ["MODEL"]}, False),
                       ({"applied": ["MODEL"]}, False), ({"applied": False}, False)]:

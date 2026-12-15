@@ -216,7 +216,7 @@ PY
 
 # Internal: runs detached (setsid) so the worker survives the caller's shell.
 cmd_exec() {
-  local w=$1 dir allow timeout model takeover kind adddir
+  local w=$1 dir allow timeout model takeover kind adddir check_count=0
   dir=$(meta_get "$w" dir); allow=$(meta_get "$w" allow); timeout=$(meta_get "$w" timeout)
   model=$(meta_get "$w" model); takeover=$(meta_get "$w" takeover); kind=$(meta_get "$w" kind)
   adddir=$(meta_get "$w" adddir)
@@ -228,6 +228,8 @@ cmd_exec() {
     echo 2 > "$w/exit"; return
   fi
   if ! cd -P -- "$dir" || { [[ $(meta_get "$w" check) == 1 ]] && ! same_task_dir "$w" .; }; then
+    meta_set "$w" reason task-directory
+    if [[ $(meta_get "$w" check) != 1 ]]; then echo 2 > "$w/exit"; return; fi
     meta_set "$w" check_result error; echo 3 > "$w/exit"; return
   fi
   set +e
@@ -311,6 +313,12 @@ run_checked() {
   # An earlier attempt's verdict says nothing about this one.
   if [ -n "$ATTEMPT_REASON" ]; then meta_set "$w" check_result ""; return 0; fi
   rm -f "$w/active"   # the model is finished: do not hold its provider slot during a long check
+  if (( check_count > 0 )) && [[ -f $w/check.log ]]; then
+    mv -- "$w/check.log" "$w/check.$check_count.log" || {
+      ATTEMPT_REASON=check-error; meta_set "$w" check_result error; return 0
+    }
+  fi
+  check_count=$((check_count + 1))
   if [[ ! -s $w/check.sh || ! -f $w/check.sh ]] || ! same_task_dir "$w" "$PWD"; then
     printf '%s check code=1 reason=check-error\n' "$(date +%T)" >> "$w/attempts.log"
     ATTEMPT_REASON=check-error

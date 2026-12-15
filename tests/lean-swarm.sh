@@ -167,6 +167,9 @@ fi
 grep -q ' done check=pass ' "$tmp/summary"
 grep -q ' check-failed check=fail' "$tmp/summary"
 ! grep -q private-log "$tmp/summary" || exit 1
+recheck=("$FCC_WORKER_DIR"/*-recheck-*/)
+grep -q private-log "$recheck/check.1.log"
+[[ -f $recheck/check.log && ! -s $recheck/check.log ]]
 for d in "$FCC_WORKER_DIR"/*-*/; do
   grep -qx 'takeover=off' "$d/meta"
   [[ ! -e $d/active && ! -e $d/queued ]]

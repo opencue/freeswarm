@@ -31,6 +31,10 @@ sys.exit(r.status != 200 or json.loads(r.read(4096)).get("status") != "ok")' || 
 command -v ss >/dev/null || { echo 'Install iproute2 (ss) first.' >&2; exit 1; }
 umask 077
 if [[ $# == 0 ]]; then mkdir -p "$DATA"; fi
+# Lock the directory itself, not a replaceable file inside it. A second
+# setup waits until the first has saved the key from the running service.
+exec 9< "$DATA"
+flock -w 120 9 || { echo 'FreeLLMAPI setup is already in progress' >&2; exit 1; }
 python3 -I - "$DATA" <<'PY'
 from pathlib import Path
 import os, stat, sys
@@ -39,7 +43,7 @@ st = data.lstat()
 if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
     sys.exit("FreeLLMAPI data must be a private directory owned by this user (0700)")
 for name in (".env", "freeapi.db", "freeapi.db-shm", "freeapi.db-wal", "freeapi.db-journal",
-             "imported-db", "build.id", "freellmapi.config.json"):
+             "build.id", "freellmapi.config.json"):
     try:
         st = (data / name).lstat()
     except FileNotFoundError:
@@ -147,14 +151,9 @@ for line in path.read_text().splitlines():
 if not required.items() <= values.items() or not values.get("ENCRYPTION_KEY"):
     sys.exit("Expected the configured database and a loopback-only service on port 3001")
 PY
-# Import and service readiness are separate phases. A failed bind must not
-# replay a successful key import; a replacement DB does need bootstrapping.
-imported() {
-  [[ -s $DATA/freeapi.db && -s $DATA/imported-db &&
-     $(cat "$DATA/imported-db") == "$(stat -c '%d:%i' "$DATA/freeapi.db")" ]]
-}
-if ! imported; then
-  python3 -I - "$HERE/../../bin/fcc-diag" "$DATA/.env" "$SRC/server" <<'PY'
+# Check the database itself: restoring a backup in place can keep the
+# same inode. Only bootstrap missing rows, never replay a completed import.
+python3 -I - "$HERE/../../bin/fcc-diag" "$DATA/.env" "$SRC/server" <<'PY'
 import json, os, runpy, subprocess, sys
 diag = runpy.run_path(sys.argv[1])
 env = diag["env_values"]()
@@ -174,11 +173,24 @@ bootstrap = """
 import {readFileSync} from "node:fs";
 import {initDb} from "./dist/db/index.js";
 import {applyDeclarativeConfig} from "./dist/services/declarative-config.js";
-import {userCount} from "./dist/services/auth.js";
+import {userCount, verifyCredentials} from "./dist/services/auth.js";
+import {decrypt} from "./dist/lib/crypto.js";
 const config = JSON.parse(readFileSync(0, "utf8"));
 const db = initDb(process.env.FREEAPI_DB_PATH);
-const result = applyDeclarativeConfig(config);
-if (!userCount() || result.keys !== config.keys.length) process.exitCode = 1;
+const fresh = userCount() === 0;
+const owns = () => verifyCredentials(config.admin.email, config.admin.password);
+if (!fresh && !owns()) throw new Error("Unrecognized database owner");
+const find = db.prepare("SELECT encrypted_key, iv, auth_tag FROM api_keys WHERE platform=? AND label=? AND base_url IS NULL");
+function missing(entry) {
+    const row = find.get(entry.platform, entry.label);
+    if (!row) return true;
+    if (decrypt(row.encrypted_key, row.iv, row.auth_tag) !== entry.key)
+        throw new Error("Different provider credential");
+    return false;
+}
+const keys = config.keys.filter(missing);
+if (fresh || keys.length) applyDeclarativeConfig(fresh ? {...config, keys} : {keys});
+if (!owns() || config.keys.some(missing)) process.exitCode = 1;
 db.close();
 """
 child_env = dict(HOME=os.environ["HOME"], PATH=os.environ["PATH"], NODE_ENV="production",
@@ -186,11 +198,9 @@ child_env = dict(HOME=os.environ["HOME"], PATH=os.environ["PATH"], NODE_ENV="pro
 result = subprocess.run(["node", "--input-type=module", "-e", bootstrap], env=child_env,
                         input=json.dumps(cfg), text=True, cwd=sys.argv[3], capture_output=True)
 if result.returncode:
-    sys.exit("FreeLLMAPI import failed. Check the build and provider selection, then rerun setup.")
-print("imported keys:", [k["platform"] for k in cfg["keys"]])
+    sys.exit("FreeLLMAPI import failed. Check the build, database owner and provider credentials.")
+print("verified providers:", [k["platform"] for k in cfg["keys"]])
 PY
-  stat -c '%d:%i' "$DATA/freeapi.db" > "$DATA/imported-db"
-fi
 
 service_unit install
 systemctl --user daemon-reload
@@ -200,7 +210,7 @@ stop_failed_start() {
   [[ -z $tmp ]] || rm -f -- "$tmp"
 }
 trap stop_failed_start EXIT
-systemctl --user restart freellmapi.service
+systemctl --user restart freellmapi.service 9<&-
 
 # Wait for the server, then store the unified key next to the other secrets.
 for attempt in {1..30}; do

@@ -269,10 +269,16 @@ def probe(model):
     if custom:
         if custom.get("api_format") != FREELLMAPI_FORMAT:
             return model, "skip", 0.0, "unsupported API format"
-        if custom["base_url"].rstrip("/") == FREELLMAPI_URL and not listener_pid("freellmapi", 3001):
-            return model, "skip", 0.0, "unverified FreeLLMAPI listener"
+        base = custom["base_url"].rstrip("/")
+        if base == FREELLMAPI_URL:
+            if not listener_pid("freellmapi", 3001):
+                return model, "skip", 0.0, "unverified FreeLLMAPI listener"
+        elif not base.startswith("https://"):
+            return model, "skip", 0.0, "custom probe requires HTTPS"
         key = first_key(custom.get("api_keys") or [])
-        url = custom["base_url"].rstrip("/") + "/chat/completions"
+        if not key:
+            return model, "skip", 0.0, "custom provider may allow anonymous access"
+        url = base + "/chat/completions"
     elif provider not in PROVIDERS:
         return model, "skip", 0.0, "no direct probe"
     else:
