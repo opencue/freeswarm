@@ -11,6 +11,7 @@ edit QUALITY to change it. Keys are never printed.
 """
 import concurrent.futures as cf
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -104,7 +105,12 @@ def env_values():
 # Real worker outcomes (attempts.log) per model over the last FCC_DIAG_HISTORY_DAYS (7).
 # The probe is one small tool call; on real tasks some "ok" models stall most of the time
 # (kimi-k3.1-pro: 1 ok in 20, 2026-12-11), so history ranks healthy models and benches poor ones.
-HISTORY_DAYS = float(os.environ.get("FCC_DIAG_HISTORY_DAYS", "7"))
+try:
+    HISTORY_DAYS = float(os.environ.get("FCC_DIAG_HISTORY_DAYS", "7"))
+except ValueError:
+    HISTORY_DAYS = 7
+if not 0 <= HISTORY_DAYS < float("inf"):
+    HISTORY_DAYS = 7
 POOR_MIN_N, POOR_RATE = 8, 0.25
 NEUTRAL = {"manual", "stopped", "check-error"}  # user actions and local infrastructure
 
@@ -400,7 +406,7 @@ def apply(values):
                                  data=json.dumps({"values": values}).encode(),
                                  headers={"Content-Type": "application/json"})
     d = json.load(urllib.request.urlopen(req, timeout=15))
-    return d.get("applied") is True and not d.get("errors")
+    return isinstance(d, dict) and d.get("applied") is True and not d.get("errors")
 
 
 def write_cache(data):
@@ -445,6 +451,8 @@ def main():
     chain = [env.get("MODEL", "")] + fallback_models(env.get("MODEL_FALLBACKS"))
     keys = [k[:-8].lower() for k in env if k.endswith("_API_KEY")]
     conc = env.get("PROVIDER_MAX_CONCURRENCY", "2")
+    if not re.fullmatch(r"[1-9][0-9]{0,8}", conc):
+        conc = "2"
     print(f"  providers   {', '.join(keys) or '—'}   concurrency {conc}   read-timeout {env.get('HTTP_READ_TIMEOUT', '120')}s")
 
     rows = running_workers()
@@ -529,32 +537,42 @@ def main():
               for m in models}
     cache_data = {"ts": int(time.time()), "endpoint": ENDPOINT, "ranked": best, "healthy": healthy, "states": states,
                   "suspect": suspect}
-    write_cache(cache_data)
+    # Health results are useful even when a model-only worker override
+    # would lose the server's fallback preferences. Publish a ranking to
+    # workers only after any requested configuration change has succeeded.
+    def keep_defaults(status=0):
+        write_cache(dict(cache_data, server_defaults=True, suspect=True))
+        return status
+
+    fallbacks = [m for m in best[1:] if results[m][0] not in ("skip", "no-key")]
+    routes = reroute_fallbacks(env.get("MODEL_FALLBACKS"), fallbacks)
+    if routes is None:
+        print("  custom or invalid fallbacks — routing left unchanged")
+        return keep_defaults()
+    # A local installation may have a healthy alternative to a keyless
+    # template default. A remote server can have its own credentials.
+    skipped = any(m and results[m][0] == "skip" for m in chain)
+    if skipped or (unprobed and (ENDPOINT != "local" or not healthy)):
+        print("  unprobed route — routing left unchanged")
+        return keep_defaults()
     if auto:
-        # A local install may have only one provider's key while the
-        # template still names another default. A remote server can have
-        # its own keys and unsupported routes must never be dropped.
-        skipped = any(m and results[m][0] == "skip" for m in chain)
-        if skipped or (unprobed and (ENDPOINT != "local" or not healthy)):
-            print("  auto: unprobed route — routing left unchanged")
-            return 0
         if not healthy:
+            write_cache(cache_data)
             print(c("  auto: no healthy model — routing left unchanged", "31"))
             return 1
         new_model = best[0]
-        fallbacks = [m for m in best[1:] if results[m][0] not in ("skip", "no-key")]
         if [new_model] + fallbacks == chain:
             print("  auto: routing already optimal")
         else:
-            routes = reroute_fallbacks(env.get("MODEL_FALLBACKS"), fallbacks)
-            if routes is None:
-                print("  auto: custom or invalid fallbacks — routing left unchanged")
-                return 0
-            ok = apply({"MODEL": new_model, "MODEL_FALLBACKS": routes})
+            try:
+                ok = apply({"MODEL": new_model, "MODEL_FALLBACKS": routes})
+            except (OSError, ValueError, http.client.HTTPException):
+                ok = False
             print(f"  auto: MODEL={new_model}  ({len(fallbacks)} fallbacks) → "
                   + (c("applied", "32") if ok else c("FAILED — check FCC admin", "31")))
             if not ok:
-                return 1
+                return keep_defaults(1)
+    write_cache(cache_data)
     return 0
 
 

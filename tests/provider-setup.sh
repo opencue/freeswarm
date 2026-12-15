@@ -7,6 +7,7 @@ trap 'rm -rf -- "$tmp"' EXIT
 node=$(command -v node)
 export HOME=$tmp PATH="$tmp/bin:$(getconf PATH)" FREELLMAPI_DIR="$tmp/src" FREELLMAPI_DATA="$tmp/data"
 export FCC_LANG=en PYTHONPATH=$tmp FCC_URL=http://127.0.0.1:8082 FCC_BIN_DIR=$tmp/custom
+unset FCC_HOME FCC_DIAG_CACHE FCC_WORKER_DIR
 mkdir -p "$tmp"/{bin,upstream/server,.fcc,custom}
 ln -s "$node" "$tmp/bin/test-node"
 # Run setup's actual JS bootstrap. Only the pinned server modules are
@@ -271,6 +272,13 @@ mv "$tmp/before-register" "$tmp/.fcc/.env"
 if extras/freellmapi/register-fcc.sh >> "$tmp/log" 2>&1; then exit 1; fi
 [[ -e $tmp/requested && ! -e $tmp/routed ]]
 rm "$tmp/requested"
+mkdir "$tmp/other-fcc"
+cp "$tmp/.fcc/.env" "$tmp/other-fcc/.env"
+for cmd in setup register-fcc; do
+  if FCC_HOME="$tmp/other-fcc" STORE=1 "extras/freellmapi/$cmd.sh" >"$tmp/refused" 2>&1; then exit 1; fi
+  grep -q 'default FCC home' "$tmp/refused"
+done
+cmp "$tmp/other-fcc/.env" "$tmp/.fcc/.env"
 STORE=1 extras/freellmapi/register-fcc.sh >> "$tmp/log"
 [[ -e $tmp/routed ]]
 rm "$tmp/routed" "$tmp/requested"

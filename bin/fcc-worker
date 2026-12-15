@@ -262,7 +262,7 @@ if d.get("endpoint","local")==os.environ["FCC_ROUTE_ID"]:
 
   printf 'dir=%s\nallow=%s\ntimeout=%s\nstarted=%s\nsession=%s\nname=%s\nmodel=%s\n' "$dir" "$allow" "$timeout" \
     "$(date +%s)" "$scope" "$name" "$model" > "$w/meta"
-  [ -n "$model_override" ] && [ "$model_override" != claude ] && echo "pinned=1" >> "$w/meta"
+  [ -n "$model_override" ] && echo "pinned=1" >> "$w/meta"
   meta_set "$w" endpoint "$FCC_ROUTE_ID"
   printf 'takeover=%s\nkind=%s\nadddir=%s\nengine=%s\n' "$takeover" "$kind" "$adddir" "$engine" >> "$w/meta"
   [ -n "$role" ] && meta_set "$w" role "$role"
@@ -545,8 +545,20 @@ json_user_msg() {
 # Count unresolved errors per path and confirm actual write results.
 # A tool request alone is not evidence that the file changed.
 edit_status() {
-  python3 -I - "$1" <<'PY'
+  python3 -I - "$@" <<'PY'
 import json, sys
+# Live polls only inspect complete new lines for a reason to interrupt.
+# Match IDs across the whole attempt on a trigger, and always on final exit.
+offset = []
+if len(sys.argv) > 2:
+    with open(sys.argv[1], "rb") as stream:
+        stream.seek(int(sys.argv[2]))
+        data = stream.read()
+        complete = data.rfind(b"\n") + 1
+        offset = [int(sys.argv[2]) + complete]
+        if b"File does not exist." not in data[:complete]:
+            print(0, "unchanged", *offset)
+            sys.exit(0)
 calls, missing, failed = {}, {}, set()
 written = denied = malformed = False
 for line in open(sys.argv[1], errors="replace"):
@@ -584,7 +596,7 @@ for line in open(sys.argv[1], errors="replace"):
                 if name == "Edit" and "File does not exist." in str(b.get("content")):
                     missing[path] = missing.get(path, 0) + 1
 status = "wrote" if written else "nowrites"
-print(max(missing.values(), default=0), "denied" if denied else "failed" if malformed or failed or calls else status)
+print(max(missing.values(), default=0), "denied" if denied else "failed" if malformed or failed or calls else status, *offset)
 PY
 }
 
@@ -742,8 +754,8 @@ print(o+i, 1 if hit else 0, 1 if think else 0)' "$w/out.json" "$off" 2>/dev/null
     fi
     if (( watch_edits )) && [[ -z $ATTEMPT_REASON && $fd7 == open ]]; then
       size=$(stat -c %s "$w/out.json" 2>/dev/null || echo 0)
-      if (( size != scanned )) && grep -aq 'File does not exist\.' "$w/out.json"; then
-        read -r failures writes < <(edit_status "$w/out.json")
+      if (( size > scanned )); then
+        read -r failures writes scanned < <(edit_status "$w/out.json" "$scanned") || ATTEMPT_REASON=failed
         if [[ $writes == denied ]]; then
           ATTEMPT_REASON=denied
         elif (( failures >= 2 )); then
@@ -753,7 +765,6 @@ print(o+i, 1 if hit else 0, 1 if think else 0)' "$w/out.json" "$off" 2>/dev/null
           hinted=1
         fi
       fi
-      scanned=$size
     fi
     if [ "$fd7" = open ]; then
       if [ -s "$w/inbox" ]; then
@@ -1023,7 +1034,7 @@ meta_get() {
   case $2 in
     model)
       # Only unpinned workers may switch models while waiting for a slot.
-      if [[ -f $policy && ! -L $policy ]] && grep -qx 'pinned=1' "$policy"; then file=$policy; fi ;;
+      if [[ -f $policy && ! -L $policy ]] && grep -Eqx 'pinned=1|model=claude' "$policy"; then file=$policy; fi ;;
     dir|dir_id|adddir|allow|engine|kind|takeover|endpoint|timeout|role|pinned|check|name|session)
       # Use the supervisor's values even between two policy checks.
       if [[ -f $policy && ! -L $policy ]]; then file=$policy; fi ;;
@@ -1041,7 +1052,7 @@ import json, os, sys, time
 cache, coolf, skip = sys.argv[1], sys.argv[2], set(sys.argv[3:])
 try: d = json.load(open(cache))
 except Exception: sys.exit(0)
-if d.get("endpoint", "local") != os.environ["FCC_ROUTE_ID"]: sys.exit(0)
+if d.get("server_defaults") or d.get("endpoint", "local") != os.environ["FCC_ROUTE_ID"]: sys.exit(0)
 if time.time() - d.get("ts", 0) > 1800: sys.exit(0)
 try: cool = json.load(open(coolf))
 except Exception: cool = {}
@@ -1406,7 +1417,10 @@ cmd_retry() {
   is_running "$w" && die "$(basename "$w") is still running (stop it first)"
   local m=""
   if [ "${1:-}" = -m ]; then m=${2:?model}; fi
-  if [[ -z $m && $(meta_get "$w" pinned) == 1 ]]; then
+  # Older launch receipts did not mark explicit Claude requests as pinned.
+  if [[ -z $m ]] && grep -qx 'model=claude' "$ROOT/.checks/${w##*/}.policy"; then
+    m=claude
+  elif [[ -z $m && $(meta_get "$w" pinned) == 1 ]]; then
     m=$(meta_get "$w" model)
     [[ -n $m && $m != claude ]] || die "could not recover pinned model"
   fi

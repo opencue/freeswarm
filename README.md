@@ -213,7 +213,8 @@ server and `--no-systemd`, export the same absolute `FCC_HOME` before running
 the installer, workers, diagnostics and HUD. Both uninstall forms call
 `./install.sh --uninstall`, which stops the managed service before removing
 a full install. If stopping it fails, commands and data stay in place. The installer
-backs up pre-existing commands. Uninstall preserves files you have edited
+backs up pre-existing commands. Links already pointing to the checkout
+are not adopted. Uninstall preserves files you have edited
 or replaced instead of overwriting them with the backup. It removes Claude and
 tmux integrations only if this checkout installed them and the files are unchanged.
 
@@ -303,7 +304,8 @@ The default lean limit is 12 Claude Code turns per attempt.
 
 - [FreeLLMAPI](https://github.com/tashfeenahmed/freellmapi): review
   [setup.sh](extras/freellmapi/setup.sh) and [register-fcc.sh](extras/freellmapi/register-fcc.sh)
-  before running them. Setup needs Linux, systemd, iproute2 and a fresh
+  before running them. Both require the default local FCC profile (`~/.fcc`).
+  Setup needs Linux, systemd, iproute2 and a fresh
   `FREELLMAPI_DIR` (default `~/freellmapi`). It builds a pinned Git archive,
   verifies the installed build on reruns, imports keys over stdin into the
   router database and installs a separate loopback-only user service. Registration

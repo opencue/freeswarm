@@ -14,9 +14,12 @@ case ${FCC_URL:-http://127.0.0.1:8082} in
   http://127.0.0.1:8082|http://127.0.0.1:8082/|http://localhost:8082|http://localhost:8082/) ;;
   *) echo 'Registration requires the local FCC service on port 8082' >&2; exit 1 ;;
 esac
+[[ -z ${FCC_HOME:-} || $FCC_HOME == "$HOME/.fcc" || $FCC_HOME -ef $HOME/.fcc ]] ||
+  { echo 'Registration requires the default FCC home ~/.fcc' >&2; exit 1; }
+export FCC_HOME="$HOME/.fcc"
 export FCC_URL=http://127.0.0.1:8082
 unset FCC_DIAG_CACHE
-exec 8< "${FCC_HOME:-$HOME/.fcc}"
+exec 8< "$FCC_HOME"
 flock -w 60 8 || { echo 'FCC registration already in progress' >&2; exit 1; }
 "$HERE/setup.sh" --check || { echo 'FreeLLMAPI service does not own a healthy loopback listener' >&2; exit 1; }
 python3 -I - "$HERE/../../bin/fcc-diag" <<'PY'

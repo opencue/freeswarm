@@ -242,6 +242,22 @@ grep -qx replacement "$FCC_BIN_DIR/fcc-diag"
 [[ ! -L $FCC_BIN_DIR/fcc-worker ]]
 grep -qx original "$FCC_BIN_DIR/fcc-worker"
 
+# Pre-existing links and user-replaced links belong to the user, even
+# when their targets are identical to the ones the installer would use.
+(
+  export HOME=$tmp/prelinked FCC_BIN_DIR=$tmp/prelinked/bin
+  skill=$HOME/.agents/skills/free-swarm
+  mkdir -p "$FCC_BIN_DIR" "$(dirname "$skill")"
+  ln -s "$PWD/skills/free-swarm" "$skill"
+  ln -s "$PWD/bin/fcc-worker" "$FCC_BIN_DIR/fcc-worker"
+  ./install.sh --link-only --codex > /dev/null
+  ln -s "$PWD/bin/fcc-diag" "$FCC_BIN_DIR/replaced"
+  mv -T "$FCC_BIN_DIR/replaced" "$FCC_BIN_DIR/fcc-diag"
+  ./uninstall.sh --link-only
+  [[ -L $skill && -L $FCC_BIN_DIR/fcc-worker && -L $FCC_BIN_DIR/fcc-diag ]]
+  [[ ! -e $FCC_BIN_DIR/codex-free-swarm ]]
+)
+
 # A full install must replace owned links with real copies. Fake uv and
 # the credentials inside an empty environment; never touch services or APIs.
 mkdir -p "$tmp/full" "$tmp/free-claude-code"

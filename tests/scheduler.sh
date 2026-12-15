@@ -147,6 +147,11 @@ grep -qx 0 "$FCC_WORKER_DIR/$second/exit"
 "$worker" stop "$id" >/dev/null
 until_file "$first/exit"
 grep -qx 130 "$first/exit"
+grep -qx 'check_result=stopped' "$first/meta"
+grep -q 'check .*reason=stopped' "$first/attempts.log"
+[[ $(grep -c 'lane=' "$first/attempts.log") == 1 ]]
+grep -q 'lane=fcc reason=ok' "$first/attempts.log"
+[[ $("$worker" result "$id") == *stopped* ]]
 retry=$("$worker" retry "$id")
 grep -Fxq "dir=$tmp/first" "$FCC_WORKER_DIR/$retry/meta"
 until_file "$FCC_WORKER_DIR/$retry/check.log"
@@ -200,7 +205,11 @@ until_file "$dir/child"
 for _ in {1..35}; do grep -q 'backoff provider=a' "$dir/attempts.log" 2>/dev/null && break; sleep .1; done
 grep -q 'backoff provider=a' "$dir/attempts.log"
 echo '{}' > "$tmp/.fcc/serverstate.json"
-sleep 2.3
+# Cross the original stall deadline before releasing the fake provider.
+deadline=$(( $(stat -c %Y "$dir/out.json") + 5 ))
+while (( $(date +%s) < deadline )); do sleep .1; done
+[[ ! -e $dir/exit ]]
+kill -0 "$(<"$dir/child")"
 rm "$tmp/throttled/hold"
 until_file "$dir/exit"
 grep -qx 0 "$dir/exit"

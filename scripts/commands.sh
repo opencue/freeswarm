@@ -21,14 +21,27 @@ owns_copy() {
   [[ $(cat "$receipt") == "$signature" ]]
 }
 
+link_signature() {
+  # lstat: the link itself, not the file it points to. Renames preserve it.
+  stat -c 'link:%d:%i:%w' -- "$1"
+}
+
+owns_link() {
+  local dest=$1 receipt=$2 signature
+  [[ -L $dest && -f $receipt && ! -L $receipt ]] || return 1
+  signature=$(link_signature "$dest") || return 1
+  [[ $(cat "$receipt") == "$signature" ]]
+}
+
 install_commands() (
-  local f dest stage receipt
+  local f dest stage receipt skill_receipt=$BIN/.$stamp-codex-skill.sha256
   local changed=()
   local -A previous=()
   # One backup per checkout. A copy belongs to us only while both its inode
-  # and contents match the receipt. A link belongs to us by target.
+  # and contents match the receipt. Links need their own receipts too.
   stage=$(mktemp -d "$BIN/.freeswarm.XXXXXXXX")
   rollback() {
+    if owns_link "$CODEX_SKILL" "$stage/skill.sha256"; then rm -- "$CODEX_SKILL"; fi
     for f in "${changed[@]}"; do
       dest=$BIN/$f
       receipt=$BIN/.$stamp-$f.sha256
@@ -39,7 +52,7 @@ install_commands() (
       fi
       if [[ -e $stage/old-$f.sha256 ]]; then
         mv -T -- "$stage/old-$f.sha256" "$receipt"
-      elif [[ ! -e $stage/$f.sha256 && $LINK_ONLY == 0 ]]; then
+      elif [[ ! -e $stage/$f.sha256 ]]; then
         rm -f -- "$receipt"
       fi
     done
@@ -51,10 +64,9 @@ install_commands() (
     receipt=$BIN/.$stamp-$f.sha256
     [[ -x $HERE/bin/$f ]] || die "Missing command: $f"
     [[ ! -d $dest && ! -L $receipt && ( ! -e $receipt || -f $receipt ) ]] || die "Unsafe destination: $dest"
-    if [[ $dest -ef $HERE/bin/$f ]]; then
-      [[ -L $dest && $LINK_ONLY == 0 ]] || continue
-      previous[$f]=$stage/old-$f
-    elif owns_copy "$dest" "$receipt"; then
+    if [[ $dest -ef $HERE/bin/$f && ( ! -L $dest || $LINK_ONLY == 1 ) ]]; then
+      continue
+    elif owns_copy "$dest" "$receipt" || { [[ $dest -ef $HERE/bin/$f ]] && owns_link "$dest" "$receipt"; }; then
       previous[$f]=$stage/old-$f
     elif [[ -e $dest || -L $dest ]]; then
       [[ ! -e $dest.bak-$stamp && ! -L $dest.bak-$stamp ]] || die "Backup already exists for $f"
@@ -62,6 +74,7 @@ install_commands() (
     fi
     if (( LINK_ONLY )); then
       ln -sT -- "$HERE/bin/$f" "$stage/$f"
+      link_signature "$stage/$f" > "$stage/$f.sha256"
     else
       install -m 755 "$HERE/bin/$f" "$stage/$f"
       { stat -c '%d:%i' -- "$stage/$f"; sha256sum < "$stage/$f"; } > "$stage/$f.sha256"
@@ -77,13 +90,18 @@ install_commands() (
     changed+=("$f")
     if [[ -f $receipt ]]; then mv -T -- "$receipt" "$stage/old-$f.sha256"; fi
     mv -T -- "$stage/$f" "$dest"
-    if (( ! LINK_ONLY )); then mv -T -- "$stage/$f.sha256" "$receipt"; fi
+    mv -T -- "$stage/$f.sha256" "$receipt"
     if [[ ${previous[$f]:-} == "$dest.bak-$stamp" ]]; then ok "backed up $dest.bak-$stamp"; fi
   done
   ok "${COMMANDS[*]}"
   if (( CODEX )); then
     mkdir -p "$(dirname "$CODEX_SKILL")"
-    [[ $CODEX_SKILL -ef $HERE/skills/free-swarm ]] || ln -sT -- "$HERE/skills/free-swarm" "$CODEX_SKILL"
+    if [[ ! $CODEX_SKILL -ef $HERE/skills/free-swarm ]]; then
+      [[ ! -L $skill_receipt && ( ! -e $skill_receipt || -f $skill_receipt ) ]] || die "Unsafe skill receipt"
+      ln -sT -- "$HERE/skills/free-swarm" "$CODEX_SKILL"
+      link_signature "$CODEX_SKILL" > "$stage/skill.sha256"
+      mv -T -- "$stage/skill.sha256" "$skill_receipt"
+    fi
     ok "Codex: start a new thread and use \$free-swarm"
   fi
   trap - EXIT
@@ -91,19 +109,22 @@ install_commands() (
 )
 
 uninstall_commands() {
-  local f dest backup receipt
-  if [[ -L $CODEX_SKILL && $CODEX_SKILL -ef $HERE/skills/free-swarm ]]; then rm -- "$CODEX_SKILL"; fi
+  local f dest backup receipt=$BIN/.$stamp-codex-skill.sha256
+  if [[ $CODEX_SKILL -ef $HERE/skills/free-swarm ]] && owns_link "$CODEX_SKILL" "$receipt"; then
+    rm -- "$CODEX_SKILL" "$receipt"
+  fi
   for f in "${COMMANDS[@]}"; do
     dest=$BIN/$f
     backup=$dest.bak-$stamp
     receipt=$BIN/.$stamp-$f.sha256
     if [[ -L $dest ]]; then
       [[ $dest -ef $HERE/bin/$f || $(readlink -- "$dest") == "$HERE/bin/$f" ]] || continue
+      owns_link "$dest" "$receipt" || continue
     elif [[ -e $dest ]]; then
       [[ ${1:-} != --link-only && ! $dest -ef $HERE/bin/$f ]] && owns_copy "$dest" "$receipt" || continue
     elif [[ ${1:-} == --link-only && ( -e $receipt || -L $receipt ) ]]; then
       # An absent full copy is not a missing symlink. Leave its backup alone.
-      continue
+      [[ -f $receipt && ! -L $receipt && $(cat "$receipt") == link:* ]] || continue
     fi
     if [[ -f $backup || -L $backup ]]; then
       mv -T -- "$backup" "$dest"

@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export FCC_WORKER_DIR="$(mktemp -d)" FCC_LANG=en CODEX_THREAD_ID=thread-one
 trap 'rm -rf -- "$FCC_WORKER_DIR"' EXIT
-unset FCC_SESSION_ID CLAUDE_CODE_SESSION_ID FCC_URL FCC_BIN_DIR FREESWARM_BIN TMUX TMUX_PANE
+unset FCC_SESSION_ID CLAUDE_CODE_SESSION_ID FCC_URL FCC_HOME FCC_BIN_DIR FREESWARM_BIN TMUX TMUX_PANE
 export HOME="$FCC_WORKER_DIR/home" PATH="$(getconf PATH):$PATH"
 mkdir "$HOME"
 for id in thread-one thread-two; do
@@ -18,6 +18,18 @@ out=$(CLAUDE_CODE_SESSION_ID=thread-two bin/fcc-worker hud)
 [[ "$out" == *thread-two* && "$out" != *thread-one* ]]
 out=$(FCC_SESSION_ID=thread-one CLAUDE_CODE_SESSION_ID=thread-two bin/fcc-worker hud)
 [[ "$out" == *thread-one* && "$out" != *thread-two* ]]
+# A persistent pane can monitor two endpoints, regardless of tmux's environment.
+remote=abc123abc123abc123abc123
+mkdir -p "$HOME/.fcc/endpoints/$remote"
+printf 'kind=lean\nmodel=a/test\nendpoint=%s\n' "$remote" >> "$FCC_WORKER_DIR/thread-one/meta"
+printf 'kind=lean\nmodel=a/test\nendpoint=local\n' >> "$FCC_WORKER_DIR/thread-two/meta"
+for id in thread-one thread-two; do echo '{"type":"turn.started"}' > "$FCC_WORKER_DIR/$id/out.json"; done
+echo '{"providers":{"a":{"last":"429","retry":"15s"}}}' > "$HOME/.fcc/endpoints/$remote/serverstate.json"
+echo '{"providers":{"a":{"last":"200"}}}' > "$HOME/.fcc/serverstate.json"
+out=$(bin/fcc-worker hud)
+[[ "$out" == *'a 429'* && "$out" == *'retry in 15.0s'* && "$out" != *'a ok'* ]]
+out=$(FCC_URL=https://unused.invalid FCC_SESSION_ID=thread-two bin/fcc-worker hud)
+[[ "$out" == *'a ok'* && "$out" != *'a 429'* ]]
 touch "$FCC_WORKER_DIR/thread-one/exit"
 out=$(FCC_HUD_FORCE_ALIVE=1 bin/fcc-worker hud)
 [[ -z "$out" ]]
@@ -88,6 +100,16 @@ echo "claude | explicit | $PWD | read | example" >> "$FCC_WORKER_DIR/tasks"
 bin/fcc-worker swarm -f "$FCC_WORKER_DIR/tasks"
 grep -qx 'takeover=on' "$FCC_WORKER_DIR"/*-default-*/meta
 grep -qx 'model=claude' "$FCC_WORKER_DIR"/*-explicit-*/meta
+explicit=("$FCC_WORKER_DIR"/*-explicit-*/)
+grep -qx 'pinned=1' "$explicit/meta"
+echo 1 > "$explicit/exit"
+echo 'model=other/free' >> "$explicit/meta"
+paid_retry=$(bin/fcc-worker retry "$(basename "$explicit")")
+grep -qx 'model=claude' "$FCC_WORKER_DIR/$paid_retry/meta"
+# A receipt from before explicit Claude launches were marked as pinned.
+sed -i '/^pinned=/d' "$explicit/meta" "$FCC_WORKER_DIR/.checks/$(basename "$explicit").policy"
+paid_retry=$(bin/fcc-worker retry "$(basename "$explicit")")
+grep -qx 'model=claude' "$FCC_WORKER_DIR/$paid_retry/meta"
 
 # Retry must preserve the evidence and validator, not just the prompt.
 echo diff > "$HOME/example.patch"

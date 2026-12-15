@@ -16,6 +16,9 @@ with tempfile.TemporaryDirectory() as home:
     os.environ.pop("FCC_HOME", None)
     os.environ.pop("FCC_DIAG_CACHE", None)
     diag = runpy.run_path(str(Path(__file__).resolve().parents[1] / "bin/fcc-diag"))
+    for bad_days in ("", "None", "-1", "nan", "inf"):
+        with patch.dict(os.environ, FCC_DIAG_HISTORY_DAYS=bad_days):
+            assert runpy.run_path(diag["__file__"])["HISTORY_DAYS"] == 7
     with patch.dict(diag["ENV_CACHE"], NVIDIA_NIM_API_KEY='[{"value":"sample"}]'), \
             patch("urllib.request.urlopen", side_effect=AssertionError("unsafe redirect")) as unsafe, \
             patch.dict(diag["probe"].__globals__, direct_request=lambda *_a, **_kw: io.BytesIO(b'{}')):
@@ -104,6 +107,15 @@ with tempfile.TemporaryDirectory() as home:
         assert diag["main"]() == 0
     result = json.loads(cache.read_text())
     assert result["suspect"] and not result["healthy"] and result["endpoint"] == "local"
+    worker = Path(__file__).resolve().parents[1] / "bin/fcc-worker"
+    def check_worker_cache(expected=""):
+        subprocess.run(["bash", "-ec", """source <(sed -n '/^free_all_down() {/,/^}/p; /^candidates() {/,/^}/p' "$1")
+            declare -F free_all_down candidates >/dev/null
+            if free_all_down; then exit 1; fi
+            models=$(candidates)
+            [[ $models == "$2" ]]""", "_", worker, expected], check=True,
+            env=dict(HOME=home, PATH=os.confstr("CS_PATH"), FCC_DIAG_CACHE=str(cache), FCC_ROUTE_ID="local", route_home=home))
+    check_worker_cache()
     # A missing local default must not block a healthy free provider.
     applied = []
     def local_probe(model):
@@ -115,6 +127,26 @@ with tempfile.TemporaryDirectory() as home:
             patch("subprocess.run"), patch("sys.stdout", new=io.StringIO()):
         assert diag["main"]() == 0
     assert len(applied) == 1 and applied[0]["MODEL"] == "cerebras/fixture"
+    check_worker_cache("cerebras/fixture")
+    # Protect a configured fallback's preferences even when its bare model
+    # probes fastest. Never expose a candidate from an unapplied ranking.
+    for reason in ("custom", "report", "rejected", "offline"):
+        config = {"MODEL": "nvidia_nim/absent", "PROVIDER_MAX_CONCURRENCY": "not-a-number"}
+        if reason in ("custom", "report"):
+            config["MODEL_FALLBACKS"] = '[{"model":"cerebras/fixture","api_key_number":2}]'
+        cache.write_text('{"previous":true}')
+        def decline(values):
+            assert reason not in ("custom", "report")
+            assert json.loads(cache.read_text()) == {"previous": True}
+            if reason == "offline":
+                raise OSError("offline")
+            return False
+        with patch.dict(diag["main"].__globals__, CACHE=cache, QUALITY=["cerebras/fixture"], server_ok=lambda: True,
+                        env_values=lambda: config, probe=local_probe, apply=decline), \
+                patch("sys.argv", ["fcc-diag"] if reason == "report" else ["fcc-diag", "--auto"]), \
+                patch("subprocess.run"), patch("sys.stdout", new=io.StringIO()):
+            assert diag["main"]() == (0 if reason in ("custom", "report") else 1)
+        check_worker_cache()
     profile = Path(home, "custom")
     with patch.dict(os.environ, FCC_HOME=str(profile), FCC_WORKER_DIR=""):
         custom = runpy.run_path(str(Path(__file__).resolve().parents[1] / "bin/fcc-diag"))
@@ -146,10 +178,6 @@ with tempfile.TemporaryDirectory() as home:
         remote = json.loads(other["CACHE"].read_text())
         assert remote["states"]["nvidia_nim/example"]["state"] == "no-key"
         assert remote["suspect"] and not remote["healthy"]
-    worker = Path(__file__).resolve().parents[1] / "bin/fcc-worker"
-    subprocess.run(["bash", "-c", """source <(sed -n '/^free_all_down() {/,/^}/p' "$1")
-        declare -F free_all_down >/dev/null && ! free_all_down""", "_", worker],
-        check=True, env=dict(os.environ, FCC_DIAG_CACHE=str(cache)))
     for reply, ok in [({"applied": True, "errors": []}, True),
                       ({"applied": True, "errors": ["MODEL"]}, False),
                       ({"applied": ["MODEL"]}, False), ({"applied": False}, False)]:

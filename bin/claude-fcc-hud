@@ -421,43 +421,42 @@ def activity(log, model=None):
     return steps or ["indul"], tools, quiet, think, text
 
 
-SERVERSTATE_PATH = Path(os.getenv("FCC_ROUTE_HOME") or FCC_HOME) / "serverstate.json"
-SERVERSTATE_BIN = Path.home() / ".local/bin" / "fcc-serverstate"
+SERVERSTATE_BIN = Path(__file__).resolve().with_name("fcc-serverstate")
 SERVERSTATE_REFRESH = 3.0  # refresh if older than this (seconds)
 
 
-def server_state(model):
+def server_state(model, endpoint):
     """Return provider state string for the given model (part before first '/'), or ''."""
     if not model:
         return ""
+    # One pane can outlive a batch or show multiple servers. Use the job's
+    # route ID, not tmux's inherited FCC_URL or a URL in the pane command.
+    route = FCC_HOME
+    if endpoint != "local":
+        if not re.fullmatch(r"[a-f0-9]{24}", endpoint):
+            return ""
+        route = FCC_HOME / "endpoints" / endpoint
+    path = route / "serverstate.json"
     provider = model.split("/", 1)[0]
     state = None
     try:
-        st = SERVERSTATE_PATH.stat()
+        st = path.stat()
         if time.time() - st.st_mtime <= SERVERSTATE_REFRESH:
-            state = json.loads(SERVERSTATE_PATH.read_text())
+            state = json.loads(path.read_text())
     except (OSError, ValueError):
         state = None
     if state is None:
         if SERVERSTATE_BIN.is_file() and os.access(SERVERSTATE_BIN, os.X_OK):
             try:
-                out = subprocess.run([str(SERVERSTATE_BIN)], capture_output=True, text=True, timeout=1)
+                out = subprocess.run([str(SERVERSTATE_BIN)], capture_output=True, text=True, timeout=1,
+                                     env=dict(os.environ, FCC_ROUTE_HOME=str(route)))
                 if out.returncode == 0:
-                    try:
-                        state = json.loads(out.stdout)
-                    except ValueError:
-                        state = None
-            except (OSError, subprocess.TimeoutExpired):
+                    state = json.loads(out.stdout)
+            except (OSError, ValueError, subprocess.TimeoutExpired):
                 state = None
-        if state is None:
-            return ""
-        try:
-            SERVERSTATE_PATH.write_text(json.dumps(state))
-        except OSError:
-            pass
-    if not isinstance(state, dict):
+    if not isinstance(state, dict) or not isinstance(state.get("providers"), dict):
         return ""
-    entry = (state.get("providers") or {}).get(provider)
+    entry = state["providers"].get(provider)
     if not isinstance(entry, dict):
         return ""
     last = str(entry.get("last") or "")
@@ -525,7 +524,7 @@ if ROOT.is_dir():
         except OSError:
             pass
         rows.append((info.get("name") or worker.name, model, phase, act, tools, quiet,
-                     time.time() - started, diag_label(info), think, text, model_raw, sent))
+                     time.time() - started, diag_label(info), think, text, model_raw, sent, info.get("endpoint", "local")))
 
 if not rows:
     sys.exit(0)
@@ -554,7 +553,7 @@ def format_delta(text, n=40):
     return L(f'„{text}”', f'“{text}”')
 
 
-def enhance_step(step, quiet, think, text, model):
+def enhance_step(step, quiet, think, text, model, endpoint):
     """Append delta tail or server state to the current step (step is already translated)."""
     step_hu = {tr_step(k): k for k in ("gondolkodik", "válaszol", "vár a modellre", "befejezi")}.get(step, step)
     if step_hu == "gondolkodik" and think:
@@ -562,7 +561,7 @@ def enhance_step(step, quiet, think, text, model):
     if step_hu == "válaszol" and text:
         return f"{step} {int(quiet)}s · {format_delta(text)}"
     if step_hu == "vár a modellre":
-        prov = server_state(model)
+        prov = server_state(model, endpoint)
         if prov:
             return f"{step} {int(quiet)}s · {prov}"
     if step_hu == "befejezi" or step.startswith("⏳"):
@@ -583,7 +582,7 @@ if available and len(rows) > available:
 else:
     hidden = 0
 per_worker = (available - bool(hidden)) // len(rows) if available and rows else None
-for i, (name, model, phase, act, tools, quiet, elapsed, diag, think, text, model_raw, sent) in enumerate(rows):
+for i, (name, model, phase, act, tools, quiet, elapsed, diag, think, text, model_raw, sent, endpoint) in enumerate(rows):
     last = i == len(rows) - 1
     branch, stem = ("└─", "   ") if last else ("├─", "│  ")
     dot = paint("◉", "33") if phase == "claude" else paint("◯", "35")
@@ -621,7 +620,7 @@ for i, (name, model, phase, act, tools, quiet, elapsed, diag, think, text, model
         lead = paint(stem, "2") + (paint("⎿", "2") + " " if j == 0 else "  ")
         room = width - 5  # stem(3) + "⎿ "/indent(2)
         if cur:
-            text = enhance_step(step, quiet, think, text, model_raw if phase != "claude" else "")
+            text = enhance_step(step, quiet, think, text, model_raw if phase != "claude" else "", endpoint)
             warn = warn_plain = ""
             if quiet >= QUIET_WARN and step != tr_step("befejezi"):
                 silent = L(" csend", " silent")

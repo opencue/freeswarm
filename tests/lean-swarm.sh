@@ -9,7 +9,7 @@ export HOME=$tmp FCC_WORKER_DIR="$tmp/.fcc/workers" FCC_SESSION_ID=test
 export FCC_DIAG_CACHE="$HOME/.fcc/diag.json" FCC_MAX_ACTIVE=6 FCC_FREE_RETRIES=1
 export FCC_CLAUDE_BIN="$tmp/fake" FCC_REQUIRE_WRITES=1 FCC_LEAN_MAX_TURNS=8
 export FCC_BIN_DIR="$tmp" FCC_TEST_SECRET=private-sentinel
-unset TMUX TMUX_PANE FCC_URL
+unset TMUX TMUX_PANE FCC_URL FCC_HOME
 mkdir -p "$HOME/.fcc" "$tmp"/{read,write,repair,recheck,failed,denied,fixed,partial,recovered,pending,malformed}
 echo 'open("unexpected-import", "w").close()' > "$tmp/write/json.py"
 ln -s /bin/true "$tmp/systemctl"
@@ -32,6 +32,16 @@ JSON
   [[ $(edit_status "$tmp/receipt.jsonl") == '0 failed' ]]
   sed -i '2s/{/{"tool_use_result":{"type":"create","filePath":"\/fixture\/lean-swarm.sh","structuredPatch":[]},/' "$tmp/receipt.jsonl"
   [[ $(edit_status "$tmp/receipt.jsonl") == '0 wrote' ]]
+  # Complete lines only: a split result must trigger once, not again on every delta.
+  head -1 "$tmp/missing.jsonl" > "$tmp/live.jsonl"
+  pos=$(stat -c %s "$tmp/live.jsonl")
+  sed -n '2p' "$tmp/missing.jsonl" | head -c -1 >> "$tmp/live.jsonl"
+  [[ $(edit_status "$tmp/live.jsonl" 0) == "0 unchanged $pos" ]]
+  printf '\n' >> "$tmp/live.jsonl"
+  size=$(stat -c %s "$tmp/live.jsonl")
+  [[ $(edit_status "$tmp/live.jsonl" "$pos") == "1 failed $size" ]]
+  echo '{"type":"stream_event"}' >> "$tmp/live.jsonl"
+  [[ $(edit_status "$tmp/live.jsonl" "$size") == "0 unchanged $(stat -c %s "$tmp/live.jsonl")" ]]
 )
 
 cat > "$FCC_CLAUDE_BIN" <<'FAKE'
@@ -119,7 +129,7 @@ free | mixed-denial | $tmp/mixed-denial | write | create marker
 free | fixed | $tmp/fixed | write | create marker
 EOF
 if bin/fcc-worker swarm --lean -f "$HOME/tasks" > "$tmp/summary"; then exit 1; fi
-grep -q -- '-denied-[0-9].*denied' "$tmp/summary"
+head -1 "$tmp/summary" | grep -Eq '^[0-9]+-[0-9]+-denied-[0-9]+ .*denied'
 grep -q 'mixed-denial-.*denied' "$tmp/summary"
 ! compgen -G "$FCC_WORKER_DIR/*-mixed-denial-*/handoff.txt" >/dev/null || exit 1
 grep -q 'fixed-.* done ' "$tmp/summary"
@@ -167,6 +177,9 @@ bin/fcc-worker swarm -f "$HOME/tasks" --lean > "$tmp/summary"
 grep -q ' done check=- ' "$tmp/summary"
 test -s "$tmp/repair/marker"
 grep -q 'missing-edit' "$FCC_WORKER_DIR"/*-repair-*/attempts.log
+echo "free | unresolved | $tmp/repair | write | create marker" > "$HOME/tasks"
+if FCC_FREE_RETRIES=0 bin/fcc-worker swarm --lean -f "$HOME/tasks" > "$tmp/summary"; then exit 1; fi
+grep -q 'unresolved-.*reason=missing-edit' "$tmp/summary"
 
 cat > "$HOME/tasks" <<EOF
 free | recheck | $tmp/recheck | Read,Glob,Grep,Edit,Write | create marker
@@ -182,6 +195,31 @@ grep -q ' check-failed check=fail' "$tmp/summary"
 recheck=("$FCC_WORKER_DIR"/*-recheck-*/)
 grep -q private-log "$recheck/check.1.log"
 [[ -f $recheck/check.log && ! -s $recheck/check.log ]]
+# A sandbox startup failure must not trigger another model or a paid retry.
+mkdir "$tmp/startup"
+cat > "$tmp/bwrap" <<'STUB'
+#!/usr/bin/env bash
+[[ $1 == --help ]] || exit 1
+echo --ro-bind-fd
+STUB
+chmod +x "$tmp/bwrap"
+echo "free | startup | $tmp/startup | write | create marker" > "$tmp/startup-task"
+if bin/fcc-worker swarm --lean -c true -f "$tmp/startup-task" > "$tmp/summary"; then exit 1; fi
+grep -q 'startup-.* check-error check=error' "$tmp/summary"
+terminal() {
+  local d=("$FCC_WORKER_DIR"/[0-9]*-[0-9]*-"$1"-[0-9]*/)
+  [[ ${#d[@]} == 1 && $(<"$d/exit") == "$2" ]]
+  [[ $(grep -c 'lane=fcc ' "$d/attempts.log") == "$3" ]]
+}
+terminal denied 126 1
+terminal fixed 0 1
+terminal partial 1 1
+terminal recovered 0 1
+terminal repair 0 2
+terminal unresolved 1 1
+terminal recheck 0 2
+terminal failed 3 2
+terminal startup 3 1
 for d in "$FCC_WORKER_DIR"/*-*/; do
   grep -qx 'takeover=off' "$d/meta"
   [[ ! -e $d/active && ! -e $d/queued ]]
