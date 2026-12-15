@@ -9,17 +9,20 @@ if [[ -L $skill && $skill -ef $HERE/skills/free-swarm ]]; then rm -- "$skill"; f
 for f in fcc-worker fcc-bughunter fcc-diag claude-fcc-hud fcc-serverstate fcc-statusline codex-free-swarm; do
   dest=$BIN/$f
   backup=$dest.bak-$stamp
+  receipt=$BIN/.$stamp-$f.sha256
   if [[ -L $dest ]]; then
     [[ $dest -ef $HERE/bin/$f || $(readlink -- "$dest") == "$HERE/bin/$f" ]] || continue
   elif [[ -e $dest ]]; then
     [[ ${1:-} != --link-only ]] || continue
-    [[ ! $dest -ef $HERE/bin/$f ]] || continue
+    [[ -f $dest && ! $dest -ef $HERE/bin/$f && -f $receipt && ! -L $receipt &&
+       $(cat "$receipt") == "$(stat -c '%d:%i' -- "$dest"; sha256sum < "$dest")" ]] || continue
   fi
   if [[ -f $backup || -L $backup ]]; then
     mv -T -- "$backup" "$dest" || exit 1
   else
     rm -f -- "$dest" || exit 1
   fi
+  if [[ -f $receipt && ! -L $receipt ]]; then rm -- "$receipt" || exit 1; fi
 done
 [[ ${1:-} == --link-only ]] && exit 0
 systemctl --user disable --now fcc-server 2>/dev/null; rm -f "$HOME/.config/systemd/user/fcc-server.service"

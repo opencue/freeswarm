@@ -35,6 +35,10 @@ case ${PWD##*/} in
     echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"read","name":"Read"}]}}' ;;
   denied)
     sed 's/File does not exist\./Permission denied/' "$HOME/missing.jsonl" ;;
+  mixed-denial)
+    head -2 "$HOME/missing.jsonl"
+    echo '{"type":"result","is_error":true,"permission_denials":[{"tool_name":"Write"}]}'
+    exit 1 ;;
   partial|recovered|pending|malformed)
     if [[ $PWD == */pending ]]; then
       head -1 "$HOME/missing.jsonl"
@@ -88,12 +92,16 @@ echo "codex | cx | $tmp/read | read | Inspect" > "$HOME/tasks"
 bin/fcc-worker swarm --lean -f "$HOME/tasks" > "$tmp/summary"
 grep -q ' done check=- | read ok' "$tmp/summary"
 
+mkdir "$tmp/mixed-denial"
 cat > "$HOME/tasks" <<EOF
 free | denied | $tmp/denied | write | create marker
+free | mixed-denial | $tmp/mixed-denial | write | create marker
 free | fixed | $tmp/fixed | write | create marker
 EOF
 if bin/fcc-worker swarm --lean -f "$HOME/tasks" > "$tmp/summary"; then exit 1; fi
 grep -q 'denied-.*denied' "$tmp/summary"
+grep -q 'mixed-denial-.*denied' "$tmp/summary"
+! compgen -G "$FCC_WORKER_DIR/*-mixed-denial-*/handoff.txt" >/dev/null || exit 1
 grep -q 'fixed-.* done ' "$tmp/summary"
 [[ ! -e $tmp/denied/marker && ! -e $FCC_WORKER_DIR/$(head -1 "$tmp/summary" | cut -d' ' -f1)/handoff.txt ]]
 

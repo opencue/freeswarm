@@ -87,7 +87,8 @@ validate_launch() {
     *) die "-e must be claude or codex" ;;
   esac
   if [[ -n $check ]]; then
-    command -v bwrap >/dev/null || die "-c requires bubblewrap (bwrap); refusing an unsandboxed check"
+    bwrap --help 2>/dev/null | grep -F -- --ro-bind-fd >/dev/null ||
+      die "-c requires bubblewrap (bwrap) with --ro-bind-fd; refusing an unsandboxed check"
     [[ $dir != / && $HOME/ != "$dir/"* && $ROOT/ != "$dir/"* && $dir/ != "$ROOT/"* ]] ||
       die "-c requires a dedicated task directory"
   fi
@@ -101,7 +102,8 @@ cmd_run() {
   while getopts "d:a:t:n:m:F:k:x:e:c:P:D:R:" opt; do
     case $opt in
       d) dir=$OPTARG ;; a) allow=$OPTARG ;; t) timeout=$OPTARG ;; n) name=$OPTARG ;; m) model_override=$OPTARG ;;
-      F) takeover=$OPTARG ;; k) kind=$OPTARG ;; x) adddir=$OPTARG ;; e) engine=$OPTARG ;; c) check=$OPTARG ;;
+      F) takeover=$OPTARG ;; k) kind=$OPTARG ;; x) adddir=$OPTARG ;; e) engine=$OPTARG ;;
+      c) [[ $OPTARG == *[![:space:]]* ]] || die "-c requires a check command"; check=$OPTARG ;;
       P) prompt_file=$OPTARG ;; D) diff_file=$OPTARG ;; R) role=$OPTARG ;;   # internal (review roles)
       *) die "bad option" ;;
     esac
@@ -110,7 +112,6 @@ cmd_run() {
   [[ $takeover == on || $takeover == off ]] || die "-F must be on or off"
   if [ "$kind" = lean ]; then
     takeover=off
-    [ "$model_override" != claude ] || die "lean workers cannot use paid Claude"
     lean_access "$allow" || die "invalid lean tool list"
     case "$allow" in
       read) allow="Read,Glob,Grep" ;;
@@ -127,8 +128,13 @@ cmd_run() {
   dir=$(realpath -- "$dir")
   [ -n "$prompt" ] || die "missing task prompt"
   [[ $timeout =~ ^[1-9][0-9]*$ ]] || die "-t must be a positive number of seconds"
-  [[ $model_override != claude ]] || engine=claude
+  if [[ $model_override == claude ]]; then
+    [[ $takeover == on ]] || die "claude is not allowed with -F off"
+    engine=claude
+  fi
   validate_launch "$name" "$dir" "$engine" "$check"
+  local dir_id
+  if [[ -n $check ]]; then dir_id=$(stat -Lc '%d:%i' -- "$dir") || die "cannot identify task directory"; fi
   # A manually started FCC (--no-systemd) has no service to query.
   local url=${FCC_URL:-http://127.0.0.1:8082}
   { [[ ${url%/} == http://127.0.0.1:8082 ]] && systemctl --user is-active --quiet fcc-server 2>/dev/null; } ||
@@ -189,7 +195,11 @@ PY
   printf 'takeover=%s\nkind=%s\nadddir=%s\nengine=%s\n' "$takeover" "$kind" "$adddir" "$engine" >> "$w/meta"
   [ -n "$role" ] && meta_set "$w" role "$role"
   # The check lives in its own file: quotes and newlines survive, and meta stays one key per line.
-  [ -n "$check" ] && { printf '%s\n' "$check" > "$w/check.sh"; meta_set "$w" check 1; }
+  if [[ -n $check ]]; then
+    printf '%s\n' "$check" > "$w/check.sh"
+    meta_set "$w" check 1
+    meta_set "$w" dir_id "$dir_id"
+  fi
 
   # Own systemd scope (own cgroup): setsid alone leaves the worker in the caller's cgroup,
   # so a killed/timed-out caller took it down with it (lost worker, 2026-12-08).
@@ -211,7 +221,12 @@ cmd_exec() {
   # The EXIT trap can run after cmd_exec's local variables have gone away.
   trap 'rm -f -- "$1/active" "$1/queued"; tmux_update' EXIT
   tmux_update
-  cd "$dir"
+  if [[ $model == claude && ( $takeover != on || $kind == lean ) ]]; then
+    echo 2 > "$w/exit"; return
+  fi
+  if ! cd -P -- "$dir" || { [[ $(meta_get "$w" check) == 1 ]] && ! same_task_dir "$w" .; }; then
+    meta_set "$w" check_result error; echo 3 > "$w/exit"; return
+  fi
   set +e
   local lane=fcc reason=""
   [ "$model" = claude ] && [ "$kind" != lean ] && lane=claude
@@ -280,6 +295,12 @@ cmd_exec() {
 
 # One attempt, then the -c check: free models claim "done" without the task working.
 # A missing requested check is an infrastructure error, not a successful attempt.
+same_task_dir() {
+  local saved
+  saved=$(meta_get "$1" dir_id)
+  [[ -n $saved && $saved == "$(stat -Lc '%d:%i' -- "$2" 2>/dev/null)" ]]
+}
+
 run_checked() {
   local w=$1 rc child log_fd logger marker limit=${FCC_CHECK_TIMEOUT:-600}
   run_attempt "$@"
@@ -287,7 +308,7 @@ run_checked() {
   # An earlier attempt's verdict says nothing about this one.
   if [ -n "$ATTEMPT_REASON" ]; then meta_set "$w" check_result ""; return 0; fi
   rm -f "$w/active"   # the model is finished: do not hold its provider slot during a long check
-  if [[ ! -s $w/check.sh || ! -f $w/check.sh ]]; then
+  if [[ ! -s $w/check.sh || ! -f $w/check.sh ]] || ! same_task_dir "$w" "$PWD"; then
     printf '%s check code=1 reason=check-error\n' "$(date +%T)" >> "$w/attempts.log"
     ATTEMPT_REASON=check-error
     meta_set "$w" check_result error
@@ -295,6 +316,7 @@ run_checked() {
   fi
   # A trusted command can still run worker-edited code. Expose read-only
   # system tools and the task tree, not the supervisor's home, env or network.
+  # Bind our pinned cwd, never resolve the worker-writable path a second time.
   [[ $limit =~ ^[1-9][0-9]*$ ]] || limit=600
   # Stream into a bounded tail, not an ever-growing file. A single start
   # byte distinguishes sandbox startup errors from a failing test.
@@ -310,15 +332,15 @@ run_checked() {
   setsid env -i PATH=/usr/bin:/bin HOME=/tmp LANG=C.UTF-8 \
     timeout -k 2 "$limit" "$(command -v bwrap)" --unshare-all --new-session --die-with-parent \
     --ro-bind /usr /usr --ro-bind /bin /bin --ro-bind-try /lib /lib --ro-bind-try /lib64 /lib64 \
-    --proc /proc --dev /dev --tmpfs /tmp --ro-bind "$PWD" /work --chdir /work \
+    --proc /proc --dev /dev --tmpfs /tmp --ro-bind-fd 8 /work --chdir /work \
     --ro-bind "$w/check.sh" /check.sh /bin/bash --noprofile --norc -c \
       'printf +; /bin/bash --noprofile --norc /check.sh; rc=$?
        # Reserve timeout(1) statuses for the supervisor, not test failures.
-       case $rc in 124|125|137) exit 1 ;; *) exit "$rc" ;; esac' < /dev/null >&"$log_fd" 2>&1 &
+       case $rc in 124|125|137) exit 1 ;; *) exit "$rc" ;; esac' 8< . < /dev/null >&"$log_fd" 2>&1 &
   child=$!
   exec {log_fd}>&-
   while kill -0 "$child" 2>/dev/null; do
-    if [[ -f $w/ctl.stop ]]; then
+    if [[ -f $w/ctl.stop || ( $2 == fcc && $takeover == on && -f $w/ctl.takeover ) ]]; then
       kill -TERM "$child" 2>/dev/null
       break
     fi
@@ -331,6 +353,11 @@ run_checked() {
     printf '%s check code=%s reason=stopped\n' "$(date +%T)" "$rc" >> "$w/attempts.log"
     ATTEMPT_REASON=stopped
     meta_set "$w" check_result stopped
+    return 0
+  elif [[ $2 == fcc && $takeover == on && -f $w/ctl.takeover ]]; then
+    rm -f "$w/ctl.takeover"
+    ATTEMPT_REASON=manual
+    meta_set "$w" check_result ""
     return 0
   fi
   if [[ ! -f $w/check.started || $rc == 124 || $rc == 125 || $rc == 137 ]]; then
@@ -370,7 +397,9 @@ written = denied = malformed = False
 for line in open(sys.argv[1], errors="replace"):
     try: event = json.loads(line)
     except ValueError: continue  # may be reading a partial line
-    if not isinstance(event, dict) or event.get("type") not in ("assistant", "user"): continue
+    if not isinstance(event, dict): continue
+    if event.get("type") == "result" and event.get("permission_denials"): denied = True
+    if event.get("type") not in ("assistant", "user"): continue
     for b in (event.get("message") or {}).get("content") or []:
         if not isinstance(b, dict): continue
         if b.get("type") == "tool_use" and b.get("name") in ("Edit", "Write"):
@@ -526,18 +555,18 @@ $task" < /dev/null > "$w/out.json" 2>> "$w/stderr.log" &
     if [ -f "$w/ctl.stop" ]; then ATTEMPT_REASON=stopped
     elif [ -f "$w/ctl.takeover" ] && [ "$lane" = fcc ] && [ "$(meta_get "$w" takeover)" != off ]; then ATTEMPT_REASON=manual; rm -f "$w/ctl.takeover"
     elif [ $((now - start)) -ge "$timeout" ]; then ATTEMPT_REASON=timeout
-    elif [ $((now - last)) -ge "$stall" ]; then
-      if [ "$lane" = fcc ] && [ "$backoff_used" -lt "$backoff_max" ] && provider_backing_off "$prov"; then
-        credit=$((now - prev))
-        (( credit <= backoff_max - backoff_used )) || credit=$((backoff_max - backoff_used))
-        backoff_used=$((backoff_used + credit)); backoff_at=$((last + credit))
-        progress=$now   # waiting out a 429 must not count toward the thinking limit either
-        if [ "$backoff_logged" = 0 ]; then
-          printf '%s backoff provider=%s extended\n' "$(date +%T)" "$prov" >> "$w/attempts.log"
-          backoff_logged=1
-        fi
-      else ATTEMPT_REASON=stalled
+    elif [[ $lane == fcc ]] && (( now > last && backoff_used < backoff_max )) && provider_backing_off "$prov"; then
+      # Count only silence during this poll, even before the normal timeout.
+      credit=$((now - (prev > last ? prev : last)))
+      (( credit <= backoff_max - backoff_used )) || credit=$((backoff_max - backoff_used))
+      backoff_used=$((backoff_used + credit)); backoff_at=$((last + credit))
+      progress=$now
+      if [ "$backoff_logged" = 0 ]; then
+        printf '%s backoff provider=%s extended\n' "$(date +%T)" "$prov" >> "$w/attempts.log"
+        backoff_logged=1
       fi
+      (( now - backoff_at < stall )) || ATTEMPT_REASON=stalled
+    elif (( now - last >= stall )); then ATTEMPT_REASON=stalled
     elif [ "$think_stall" -gt 0 ]; then
       # Progress = anything but reasoning: answer text, a tool call or its result, the final result.
       # Only whole new lines are scanned (no overlap, no half-written event).
@@ -607,9 +636,9 @@ print(o+i, 1 if hit else 0, 1 if think else 0)' "$w/out.json" "$off" 2>/dev/null
     if [ "$rc" -eq 2 ] && [ "$(meta_get "$w" kind)" = review ] && grep -aqE 'VERDICT: (CLEAN|BLOCKED)' "$w/out.json"; then rc=0; fi
     # BugHunter reviews the diff in its prompt and is told to use no tools: zero calls is correct.
     case "$(meta_get "$w" role)" in bughunter*) [ "$rc" -eq 3 ] && rc=0 ;; esac
-    if [ "$ATTEMPT_CODE" -ne 0 ] || [ "$rc" -eq 1 ]; then ATTEMPT_REASON=failed
+    if [[ -n $lean_prompt && ( $rc == 2 || $rc == 4 ) ]]; then ATTEMPT_REASON=denied
+    elif [ "$ATTEMPT_CODE" -ne 0 ] || [ "$rc" -eq 1 ] || [ "$rc" -eq 4 ]; then ATTEMPT_REASON=failed
     elif [ "$rc" -eq 2 ]; then meta_set "$w" denied_calls "$(grep -a '"type":"result"' "$w/out.json" | tail -1 | python3 -I -c 'import json,sys; print(len(json.loads(sys.stdin.read()).get("permission_denials") or []))' 2>/dev/null)"
-      [ "$(meta_get "$w" kind)" = lean ] && ATTEMPT_REASON=denied
     elif [ "$rc" -eq 3 ]; then ATTEMPT_REASON=notools; fi
     # A free write task that reports "done" without changing anything made it up.
     if [[ -z $ATTEMPT_REASON && $lane == fcc && ${FCC_REQUIRE_WRITES:-1} != 0 ]]; then
@@ -793,14 +822,15 @@ PY
 }
 
 # 0 = clean result, 1 = error / no result, 2 = finished but tool calls were denied,
-# 3 = claimed done without a single real tool call (tool use written as text)
+# 3 = claimed done without a single real tool call, 4 = error with denied tools
 # (a weak model that keeps trying tools it was not granted has not done the task).
 last_result_ok() {
   python3 -I -c 'import json,sys
 lines=[l for l in open(sys.argv[1],errors="replace").read().splitlines() if l.strip()]
 d=json.loads(lines[-1]) if lines else {}
-if d.get("type")!="result" or d.get("is_error"): sys.exit(1)
-if d.get("permission_denials"): sys.exit(2)
+if d.get("type")!="result": sys.exit(1)
+if d.get("permission_denials"): sys.exit(4 if d.get("is_error") else 2)
+if d.get("is_error"): sys.exit(1)
 calls=sum(1 for l in lines for e in [json.loads(l)] if e.get("type")=="assistant"
           for b in (e.get("message") or {}).get("content") or [] if b.get("type")=="tool_use")
 calls+=d.get("tool_calls") or 0   # -e codex: counted by codex_result
@@ -1181,7 +1211,10 @@ cmd_retry() {
   if [ "${1:-}" = -m ]; then m=${2:?model}; fi
   local check=""
   [ -f "$w/check.sh" ] && check=$(cat "$w/check.sh")
-  [[ $(meta_get "$w" check) != 1 || -n $check ]] || die "requested check is missing; not retrying"
+  [[ $(meta_get "$w" check) != 1 || $check == *[![:space:]]* ]] || die "requested check is missing; not retrying"
+  if [[ -n $check ]]; then
+    same_task_dir "$w" "$(meta_get "$w" dir)" || die "task directory changed; not retrying"
+  fi
   local engine takeover role diff=()
   engine=$(meta_get "$w" engine); takeover=$(meta_get "$w" takeover)
   role=$(meta_get "$w" role)
@@ -1458,7 +1491,8 @@ cmd_swarm() {
   local OPTIND=1 file="" timeout=900 wait_flag=0 check="" opt lean=0 takeover=""
   while getopts "f:t:wc:F:-:" opt; do
     case $opt in
-      f) file=$OPTARG ;; t) timeout=$OPTARG ;; w) wait_flag=1 ;; c) check=$OPTARG ;;
+      f) file=$OPTARG ;; t) timeout=$OPTARG ;; w) wait_flag=1 ;;
+      c) [[ $OPTARG == *[![:space:]]* ]] || die "-c requires a check command"; check=$OPTARG ;;
       F) [[ $OPTARG == on || $OPTARG == off ]] || die "-F must be on or off"
          [[ -z $takeover || $takeover == "$OPTARG" ]] || die "conflicting -F options"
          takeover=$OPTARG ;;

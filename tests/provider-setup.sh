@@ -65,6 +65,14 @@ ENV
 mkdir "$tmp/src"
 if extras/freellmapi/setup.sh > "$tmp/log" 2>&1; then exit 1; fi
 rmdir "$tmp/src"
+mkdir -p "$tmp/data"
+chmod 755 "$tmp/data"
+if extras/freellmapi/setup.sh > "$tmp/log" 2>&1; then exit 1; fi
+chmod 700 "$tmp/data"
+ln -s "$tmp/victim" "$tmp/data/freeapi.db"
+if extras/freellmapi/setup.sh > "$tmp/log" 2>&1; then exit 1; fi
+rm "$tmp/data/freeapi.db"
+[[ ! -e $tmp/victim && ! -e $tmp/built ]]
 if REV=wrong extras/freellmapi/setup.sh > "$tmp/log" 2>&1; then exit 1; fi
 [[ ! -e $tmp/built ]]
 if RNG_FAIL=1 extras/freellmapi/setup.sh > "$tmp/log" 2>&1; then exit 1; fi
@@ -93,6 +101,19 @@ FAKE_KEY=fixture-rotated extras/freellmapi/setup.sh >> "$tmp/log"
 grep -qx 'FREELLMAPI_KEY=fixture-rotated' "$tmp/data/.env"
 [[ $(grep -c '^FREELLMAPI_KEY=' "$tmp/data/.env") == 1 ]]
 cp "$tmp/data/.env" "$tmp/configured"
+unit="$tmp/.config/systemd/user/freellmapi.service"
+mv "$unit" "$unit.saved"
+echo unrelated > "$unit"
+cp "$tmp/service-actions" "$tmp/before-service"
+if extras/freellmapi/setup.sh >> "$tmp/log" 2>&1; then exit 1; fi
+grep -qx unrelated "$unit"
+cmp "$tmp/before-service" "$tmp/service-actions"
+mv "$unit.saved" "$unit"
+mv "$tmp/data/freeapi.db" "$tmp/previous-db"
+(umask 077; echo db > "$tmp/data/freeapi.db")
+FAKE_KEY=fixture-rotated extras/freellmapi/setup.sh >> "$tmp/log"
+[[ $(wc -l < "$tmp/imports") == 2 ]]
+cmp "$tmp/data/.env" "$tmp/configured"
 for extra in HOST=0.0.0.0 PORT=3002 FREEAPI_DB_PATH=/wrong NODE_OPTIONS=--version; do
   echo "$extra" >> "$tmp/data/.env"
   if extras/freellmapi/setup.sh >> "$tmp/log" 2>&1; then exit 1; fi
@@ -135,6 +156,13 @@ urllib.request.urlopen = lambda *a, **k: (_ for _ in ()).throw(AssertionError("u
 PY
 if LISTENER=1234 extras/freellmapi/register-fcc.sh >> "$tmp/log" 2>&1; then exit 1; fi
 [[ ! -e $tmp/requested ]]
+cp "$tmp/.fcc/.env" "$tmp/before-register"
+for invalid in '{}' '"bad"' '[12]' '[{}]'; do
+  echo "FCC_CUSTOM_PROVIDERS='$invalid'" >> "$tmp/.fcc/.env"
+  if extras/freellmapi/register-fcc.sh >> "$tmp/log" 2>&1; then exit 1; fi
+  [[ ! -e $tmp/requested ]]
+done
+mv "$tmp/before-register" "$tmp/.fcc/.env"
 if extras/freellmapi/register-fcc.sh >> "$tmp/log" 2>&1; then exit 1; fi
 [[ ! -e $tmp/routed ]]
 STORE=1 extras/freellmapi/register-fcc.sh >> "$tmp/log"

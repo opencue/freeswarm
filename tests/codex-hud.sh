@@ -55,6 +55,11 @@ grep -qx 'engine=codex' "$FCC_WORKER_DIR"/*-third-*/meta
 grep -qx -- '-Fon' "$FCC_WORKER_DIR"/*-second-*/prompt.txt
 grep -qx 'takeover=off' "$FCC_WORKER_DIR"/*-second-*/meta
 grep -qx 'session=thread-one' "$FCC_WORKER_DIR"/*-second-*/meta
+second=("$FCC_WORKER_DIR"/*-second-*/meta)
+if bin/fcc-worker retry "$(basename "$(dirname "$second")")" -m claude 2>/dev/null; then exit 1; fi
+if bin/fcc-worker run -F off -m claude -d "$PWD" example 2>/dev/null; then exit 1; fi
+if bin/fcc-worker run -c '' -d "$PWD" example 2>/dev/null; then exit 1; fi
+if bin/fcc-worker swarm -c ' ' -f "$FCC_WORKER_DIR/tasks" 2>/dev/null; then exit 1; fi
 echo "free | default | $PWD | read | example" > "$FCC_WORKER_DIR/tasks"
 echo "claude | explicit | $PWD | read | example" >> "$FCC_WORKER_DIR/tasks"
 bin/fcc-worker swarm -f "$FCC_WORKER_DIR/tasks"

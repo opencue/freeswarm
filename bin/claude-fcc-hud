@@ -581,7 +581,7 @@ if available and len(rows) > available:
     rows = rows[:available - 1]
 else:
     hidden = 0
-per_worker = available // len(rows) if available and rows else None
+per_worker = (available - bool(hidden)) // len(rows) if available and rows else None
 for i, (name, model, phase, act, tools, quiet, elapsed, diag, think, text, model_raw, sent) in enumerate(rows):
     last = i == len(rows) - 1
     branch, stem = ("└─", "   ") if last else ("├─", "│  ")

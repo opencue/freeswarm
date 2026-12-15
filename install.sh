@@ -45,44 +45,66 @@ if (( CODEX )) && [[ -e $CODEX_SKILL || -L $CODEX_SKILL ]] && [[ ! $CODEX_SKILL 
 fi
 
 install_commands() (
-  local f dest stamp
+  local f dest stamp stage receipt
   local changed=()
-  # Reserve a deterministic backup for this checkout, so uninstall can
-  # restore the exact original without guessing from timestamps.
+  local -A previous=()
+  # One backup per checkout. A copy belongs to us only while both its inode
+  # and contents match the receipt. A link belongs to us by target.
   stamp=freeswarm-$(realpath "$HERE" | sha256sum | cut -c1-16)
   mkdir -p "$BIN"
-  if (( LINK_ONLY )); then
-    for f in "${COMMANDS[@]}"; do
-      [[ -x $HERE/bin/$f ]] || die "Missing command: $f"
-      [[ ! -d $BIN/$f ]] || die "Not replacing directory: $BIN/$f"
-      [[ $BIN/$f -ef $HERE/bin/$f ]] && continue
-      [[ ! -e $BIN/$f.bak-$stamp && ! -L $BIN/$f.bak-$stamp ]] || die "Backup already exists for $f"
+  stage=$(mktemp -d "$BIN/.freeswarm.XXXXXXXX")
+  rollback() {
+    for f in "${changed[@]}"; do
+      dest=$BIN/$f
+      receipt=$BIN/.$stamp-$f.sha256
+      if [[ -n ${previous[$f]:-} ]]; then
+        mv -T -- "${previous[$f]}" "$dest" || return 1
+      else
+        rm -f -- "$dest"
+      fi
+      if [[ -e $stage/old-$f.sha256 ]]; then
+        mv -T -- "$stage/old-$f.sha256" "$receipt"
+      elif [[ ! -e $stage/$f.sha256 && $LINK_ONLY == 0 ]]; then
+        rm -f -- "$receipt"
+      fi
     done
-    rollback() {
-      for f in "${changed[@]}"; do
-        dest=$BIN/$f
-        if [[ -L $dest && $dest -ef $HERE/bin/$f ]]; then rm -- "$dest"; fi
-        if [[ -e $dest.bak-$stamp || -L $dest.bak-$stamp ]]; then
-          mv -nT -- "$dest.bak-$stamp" "$dest"
-        fi
-      done
-    }
-    trap rollback EXIT
-  fi
+    rm -rf -- "$stage"
+  }
+  trap rollback EXIT
   for f in "${COMMANDS[@]}"; do
     dest=$BIN/$f
-    # A full installation upgrades checkout links to standalone copies.
-    if (( LINK_ONLY )); then
-      [[ $dest -ef $HERE/bin/$f ]] && continue
-      if [[ -e $dest || -L $dest ]]; then
-        mv -- "$dest" "$dest.bak-$stamp"
-      fi
-      changed+=("$f")
-      ln -sT -- "$HERE/bin/$f" "$dest"
-      if [[ -e $dest.bak-$stamp || -L $dest.bak-$stamp ]]; then ok "backed up $dest.bak-$stamp"; fi
-    elif [[ -L $dest || ! $dest -ef $HERE/bin/$f ]]; then
-      install -m 755 "$HERE/bin/$f" "$dest"
+    receipt=$BIN/.$stamp-$f.sha256
+    [[ -x $HERE/bin/$f ]] || die "Missing command: $f"
+    [[ ! -d $dest && ! -L $receipt && ( ! -e $receipt || -f $receipt ) ]] || die "Unsafe destination: $dest"
+    if [[ $dest -ef $HERE/bin/$f ]]; then
+      [[ -L $dest && $LINK_ONLY == 0 ]] || continue
+      previous[$f]=$stage/old-$f
+    elif [[ -f $dest && ! -L $dest && -f $receipt &&
+            $(cat "$receipt") == "$(stat -c '%d:%i' -- "$dest"; sha256sum < "$dest")" ]]; then
+      previous[$f]=$stage/old-$f
+    elif [[ -e $dest || -L $dest ]]; then
+      [[ ! -e $dest.bak-$stamp && ! -L $dest.bak-$stamp ]] || die "Backup already exists for $f"
+      previous[$f]=$dest.bak-$stamp
     fi
+    if (( LINK_ONLY )); then
+      ln -sT -- "$HERE/bin/$f" "$stage/$f"
+    else
+      install -m 755 "$HERE/bin/$f" "$stage/$f"
+      { stat -c '%d:%i' -- "$stage/$f"; sha256sum < "$stage/$f"; } > "$stage/$f.sha256"
+    fi
+  done
+  for f in "${COMMANDS[@]}"; do
+    [[ -e $stage/$f ]] || continue
+    dest=$BIN/$f
+    receipt=$BIN/.$stamp-$f.sha256
+    if [[ -n ${previous[$f]:-} ]]; then
+      mv -T -- "$dest" "${previous[$f]}"
+    fi
+    changed+=("$f")
+    if [[ -f $receipt ]]; then mv -T -- "$receipt" "$stage/old-$f.sha256"; fi
+    mv -T -- "$stage/$f" "$dest"
+    if (( ! LINK_ONLY )); then mv -T -- "$stage/$f.sha256" "$receipt"; fi
+    if [[ ${previous[$f]:-} == "$dest.bak-$stamp" ]]; then ok "backed up $dest.bak-$stamp"; fi
   done
   ok "${COMMANDS[*]}"
   if (( CODEX )); then
@@ -91,6 +113,7 @@ install_commands() (
     ok "Codex: start a new thread and use \$free-swarm"
   fi
   trap - EXIT
+  rm -rf -- "$stage"
 )
 
 if (( LINK_ONLY )); then

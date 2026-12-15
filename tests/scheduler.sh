@@ -26,11 +26,12 @@ printf '{"providers":{"a":{"retry":true},"quiet":{"last":null,"ok":0,"429":0}}}\
   touch -d '2 minutes ago' "$tmp/.fcc/serverstate.json"
   if provider_backing_off a; then echo 'stale backoff' >&2; exit 1; fi
 )
-printf '{"ts":%s,"states":{"a/one":{"state":"ok"}}}\n' "$(date +%s)" > "$FCC_DIAG_CACHE"
+printf '{"ts":%s,"healthy":["a/one"],"states":{"a/one":{"state":"ok"}}}\n' "$(date +%s)" > "$FCC_DIAG_CACHE"
 cat > "$tmp/model" <<'STUB'
 #!/usr/bin/env bash
 set -eu
 read -r task
+if [[ $PWD == */mixed && -z ${ANTHROPIC_BASE_URL:-} ]]; then touch taken-over; fi
 if [[ $PWD == */fallback && $task != *HANDOFF* ]]; then
   printf '{"ts":%s,"states":{"b/two":{"state":"ok"}}}\n' "$(date +%s)" > "$FCC_DIAG_CACHE"
   exit 1
@@ -92,6 +93,46 @@ touch hold
 job=$("$worker" run -k lean -d . -n missing -a read -c 'exit 0' example)
 until_file "$FCC_WORKER_DIR/$job/active"
 rm "$FCC_WORKER_DIR/$job/check.sh" hold
+until_file "$FCC_WORKER_DIR/$job/exit"
+grep -qx 3 "$FCC_WORKER_DIR/$job/exit"
+grep -qx 'check_result=error' "$FCC_WORKER_DIR/$job/meta"
+if "$worker" retry "$job" 2>/dev/null; then exit 1; fi
+
+# A mixed worker can still be manually taken over during a local check.
+# Both lanes use the same local stub, with no API calls.
+mkdir "$tmp/mixed"
+job=$("$worker" run -d "$tmp/mixed" -n mixed -c 'test -f taken-over || sleep 25' example)
+dir=$FCC_WORKER_DIR/$job
+until_file "$dir/check.started"
+"$worker" takeover "$job" >/dev/null
+until_file "$dir/exit"
+grep -qx 'takeover_reason=manual' "$dir/meta"
+grep -qx 'check_result=pass' "$dir/meta"
+grep -qx 0 "$dir/exit"
+
+# Throttling for the first poll, not the fourth second, still buys time.
+mkdir "$tmp/throttled"
+touch "$tmp/throttled/hold" "$tmp/.fcc/serverstate.json"
+job=$(FCC_STALL=4 FCC_BACKOFF_MAX=2 "$worker" run -k lean -d "$tmp/throttled" -n early -a read example)
+dir=$FCC_WORKER_DIR/$job
+until_file "$dir/child"
+for _ in {1..35}; do grep -q 'backoff provider=a' "$dir/attempts.log" 2>/dev/null && break; sleep .1; done
+grep -q 'backoff provider=a' "$dir/attempts.log"
+echo '{}' > "$tmp/.fcc/serverstate.json"
+sleep 2.3
+rm "$tmp/throttled/hold"
+until_file "$dir/exit"
+grep -qx 0 "$dir/exit"
+
+# If the task path no longer names the original tree, do not check or
+# retry in its replacement.
+mkdir "$tmp/task" "$tmp/replacement"
+touch "$tmp/task/hold" "$tmp/replacement/wrong-tree"
+job=$("$worker" run -k lean -d "$tmp/task" -n moved -a read -c 'test -f wrong-tree' example)
+until_file "$FCC_WORKER_DIR/$job/child"
+mv "$tmp/task" "$tmp/original-dir"
+ln -s "$tmp/replacement" "$tmp/task"
+rm "$tmp/original-dir/hold"
 until_file "$FCC_WORKER_DIR/$job/exit"
 grep -qx 3 "$FCC_WORKER_DIR/$job/exit"
 grep -qx 'check_result=error' "$FCC_WORKER_DIR/$job/meta"

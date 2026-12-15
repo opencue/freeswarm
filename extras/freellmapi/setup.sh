@@ -7,7 +7,8 @@
 #   FREELLMAPI_DATA  data + secrets    (default ~/.freellmapi)
 set -euo pipefail
 SRC=$(realpath -m -- "${FREELLMAPI_DIR:-$HOME/freellmapi}")
-DATA=$(realpath -m -- "${FREELLMAPI_DATA:-$HOME/.freellmapi}")
+DATA=$(realpath -ms -- "${FREELLMAPI_DATA:-$HOME/.freellmapi}")
+[[ $DATA == "$(realpath -m -- "$DATA")" ]] || { echo 'Use a non-symlink FreeLLMAPI data directory' >&2; exit 1; }
 [[ ! $DATA$SRC =~ [[:cntrl:]] && $DATA/ != "$SRC/"* && $SRC/ != "$DATA/"* ]] ||
   { echo 'Use separate build and data directories' >&2; exit 1; }
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -15,11 +16,10 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 # Don't hand a credential to an unrelated service already using port 3001.
 router_healthy() {
   local pid
-  pid=$(systemctl --user show --property=MainPID --value freellmapi.service) || return 1
-  [[ $pid =~ ^[1-9][0-9]*$ ]] || return 1
-  ss -H -ltnp 'sport = :3001' | awk -v pid="$pid" '
-    $4 == "127.0.0.1:3001" && index($0, "pid=" pid ",") {found=1}
-    END {exit !(found && NR==1)}' || return 1
+  pid=$(python3 -I -c 'import runpy,sys
+pid = runpy.run_path(sys.argv[1])["router_pid"]()
+if not pid: sys.exit(1)
+print(pid)' "$HERE/../../bin/fcc-diag") || return 1
   python3 -I -c 'import http.client,json,sys
 c=http.client.HTTPConnection("127.0.0.1",3001,timeout=2)
 c.request("GET","/api/ping")
@@ -27,11 +27,51 @@ r=c.getresponse()
 sys.exit(r.status != 200 or json.loads(r.read(4096)).get("status") != "ok")' || return 1
   [[ $(systemctl --user show --property=MainPID --value freellmapi.service) == "$pid" ]]
 }
-if [[ ${1:-} == --check ]]; then router_healthy; exit; fi
-[[ $# == 0 ]] || { echo 'usage: setup.sh [--check]' >&2; exit 2; }
+[[ $# == 0 || ( $# == 1 && $1 == --check ) ]] || { echo 'usage: setup.sh [--check]' >&2; exit 2; }
 command -v ss >/dev/null || { echo 'Install iproute2 (ss) first.' >&2; exit 1; }
 umask 077
-mkdir -p "$DATA"
+if [[ $# == 0 ]]; then mkdir -p "$DATA"; fi
+python3 -I - "$DATA" <<'PY'
+from pathlib import Path
+import os, stat, sys
+data = Path(sys.argv[1])
+st = data.lstat()
+if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
+    sys.exit("FreeLLMAPI data must be a private directory owned by this user (0700)")
+for name in (".env", "freeapi.db", "freeapi.db-shm", "freeapi.db-wal", "freeapi.db-journal",
+             "imported-db", "build.id", "freellmapi.config.json"):
+    try:
+        st = (data / name).lstat()
+    except FileNotFoundError:
+        continue
+    if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_nlink != 1
+            or (name == ".env" and st.st_mode & 0o077)):
+        sys.exit(f"Unsafe FreeLLMAPI file: {name}")
+PY
+if [[ ${1:-} == --check ]]; then router_healthy; exit; fi
+
+# Refuse a foreign unit before modifying any build or provider data.
+service_unit() {
+  python3 -I - "$HERE/freellmapi.service" "$SRC" "$DATA" "$1" <<'PY'
+from pathlib import Path
+import sys
+template, src, data = map(Path, sys.argv[1:4])
+def unit_path(path):
+    value = str(path.resolve())
+    if not value.isprintable():
+        sys.exit("invalid service path")
+    return value.replace("%", "%%")
+unit = template.read_text().replace("%h/freellmapi", unit_path(src)).replace("%h/.freellmapi", unit_path(data))
+target = Path.home() / ".config/systemd/user/freellmapi.service"
+if target.is_symlink() or (target.exists() and (not target.is_file() or target.read_text() != unit)):
+    sys.exit("Not replacing an existing freellmapi.service; check the user unit first")
+if sys.argv[4] == "install" and not target.exists():
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with target.open("x") as f:
+        f.write(unit)
+PY
+}
+service_unit check
 # Never run npm or Git from a reused checkout. Build a fresh archive of the
 # pin. Reuse only the complete unchanged installation (including ignored files).
 upstream=https://github.com/tashfeenahmed/freellmapi.git
@@ -110,9 +150,8 @@ PY
 # Import and service readiness are separate phases. A failed bind must not
 # replay a successful key import; a replacement DB does need bootstrapping.
 imported() {
-  [[ -s $DATA/freeapi.db ]] || return 1
-  grep -q '^FREELLMAPI_KEY=.' "$DATA/.env" ||
-    [[ -s $DATA/imported-db && $(cat "$DATA/imported-db") == "$(stat -c '%d:%i' "$DATA/freeapi.db")" ]]
+  [[ -s $DATA/freeapi.db && -s $DATA/imported-db &&
+     $(cat "$DATA/imported-db") == "$(stat -c '%d:%i' "$DATA/freeapi.db")" ]]
 }
 if ! imported; then
   python3 -I - "$HERE/../../bin/fcc-diag" "$DATA/.env" "$SRC/server" <<'PY'
@@ -153,19 +192,7 @@ PY
   stat -c '%d:%i' "$DATA/freeapi.db" > "$DATA/imported-db"
 fi
 
-mkdir -p "$HOME/.config/systemd/user"
-python3 -I - "$HERE/freellmapi.service" "$SRC" "$DATA" <<'PY'
-from pathlib import Path
-import sys
-template, src, data = map(Path, sys.argv[1:])
-def unit_path(path):
-    value = str(path.resolve())
-    if not value.isprintable():
-        sys.exit("invalid service path")
-    return value.replace("%", "%%")
-unit = template.read_text().replace("%h/freellmapi", unit_path(src)).replace("%h/.freellmapi", unit_path(data))
-(Path.home() / ".config/systemd/user/freellmapi.service").write_text(unit)
-PY
+service_unit install
 systemctl --user daemon-reload
 tmp=""
 stop_failed_start() {

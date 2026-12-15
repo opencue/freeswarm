@@ -145,6 +145,10 @@ if command -v tmux >/dev/null; then
   dir=$FCC_WORKER_DIR/thread-three
   mkdir "$dir"; echo $$ > "$dir/pid"
   printf 'session=thread-three\nname=thread-three\n' > "$dir/meta"
+  tmux resize-pane -Z -t "$TMUX_PANE"
+  if CODEX_THREAD_ID=thread-three "$live" hud 2>/dev/null; then exit 1; fi
+  tmux resize-pane -Z -t "$TMUX_PANE"
+  [[ $("$live" hud status) == "$one" ]]
   [[ $(CODEX_THREAD_ID=thread-three "$live" hud) == "$one" ]]
   wait_text "$one" thread-three thread-one
   if "$live" hud status; then exit 1; fi
@@ -170,6 +174,10 @@ if command -v tmux >/dev/null; then
   [[ $(tmux capture-pane -pt "$one") == *'FCC swarm (free) · 6 running'* ]]
   wait_text "$one" worker-6 thread-two
   tmux resize-window -t "$TMUX_PANE" -x 120
+  tmux resize-pane -t "$one" -y 3
+  wait_text "$one" '5 more' thread-two
+  [[ $(tmux capture-pane -pt "$one") == *'FCC swarm (free) · 6 running'* ]]
+  tmux resize-pane -t "$one" -y 12
   for i in {2..6}; do touch "$FCC_WORKER_DIR/job-$i/exit"; done
   touch "$FCC_WORKER_DIR/thread-one/exit"
   wait_text "$one" 'waiting for workers' thread-one
@@ -210,8 +218,22 @@ STUB
 chmod +x "$tmp/full/uv"
 export FCC_BIN_DIR="$tmp/full"
 ./install.sh --link-only > /dev/null
-env -i HOME="$HOME" PATH="$tmp/full:$(getconf PATH)" FCC_BIN_DIR="$tmp/full" FCC_CLAUDE_BIN=/bin/true \
-  NVIDIA_NIM_API_KEY=fixture ./install.sh --no-systemd --no-route --no-claude --yes --no-test --no-tmux > "$tmp/full-log"
+rm "$tmp/full/codex-free-swarm"
+echo original > "$tmp/full/codex-free-swarm"
+ln -s /bin/true "$tmp/full/systemctl"
+isolated() {
+  env -i HOME="$tmp" PATH="$tmp/full:$(getconf PATH)" FCC_BIN_DIR="$tmp/full" FCC_CLAUDE_BIN=/bin/true \
+    NVIDIA_NIM_API_KEY=fixture "$@" >> "$tmp/full-log"
+}
+for _ in 1 2; do
+  isolated ./install.sh --no-systemd --no-route --no-claude --yes --no-test --no-tmux
+done
 [[ ! -L $tmp/full/fcc-worker ]]
 cmp "$tmp/full/fcc-worker" bin/fcc-worker
+grep -qx original "$tmp/full"/codex-free-swarm.bak-*
+echo replacement > "$tmp/full/fcc-worker"
+isolated ./uninstall.sh
+grep -qx original "$tmp/full/codex-free-swarm"
+grep -qx replacement "$tmp/full/fcc-worker"
+[[ ! -e $tmp/full/fcc-diag ]]
 echo 'codex batch: ok'

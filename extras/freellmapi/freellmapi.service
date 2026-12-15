@@ -3,6 +3,7 @@ Description=FreeLLMAPI router (free LLM aggregator, used by fcc-server)
 After=network-online.target
 
 [Service]
+UMask=0077
 WorkingDirectory=%h/freellmapi
 EnvironmentFile=%h/.freellmapi/.env
 ExecStart=/usr/bin/env node server/dist/index.js

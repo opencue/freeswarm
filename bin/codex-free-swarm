@@ -58,16 +58,6 @@ hud() (
   [[ $action != status ]] || return 1
   launch=(-e "FCC_SESSION_ID=$FCC_SESSION_ID" -e "FCC_WORKER_DIR=$root" -e "FCC_LANG=${FCC_LANG:-en}"
           -e "FCC_HUD_CLIENT_PID=$(client_pid "$leader_pid")" "$worker" hud --watch)
-  if [[ $action != close ]]; then
-    old=$(awk -v owner="$owner" '$3==0 && $5==owner && $4 ~ ("^[0-9a-f]+:" $2 "$") {print $1; exit}' <<< "$monitors")
-    if [[ -n $old ]]; then
-      tmux respawn-pane -k -t "$old" "${launch[@]}" || return 1
-      pid=$(tmux display-message -pt "$old" '#{pane_pid}') || return 1
-      tmux set-option -p -t "$old" @fcc_codex_hud "$token:$pid" || return 1
-      printf '%s\n' "$old"
-      return 0
-    fi
-  fi
 
   # Keep the OMX strip immediately below its leader, above the swarm HUD.
   read -r strip strip_height < <(tmux list-panes -t "$TMUX_PANE" \
@@ -88,14 +78,20 @@ hud() (
     return
   fi
   (( height >= 12 && !zoom )) || return 1
-  rows=$((height / 3))
-  (( rows <= 12 )) || rows=12
-  if [[ -n $strip ]]; then
-    prepare=(resize-pane -t "$TMUX_PANE" -y "$((height - rows - 1))" \;)
-  fi
-  if ! read -r pane pid < <(tmux "${prepare[@]}" split-window -d -v -l "$rows" -t "${strip:-$TMUX_PANE}" -P -F '#{pane_id} #{pane_pid}' "${launch[@]}"); then
-    [[ -z $strip ]] || tmux resize-pane -t "$TMUX_PANE" -y "$height" 2>/dev/null
-    return 1
+  old=$(awk -v owner="$owner" '$3==0 && $5==owner && $4 ~ ("^[0-9a-f]+:" $2 "$") {print $1; exit}' <<< "$monitors")
+  if [[ -n $old ]]; then
+    pane=$old
+    pid=$(tmux respawn-pane -k -t "$pane" "${launch[@]}" \; display-message -pt "$pane" '#{pane_pid}') || return 1
+  else
+    rows=$((height / 3))
+    (( rows <= 12 )) || rows=12
+    if [[ -n $strip ]]; then
+      prepare=(resize-pane -t "$TMUX_PANE" -y "$((height - rows - 1))" \;)
+    fi
+    if ! read -r pane pid < <(tmux "${prepare[@]}" split-window -d -v -l "$rows" -t "${strip:-$TMUX_PANE}" -P -F '#{pane_id} #{pane_pid}' "${launch[@]}"); then
+      [[ -z $strip ]] || tmux resize-pane -t "$TMUX_PANE" -y "$height" 2>/dev/null
+      return 1
+    fi
   fi
   if ! tmux set-option -p -t "$pane" @fcc_codex_hud "$token:$pid" \; set-option -p -t "$pane" @fcc_codex_owner "$owner"; then
     if [[ $(tmux display-message -pt "$pane" '#{pane_pid}') == "$pid" ]]; then tmux kill-pane -t "$pane"; fi

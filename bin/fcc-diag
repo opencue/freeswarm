@@ -242,10 +242,32 @@ def freellmapi_models():
     return []
 
 
+def router_pid():
+    """Only trust a single loopback listener owned by the user service."""
+    def output(*cmd):
+        return subprocess.check_output(cmd, timeout=2, text=True, stderr=subprocess.DEVNULL).strip()
+
+    try:
+        pid = output("systemctl", "--user", "show", "--property=MainPID", "--value", "freellmapi.service")
+        if not re.fullmatch(r"[1-9][0-9]*", pid):
+            return None
+        listener = output("ss", "-H", "-ltnp", "sport = :3001")
+        if ("\n" not in listener and listener.split()[3:4] == ["127.0.0.1:3001"]
+                and f"pid={pid}," in listener):
+            return pid
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return None
+
+
 def probe(model):
     provider, _, upstream = model.partition("/")
     custom = custom_providers().get(provider)
     if custom:
+        if custom.get("api_format") != FREELLMAPI_FORMAT:
+            return model, "skip", 0.0, "unsupported API format"
+        if custom["base_url"].rstrip("/") == FREELLMAPI_URL and not router_pid():
+            return model, "skip", 0.0, "unverified FreeLLMAPI listener"
         key = first_key(custom.get("api_keys") or [])
         url = custom["base_url"].rstrip("/") + "/chat/completions"
     elif provider not in PROVIDERS:
@@ -430,10 +452,14 @@ def main():
     tmp.write_text(json.dumps(cache_data))
     tmp.replace(CACHE)
     if auto:
+        if any(m and results[m][0] == "skip" for m in chain):
+            print("  auto: unprobed route — routing left unchanged")
+            return 0
         if not healthy:
             print(c("  auto: no healthy model — routing left unchanged", "31"))
             return 1
-        new_model, fallbacks = best[0], best[1:]
+        new_model = best[0]
+        fallbacks = [m for m in best[1:] if results[m][0] != "skip"]
         if [new_model] + fallbacks == chain:
             print("  auto: routing already optimal")
         else:

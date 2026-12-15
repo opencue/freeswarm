@@ -88,7 +88,8 @@ take over. Normal `swarm` without `--lean` is **mixed mode** and may use paid Cl
   workspace-write sandbox. These modes are not a substitute for isolating sensitive files.
 - For writers, add a trusted local check, e.g.
   `codex-free-swarm -c 'bash -n bin/fcc-worker' tasks.txt`. Only `-c` requires
-  Linux bubblewrap (`bwrap`); checks never fall back to an unsandboxed shell.
+  Linux bubblewrap (`bwrap`) with `--ro-bind-fd`; checks never fall back to
+  an unsandboxed shell.
   Use a dedicated, non-sensitive task directory. It is mounted read-only at
   `/work`, with system tools, a temporary home and no network. Run full builds
   and integration tests separately through the project's usual test queue.
@@ -192,7 +193,9 @@ environment or an existing `~/.fcc/.env`, and writes them only to `~/.fcc/.env`.
 Options: `--codex`, `--link-only`, `--yes`, `--no-systemd`, `--no-claude`, `--no-tmux`, `--no-test`, `--no-route`.
 Remove this checkout's links and restore commands it backed up with
 `./uninstall.sh --link-only`. For the full install, use `./uninstall.sh`
-(`--purge` also deletes `~/.fcc`).
+from the same checkout (`--purge` also deletes `~/.fcc`). The installer
+backs up pre-existing commands. Uninstall preserves files you have edited
+or replaced instead of overwriting them with the backup.
 
 `install.sh` patches one validation in the installed FCC so it accepts
 `thinking.display: "updates"`, which current Claude Code sends. Re-run it after upgrading FCC.

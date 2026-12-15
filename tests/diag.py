@@ -54,6 +54,16 @@ with tempfile.TemporaryDirectory() as home:
         assert diag["probe"]("custom_test/auto")[1] == "skip"
     diag["ENV_CACHE"]["FCC_CUSTOM_PROVIDERS"] = json.dumps([router])
     assert "custom_test/auto" in diag["freellmapi_models"]()
+    listener = 'LISTEN 0 128 127.0.0.1:3001 0.0.0.0:* users:(("node",pid=2468,fd=3))'
+    with patch("subprocess.check_output", side_effect=["2468", listener]):
+        assert diag["router_pid"]() == "2468"
+    with patch("urllib.request.build_opener") as client:
+        for provider in [dict(router, api_keys="fixture"),
+                         dict(good, api_keys="fixture", api_format="other", base_url="https://unused.invalid")]:
+            diag["ENV_CACHE"]["FCC_CUSTOM_PROVIDERS"] = json.dumps([provider])
+            with patch("subprocess.check_output", side_effect=["1234", listener]):
+                assert diag["probe"]("custom_test/auto")[1] == "skip"
+        client.assert_not_called()
     assert diag["first_key"]([{"value": None}]) == ""
     for reply, ok in [({"applied": True, "errors": []}, True),
                       ({"applied": True, "errors": ["MODEL"]}, False),

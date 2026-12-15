@@ -20,7 +20,12 @@ if not re.fullmatch(r"http://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?", fcc):
 diag = runpy.run_path(sys.argv[1])
 def stored():
     rows = json.loads(diag["env_values"]().get("FCC_CUSTOM_PROVIDERS") or "[]")
-    return [d for d in rows if isinstance(d, dict) and d.get("display_name") == "FreeLLMAPI"]
+    if not isinstance(rows, list) or any(
+        not isinstance(row, dict) or not all(isinstance(row.get(k), str) and row[k].strip()
+                                             for k in ("display_name", "provider_id")) for row in rows
+    ):
+        sys.exit("Invalid FCC_CUSTOM_PROVIDERS; resolve in FCC admin first")
+    return [d for d in rows if d["display_name"] == diag["FREELLMAPI_NAME"]]
 existing = stored()
 if len(existing) > 1 or (existing and not existing[0].get("provider_id")):
     sys.exit("Resolve invalid or duplicate FreeLLMAPI entries in FCC admin first")
