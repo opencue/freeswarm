@@ -176,6 +176,81 @@ else:
 PY
 }
 
+# Record only what we wrote. Never adopt someone else's identical skill or
+# marker. A changed or replaced file is left to its owner, even on reinstall.
+integration() {
+  python3 -I - "$1" "$2" "$3" "$BIN/.$stamp-$2.receipt" "${4:-}" <<'PY'
+import hashlib, json, os, sys, tempfile
+from pathlib import Path
+action, kind, path, receipt, source = sys.argv[1:]
+path, receipt = Path(path).absolute(), Path(receipt)
+def skip():
+    print(f"Leaving existing or modified {path} alone.", file=sys.stderr)
+    sys.exit(0)
+if action == "remove" and not receipt.exists():
+    sys.exit(0)
+if path.parent.is_symlink() or any(
+        p.is_symlink() or (p.exists() and (not p.is_file() or p.stat().st_nlink != 1))
+        for p in (path, receipt)):
+    skip()
+
+def signature(data):
+    st = path.stat()
+    return [str(path), st.st_dev, st.st_ino, hashlib.sha256(data).hexdigest()]
+
+exists = path.exists()
+data = path.read_bytes() if exists else b""
+owned = receipt.exists()
+if owned:
+    record = json.loads(receipt.read_bytes())
+    if not exists or signature(data) != record["signature"]:
+        skip()
+    # We only append marked blocks; preserve every original byte on removal.
+    if kind in ("claude", "tmux"):
+        data = data[:record["offset"]]
+elif exists and kind == "skill":
+    skip()
+
+if kind == "status":
+    settings = json.loads(data or b"{}")
+    if owned:
+        settings.pop("statusLine", None)
+    elif "statusLine" in settings:
+        skip()
+    if action == "install":
+        settings["statusLine"] = {"type": "command", "command": source}
+    result = (json.dumps(settings, indent=2) + "\n").encode()
+elif kind == "skill":
+    result = Path(source).read_bytes() if action == "install" else None
+else:
+    start, end = b"# >>> free-swarm >>>", b"# <<< free-swarm <<<"
+    if kind == "claude":
+        start, end = b"<!-- free-swarm:start -->", b"<!-- free-swarm:end -->"
+    if start in data or end in data:
+        skip()
+    result = data
+    if action == "install":
+        body = Path(source).read_bytes().rstrip()
+        if kind == "tmux":
+            body = b"\n".join(line for line in body.splitlines() if not line.startswith(b"#"))
+        result += (b"\n" if data and not data.endswith(b"\n") else b"") + b"\n".join([start, body, end, b""])
+
+if result is None:
+    path.unlink()
+else:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("wb" if exists else "xb") as out:
+        out.write(result)
+if action == "remove":
+    receipt.unlink()
+else:
+    with tempfile.NamedTemporaryFile(dir=receipt.parent, mode="w", delete=False) as out:
+        json.dump({"signature": signature(result), "offset": len(data)}, out)
+    os.replace(out.name, receipt)
+print("Updated", path)
+PY
+}
+
 # Both ./install.sh --uninstall and the legacy uninstall.sh wrapper enter
 # here, before any installation steps, using the same lock and receipts.
 uninstall_freeswarm() {
@@ -186,9 +261,11 @@ uninstall_freeswarm() {
     uninstall_commands --link-only
     return
   fi
-  local state skill
+  local state
   if [[ ${1:-} == --purge ]]; then manage_data check; fi
-  if [[ -e $unit || -L $unit ]]; then
+  if [[ ! -e $unit_receipt && ! -L $unit_receipt && ${1:-} != --purge ]]; then
+    : # --no-systemd: leave even an active external service alone.
+  elif [[ -e $unit || -L $unit ]]; then
     if ! owns_service; then
       echo "Not removing an unowned or modified service: $unit" >&2
       exit 1
@@ -203,21 +280,10 @@ uninstall_freeswarm() {
     exit 1
   fi
   uninstall_commands
-  skill="$CLAUDE_DIR/skills/free-swarm"
-  if [[ ! -L $skill && ! -L $skill/SKILL.md ]] && cmp -s -- "$HERE/claude/skills/free-swarm/SKILL.md" "$skill/SKILL.md"; then
-    rm -- "$skill/SKILL.md"
-    rmdir -- "$skill" 2>/dev/null || :
-  fi
-  python3 -I - "$CLAUDE_DIR/CLAUDE.md" "$HOME/.tmux.conf" <<'PY'
-import os, re, sys
-for path in sys.argv[1:]:
-    if os.path.islink(path) or not os.path.isfile(path): continue
-    t = open(path).read()
-    updated = re.sub(r"\n?(<!-- free-swarm:start -->|# >>> free-swarm >>>).*?(<!-- free-swarm:end -->|# <<< free-swarm <<<)\n?", "\n", t, flags=re.S)
-    if updated != t:
-        open(path, "w").write(updated)
-PY
-  echo "If your Claude status line points at fcc-statusline, change it in $CLAUDE_DIR/settings.json."
+  integration remove skill "$CLAUDE_DIR/skills/free-swarm/SKILL.md"
+  integration remove claude "$CLAUDE_DIR/CLAUDE.md"
+  integration remove status "$CLAUDE_DIR/settings.json"
+  integration remove tmux "$HOME/.tmux.conf"
   if [[ ${1:-} == --purge ]]; then manage_data purge; fi
   echo "Free Claude Code itself: uv tool uninstall free-claude-code"
 }

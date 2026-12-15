@@ -19,7 +19,7 @@
 # and never printed. Nothing here uses --dangerously-skip-permissions.
 set -euo pipefail
 
-HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+HERE=$(dirname -- "$(realpath -- "$0")")
 BIN=${FCC_BIN_DIR:-${FREESWARM_BIN:-$HOME/.local/bin}}
 source "$HERE/scripts/commands.sh"
 CLAUDE_DIR=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
@@ -28,7 +28,8 @@ if [[ ${1:-} == --uninstall ]]; then
   uninstall_freeswarm "$@"
   exit 0
 fi
-FCC_HOME=${FCC_HOME:-$HOME/.fcc}
+export FCC_HOME=${FCC_HOME:-$HOME/.fcc}
+[[ $FCC_HOME = /* ]] || FCC_HOME=$PWD/$FCC_HOME
 YES=0 SYSTEMD=1 CLAUDE=1 TMUX_CONF=1 TEST=1 ROUTE=1 CODEX=0 LINK_ONLY=0
 for a in "$@"; do
   case "$a" in
@@ -56,24 +57,6 @@ if (( LINK_ONLY )); then
   command -v fcc-server >/dev/null || warn "Requires an existing Free Claude Code installation."
   exit 0
 fi
-
-# Replace (or append) a marked block in a text file.
-put_block() {  # file marker content
-  local file=$1 mark=$2 body=$3
-  mkdir -p "$(dirname "$file")"; touch "$file"
-  python3 - "$file" "$mark" "$body" <<'PY'
-import re, sys
-path, mark, body = sys.argv[1:4]
-start, end = f"# >>> {mark} >>>", f"# <<< {mark} <<<"
-if path.endswith(".md"):
-    start, end = f"<!-- {mark}:start -->", f"<!-- {mark}:end -->"
-text = open(path).read()
-block = f"{start}\n{body.rstrip()}\n{end}\n"
-pat = re.compile(re.escape(start) + r".*?" + re.escape(end) + r"\n?", re.S)
-text = pat.sub(lambda _: block, text) if pat.search(text) else text.rstrip("\n") + ("\n\n" if text.strip() else "") + block
-open(path, "w").write(text)
-PY
-}
 
 # ---------------------------------------------------------------- 1. prerequisites
 step "Prerequisites"
@@ -200,37 +183,18 @@ fi
 # ---------------------------------------------------------------- 7. Claude Code integration
 if [ $CLAUDE = 1 ]; then
   step "Claude Code integration ($CLAUDE_DIR)"
-  mkdir -p "$CLAUDE_DIR/skills/free-swarm"
-  install -m 644 "$HERE/claude/skills/free-swarm/SKILL.md" "$CLAUDE_DIR/skills/free-swarm/SKILL.md"
-  ok "skill free-swarm (triggers: \"free swarm\", \"ingyenes\", \"free workers\")"
-  put_block "$CLAUDE_DIR/CLAUDE.md" free-swarm "$(cat "$HERE/claude/CLAUDE.snippet.md")"
-  ok "CLAUDE.md: free worker lane rules"
-  S="$CLAUDE_DIR/settings.json"
-  current=$(python3 -c 'import json,sys
-try: print((json.load(open(sys.argv[1])).get("statusLine") or {}).get("command",""))
-except Exception: print("")' "$S")
-  if [ -z "$current" ]; then
-    python3 - "$S" "$BIN/fcc-statusline" <<'PY'
-import json, os, sys
-path, cmd = sys.argv[1:3]
-d = json.load(open(path)) if os.path.exists(path) and os.path.getsize(path) else {}
-d["statusLine"] = {"type": "command", "command": cmd}
-json.dump(d, open(path, "w"), indent=2); open(path, "a").write("\n")
-PY
-    ok "status line → fcc-statusline (live worker HUD)"
-  elif grep -q claude-fcc-hud "$current" 2>/dev/null || [ "$current" = "$BIN/fcc-statusline" ]; then
-    ok "status line already shows the HUD"
-  else
-    warn "you already have a status line ($current). Add these two lines to it for the HUD:"
-    printf '      fcc=$(printf %%s "$input" | "%s/claude-fcc-hud" 2>/dev/null)\n      [ -n "$fcc" ] && printf "\\n%%s" "$fcc"\n' "$BIN"
-  fi
+  integration install skill "$CLAUDE_DIR/skills/free-swarm/SKILL.md" "$HERE/claude/skills/free-swarm/SKILL.md"
+  integration install claude "$CLAUDE_DIR/CLAUDE.md" "$HERE/claude/CLAUDE.snippet.md"
+  integration install status "$CLAUDE_DIR/settings.json" "$BIN/fcc-statusline"
 fi
 
 # ---------------------------------------------------------------- 8. tmux
 if [ $TMUX_CONF = 1 ] && command -v tmux >/dev/null; then
   step "tmux (status badge + prefix F popup)"
-  put_block "$HOME/.tmux.conf" free-swarm "$(grep -v '^#' "$HERE/tmux/fcc.tmux.conf")"
-  tmux source-file "$HOME/.tmux.conf" 2>/dev/null && ok "reloaded running tmux" || ok "~/.tmux.conf updated"
+  updated=$(integration install tmux "$HOME/.tmux.conf" "$HERE/tmux/fcc.tmux.conf")
+  if [[ -n $updated ]]; then
+    tmux source-file "$HOME/.tmux.conf" 2>/dev/null && ok "reloaded running tmux" || ok "~/.tmux.conf updated"
+  fi
 fi
 
 # ---------------------------------------------------------------- 9. smoke test

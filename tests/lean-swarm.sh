@@ -119,7 +119,7 @@ free | mixed-denial | $tmp/mixed-denial | write | create marker
 free | fixed | $tmp/fixed | write | create marker
 EOF
 if bin/fcc-worker swarm --lean -f "$HOME/tasks" > "$tmp/summary"; then exit 1; fi
-grep -q 'denied-.*denied' "$tmp/summary"
+grep -q -- '-denied-[0-9].*denied' "$tmp/summary"
 grep -q 'mixed-denial-.*denied' "$tmp/summary"
 ! compgen -G "$FCC_WORKER_DIR/*-mixed-denial-*/handoff.txt" >/dev/null || exit 1
 grep -q 'fixed-.* done ' "$tmp/summary"

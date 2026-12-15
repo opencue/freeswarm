@@ -13,6 +13,7 @@ with tempfile.TemporaryDirectory() as home:
     jobs = Path(home, "jobs")
     os.environ.update(HOME=home, FCC_WORKER_DIR=str(jobs), FCC_LANG="en")
     os.environ.pop("FCC_URL", None)
+    os.environ.pop("FCC_HOME", None)
     os.environ.pop("FCC_DIAG_CACHE", None)
     diag = runpy.run_path(str(Path(__file__).resolve().parents[1] / "bin/fcc-diag"))
     with patch.dict(diag["ENV_CACHE"], NVIDIA_NIM_API_KEY='[{"value":"sample"}]'), \
@@ -78,6 +79,8 @@ with tempfile.TemporaryDirectory() as home:
         assert diag["probe"]("custom_test/auto")[1] == "skip"
     diag["ENV_CACHE"]["FCC_CUSTOM_PROVIDERS"] = json.dumps([router])
     assert "custom_test/auto" in diag["freellmapi_models"]()
+    diag["ENV_CACHE"]["FCC_CUSTOM_PROVIDERS"] = json.dumps([dict(router, model_ids=["auto"])])
+    assert diag["freellmapi_models"]() == ["custom_test/auto"]
     listener = 'LISTEN 0 128 127.0.0.1:3001 0.0.0.0:* users:(("node",pid=2468,fd=3))'
     with patch("subprocess.check_output", side_effect=["2468", listener]):
         assert diag["listener_pid"]("freellmapi", 3001) == "2468"
@@ -101,6 +104,22 @@ with tempfile.TemporaryDirectory() as home:
         assert diag["main"]() == 0
     result = json.loads(cache.read_text())
     assert result["suspect"] and not result["healthy"] and result["endpoint"] == "local"
+    # A missing local default must not block a healthy free provider.
+    applied = []
+    def local_probe(model):
+        state = "ok" if model == "cerebras/fixture" else "no-key"
+        return model, state, 0.1, ""
+    with patch.dict(diag["main"].__globals__, CACHE=cache, QUALITY=["cerebras/fixture"], server_ok=lambda: True,
+                    env_values=lambda: {"MODEL": "nvidia_nim/absent"}, probe=local_probe,
+                    apply=lambda config: applied.append(config) or True), patch("sys.argv", ["fcc-diag", "--auto"]), \
+            patch("subprocess.run"), patch("sys.stdout", new=io.StringIO()):
+        assert diag["main"]() == 0
+    assert len(applied) == 1 and applied[0]["MODEL"] == "cerebras/fixture"
+    profile = Path(home, "custom")
+    with patch.dict(os.environ, FCC_HOME=str(profile), FCC_WORKER_DIR=""):
+        custom = runpy.run_path(str(Path(__file__).resolve().parents[1] / "bin/fcc-diag"))
+        assert custom["ENV"] == profile / ".env" and custom["CACHE"] == profile / "diag.json"
+        assert custom["WORKERS"] == profile / "workers"
     with patch.dict(os.environ, FCC_URL="http://127.0.0.1:9999/"):
         other = runpy.run_path(str(Path(__file__).resolve().parents[1] / "bin/fcc-diag"))
         assert other["HOST"] == "http://127.0.0.1:9999"

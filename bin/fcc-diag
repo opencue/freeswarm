@@ -56,12 +56,13 @@ if _ui_lang() == "en":
 DEFAULT_HOST = "http://127.0.0.1:8082"
 HOST = (os.environ.get("FCC_URL") or DEFAULT_HOST).rstrip("/")
 ENDPOINT = "local" if HOST == DEFAULT_HOST else hashlib.sha256(HOST.encode()).hexdigest()[:24]
-ROUTE_HOME = Path.home() / ".fcc"
+FCC_HOME = Path(os.getenv("FCC_HOME") or Path.home() / ".fcc").resolve()
+ROUTE_HOME = FCC_HOME
 if ENDPOINT != "local":
     ROUTE_HOME = ROUTE_HOME / "endpoints" / ENDPOINT
 ENV = ROUTE_HOME / ".env"
 LOG = ROUTE_HOME / "logs/server.log"
-WORKERS = Path(os.getenv("FCC_WORKER_DIR", Path.home() / ".fcc/workers"))
+WORKERS = Path(os.getenv("FCC_WORKER_DIR") or FCC_HOME / "workers")
 CACHE = Path(os.getenv("FCC_DIAG_CACHE") or ROUTE_HOME / "diag.json")
 
 # Best → worst for agentic coding (tool use + code), measured 2026-12-07.
@@ -283,7 +284,8 @@ def custom_providers():
 def freellmapi_models():
     for pid, d in custom_providers().items():
         if d.get("display_name") == FREELLMAPI_NAME:
-            return [f"{pid}/{m}" for m in FREELLMAPI_MODELS]
+            models = d.get("model_ids", FREELLMAPI_MODELS)
+            return [f"{pid}/{m}" for m in FREELLMAPI_MODELS if isinstance(models, list) and m in models]
     return []
 
 
@@ -529,7 +531,11 @@ def main():
                   "suspect": suspect}
     write_cache(cache_data)
     if auto:
-        if unprobed:
+        # A local install may have only one provider's key while the
+        # template still names another default. A remote server can have
+        # its own keys and unsupported routes must never be dropped.
+        skipped = any(m and results[m][0] == "skip" for m in chain)
+        if skipped or (unprobed and (ENDPOINT != "local" or not healthy)):
             print("  auto: unprobed route — routing left unchanged")
             return 0
         if not healthy:

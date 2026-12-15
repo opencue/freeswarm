@@ -208,12 +208,14 @@ Options: `--codex`, `--link-only`, `--yes`, `--no-systemd`, `--no-claude`, `--no
 Remove this checkout's links and restore commands it backed up with
 `./uninstall.sh --link-only`. For the full install, use `./uninstall.sh`
 from the same checkout. `--purge` only removes a data directory created by this
-install, not pre-existing data. The default is `~/.fcc`; custom `FCC_HOME` needs
-`--no-systemd` and your own server. Both uninstall forms call
+install, not pre-existing data. The default is `~/.fcc`. If you use your own
+server and `--no-systemd`, export the same absolute `FCC_HOME` before running
+the installer, workers, diagnostics and HUD. Both uninstall forms call
 `./install.sh --uninstall`, which stops the managed service before removing
 a full install. If stopping it fails, commands and data stay in place. The installer
 backs up pre-existing commands. Uninstall preserves files you have edited
-or replaced instead of overwriting them with the backup.
+or replaced instead of overwriting them with the backup. It removes Claude and
+tmux integrations only if this checkout installed them and the files are unchanged.
 
 `install.sh` patches one validation in the installed FCC so it accepts
 `thinking.display: "updates"`, which current Claude Code sends. Re-run it after upgrading FCC.

@@ -303,19 +303,49 @@ touch "$tmp/fail-stop"
 if isolated ./uninstall.sh; then exit 1; fi
 [[ -f $unit && -x $tmp/full/fcc-diag && -e $tmp/.fcc/.env && -e $tmp/disabled ]]
 rm "$tmp/fail-stop"
-echo untouched > "$tmp/.tmux.conf"
+mkdir -p "$tmp/.claude/skills/free-swarm"
+cp claude/skills/free-swarm/SKILL.md "$tmp/.claude/skills/free-swarm/SKILL.md"
+printf '<!-- free-swarm:start -->\nkeep my rules\n<!-- free-swarm:end -->\n' > "$tmp/.claude/CLAUDE.md"
+printf '# >>> free-swarm >>>\nkeep my binding\n# <<< free-swarm <<<\n' > "$tmp/.tmux.conf"
 touch -d 'yesterday' "$tmp/.tmux.conf"
 mtime=$(stat -c %Y "$tmp/.tmux.conf")
-isolated ./uninstall.sh
+ln -s "$PWD/uninstall.sh" "$tmp/full/remove-fcc"
+isolated "$tmp/full/remove-fcc"
 [[ ! -e $unit ]]
+grep -q 'keep my rules' "$tmp/.claude/CLAUDE.md"
+cmp claude/skills/free-swarm/SKILL.md "$tmp/.claude/skills/free-swarm/SKILL.md"
+grep -q 'keep my binding' "$tmp/.tmux.conf"
 [[ $(stat -c %Y "$tmp/.tmux.conf") == "$mtime" ]]
 [[ ! -e $tmp/released-too-soon ]]
 grep -qx original "$tmp/full/codex-free-swarm"
 grep -qx replacement "$tmp/full/fcc-worker"
 [[ ! -e $tmp/full/fcc-diag ]]
+# An installer owns only unchanged integrations it actually added.
+mv "$tmp/.claude" "$tmp/previous-claude"
+mv "$tmp/.tmux.conf" "$tmp/previous-tmux"
+ln -s /bin/true "$tmp/full/tmux"
+mkdir "$tmp/.claude"
+printf '{"model":"fixture"}\n' > "$tmp/.claude/settings.json"
+printf 'original' > "$tmp/.tmux.conf"
+for _ in 1 2; do isolated ./install.sh --no-systemd --no-route --yes --no-test; done
+[[ $(grep -c 'free-swarm >>>' "$tmp/.tmux.conf") == 1 ]]
+grep -q fcc-statusline "$tmp/.claude/settings.json"
+grep -Fq 'free-swarm:start' "$tmp/.claude/CLAUDE.md"
+sed -i '/free-swarm:start/a edited rules' "$tmp/.claude/CLAUDE.md"
+cp systemd/fcc-server.service "$unit"
+isolated ./install.sh --uninstall
+[[ -f $unit ]]
+rm "$unit"
+grep -q 'edited rules' "$tmp/.claude/CLAUDE.md"
+grep -q fixture "$tmp/.claude/settings.json"
+! grep -q statusLine "$tmp/.claude/settings.json" || exit 1
+[[ ! -e $tmp/.claude/skills/free-swarm/SKILL.md ]]
+printf 'original' | cmp - "$tmp/.tmux.conf"
 echo keep > "$tmp/.fcc/sentinel"
 isolated FCC_HOME="$tmp/custom-data" ./install.sh --no-systemd --no-route --no-claude --yes --no-test --no-tmux
 [[ -f $tmp/custom-data/.env ]]
+isolated FCC_HOME="$tmp/custom-data" "$tmp/full/fcc-worker" status
+[[ -d $tmp/custom-data/workers ]]
 if isolated FCC_HOME="$tmp/.fcc" ./uninstall.sh --purge; then exit 1; fi
 mv "$tmp/custom-data" "$tmp/owned"
 mkdir "$tmp/custom-data"

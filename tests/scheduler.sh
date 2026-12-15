@@ -6,7 +6,7 @@ tmp=$(mktemp -d)
 export PATH="$tmp:$(getconf PATH)" HOME=$tmp FCC_WORKER_DIR="$tmp/jobs"
 export FCC_BIN_DIR="$tmp" FCC_CLAUDE_BIN="$tmp/model" FCC_DIAG_CACHE="$tmp/diag.json"
 export FCC_MAX_ACTIVE=1 FCC_FREE_RETRIES=0 FCC_CHECK_TIMEOUT=30 FCC_STALL=20
-unset TMUX TMUX_PANE FCC_URL
+unset TMUX TMUX_PANE FCC_URL FCC_HOME
 cleanup() {
   "$worker" stop all >/dev/null 2>&1 || :
   rm -rf -- "$tmp"
@@ -30,6 +30,24 @@ printf '{"providers":{"a":{"retry":true},"quiet":{"last":null,"ok":0,"429":0}}}\
   if provider_backing_off a; then echo 'stale backoff' >&2; exit 1; fi
 )
 printf '{"ts":%s,"healthy":["a/one"],"states":{"a/one":{"state":"ok"}}}\n' "$(date +%s)" > "$FCC_DIAG_CACHE"
+# Even if a queued retry has lost its model hint, the configured default
+# isn't a fresh candidate when it already failed.
+(
+  export ROOT=$tmp/isolated HELPERS=$tmp FCC_ROUTE_ID=local route_home=$tmp/route
+  mkdir -p "$ROOT/job" "$route_home"
+  echo MODEL=a/one > "$route_home/.env"
+  echo model= > "$ROOT/job/meta"
+  source <(sed -n '/^meta_get() {/,/^# UI language:/p' "$worker")
+  if claim_slot "$ROOT/job" a/one; then echo 'reserved the failed default' >&2; exit 1; fi
+  [[ ! -e $ROOT/job/active ]]
+  mkdir "$ROOT/.checks"
+  printf 'model=a/one\npinned=1\n' > "$ROOT/.checks/job.policy"
+  cp "$ROOT/.checks/job.policy" "$ROOT/job/meta"
+  echo model=b/two >> "$ROOT/job/meta"
+  [[ $(meta_get "$ROOT/job" model) == a/one ]]
+  sed -i '/^pinned=/d' "$ROOT/.checks/job.policy"
+  [[ $(meta_get "$ROOT/job" model) == b/two ]]
+)
 cat > "$tmp/model" <<'STUB'
 #!/usr/bin/env bash
 set -eu
@@ -59,12 +77,14 @@ until_file() {
   echo "Timed out: $1" >&2; return 1
 }
 cd "$tmp/first"
+if "$worker" run -k lean -d . -a read -R $'role\nkind=task\ntakeover=on' example 2>"$tmp/bad-role"; then exit 1; fi
+grep -q 'invalid control character' "$tmp/bad-role"
 for access in read write; do
   job=$(ANTHROPIC_CUSTOM_HEADERS='X-Test: secret' "$worker" run -F off -d . -a "$access" -n "headers-$access" "headers-$access")
   until_file "$FCC_WORKER_DIR/$job/exit"
   grep -qx 0 "$FCC_WORKER_DIR/$job/exit"
 done
-for fault in edit replace link; do
+for fault in edit replace link cost target engine; do
   touch hold
   job=$("$worker" run -k lean -d . -n "tamper-$fault" -a read -c 'exit 1' example)
   dir=$FCC_WORKER_DIR/$job
@@ -74,6 +94,9 @@ for fault in edit replace link; do
     edit) cat forged > "$dir/check.sh" ;;
     replace) mv forged "$dir/check.sh" ;;
     link) ln -sfnT "$PWD/forged" "$dir/check.sh" ;;
+    cost) printf 'kind=task\ntakeover=on\n' >> "$dir/meta" ;;
+    target) printf 'dir=%s\ndir_id=%s\n' "$tmp/other" "$(stat -c '%d:%i' "$tmp/other")" >> "$dir/meta" ;;
+    engine) echo engine=codex >> "$dir/meta" ;;
   esac
   rm hold
   until_file "$dir/exit"
@@ -81,6 +104,11 @@ for fault in edit replace link; do
   grep -qx 'check_result=error' "$dir/meta"
   if "$worker" retry "$job" 2>/dev/null; then exit 1; fi
 done
+# A manual retry without an acceptance command also keeps its launch policy.
+job=$("$worker" run -k lean -d . -n saved-policy -a read example)
+until_file "$FCC_WORKER_DIR/$job/exit"
+printf 'kind=task\ntakeover=on\n' >> "$FCC_WORKER_DIR/$job/meta"
+if "$worker" retry "$job" 2>/dev/null; then exit 1; fi
 touch hold
 id=$("$worker" run -k lean -d . -n first -a read -c 'echo checking; sleep 25' example)
 first=$FCC_WORKER_DIR/$id
@@ -240,6 +268,7 @@ until_file "$FCC_WORKER_DIR/$busy/active"
 echo 'MODEL=a/one' > "$tmp/.fcc/.env"
 echo '{}' > "$FCC_DIAG_CACHE"
 fallback=$(FCC_FREE_RETRIES=1 "$worker" run -k lean -d "$tmp/fallback" -n fallback -a read example)
+until_file "$FCC_WORKER_DIR/$fallback/attempts.log"
 until_file "$FCC_WORKER_DIR/$fallback/queued"
 grep -qx 'model=b/two' "$FCC_WORKER_DIR/$fallback/meta"
 rm hold
@@ -254,8 +283,12 @@ busy=$("$worker" run -k lean -d . -n busy-check -a read example)
 until_file "$FCC_WORKER_DIR/$busy/active"
 printf '{"ts":%s,"states":{"a/one":{"state":"ok"},"b/two":{"state":"slow"}}}\n' "$(date +%s)" > "$FCC_DIAG_CACHE"
 job=$(FCC_FREE_RETRIES=1 "$worker" run -k lean -d "$tmp/first" -n retry-check -a read -c false example)
-until_file "$FCC_WORKER_DIR/$job/queued"
+for _ in {1..100}; do
+  grep -q 'check code=1$' "$FCC_WORKER_DIR/$job/attempts.log" 2>/dev/null && break
+  sleep .1
+done
 grep -q 'check code=1$' "$FCC_WORKER_DIR/$job/attempts.log"
+until_file "$FCC_WORKER_DIR/$job/queued"
 "$worker" stop "$job" >/dev/null
 until_file "$FCC_WORKER_DIR/$job/exit"
 grep -qx 130 "$FCC_WORKER_DIR/$job/exit"

@@ -31,14 +31,24 @@ export function initDb() {
 JS
 cat > "$dist/services/declarative-config.js" <<'JS'
 import {appendFileSync, writeFileSync} from "node:fs";
+import {credential} from "./auth.js";
 export function applyDeclarativeConfig(config) {
     if (!config.admin?.password || config.keys.map(k => k.key).join() !== "fixture-nim,fixture-legacy")
         throw new Error("invalid import");
     appendFileSync(process.env.HOME + "/imports", "imported\n");
+    writeFileSync(process.env.FREEAPI_DB_PATH + ".owner", credential(config.admin.email, config.admin.password));
     writeFileSync(process.env.FREEAPI_DB_PATH, "initialized\n");
 }
 JS
-echo 'import {initialized} from "../db/index.js"; export const userCount = () => +initialized(), verifyCredentials = initialized;' > "$dist/services/auth.js"
+cat > "$dist/services/auth.js" <<'JS'
+import {createHash} from "node:crypto";
+import {readFileSync} from "node:fs";
+import {initialized} from "../db/index.js";
+export const userCount = () => +initialized();
+export const credential = (...args) => createHash("sha256").update(JSON.stringify(args)).digest("hex");
+export const verifyCredentials = (email, password) => initialized() &&
+  readFileSync(process.env.FREEAPI_DB_PATH + ".owner", "utf8") === credential(email, password);
+JS
 echo 'export const decrypt = key => key;' > "$dist/lib/crypto.js"
 ln -s /bin/true "$tmp/bin/sleep"
 cat > "$tmp/bin/systemctl" <<'STUB'
@@ -153,6 +163,9 @@ wait "$setup"
 grep -qx 'FREELLMAPI_KEY=fixture-rotated' "$tmp/data/.env"
 [[ $(grep -c '^FREELLMAPI_KEY=' "$tmp/data/.env") == 1 ]]
 cp "$tmp/data/.env" "$tmp/configured"
+sed -i 's/^FREELLMAPI_ADMIN_PASSWORD=.*/FREELLMAPI_ADMIN_PASSWORD=wrong-fixture/' "$tmp/data/.env"
+if extras/freellmapi/setup.sh >> "$tmp/log" 2>&1; then exit 1; fi
+cp "$tmp/configured" "$tmp/data/.env"
 touch "$tmp/duplicate"
 if extras/freellmapi/setup.sh >> "$tmp/log" 2>&1; then exit 1; fi
 rm "$tmp/duplicate"

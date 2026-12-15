@@ -59,7 +59,10 @@ hud() (
   local root token pane pid height zoom bottom left width leader_pid strip="" strip_height=""
   local rows top h owner old="" launch prepare=() restore=()
   [[ -n ${TMUX:-} && -n ${TMUX_PANE:-} ]] || return 1
-  IFS= read -r -d '' root < <(realpath -zm -- "${FCC_WORKER_DIR:-$HOME/.fcc/workers}") || return 1
+  local home
+  IFS= read -r -d '' home < <(realpath -zm -- "${FCC_HOME:-$HOME/.fcc}") || return 1
+  [[ ! $home =~ [[:cntrl:]] ]] || return 1
+  IFS= read -r -d '' root < <(realpath -zm -- "${FCC_WORKER_DIR:-$home/workers}") || return 1
   [[ ! $root =~ [[:cntrl:]] ]] || return 1
   mkdir -p -- "$root" || return 1
   # Only serialize lookup and split, never the workers themselves.
@@ -77,7 +80,9 @@ hud() (
   if [[ $action != close && -n $pane ]]; then printf '%s\n' "$pane"; return 0; fi
   [[ $action != status ]] || return 1
   # tmux respawn preserves argv but drops split-window's -e environment.
-  launch=(/usr/bin/env "FCC_SESSION_ID=$FCC_SESSION_ID" "FCC_WORKER_DIR=$root" "FCC_LANG=${FCC_LANG:-en}"
+  # Never pin a transient worktree: the viewer outlives the batch that
+  # opened it. All input paths are absolute; use a stable cwd for restarts.
+  launch=(/usr/bin/env "FCC_SESSION_ID=$FCC_SESSION_ID" "FCC_WORKER_DIR=$root" "FCC_HOME=$home" "FCC_LANG=${FCC_LANG:-en}"
           "FCC_HUD_CLIENT_PID=$(client_pid "$leader_pid")" "$worker" hud --watch)
 
   # Keep the OMX strip immediately below its leader, above the swarm HUD.
@@ -106,7 +111,7 @@ hud() (
     h=$(tmux display-message -pt "$old" '#{pane_height}') || return 1
     (( height + h + 1 >= 12 )) || return 1
     pane=$old
-    pid=$(tmux respawn-pane -k -t "$pane" "${launch[@]}" \; display-message -pt "$pane" '#{pane_pid}') || return 1
+    pid=$(tmux respawn-pane -k -c / -t "$pane" "${launch[@]}" \; display-message -pt "$pane" '#{pane_pid}') || return 1
   else
     (( height >= 12 )) || return 1
     rows=$((height / 3))
@@ -114,7 +119,7 @@ hud() (
     if [[ -n $strip ]]; then
       prepare=(resize-pane -t "$TMUX_PANE" -y "$((height - rows - 1))" \;)
     fi
-    if ! read -r pane pid < <(tmux "${prepare[@]}" split-window -d -v -l "$rows" -t "${strip:-$TMUX_PANE}" -P -F '#{pane_id} #{pane_pid}' "${launch[@]}"); then
+    if ! read -r pane pid < <(tmux "${prepare[@]}" split-window -d -v -c / -l "$rows" -t "${strip:-$TMUX_PANE}" -P -F '#{pane_id} #{pane_pid}' "${launch[@]}"); then
       [[ -z $strip ]] || tmux resize-pane -t "$TMUX_PANE" -y "$height" 2>/dev/null
       return 1
     fi

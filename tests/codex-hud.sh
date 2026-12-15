@@ -33,6 +33,12 @@ missing=$FCC_WORKER_DIR/missing
 mkdir "$missing"
 printf 'dir=%s\nkind=task\n' "$HOME/not-found" > "$missing/meta"
 bin/fcc-worker _exec "$missing" 2>/dev/null
+# Jobs without a launch receipt fail before directory checks.
+grep -qx 3 "$missing/exit"
+mkdir "$HOME/temporary"
+missing="$FCC_WORKER_DIR/$(bin/fcc-worker run -F off -n missing-target -d "$HOME/temporary" example)"
+rmdir "$HOME/temporary"
+bin/fcc-worker _exec "$missing" 2>/dev/null
 grep -qx 2 "$missing/exit"
 grep -qx 'reason=task-directory' "$missing/meta"
 if grep -q '^check_result=' "$missing/meta"; then exit 1; fi
@@ -140,6 +146,7 @@ if command -v tmux >/dev/null; then
     [[ $(tmux list-windows | wc -l) == 1 && $(tmux list-panes | wc -l) == 3 ]]
     pane=$(bin/codex-free-swarm hud status)
     [[ $(bin/fcc-worker hud --open) == "$pane" ]]
+    [[ $(tmux display-message -pt "$pane" '#{pane_start_path}') == / ]]
     [[ $(tmux display-message -pt "$pane" '#{pane_top}') -gt $(tmux display-message -pt "$strip" '#{pane_bottom}') ]]
     bin/codex-free-swarm hud close
     grep -qx intact "$FCC_WORKER_DIR/unrelated"
@@ -148,10 +155,14 @@ if command -v tmux >/dev/null; then
   # Outside Codex retain the separately managed window and its return format.
   unset CODEX_THREAD_ID
   export FCC_SESSION_ID=thread-two
+  # Opening a window may lock the worker directory, never truncate a name in it.
+  legacy="FCC-$(printf '%s\0%s' "$FCC_SESSION_ID" "$(realpath "$FCC_WORKER_DIR")" | sha256sum | cut -c1-12)"
+  ln -s "$FCC_WORKER_DIR/unrelated" "$FCC_WORKER_DIR/.$legacy.lock"
   FCC_WORKER_DIR=$(realpath --relative-to="$PWD" "$FCC_WORKER_DIR") bin/fcc-worker hud --open >"$FCC_WORKER_DIR/a" & a=$!
   bin/fcc-worker hud --open >"$FCC_WORKER_DIR/b" & b=$!
   wait "$a"; wait "$b"
   cmp "$FCC_WORKER_DIR/a" "$FCC_WORKER_DIR/b"
+  grep -qx intact "$FCC_WORKER_DIR/unrelated"
   read -r window name < "$FCC_WORKER_DIR/a"
   for _ in {1..30}; do
     out=$(tmux capture-pane -pt "$window")

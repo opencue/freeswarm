@@ -70,7 +70,9 @@ canonical_path() {
   printf '%s' "$path"
 }
 
-ROOT="${FCC_WORKER_DIR:-$HOME/.fcc/workers}"
+FCC_HOME=$(canonical_path -m -- "${FCC_HOME:-$HOME/.fcc}")
+export FCC_HOME
+ROOT="${FCC_WORKER_DIR:-$FCC_HOME/workers}"
 mkdir -p "$ROOT"
 ROOT=$(canonical_path -- "$ROOT")
 worker_path=$(canonical_path -- "$0")
@@ -84,7 +86,7 @@ FCC_URL=${FCC_URL:-http://127.0.0.1:8082}
 while [[ $FCC_URL == */ ]]; do FCC_URL=${FCC_URL%/}; done
 [[ $FCC_URL == http://?* || $FCC_URL == https://?* ]] || die "invalid FCC_URL"
 FCC_ROUTE_ID=local
-route_home=$HOME/.fcc
+route_home=$FCC_HOME
 if [[ $FCC_URL != http://127.0.0.1:8082 ]]; then
   FCC_ROUTE_ID=$(printf %s "$FCC_URL" | sha256sum | cut -c1-24)
   [[ $FCC_ROUTE_ID =~ ^[a-f0-9]{24}$ ]] || die "cannot identify FCC endpoint"
@@ -92,6 +94,7 @@ if [[ $FCC_URL != http://127.0.0.1:8082 ]]; then
 fi
 FCC_DIAG_CACHE=$(canonical_path -ms -- "${FCC_DIAG_CACHE:-$route_home/diag.json}")
 export FCC_URL FCC_ROUTE_ID FCC_DIAG_CACHE
+export FCC_ROUTE_HOME="$route_home"
 
 codex_path() {
   local entry result="" dirs=()
@@ -162,6 +165,9 @@ cmd_run() {
   done
   shift $((OPTIND - 1))
   [[ $takeover == on || $takeover == off ]] || die "-F must be on or off"
+  # One field per line in the launch record. User-supplied values must
+  # never introduce another setting before the snapshot is taken.
+  [[ ! $kind$role$allow$model_override =~ [[:cntrl:]] ]] || die "invalid control character in job settings"
   if [ "$kind" = lean ]; then
     takeover=off
     lean_access "$allow" || die "invalid lean tool list"
@@ -261,16 +267,18 @@ if d.get("endpoint","local")==os.environ["FCC_ROUTE_ID"]:
   printf 'takeover=%s\nkind=%s\nadddir=%s\nengine=%s\n' "$takeover" "$kind" "$adddir" "$engine" >> "$w/meta"
   [ -n "$role" ] && meta_set "$w" role "$role"
   meta_set "$w" dir_id "$dir_id"
-  # Store the receipt outside the job. A writable job directory, including
-  # its meta file, is not a trusted source for a new acceptance command.
+  # Keep the launch policy outside writable job metadata, even on runs
+  # without a check. A retry is not permission to change directory or cost.
+  [[ ! -L $ROOT/.checks ]] || die "unsafe check directory"
+  mkdir -p -m 700 -- "$ROOT/.checks"
   if [[ -n $check ]]; then
     printf '%s\n' "$check" > "$w/check.sh"
-    [[ ! -L $ROOT/.checks ]] || die "unsafe check directory"
-    mkdir -p -m 700 -- "$ROOT/.checks"
     (set -C; umask 077; check_signature "$w" "$check" > "$ROOT/.checks/$id") ||
       die "could not record check identity"
     meta_set "$w" check 1
   fi
+  (set -C; umask 077; launch_policy "$w" > "$ROOT/.checks/$id.policy") ||
+    die "could not record launch policy"
 
   # Own systemd scope (own cgroup): setsid alone leaves the worker in the caller's cgroup,
   # so a killed/timed-out caller took it down with it (lost worker, 2026-12-08).
@@ -285,6 +293,7 @@ if d.get("endpoint","local")==os.environ["FCC_ROUTE_ID"]:
 # Internal: runs detached (setsid) so the worker survives the caller's shell.
 cmd_exec() {
   local w=$1 dir allow timeout model takeover kind adddir check_count=0 trusted_check=""
+  valid_policy "$w" || { echo 3 > "$w/exit"; return; }
   if has_check "$w"; then
     read_check "$w" trusted_check || {
       meta_set "$w" check_result error; echo 3 > "$w/exit"; return
@@ -381,6 +390,21 @@ same_task_dir() {
   [[ -n $saved && $saved == "$current" ]]
 }
 
+launch_policy() {
+  # The scheduler appends model and phase updates; only the original
+  # model and immutable fields are part of the launch record.
+  [[ -f $1/meta && ! -L $1/meta ]] &&
+    LC_ALL=C awk '/^(dir|dir_id|adddir|allow|engine|kind|takeover|endpoint|timeout|role|pinned|check|name|session)=/ ||
+      (/^model=/ && !seen++)' "$1/meta"
+}
+
+valid_policy() {
+  local receipt=$ROOT/.checks/${1##*/}.policy actual
+  [[ ${1%/*} == "$ROOT" && ! -L $1 && ! -L $ROOT/.checks && -f $receipt && ! -L $receipt ]] || return 1
+  actual=$(launch_policy "$1") || return 1
+  [[ -n $actual && $actual == "$(<"$receipt")" && $(meta_get "$1" endpoint) == "$FCC_ROUTE_ID" ]]
+}
+
 has_check() {
   [[ -e $ROOT/.checks/${1##*/} || -e $1/check.sh || -L $1/check.sh || $(meta_get "$1" check) == 1 ]]
 }
@@ -409,7 +433,7 @@ read_check() {
 check_target() {
   local w=$1 checked=$2
   # Verify both the process's pinned cwd and the path given to the model.
-  if { [[ $checked == 0 ]] || valid_check "$w" "$trusted_check"; } && same_task_dir "$w" . &&
+  if valid_policy "$w" && { [[ $checked == 0 ]] || valid_check "$w" "$trusted_check"; } && same_task_dir "$w" . &&
        same_task_dir "$w" "$(meta_get "$w" dir)"; then
     return 0
   fi
@@ -629,7 +653,7 @@ $(cat "$w/handoff.txt")"
     # plugins or hooks (with ~/.codex the free model stalled after its first tool call).
     # No CLAUDE_CODE_SESSION_ID: claude-fcc-hud shows this worker, claude-codex-hud must not too.
     codex=1; stall=${FCC_CODEX_STALL:-300}   # --json emits per item, not per token
-    local home=${FCC_CODEX_HOME:-$HOME/.fcc/codex-home} sb=read-only cx_path
+    local home=${FCC_CODEX_HOME:-$FCC_HOME/codex-home} sb=read-only cx_path
     mkdir -p "$home"; [ -f "$home/config.toml" ] || echo '# lean home for fcc-worker -e codex' > "$home/config.toml"
     can_edit "$allow" && sb=workspace-write
     # A guard wrapper may look up the next codex on PATH. Prepending its
@@ -994,7 +1018,18 @@ sys.exit(0 if time.time()-d.get("ts",0)<900 and not d.get("healthy") and not d.g
     "${FCC_DIAG_CACHE:-$HOME/.fcc/diag.json}" 2>/dev/null
 }
 
-meta_get() { sed -n "s/^$2=//p" "$1/meta" 2>/dev/null | tail -1; }
+meta_get() {
+  local file=$1/meta policy=$ROOT/.checks/${1##*/}.policy
+  case $2 in
+    model)
+      # Only unpinned workers may switch models while waiting for a slot.
+      if [[ -f $policy && ! -L $policy ]] && grep -qx 'pinned=1' "$policy"; then file=$policy; fi ;;
+    dir|dir_id|adddir|allow|engine|kind|takeover|endpoint|timeout|role|pinned|check|name|session)
+      # Use the supervisor's values even between two policy checks.
+      if [[ -f $policy && ! -L $policy ]]; then file=$policy; fi ;;
+  esac
+  sed -n "s/^$2=//p" "$file" 2>/dev/null | tail -1
+}
 meta_set() { printf '%s=%s\n' "$2" "$3" >> "$1/meta"; }
 
 # Free models worth trying, best first: ok > slow > limited (429 is temporary; FCC's own
@@ -1096,8 +1131,11 @@ claim_slot() {
       fi
     fi
     # A busy alternative must not send a retry back to a model that just failed.
+    for c in "${@:2}"; do [[ $m != "$c" ]] || m=; done
     if [ "$(meta_get "$w" pinned)" = 1 ]; then cands=("$m")
     else read -r -a cands <<< "$m $(candidates "$m" "${@:2}")"; fi
+    # Falling through to an unknown server default is only safe on the first attempt.
+    if (( $# > 1 )) && [[ -z ${cands[0]:-} ]]; then return 2; fi
     caps=$(provider_caps) && [[ -n $caps ]] || return 2
     if (
       exec 9< "$ROOT" || exit 2
@@ -1362,6 +1400,7 @@ cmd_retry() {
     w=${matches[0]%/}
   fi
   [ -d "$w" ] || die "no worker $id"
+  valid_policy "$w" || die "missing, changed or foreign launch policy; verify the task and start a fresh run"
   local endpoint; endpoint=$(meta_get "$w" endpoint)
   [[ ${endpoint:-local} == "$FCC_ROUTE_ID" ]] || die "worker belongs to a different FCC endpoint"
   is_running "$w" && die "$(basename "$w") is still running (stop it first)"
@@ -1395,7 +1434,7 @@ cmd_clean() {
     [ -f "$w/exit" ] || continue
     if [ -n "$(find "$w/exit" -mtime +"$((days - 1))" -print 2>/dev/null)" ] || [ "$days" = 0 ]; then
       rm -rf -- "$w"
-      [[ -L $ROOT/.checks ]] || rm -f -- "$ROOT/.checks/${w##*/}"
+      [[ -L $ROOT/.checks ]] || rm -f -- "$ROOT/.checks/${w##*/}" "$ROOT/.checks/${w##*/}.policy"
       n=$((n + 1))
     fi
   done
@@ -1543,13 +1582,13 @@ cmd_hud() {
       ROOT=$(realpath "$ROOT")
       name="FCC-$(printf '%s\0%s' "$scope" "$ROOT" | sha256sum | cut -c1-12)"
       # Serialize lookup + creation; a similarly named user window is not a HUD.
-      exec 9>"$ROOT/.$name.lock"
+      exec 9< "$ROOT"
       flock 9
       window=$(tmux list-panes -s -t "$target" -F '#{window_id} #{@fcc_hud} #{pane_dead}' |
         awk -v n="$name" '$2==n && $3==0 && !found {print $1; found=1}')
       if [[ -z "$window" ]]; then
         window=$(tmux new-window -d -P -F '#{window_id}' -t "$target:" -n "$name" \
-          -e "FCC_SESSION_ID=$scope" -e "FCC_WORKER_DIR=$ROOT" -e "FCC_LANG=${FCC_LANG:-}" \
+          -e "FCC_SESSION_ID=$scope" -e "FCC_WORKER_DIR=$ROOT" -e "FCC_LANG=${FCC_LANG:-}" -e "FCC_HOME=$FCC_HOME" \
           "$worker" hud --watch)
         tmux set-option -p -t "$window" @fcc_hud "$name"
       fi

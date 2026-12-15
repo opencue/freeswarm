@@ -18,7 +18,8 @@ import time
 import subprocess
 from pathlib import Path
 
-ROOT = Path(os.environ.get("FCC_WORKER_DIR", Path.home() / ".fcc/workers"))
+FCC_HOME = Path(os.getenv("FCC_HOME") or Path.home() / ".fcc")
+ROOT = Path(os.getenv("FCC_WORKER_DIR") or FCC_HOME / "workers")
 QUIET_WARN = 90  # seconds without a new stream event → show a stall warning
 VERBS = {"Read": "olvas", "Edit": "ír", "MultiEdit": "ír", "Write": "ír", "NotebookEdit": "ír",
          "Bash": "futtat", "Grep": "keres", "Glob": "keres", "WebFetch": "web", "WebSearch": "web",
@@ -420,7 +421,7 @@ def activity(log, model=None):
     return steps or ["indul"], tools, quiet, think, text
 
 
-SERVERSTATE_PATH = Path.home() / ".fcc" / "serverstate.json"
+SERVERSTATE_PATH = Path(os.getenv("FCC_ROUTE_HOME") or FCC_HOME) / "serverstate.json"
 SERVERSTATE_BIN = Path.home() / ".local/bin" / "fcc-serverstate"
 SERVERSTATE_REFRESH = 3.0  # refresh if older than this (seconds)
 
