@@ -97,7 +97,7 @@ if [[ $1 == -c && $2 == */api/ping* ]]; then exit "${HEALTH:-0}"; fi
 for arg; do [[ $arg != fixture-* ]] || exit 99; done
 exec /usr/bin/python3 "$@"
 STUB
-printf '#!/bin/sh\ntouch "$HOME/routed"\n' > "$FCC_BIN_DIR/fcc-diag"
+printf '#!/bin/sh\n[ -z "$FCC_DIAG_CACHE" ] || exit 73\ntouch "$HOME/routed"\n' > "$FCC_BIN_DIR/fcc-diag"
 chmod +x "$tmp/bin/"{node,openssl,python3,git,npm,ss,systemctl} "$FCC_BIN_DIR/fcc-diag"
 cat > "$tmp/.fcc/.env" <<'ENV'
 NVIDIA_NIM_API_KEY='[{"value":"fixture-nim"}]'
@@ -105,6 +105,8 @@ OPENROUTER_API_KEY=fixture-legacy,unused
 EXTRA=$(touch "$HOME/unsafe")
 FCC_CUSTOM_PROVIDERS='[{"display_name":"Other","provider_id":"custom_0123456789abcdef0123456789abcdef"}]'
 ENV
+if FCC_URL=http://127.0.0.1:8899 extras/freellmapi/setup.sh > "$tmp/log" 2>&1; then exit 1; fi
+[[ ! -e $tmp/src && ! -e $tmp/data ]]
 mkdir "$tmp/src"
 if extras/freellmapi/setup.sh > "$tmp/log" 2>&1; then exit 1; fi
 rmdir "$tmp/src"
@@ -204,7 +206,7 @@ def mock(req, timeout):
     (pathlib.Path.home() / "requested").touch()
     assert req.full_url == "http://127.0.0.1:8082/admin/api/config/apply"
     mutation = json.loads(req.data)["custom_provider"]
-    pid = "custom_0123456789abcdef0123456789abcdef"
+    pid = "custom_abcdef0123456789abcdef0123456789"
     values = mutation["values"]
     if os.getenv("UPDATE"):
         assert mutation["action"] == "update" and mutation["provider_id"] == pid
@@ -215,7 +217,8 @@ def mock(req, timeout):
     if os.getenv("STORE"):
         provider = dict(values, provider_id=pid, api_keys=[{"value": "fixture-rotated"}])
         with (pathlib.Path.home() / ".fcc/.env").open("a") as f:
-            f.write("FCC_CUSTOM_PROVIDERS='" + json.dumps([provider]) + "'\n")
+            other = {"display_name": "Other", "provider_id": "custom_0123456789abcdef0123456789abcdef"}
+            f.write("FCC_CUSTOM_PROVIDERS='" + json.dumps([other, provider]) + "'\n")
     return io.BytesIO(json.dumps({"applied": True, "custom_provider_id": pid}).encode())
 class Local:
     open = staticmethod(mock)
@@ -260,7 +263,7 @@ if UPDATE=1 extras/freellmapi/register-fcc.sh >> "$tmp/log" 2>&1; then exit 1; f
 sed -i 's/another-key/fixture-rotated/g' "$tmp/.fcc/.env"
 if FCC_URL=http://127.0.0.1:8899 extras/freellmapi/register-fcc.sh >> "$tmp/log" 2>&1; then exit 1; fi
 [[ ! -e $tmp/routed && ! -e $tmp/requested ]]
-FCC_URL=http://localhost:8082/ UPDATE=1 STORE=1 extras/freellmapi/register-fcc.sh >> "$tmp/log"
+FCC_DIAG_CACHE="$HOME/foreign" FCC_URL=http://localhost:8082/ UPDATE=1 STORE=1 extras/freellmapi/register-fcc.sh >> "$tmp/log"
 [[ -e $tmp/routed ]]
 ! grep -q 'fixture-' "$tmp/log" || exit 1
 echo 'provider setup: ok'

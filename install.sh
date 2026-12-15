@@ -13,6 +13,7 @@
 #   --no-tmux        do not touch ~/.tmux.conf
 #   --no-test        skip the live smoke test
 #   --no-route       do not probe models / change the server's model routing
+#   --uninstall      remove this checkout's install (also available via uninstall.sh)
 #
 # Safe to re-run: every step is idempotent. Keys are written only to ~/.fcc/.env (mode 600)
 # and never printed. Nothing here uses --dangerously-skip-permissions.
@@ -23,6 +24,11 @@ BIN=${FCC_BIN_DIR:-${FREESWARM_BIN:-$HOME/.local/bin}}
 source "$HERE/scripts/commands.sh"
 FCC_HOME=${FCC_HOME:-$HOME/.fcc}
 CLAUDE_DIR=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
+if [[ ${1:-} == --uninstall ]]; then
+  shift
+  uninstall_freeswarm "$@"
+  exit 0
+fi
 YES=0 SYSTEMD=1 CLAUDE=1 TMUX_CONF=1 TEST=1 ROUTE=1 CODEX=0 LINK_ONLY=0
 for a in "$@"; do
   case "$a" in

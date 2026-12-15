@@ -15,6 +15,7 @@ case ${FCC_URL:-http://127.0.0.1:8082} in
   *) echo 'Registration requires the local FCC service on port 8082' >&2; exit 1 ;;
 esac
 export FCC_URL=http://127.0.0.1:8082
+unset FCC_DIAG_CACHE
 exec 8< "$HOME/.fcc"
 flock -w 60 8 || { echo 'FCC registration already in progress' >&2; exit 1; }
 "$HERE/setup.sh" --check || { echo 'FreeLLMAPI service does not own a healthy loopback listener' >&2; exit 1; }

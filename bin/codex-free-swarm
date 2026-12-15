@@ -63,7 +63,7 @@ hud() (
   [[ ! $root =~ [[:cntrl:]] ]] || return 1
   mkdir -p -- "$root" || return 1
   # Only serialize lookup and split, never the workers themselves.
-  exec 9>"$root/.codex-hud.lock" || return 1
+  exec 9< "$root" || return 1
   flock -w 5 9 || return 1
   token=$(printf '%s\0%s\0%s' "$TMUX_PANE" "$FCC_SESSION_ID" "$root" | sha256sum | cut -c1-24)
   read -r height zoom bottom left width leader_pid < <(tmux display-message -pt "$TMUX_PANE" \

@@ -6,12 +6,20 @@
 #   FREELLMAPI_DIR   dedicated build   (default ~/freellmapi)
 #   FREELLMAPI_DATA  data + secrets    (default ~/.freellmapi)
 set -euo pipefail
+# Only the local service owns ~/.fcc/.env. Don't import a remote profile's
+# provider credentials into this local router, even on a rerun.
+case ${FCC_URL:-http://127.0.0.1:8082} in
+  http://127.0.0.1:8082|http://127.0.0.1:8082/|http://localhost:8082|http://localhost:8082/) ;;
+  *) echo 'Setup requires the local FCC service on port 8082' >&2; exit 1 ;;
+esac
+export FCC_URL=http://127.0.0.1:8082
+unset FCC_DIAG_CACHE
 SRC=$(realpath -m -- "${FREELLMAPI_DIR:-$HOME/freellmapi}")
 DATA=$(realpath -ms -- "${FREELLMAPI_DATA:-$HOME/.freellmapi}")
 [[ $DATA == "$(realpath -m -- "$DATA")" ]] || { echo 'Use a non-symlink FreeLLMAPI data directory' >&2; exit 1; }
 [[ ! $DATA$SRC =~ [[:cntrl:]] && $DATA/ != "$SRC/"* && $SRC/ != "$DATA/"* ]] ||
   { echo 'Use separate build and data directories' >&2; exit 1; }
-HERE=$(cd "$(dirname "$0")" && pwd)
+HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 
 # Don't hand a credential to an unrelated service already using port 3001.
 router_healthy() {

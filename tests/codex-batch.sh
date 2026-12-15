@@ -263,6 +263,8 @@ echo original > "$tmp/full/codex-free-swarm"
 cat > "$tmp/full/systemctl" <<'STUB'
 #!/usr/bin/env bash
 if flock -n "$FCC_BIN_DIR" true; then touch "$HOME/released-too-soon"; fi
+[[ $2 != disable || ! -e $HOME/fail-stop ]] || exit 1
+if [[ $2 == show ]]; then echo inactive; fi
 STUB
 chmod +x "$tmp/full/systemctl"
 isolated() {
@@ -280,7 +282,15 @@ isolated ./uninstall.sh --link-only
 [[ ! -e $tmp/full/codex-free-swarm && -e $tmp/full/fcc-worker ]]
 mv "$tmp/missing-copy" "$tmp/full/codex-free-swarm"
 echo replacement > "$tmp/full/fcc-worker"
+unit="$tmp/.config/systemd/user/fcc-server.service"
+mkdir -p "$(dirname "$unit")"
+cp systemd/fcc-server.service "$unit"
+touch "$tmp/fail-stop"
+if isolated ./uninstall.sh --purge; then exit 1; fi
+[[ -f $unit && -x $tmp/full/fcc-diag && -e $tmp/.fcc/.env ]]
+rm "$tmp/fail-stop"
 isolated ./uninstall.sh
+[[ ! -e $unit ]]
 [[ ! -e $tmp/released-too-soon ]]
 grep -qx original "$tmp/full/codex-free-swarm"
 grep -qx replacement "$tmp/full/fcc-worker"

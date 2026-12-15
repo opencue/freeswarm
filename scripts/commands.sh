@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Sourced by both checkout entry points with errexit and pipefail enabled.
+# Shared install and uninstall logic, sourced by install.sh with errexit and pipefail enabled.
 # Keep the lock in the calling shell through service and config changes.
 COMMANDS=(fcc-worker fcc-bughunter fcc-diag claude-fcc-hud fcc-serverstate fcc-statusline codex-free-swarm)
 CODEX_SKILL=$HOME/.agents/skills/free-swarm
@@ -87,3 +87,71 @@ install_commands() (
   trap - EXIT
   rm -rf -- "$stage"
 )
+
+uninstall_commands() {
+  local f dest backup receipt
+  if [[ -L $CODEX_SKILL && $CODEX_SKILL -ef $HERE/skills/free-swarm ]]; then rm -- "$CODEX_SKILL"; fi
+  for f in "${COMMANDS[@]}"; do
+    dest=$BIN/$f
+    backup=$dest.bak-$stamp
+    receipt=$BIN/.$stamp-$f.sha256
+    if [[ -L $dest ]]; then
+      [[ $dest -ef $HERE/bin/$f || $(readlink -- "$dest") == "$HERE/bin/$f" ]] || continue
+    elif [[ -e $dest ]]; then
+      [[ ${1:-} != --link-only && ! $dest -ef $HERE/bin/$f ]] && owns_copy "$dest" "$receipt" || continue
+    elif [[ ${1:-} == --link-only && ( -e $receipt || -L $receipt ) ]]; then
+      # An absent full copy is not a missing symlink. Leave its backup alone.
+      continue
+    fi
+    if [[ -f $backup || -L $backup ]]; then
+      mv -T -- "$backup" "$dest"
+    else
+      rm -f -- "$dest"
+    fi
+    if [[ -f $receipt && ! -L $receipt ]]; then rm -- "$receipt"; fi
+  done
+}
+
+# Both ./install.sh --uninstall and the legacy uninstall.sh wrapper enter
+# here, before any installation steps, using the same lock and receipts.
+uninstall_freeswarm() {
+  (( $# <= 1 )) || { echo "usage: ./uninstall.sh [--link-only|--purge]" >&2; exit 2; }
+  case ${1:-} in ""|--link-only|--purge) ;; *) echo "usage: ./uninstall.sh [--link-only|--purge]" >&2; exit 2 ;; esac
+  lock_commands
+  if [[ ${1:-} == --link-only ]]; then
+    uninstall_commands --link-only
+    return
+  fi
+  local unit="$HOME/.config/systemd/user/fcc-server.service" state skill
+  if [[ -e $unit || -L $unit ]]; then
+    if [[ -L $unit ]] || ! cmp -s -- "$HERE/systemd/fcc-server.service" "$unit"; then
+      echo "Not removing a modified service: $unit" >&2
+      exit 1
+    fi
+    systemctl --user disable --now fcc-server.service
+    state=$(systemctl --user show -p ActiveState --value fcc-server.service)
+    [[ $state == inactive || $state == failed ]] || { echo "fcc-server is not stopped" >&2; exit 1; }
+    rm -- "$unit"
+    systemctl --user daemon-reload
+  elif systemctl --user is-active --quiet fcc-server.service 2>/dev/null; then
+    echo 'Stop the externally managed fcc-server before uninstalling.' >&2
+    exit 1
+  fi
+  uninstall_commands
+  skill="$CLAUDE_DIR/skills/free-swarm"
+  if [[ ! -L $skill && ! -L $skill/SKILL.md ]] && cmp -s -- "$HERE/claude/skills/free-swarm/SKILL.md" "$skill/SKILL.md"; then
+    rm -- "$skill/SKILL.md"
+    rmdir -- "$skill" 2>/dev/null || :
+  fi
+  python3 -I - "$CLAUDE_DIR/CLAUDE.md" "$HOME/.tmux.conf" <<'PY'
+import os, re, sys
+for path in sys.argv[1:]:
+    if not os.path.exists(path): continue
+    t = open(path).read()
+    t = re.sub(r"\n?(<!-- free-swarm:start -->|# >>> free-swarm >>>).*?(<!-- free-swarm:end -->|# <<< free-swarm <<<)\n?", "\n", t, flags=re.S)
+    open(path, "w").write(t)
+PY
+  echo "If your Claude status line points at fcc-statusline, change it in $CLAUDE_DIR/settings.json."
+  [ "${1:-}" = --purge ] && rm -rf "$HOME/.fcc" && echo "removed ~/.fcc"
+  echo "Free Claude Code itself: uv tool uninstall free-claude-code"
+}

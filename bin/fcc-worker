@@ -1330,6 +1330,7 @@ cmd_retry() {
   local check=""
   [ -f "$w/check.sh" ] && check=$(cat "$w/check.sh")
   [[ $(meta_get "$w" check) != 1 || $check == *[![:space:]]* ]] || die "requested check is missing; not retrying"
+  [[ -n $(meta_get "$w" dir_id) ]] || die "older worker without directory identity; verify the directory and start a new run"
   same_task_dir "$w" "$(meta_get "$w" dir)" || die "task directory changed or unverified; not retrying"
   local engine takeover role diff=()
   engine=$(meta_get "$w" engine); takeover=$(meta_get "$w" takeover)

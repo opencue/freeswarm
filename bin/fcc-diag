@@ -335,8 +335,7 @@ def probe(model):
                                           "User-Agent": "fcc-diag"})
     start = time.time()
     try:
-        request = direct_request if custom else urllib.request.urlopen
-        r = json.load(request(req, timeout=PROBE_TIMEOUT))
+        r = json.load(direct_request(req, timeout=PROBE_TIMEOUT))
         took = time.time() - start
         calls = (r.get("choices") or [{}])[0].get("message", {}).get("tool_calls") or []
         ok = any("def is_prime" in (c.get("function", {}).get("arguments") or "") for c in calls)

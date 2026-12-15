@@ -129,6 +129,8 @@ if command -v tmux >/dev/null; then
   echo "free | solo | $PWD | read | example" > "$FCC_WORKER_DIR/tasks"
   strip=$(tmux split-window -d -v -l 2 -t "$TMUX_PANE" -P -F '#{pane_id}' 'sleep 20 # omx hud')
   before=$(tmux list-panes -F '#{pane_id} #{pane_height} #{pane_active}')
+  echo intact > "$FCC_WORKER_DIR/unrelated"
+  ln -s unrelated "$FCC_WORKER_DIR/.codex-hud.lock"
   for cmd in open run swarm; do
     case $cmd in
       open) bin/fcc-worker hud --open >/dev/null ;;
@@ -140,6 +142,7 @@ if command -v tmux >/dev/null; then
     [[ $(bin/fcc-worker hud --open) == "$pane" ]]
     [[ $(tmux display-message -pt "$pane" '#{pane_top}') -gt $(tmux display-message -pt "$strip" '#{pane_bottom}') ]]
     bin/codex-free-swarm hud close
+    grep -qx intact "$FCC_WORKER_DIR/unrelated"
     [[ $(tmux list-panes -F '#{pane_id} #{pane_height} #{pane_active}') == "$before" ]]
   done
   # Outside Codex retain the separately managed window and its return format.

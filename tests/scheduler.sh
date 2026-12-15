@@ -47,7 +47,10 @@ echo '{"type":"result","is_error":false,"result":"ok"}'
 STUB
 chmod +x "$tmp/model"
 ln -s "$tmp/model" "$tmp/fcc-codex"
-if "$worker" run -e codex -F off -d "$tmp" no-cli >/dev/null 2>&1; then exit 1; fi
+mkdir "$tmp/cli"
+for cmd in bash mkdir realpath stat paste fcc-codex; do ln -s "$(type -P "$cmd")" "$tmp/cli/$cmd"; done
+if PATH="$tmp/cli" "$worker" run -e codex -F off -d "$tmp" no-cli > "$tmp/missing" 2>&1; then exit 1; fi
+grep -q 'Codex CLI are required' "$tmp/missing"
 ln -s /bin/true "$tmp/codex"
 until_file() {
   for _ in {1..100}; do [[ -e $1 ]] && return; sleep .1; done
@@ -228,6 +231,7 @@ until_file "$FCC_WORKER_DIR/$busy/active"
 printf '{"ts":%s,"states":{"a/one":{"state":"ok"},"b/two":{"state":"slow"}}}\n' "$(date +%s)" > "$FCC_DIAG_CACHE"
 job=$(FCC_FREE_RETRIES=1 "$worker" run -k lean -d "$tmp/first" -n retry-check -a read -c false example)
 until_file "$FCC_WORKER_DIR/$job/queued"
+grep -q 'check code=1$' "$FCC_WORKER_DIR/$job/attempts.log"
 "$worker" stop "$job" >/dev/null
 until_file "$FCC_WORKER_DIR/$job/exit"
 grep -qx 130 "$FCC_WORKER_DIR/$job/exit"
@@ -273,4 +277,24 @@ job=$(FCC_WORKER_DIR=jobs FCC_DIAG_CACHE=diag.json "$worker" run -d other -n rel
 until_file "$FCC_WORKER_DIR/$job/exit"
 grep -q 'lane=fcc reason=ok' "$FCC_WORKER_DIR/$job/attempts.log"
 grep -qx 'model=right/one' "$FCC_WORKER_DIR/$job/meta"
+# Provider pressure is scoped to the endpoint, but the root slot cap is shared.
+touch hold
+one=$("$worker" run -k lean -d . -n cap-one example)
+until_file "$FCC_WORKER_DIR/$one/active"
+mkdir -p "$HOME/.fcc/endpoints/$endpoint"
+echo MODEL=right/two > "$HOME/.fcc/endpoints/$endpoint/.env"
+printf '{"ts":%s,"endpoint":"%s","healthy":["right/two"],"states":{"right/two":{"state":"ok"}}}\n' "$(date +%s)" "$endpoint" > remote.json
+two=$(FCC_URL=http://127.0.0.1:9999 FCC_DIAG_CACHE=remote.json "$worker" run -k lean -d . -n cap-two example)
+until_file "$FCC_WORKER_DIR/$two/active"
+grep -qx 'model=right/one' "$FCC_WORKER_DIR/$one/meta"
+grep -qx 'model=right/two' "$FCC_WORKER_DIR/$two/meta"
+printf '{"ts":%s,"healthy":["different/three"],"states":{"different/three":{"state":"ok"}}}\n' "$(date +%s)" > diag.json
+third=$("$worker" run -k lean -d other -n cap-three example)
+until_file "$FCC_WORKER_DIR/$third/queued"
+[[ ! -e $FCC_WORKER_DIR/$third/active && -e $FCC_WORKER_DIR/$one/active && -e $FCC_WORKER_DIR/$two/active ]]
+rm hold
+for id in "$one" "$two" "$third"; do
+  until_file "$FCC_WORKER_DIR/$id/exit"
+  grep -qx 0 "$FCC_WORKER_DIR/$id/exit"
+done
 echo 'scheduler: ok'

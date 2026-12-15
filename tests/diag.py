@@ -15,6 +15,11 @@ with tempfile.TemporaryDirectory() as home:
     os.environ.pop("FCC_URL", None)
     os.environ.pop("FCC_DIAG_CACHE", None)
     diag = runpy.run_path(str(Path(__file__).resolve().parents[1] / "bin/fcc-diag"))
+    with patch.dict(diag["ENV_CACHE"], NVIDIA_NIM_API_KEY='[{"value":"sample"}]'), \
+            patch("urllib.request.urlopen", side_effect=AssertionError("unsafe redirect")) as unsafe, \
+            patch.dict(diag["probe"].__globals__, direct_request=lambda *_a, **_kw: io.BytesIO(b'{}')):
+        assert diag["probe"]("nvidia_nim/example")[1] == "bad-output"
+        unsafe.assert_not_called()
     # Even a cold streak on every live model isn't a provider outage.
     live = {"first": ("ok", 1, ""), "second": ("slow", 2, ""), "dead": ("down", 1, "")}
     hist = {"first": (0, 10), "second": (1, 10)}
