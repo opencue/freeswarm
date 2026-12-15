@@ -114,7 +114,7 @@ def history_stats():
                 fields = dict(x.split("=", 1) for x in line.split() if "=" in x)
                 if "lane" in fields:
                     attempts.append(fields)
-                elif attempts and " check " in line and fields.get("code") != "0":
+                elif attempts and " check " in line and (fields.get("reason") or fields.get("code") != "0"):
                     # The check follows its attempt; an apparent success may not have passed.
                     attempts[-1]["reason"] = fields.get("reason", "check")
         except OSError:
@@ -206,7 +206,19 @@ ENV_CACHE = {}
 # FreeLLMAPI (custom FCC provider, local router at :3001): its tool-capable models join
 # the routing pool after the direct providers above.
 FREELLMAPI_NAME = "FreeLLMAPI"
+FREELLMAPI_URL = "http://127.0.0.1:3001/v1"
+FREELLMAPI_FORMAT = "openai_chat"
 FREELLMAPI_MODELS = ["gpt-oss-120b", "qwen3.6-27b", "llama-3.3-70b", "auto"]
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+def direct_request(req, timeout):
+    # Never forward a local credential through an inherited proxy or redirect.
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect()).open(req, timeout=timeout)
 
 
 def custom_providers():
@@ -218,7 +230,9 @@ def custom_providers():
         return {}
     return {d["provider_id"]: d for d in rows if isinstance(d, dict)
             and isinstance(d.get("provider_id"), str) and d["provider_id"].strip()
-            and isinstance(d.get("base_url"), str) and d["base_url"].startswith(("http://", "https://"))}
+            and isinstance(d.get("base_url"), str) and d["base_url"].startswith(("http://", "https://"))
+            and (d.get("display_name") != FREELLMAPI_NAME or
+                 (d["base_url"] == FREELLMAPI_URL and d.get("api_format") == FREELLMAPI_FORMAT))}
 
 
 def freellmapi_models():
@@ -251,7 +265,8 @@ def probe(model):
                                           "User-Agent": "fcc-diag"})
     start = time.time()
     try:
-        r = json.load(urllib.request.urlopen(req, timeout=PROBE_TIMEOUT))
+        request = direct_request if custom else urllib.request.urlopen
+        r = json.load(request(req, timeout=PROBE_TIMEOUT))
         took = time.time() - start
         calls = (r.get("choices") or [{}])[0].get("message", {}).get("tool_calls") or []
         ok = any("def is_prime" in (c.get("function", {}).get("arguments") or "") for c in calls)

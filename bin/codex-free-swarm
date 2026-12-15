@@ -38,7 +38,7 @@ client_pid() {
 
 hud() (
   local root token pane pid height zoom bottom left width leader_pid strip="" strip_height=""
-  local rows top h prepare=() restore=()
+  local rows top h owner old="" launch prepare=() restore=()
   [[ -n ${TMUX:-} && -n ${TMUX_PANE:-} ]] || return 1
   root=$(realpath -m -- "${FCC_WORKER_DIR:-$HOME/.fcc/workers}") || return 1
   mkdir -p -- "$root" || return 1
@@ -48,11 +48,26 @@ hud() (
   token=$(printf '%s\0%s\0%s' "$TMUX_PANE" "$FCC_SESSION_ID" "$root" | sha256sum | cut -c1-24)
   read -r height zoom bottom left width leader_pid < <(tmux display-message -pt "$TMUX_PANE" \
       '#{pane_height} #{window_zoomed_flag} #{pane_bottom} #{pane_left} #{pane_width} #{pane_pid}') || return 1
-  # Respect a user's respawned/replaced pane even if it kept our option.
-  pane=$(tmux list-panes -t "$TMUX_PANE" -F '#{pane_id} #{pane_pid} #{pane_dead} #{@fcc_codex_hud}' |
-    awk -v key="$token" '$3==0 && $4==key ":" $2 {print $1; exit}')
+  # Ownership survives /new or /resume, but not a user replacing the HUD
+  # process. A stale thread's status/close must never touch its successor.
+  owner="$TMUX_PANE:$leader_pid"
+  local monitors
+  monitors=$(tmux list-panes -t "$TMUX_PANE" -F '#{pane_id} #{pane_pid} #{pane_dead} #{@fcc_codex_hud} #{@fcc_codex_owner}') || return 1
+  pane=$(awk -v key="$token" '$3==0 && $4==key ":" $2 {print $1; exit}' <<< "$monitors")
   if [[ $action != close && -n $pane ]]; then printf '%s\n' "$pane"; return 0; fi
   [[ $action != status ]] || return 1
+  launch=(-e "FCC_SESSION_ID=$FCC_SESSION_ID" -e "FCC_WORKER_DIR=$root" -e "FCC_LANG=${FCC_LANG:-en}"
+          -e "FCC_HUD_CLIENT_PID=$(client_pid "$leader_pid")" "$worker" hud --watch)
+  if [[ $action != close ]]; then
+    old=$(awk -v owner="$owner" '$3==0 && $5==owner && $4 ~ ("^[0-9a-f]+:" $2 "$") {print $1; exit}' <<< "$monitors")
+    if [[ -n $old ]]; then
+      tmux respawn-pane -k -t "$old" "${launch[@]}" || return 1
+      pid=$(tmux display-message -pt "$old" '#{pane_pid}') || return 1
+      tmux set-option -p -t "$old" @fcc_codex_hud "$token:$pid" || return 1
+      printf '%s\n' "$old"
+      return 0
+    fi
+  fi
 
   # Keep the OMX strip immediately below its leader, above the swarm HUD.
   read -r strip strip_height < <(tmux list-panes -t "$TMUX_PANE" \
@@ -78,13 +93,11 @@ hud() (
   if [[ -n $strip ]]; then
     prepare=(resize-pane -t "$TMUX_PANE" -y "$((height - rows - 1))" \;)
   fi
-  if ! read -r pane pid < <(tmux "${prepare[@]}" split-window -d -v -l "$rows" -t "${strip:-$TMUX_PANE}" -P -F '#{pane_id} #{pane_pid}' \
-      -e "FCC_SESSION_ID=$FCC_SESSION_ID" -e "FCC_WORKER_DIR=$root" -e "FCC_LANG=${FCC_LANG:-en}" \
-      -e "FCC_HUD_CLIENT_PID=$(client_pid "$leader_pid")" "$worker" hud --watch); then
+  if ! read -r pane pid < <(tmux "${prepare[@]}" split-window -d -v -l "$rows" -t "${strip:-$TMUX_PANE}" -P -F '#{pane_id} #{pane_pid}' "${launch[@]}"); then
     [[ -z $strip ]] || tmux resize-pane -t "$TMUX_PANE" -y "$height" 2>/dev/null
     return 1
   fi
-  if ! tmux set-option -p -t "$pane" @fcc_codex_hud "$token:$pid"; then
+  if ! tmux set-option -p -t "$pane" @fcc_codex_hud "$token:$pid" \; set-option -p -t "$pane" @fcc_codex_owner "$owner"; then
     if [[ $(tmux display-message -pt "$pane" '#{pane_pid}') == "$pid" ]]; then tmux kill-pane -t "$pane"; fi
     return 1
   fi

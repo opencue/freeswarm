@@ -10,6 +10,7 @@ mkdir -p "$tmp"/{bin,upstream/server,.fcc,custom}
 ln -s /bin/true "$tmp/bin/sleep"
 cat > "$tmp/bin/systemctl" <<'STUB'
 #!/usr/bin/env bash
+echo "$2" >> "$HOME/service-actions"
 if [[ $2 == show ]]; then echo 2468; fi
 STUB
 cat > "$tmp/bin/ss" <<'STUB'
@@ -81,9 +82,12 @@ if extras/freellmapi/setup.sh >> "$tmp/log" 2>&1; then exit 1; fi
 mv "$tmp/keys" "$tmp/.fcc/.env"
 if HEALTH=1 extras/freellmapi/setup.sh >> "$tmp/log" 2>&1; then exit 1; fi
 cmp "$tmp/data/.env" "$tmp/before"
+[[ $(tail -1 "$tmp/service-actions") == stop ]]
+if grep -qx enable "$tmp/service-actions"; then exit 1; fi
 [[ ! -e $tmp/data/freellmapi.config.json && ! -e $tmp/unsafe ]]
 grep -qF "EnvironmentFile=$tmp/data/.env" "$tmp/.config/systemd/user/freellmapi.service"
 FAKE_KEY=fixture-rotated extras/freellmapi/setup.sh >> "$tmp/log"
+[[ $(wc -l < "$tmp/imports") == 1 && $(tail -1 "$tmp/service-actions") == enable ]]
 [[ -s $tmp/imports && ! -e $tmp/data/freellmapi.config.json ]]
 ! grep -R -qE 'fixture-(nim|legacy)' "$tmp/data" || exit 1
 grep -qx 'FREELLMAPI_KEY=fixture-rotated' "$tmp/data/.env"
@@ -95,6 +99,7 @@ for extra in HOST=0.0.0.0 PORT=3002 FREEAPI_DB_PATH=/wrong NODE_OPTIONS=--versio
   cp "$tmp/configured" "$tmp/data/.env"
 done
 if LISTENER=1234 extras/freellmapi/setup.sh >> "$tmp/log" 2>&1; then exit 1; fi
+[[ $(tail -1 "$tmp/service-actions") == stop ]]
 cmp "$tmp/data/.env" "$tmp/configured"
 touch "$tmp/src/server/.env"
 if extras/freellmapi/setup.sh >> "$tmp/log" 2>&1; then exit 1; fi
@@ -118,7 +123,15 @@ def mock(req, timeout):
         with (pathlib.Path.home() / ".fcc/.env").open("a") as f:
             f.write("FCC_CUSTOM_PROVIDERS='" + json.dumps([provider]) + "'\n")
     return io.BytesIO(json.dumps({"applied": True, "custom_provider_id": pid}).encode())
-urllib.request.urlopen = mock
+class Local:
+    open = staticmethod(mock)
+def build(*handlers):
+    assert any(isinstance(h, urllib.request.ProxyHandler) and not h.proxies for h in handlers)
+    assert any(isinstance(h, urllib.request.HTTPRedirectHandler) and
+               h.redirect_request(None,None,None,None,None,None) is None for h in handlers)
+    return Local()
+urllib.request.build_opener = build
+urllib.request.urlopen = lambda *a, **k: (_ for _ in ()).throw(AssertionError("used default proxies"))
 PY
 if LISTENER=1234 extras/freellmapi/register-fcc.sh >> "$tmp/log" 2>&1; then exit 1; fi
 [[ ! -e $tmp/requested ]]

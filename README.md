@@ -41,7 +41,8 @@ Start a new Codex thread in your project and ask:
 Codex plans the split, runs one batch and verifies the evidence. In tmux,
 each Codex pane gets its **own HUD below it**, scoped to the current thread.
 It stays visible between batches, even after a failure. Repeated launches
-reuse it; closing it never stops workers or another pane's HUD. On small
+reuse it; closing it never stops workers or another pane's HUD. After
+`/new` or `/resume`, the next launch reuses the pane for the new thread. On small
 panes the HUD trims step history before summarizing excess workers.
 
 ```bash

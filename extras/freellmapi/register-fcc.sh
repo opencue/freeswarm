@@ -24,8 +24,8 @@ def stored():
 existing = stored()
 if len(existing) > 1 or (existing and not existing[0].get("provider_id")):
     sys.exit("Resolve invalid or duplicate FreeLLMAPI entries in FCC admin first")
-values = {"display_name": "FreeLLMAPI", "base_url": "http://127.0.0.1:3001/v1",
-          "api_format": "openai_chat",
+values = {"display_name": diag["FREELLMAPI_NAME"], "base_url": diag["FREELLMAPI_URL"],
+          "api_format": diag["FREELLMAPI_FORMAT"],
           "model_ids": ["auto", "gpt-oss-120b", "qwen3.6-27b", "llama-3.3-70b",
                         "glm-5.3-flash", "qwen3.5-397b"]}
 # A new provider takes its key as {"revision": null, "entries": [...]}; an update keeps the
@@ -43,7 +43,7 @@ else:
 req = urllib.request.Request(fcc + "/admin/api/config/apply",
                              data=json.dumps({"values": {}, "custom_provider": mutation}).encode(),
                              headers={"Content-Type": "application/json"})
-d = json.load(urllib.request.urlopen(req, timeout=20))
+d = json.load(diag["direct_request"](req, timeout=20))
 saved = stored()
 expected_id = existing[0]["provider_id"] if existing else d.get("custom_provider_id")
 if (d.get("applied") is not True or d.get("errors") or len(saved) != 1 or not expected_id

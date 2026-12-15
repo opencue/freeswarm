@@ -107,7 +107,14 @@ for line in path.read_text().splitlines():
 if not required.items() <= values.items() or not values.get("ENCRYPTION_KEY"):
     sys.exit("Expected the configured database and a loopback-only service on port 3001")
 PY
-if [[ ! -s $DATA/freeapi.db ]] || ! grep -q '^FREELLMAPI_KEY=.' "$DATA/.env"; then
+# Import and service readiness are separate phases. A failed bind must not
+# replay a successful key import; a replacement DB does need bootstrapping.
+imported() {
+  [[ -s $DATA/freeapi.db ]] || return 1
+  grep -q '^FREELLMAPI_KEY=.' "$DATA/.env" ||
+    [[ -s $DATA/imported-db && $(cat "$DATA/imported-db") == "$(stat -c '%d:%i' "$DATA/freeapi.db")" ]]
+}
+if ! imported; then
   python3 -I - "$HERE/../../bin/fcc-diag" "$DATA/.env" "$SRC/server" <<'PY'
 import json, os, runpy, subprocess, sys
 diag = runpy.run_path(sys.argv[1])
@@ -143,6 +150,7 @@ if result.returncode:
     sys.exit("FreeLLMAPI import failed. Check the build and provider selection, then rerun setup.")
 print("imported keys:", [k["platform"] for k in cfg["keys"]])
 PY
+  stat -c '%d:%i' "$DATA/freeapi.db" > "$DATA/imported-db"
 fi
 
 mkdir -p "$HOME/.config/systemd/user"
@@ -159,7 +167,12 @@ unit = template.read_text().replace("%h/freellmapi", unit_path(src)).replace("%h
 (Path.home() / ".config/systemd/user/freellmapi.service").write_text(unit)
 PY
 systemctl --user daemon-reload
-systemctl --user enable freellmapi.service
+tmp=""
+stop_failed_start() {
+  systemctl --user stop freellmapi.service || :
+  [[ -z $tmp ]] || rm -f -- "$tmp"
+}
+trap stop_failed_start EXIT
 systemctl --user restart freellmapi.service
 
 # Wait for the server, then store the unified key next to the other secrets.
@@ -171,10 +184,10 @@ done
 KEY=$(cd "$SRC/server" && node -e 'const D=require("better-sqlite3");const db=new D(process.argv[1],{readonly:true});console.log(db.prepare("SELECT value FROM settings WHERE key=?").get("unified_api_key")?.value ?? "")' "$DATA/freeapi.db")
 [[ -n $KEY && $KEY != *[[:space:]]* ]] || { echo 'No valid unified API key found' >&2; exit 1; }
 tmp=$(mktemp "$DATA/.env.XXXXXX")
-trap 'rm -f -- "$tmp"' EXIT
 awk '!/^FREELLMAPI_KEY=/' "$DATA/.env" > "$tmp"
 printf 'FREELLMAPI_KEY=%s\n' "$KEY" >> "$tmp"
 mv -- "$tmp" "$DATA/.env"
+systemctl --user enable freellmapi.service
 trap - EXIT
 echo "FreeLLMAPI running on http://127.0.0.1:3001 (dashboard login: see $DATA/.env)"
 echo "Next: $HERE/register-fcc.sh  — adds it to FCC as a custom provider"

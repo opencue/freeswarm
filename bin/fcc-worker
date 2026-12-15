@@ -239,6 +239,9 @@ cmd_exec() {
     [ -n "$next" ] || break
     mv -f "$w/out.json" "$w/fcc.json" 2>/dev/null
     handoff "$w" "$reason" > "$w/handoff.txt"
+    # A queued retry may never start. Keep its verdict separate from the
+    # previous attempt (which is still recorded in attempts.log).
+    meta_set "$w" check_result ""
     rm -f "$w/active"
     meta_set "$w" switched_from "$(meta_get "$w" model) ($reason)"
     meta_set "$w" model "$next"
@@ -363,7 +366,7 @@ edit_status() {
   python3 -I - "$1" <<'PY'
 import json, sys
 calls, missing, failed = {}, {}, set()
-written = denied = False
+written = denied = malformed = False
 for line in open(sys.argv[1], errors="replace"):
     try: event = json.loads(line)
     except ValueError: continue  # may be reading a partial line
@@ -371,7 +374,13 @@ for line in open(sys.argv[1], errors="replace"):
     for b in (event.get("message") or {}).get("content") or []:
         if not isinstance(b, dict): continue
         if b.get("type") == "tool_use" and b.get("name") in ("Edit", "Write"):
-            calls[b.get("id")] = (b["name"], (b.get("input") or {}).get("file_path"))
+            params = b.get("input")
+            path = params.get("file_path") if isinstance(params, dict) else None
+            call_id = b.get("id")
+            if not isinstance(path, str) or not path.strip() or not isinstance(call_id, str) or not call_id:
+                malformed = True
+                continue
+            calls[call_id] = (b["name"], path)
         elif b.get("type") == "tool_result":
             name, path = calls.pop(b.get("tool_use_id"), (None, None))
             if not isinstance(path, str) or not path: continue
@@ -386,7 +395,7 @@ for line in open(sys.argv[1], errors="replace"):
                 if name == "Edit" and "File does not exist." in str(b.get("content")):
                     missing[path] = missing.get(path, 0) + 1
 status = "wrote" if written else "nowrites"
-print(max(missing.values(), default=0), "denied" if denied else "failed" if failed or calls else status)
+print(max(missing.values(), default=0), "denied" if denied else "failed" if malformed or failed or calls else status)
 PY
 }
 
@@ -1027,6 +1036,10 @@ cmd_status() {
 
 cmd_result() {
   local w="$ROOT/${1:?ID}"; [ -d "$w" ] || die "no worker $1"
+  if [[ ! -s $w/out.json ]]; then
+    echo "(no output yet)"
+    return 0
+  fi
   python3 -I -c 'import json,sys
 raw=open(sys.argv[1]).read().strip()
 try:
@@ -1155,7 +1168,13 @@ cmd_takeover() {
 
 cmd_retry() {
   local id=${1:?ID}; shift
-  local w; w=$(ls -d "$ROOT"/*"$id"* 2>/dev/null | head -1)
+  [[ $id != */* && $id != . && $id != .. ]] || die "invalid worker id"
+  local w="$ROOT/$id" matches
+  if [[ ! -d $w ]]; then
+    matches=("$ROOT"/*"$id"*/)
+    (( ${#matches[@]} == 1 )) || die "ambiguous worker id"
+    w=${matches[0]%/}
+  fi
   [ -d "$w" ] || die "no worker $id"
   is_running "$w" && die "$(basename "$w") is still running (stop it first)"
   local m=""
@@ -1163,11 +1182,14 @@ cmd_retry() {
   local check=""
   [ -f "$w/check.sh" ] && check=$(cat "$w/check.sh")
   [[ $(meta_get "$w" check) != 1 || -n $check ]] || die "requested check is missing; not retrying"
-  local engine takeover
+  local engine takeover role diff=()
   engine=$(meta_get "$w" engine); takeover=$(meta_get "$w" takeover)
+  role=$(meta_get "$w" role)
+  if [[ -f $w/diff.patch ]]; then diff=(-D "$w/diff.patch")
+  elif [[ $role == bughunter* ]]; then die "missing review diff; not retrying"; fi
   cmd_run -e "${engine:-claude}" -F "${takeover:-on}" ${check:+-c "$check"} -n "$(meta_get "$w" name)-r" -d "$(meta_get "$w" dir)" -a "$(meta_get "$w" allow)" \
     -t "$(meta_get "$w" timeout)" -k "$(meta_get "$w" kind)" ${m:+-m "$m"} \
-    -- "$(cat "$w/prompt.txt")"
+    -x "$(meta_get "$w" adddir)" -R "$role" "${diff[@]}" -P "$w/prompt.txt"
 }
 
 cmd_clean() {

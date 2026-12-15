@@ -6,7 +6,7 @@ tmp=$(mktemp -d)
 export PATH="$tmp:$(getconf PATH)" HOME=$tmp FCC_WORKER_DIR="$tmp/jobs"
 export FCC_BIN_DIR="$tmp" FCC_CLAUDE_BIN="$tmp/model" FCC_DIAG_CACHE="$tmp/diag.json"
 export FCC_MAX_ACTIVE=1 FCC_FREE_RETRIES=0 FCC_CHECK_TIMEOUT=30 FCC_STALL=20
-unset TMUX TMUX_PANE
+unset TMUX TMUX_PANE FCC_URL
 cleanup() {
   "$worker" stop all >/dev/null 2>&1 || :
   rm -rf -- "$tmp"
@@ -112,6 +112,21 @@ grep -qx 'model=b/two' "$FCC_WORKER_DIR/$fallback/meta"
 rm hold
 until_file "$FCC_WORKER_DIR/$fallback/exit"
 grep -qx 0 "$FCC_WORKER_DIR/$fallback/exit"
+until_file "$FCC_WORKER_DIR/$busy/exit"
+# A failed check followed by a cancelled, still queued retry isn't that
+# retry's check result. The failed check remains in the first attempt log.
+printf '{"ts":%s,"states":{"b/two":{"state":"ok"}}}\n' "$(date +%s)" > "$FCC_DIAG_CACHE"
+touch hold
+busy=$("$worker" run -k lean -d . -n busy-check -a read example)
+until_file "$FCC_WORKER_DIR/$busy/active"
+printf '{"ts":%s,"states":{"a/one":{"state":"ok"},"b/two":{"state":"slow"}}}\n' "$(date +%s)" > "$FCC_DIAG_CACHE"
+job=$(FCC_FREE_RETRIES=1 "$worker" run -k lean -d "$tmp/first" -n retry-check -a read -c false example)
+until_file "$FCC_WORKER_DIR/$job/queued"
+"$worker" stop "$job" >/dev/null
+until_file "$FCC_WORKER_DIR/$job/exit"
+grep -qx 130 "$FCC_WORKER_DIR/$job/exit"
+[[ $(grep '^check_result=' "$FCC_WORKER_DIR/$job/meta" | tail -1) == check_result= ]]
+rm hold
 until_file "$FCC_WORKER_DIR/$busy/exit"
 # Cold cache with a known default still has a per-provider cap.
 echo '{}' > "$FCC_DIAG_CACHE"

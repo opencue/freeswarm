@@ -34,6 +34,9 @@ with tempfile.TemporaryDirectory() as home:
         "12:00:02 lane=fcc reason=ok code=0\n12:00:03 check code=1 reason=check-error\n"
     )
     assert diag["history_stats"]() == {}
+    (job / "attempts.log").write_text(
+        "12:00:00 lane=fcc reason=ok code=0\n12:00:01 check code=0 reason=stopped\n")
+    assert diag["history_stats"]() == {}
     bad = [None, 42, [], {}, {"model": False}, {"model": []}, "", " "]
     fallbacks = diag["fallback_models"]
     assert fallbacks(json.dumps(bad + [{"model": "a/b"}, "x/y"])) == ["a/b", "x/y"]
@@ -44,6 +47,13 @@ with tempfile.TemporaryDirectory() as home:
         bad + [{"provider_id": "incomplete"}, {"provider_id": [], "base_url": "x"}, good]
     )
     assert diag["custom_providers"]() == {"custom_test": good}
+    router = dict(good, display_name="FreeLLMAPI", api_format="openai_chat")
+    for bad_router in (dict(router, base_url="https://unrelated.invalid/v1"), dict(router, api_format="other")):
+        diag["ENV_CACHE"]["FCC_CUSTOM_PROVIDERS"] = json.dumps([bad_router])
+        assert not diag["freellmapi_models"]()
+        assert diag["probe"]("custom_test/auto")[1] == "skip"
+    diag["ENV_CACHE"]["FCC_CUSTOM_PROVIDERS"] = json.dumps([router])
+    assert "custom_test/auto" in diag["freellmapi_models"]()
     assert diag["first_key"]([{"value": None}]) == ""
     for reply, ok in [({"applied": True, "errors": []}, True),
                       ({"applied": True, "errors": ["MODEL"]}, False),

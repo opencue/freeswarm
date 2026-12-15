@@ -140,6 +140,19 @@ if command -v tmux >/dev/null; then
   done
   wait_text "$one" thread-one thread-two
   wait_text "$two" thread-two thread-one
+  # /new and /resume can change the thread without restarting the client.
+  # Rebind the existing pane; old-thread status and close cannot affect it.
+  dir=$FCC_WORKER_DIR/thread-three
+  mkdir "$dir"; echo $$ > "$dir/pid"
+  printf 'session=thread-three\nname=thread-three\n' > "$dir/meta"
+  [[ $(CODEX_THREAD_ID=thread-three "$live" hud) == "$one" ]]
+  wait_text "$one" thread-three thread-one
+  if "$live" hud status; then exit 1; fi
+  "$live" hud close
+  [[ $(CODEX_THREAD_ID=thread-three "$live" hud status) == "$one" ]]
+  [[ $("$live" hud) == "$one" && $(tmux list-panes | wc -l) == 6 ]]
+  wait_text "$one" thread-one thread-three
+  wait_text "$two" thread-two thread-three
   # A full six-worker wave must not scroll the HUD header out of view.
   for i in {2..6}; do
     dir=$FCC_WORKER_DIR/job-$i

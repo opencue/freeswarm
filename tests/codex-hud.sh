@@ -3,7 +3,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export FCC_WORKER_DIR="$(mktemp -d)" FCC_LANG=en CODEX_THREAD_ID=thread-one
 trap 'rm -rf -- "$FCC_WORKER_DIR"' EXIT
-unset FCC_SESSION_ID CLAUDE_CODE_SESSION_ID
+unset FCC_SESSION_ID CLAUDE_CODE_SESSION_ID FCC_URL FCC_BIN_DIR FREESWARM_BIN TMUX TMUX_PANE
+export HOME="$FCC_WORKER_DIR/home" PATH="$(getconf PATH):$PATH"
+mkdir "$HOME"
 for id in thread-one thread-two; do
   dir="$FCC_WORKER_DIR/$id"
   mkdir "$dir"
@@ -58,6 +60,25 @@ echo "claude | explicit | $PWD | read | example" >> "$FCC_WORKER_DIR/tasks"
 bin/fcc-worker swarm -f "$FCC_WORKER_DIR/tasks"
 grep -qx 'takeover=on' "$FCC_WORKER_DIR"/*-default-*/meta
 grep -qx 'model=claude' "$FCC_WORKER_DIR"/*-explicit-*/meta
+
+# Retry must preserve the evidence and validator, not just the prompt.
+echo diff > "$HOME/example.patch"
+id=$(bin/fcc-worker run -n original -d "$PWD" -k review -x "$HOME" -R bughunter-truncated -D "$HOME/example.patch" example)
+echo 1 > "$FCC_WORKER_DIR/$id/exit"
+retry=$(bin/fcc-worker retry "$id")
+grep -qx 'role=bughunter-truncated' "$FCC_WORKER_DIR/$retry/meta"
+grep -Fxq "adddir=$HOME" "$FCC_WORKER_DIR/$retry/meta"
+cmp "$HOME/example.patch" "$FCC_WORKER_DIR/$retry/diff.patch"
+
+# A queued stop has no model output, but wait still reports every job.
+rm "$FCC_WORKER_DIR/setsid"
+cat > "$FCC_WORKER_DIR/setsid" <<'STUB'
+#!/usr/bin/env bash
+echo 130 > "${!#}/exit"
+STUB
+chmod +x "$FCC_WORKER_DIR/setsid"
+if bin/fcc-worker swarm -w -f "$FCC_WORKER_DIR/tasks" > "$HOME/stopped"; then exit 1; fi
+[[ $(grep -c '^=== ' "$HOME/stopped") == 2 ]]
 
 # --no-systemd installations may serve FCC directly on loopback.
 ln -sfn /bin/false "$FCC_WORKER_DIR/systemctl"
