@@ -14,7 +14,7 @@ if [[ ${1:-} == hud ]]; then
 else
   if [[ ${1:-} == -c && -n ${2:-} ]]; then extra=(-c "$2"); shift 2; fi
   [[ $# == 1 && -f $1 ]] || usage
-  file=$(realpath -- "$1")
+  file=$1
 fi
 export FCC_SESSION_ID="${CODEX_THREAD_ID:-${FCC_SESSION_ID:-}}"
 [[ -n $FCC_SESSION_ID && ! $FCC_SESSION_ID =~ [[:cntrl:]] ]] || {
@@ -59,7 +59,8 @@ hud() (
   local root token pane pid height zoom bottom left width leader_pid strip="" strip_height=""
   local rows top h owner old="" launch prepare=() restore=()
   [[ -n ${TMUX:-} && -n ${TMUX_PANE:-} ]] || return 1
-  root=$(realpath -m -- "${FCC_WORKER_DIR:-$HOME/.fcc/workers}") || return 1
+  IFS= read -r -d '' root < <(realpath -zm -- "${FCC_WORKER_DIR:-$HOME/.fcc/workers}") || return 1
+  [[ ! $root =~ [[:cntrl:]] ]] || return 1
   mkdir -p -- "$root" || return 1
   # Only serialize lookup and split, never the workers themselves.
   exec 9>"$root/.codex-hud.lock" || return 1
@@ -135,5 +136,5 @@ if [[ $action != batch ]]; then
   exit 0
 fi
 # A missing, zoomed or small tmux pane must not block a batch.
-hud >/dev/null || :
+if hud >/dev/null; then export FCC_HUD_READY=1; fi
 exec "$worker" swarm --lean -f "$file" "${extra[@]}"

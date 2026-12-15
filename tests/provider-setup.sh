@@ -227,12 +227,17 @@ def build(*handlers):
 urllib.request.build_opener = build
 urllib.request.urlopen = lambda *a, **k: (_ for _ in ()).throw(AssertionError("used default proxies"))
 PY
+export WAS_ACTIVE=1  # registration checks the already running, pinned service
 if LISTENER=1234 extras/freellmapi/register-fcc.sh >> "$tmp/log" 2>&1; then exit 1; fi
 if DROPIN=/example/override.conf extras/freellmapi/setup.sh --check 2>/dev/null; then exit 1; fi
 cp -a "$tmp/data" "$tmp/other-data"
 if FREELLMAPI_DATA="$tmp/other-data" extras/freellmapi/register-fcc.sh >> "$tmp/log" 2>&1; then exit 1; fi
 if FREELLMAPI_DIR="$tmp/other-src" extras/freellmapi/setup.sh --check >> "$tmp/log" 2>&1; then exit 1; fi
 if FCC_LISTENER=1234 extras/freellmapi/register-fcc.sh >> "$tmp/log" 2>&1; then exit 1; fi
+touch "$FREELLMAPI_DIR/changed-build"
+if extras/freellmapi/setup.sh --check >> "$tmp/log" 2>&1; then exit 1; fi
+if extras/freellmapi/register-fcc.sh >> "$tmp/log" 2>&1; then exit 1; fi
+rm "$FREELLMAPI_DIR/changed-build"
 [[ ! -e $tmp/requested ]]
 cp "$tmp/.fcc/.env" "$tmp/before-register"
 for invalid in '{}' '"bad"' '[12]' '[{}]'; do

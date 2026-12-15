@@ -45,6 +45,10 @@ reuse it; closing it never stops workers or another pane's HUD. Modern tmux
 can restart a failed viewer in place (with a crash-loop guard). After
 `/new` or `/resume`, the next launch reuses the pane for the new thread. On small
 panes the HUD trims step history before summarizing excess workers.
+Older Codex integrations get the same inline panel automatically when they
+start `fcc-worker run` or `fcc-worker swarm`. In Codex, `fcc-worker hud --open`
+also opens or reuses this split instead of hiding it in another window.
+This only changes the display; use `codex-free-swarm` for free-only execution.
 
 ```bash
 codex-free-swarm hud          # open or reuse this pane's monitor
@@ -72,6 +76,14 @@ Codex as **leader** does not require Codex as **worker**. A `free` row uses
 Claude Code CLI with an FCC model. A `codex` row uses `fcc-codex exec`
 with an FCC model and a separate Codex home. Install Codex CLI for that engine.
 In Claude Code, ask for **free swarm** or use the same batch command below.
+
+For a separate FCC server set `FCC_URL` and use `free` rows. The Codex
+worker engine uses local FCC settings and rejects custom endpoints. The
+default server keeps `~/.fcc`; other servers use `~/.fcc/endpoints/<id>`,
+where the ID is the first 24 hex digits of the URL's SHA-256 without trailing
+slashes. Run `fcc-diag` to see the required configuration path. Without its
+own `.env` a new endpoint uses server defaults, never local credentials or
+the default server's health history.
 
 ## Lean mode: no paid takeover
 
@@ -214,7 +226,7 @@ fcc-worker run -e codex -n x -d ~/wt/x -a write "…"            # free attempt 
 codex-free-swarm [-c CMD] tasks.txt  # lean + persistent Codex HUD
 codex-free-swarm hud [open|status|close]
 fcc-worker swarm --lean -f tasks.txt [-c CMD]
-fcc-worker hud [--watch|--open]       # this session; --open creates a separate tmux window
+fcc-worker hud [--watch|--open]       # --open: split below Codex, separate window outside Codex
 fcc-worker swarm -f tasks.txt [-t SEC] [-w]   # mixed swarm; -w waits, exit 0 only if all done
 fcc-worker top                     # live view, all sessions (tmux: prefix + F)
 fcc-worker status | result ID | log ID

@@ -47,6 +47,8 @@ echo '{"type":"result","is_error":false,"result":"ok"}'
 STUB
 chmod +x "$tmp/model"
 ln -s "$tmp/model" "$tmp/fcc-codex"
+if "$worker" run -e codex -F off -d "$tmp" no-cli >/dev/null 2>&1; then exit 1; fi
+ln -s /bin/true "$tmp/codex"
 until_file() {
   for _ in {1..100}; do [[ -e $1 ]] && return; sleep .1; done
   echo "Timed out: $1" >&2; return 1
@@ -248,4 +250,13 @@ mkdir "$tmp/empty"
 job=$(HOME=$tmp/empty "$worker" run -k lean -d . -n fresh-home -a read example)
 until_file "$FCC_WORKER_DIR/$job/exit"
 grep -qx 0 "$FCC_WORKER_DIR/$job/exit"
+# A shared explicit diagnostic cache must not send a different server
+# straight to paid takeover or tell it which model to run.
+ln -s /bin/true "$tmp/curl"
+printf '{"ts":%s,"healthy":[],"states":{"wrong/one":{"state":"ok"}}}\n' "$(date +%s)" > "$FCC_DIAG_CACHE"
+echo MODEL=wrong/default > "$tmp/.fcc/.env"
+job=$(FCC_URL=http://127.0.0.1:9999 "$worker" run -d . -n isolated -a read example)
+until_file "$FCC_WORKER_DIR/$job/exit"
+grep -q 'lane=fcc reason=ok' "$FCC_WORKER_DIR/$job/attempts.log"
+if grep -q '^model=wrong' "$FCC_WORKER_DIR/$job/meta"; then exit 1; fi
 echo 'scheduler: ok'

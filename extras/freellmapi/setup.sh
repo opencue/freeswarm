@@ -98,11 +98,6 @@ loaded_unit() {
 }
 service_unit check
 if [[ -f $HOME/.config/systemd/user/freellmapi.service ]]; then loaded_unit; fi
-if [[ ${1:-} == --check ]]; then
-  [[ -f $HOME/.config/systemd/user/freellmapi.service ]] || exit 1
-  router_healthy
-  exit
-fi
 was_active=0
 if systemctl --user is-active --quiet freellmapi.service; then
   [[ -f $HOME/.config/systemd/user/freellmapi.service ]] && router_healthy ||
@@ -118,11 +113,16 @@ export GIT_NO_REPLACE_OBJECTS=1
 build_id() {
   tar --sort=name --mtime=@0 -C "$1" -cf - . | sha256sum | cut -d' ' -f1
 }
-if [[ -e $SRC ]]; then
+if [[ -e $SRC || ${1:-} == --check ]]; then
   [[ -f $DATA/build.id && -d $SRC ]] || { echo 'Use a new FREELLMAPI_DIR, not an existing checkout.' >&2; exit 1; }
   digest=$(build_id "$SRC")
   [[ $(cat "$DATA/build.id") == "$revision $digest" ]] ||
     { echo 'FreeLLMAPI build changed. Restore it, or stop the service and move the modified build aside before rerunning setup at the same path.' >&2; exit 1; }
+  # Registration must verify the same pinned bytes as a setup rerun.
+  if [[ ${1:-} == --check ]]; then
+    [[ $was_active == 1 ]] || exit 1
+    exit 0
+  fi
 else
   mkdir -p "$(dirname "$SRC")"
   stage=$(mktemp -d "$SRC.stage.XXXXXXXX")
@@ -134,9 +134,11 @@ else
   git -C "$stage/upstream" archive --format=tar "$revision" | tar -xf - -C "$stage/build"
   (cd "$stage/build" && npm ci --no-audit --no-fund && npm run build)
   digest=$(build_id "$stage/build")
+  # Write the receipt first: if interrupted before publication a retry can
+  # rebuild, but a published directory must never lack its digest.
+  printf '%s %s\n' "$revision" "$digest" > "$DATA/build.id"
   mv -nT -- "$stage/build" "$SRC"
   [[ ! -e $stage/build ]] || exit 1
-  printf '%s %s\n' "$revision" "$digest" > "$DATA/build.id"
   rm -rf -- "$stage"
   trap - EXIT
 fi

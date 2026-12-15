@@ -28,7 +28,7 @@ if bin/fcc-worker hud --open --watch 2>/dev/null; then exit 1; fi
 export PATH="$FCC_WORKER_DIR:$PATH" FCC_DIAG_CACHE="$FCC_WORKER_DIR/cache"
 export FCC_CLAUDE_BIN=/bin/true
 echo '{}' > "$FCC_DIAG_CACHE"
-for cmd in setsid systemctl systemd-run fcc-codex; do ln -s /bin/true "$FCC_WORKER_DIR/$cmd"; done
+for cmd in setsid systemctl systemd-run fcc-codex codex; do ln -s /bin/true "$FCC_WORKER_DIR/$cmd"; done
 missing=$FCC_WORKER_DIR/missing
 mkdir "$missing"
 printf 'dir=%s\nkind=task\n' "$HOME/not-found" > "$missing/meta"
@@ -38,6 +38,16 @@ grep -qx 'reason=task-directory' "$missing/meta"
 if grep -q '^check_result=' "$missing/meta"; then exit 1; fi
 if FCC_SESSION_ID=$'bad\nsession=other' bin/fcc-worker run -n invalid -d "$PWD" example 2>/dev/null; then exit 1; fi
 if CODEX_THREAD_ID=$'bad\rvalue' bin/fcc-worker hud 2>/dev/null; then exit 1; fi
+# A symlink can hide a trailing newline; command substitution must never
+# silently select a sibling tree of the intended target.
+mkdir "$HOME/tree" "$HOME/tree"$'\n'
+ln -s "$HOME/tree"$'\n' "$HOME/alias"
+if bin/fcc-worker run -F off -d "$HOME/alias" example 2>/dev/null; then exit 1; fi
+if bin/fcc-worker run -F off -d "$PWD" -x "$HOME/alias" example 2>/dev/null; then exit 1; fi
+echo "free | first | $PWD | read | example" > "$FCC_WORKER_DIR/tasks"
+echo "free | bad | $HOME/alias | read | example" >> "$FCC_WORKER_DIR/tasks"
+if bin/fcc-worker swarm -F off -f "$FCC_WORKER_DIR/tasks" 2>/dev/null; then exit 1; fi
+! compgen -G "$FCC_WORKER_DIR/*-first-*" >/dev/null || exit 1
 echo "free | first | $PWD | read | example" > "$FCC_WORKER_DIR/tasks"
 echo "claude | paid | $PWD | read | example" >> "$FCC_WORKER_DIR/tasks"
 if bin/fcc-worker swarm -F off -f "$FCC_WORKER_DIR/tasks" 2>"$FCC_WORKER_DIR/error"; then exit 1; fi
@@ -96,7 +106,14 @@ if bin/fcc-worker swarm -w -f "$FCC_WORKER_DIR/tasks" > "$HOME/stopped"; then ex
 ln -sfn /bin/false "$FCC_WORKER_DIR/systemctl"
 printf '#!/usr/bin/env bash\n[[ ${!#} == http://127.0.0.1:9999/v1/models ]]\n' > "$FCC_WORKER_DIR/curl"
 chmod +x "$FCC_WORKER_DIR/curl"
-FCC_URL=http://127.0.0.1:9999/ bin/fcc-worker run -F off -d "$PWD" example >/dev/null
+printf '{"ts":%s,"endpoint":"local","healthy":[],"states":{"wrong/route":{"state":"ok"}}}\n' "$(date +%s)" > "$FCC_DIAG_CACHE"
+echo MODEL=wrong/default > "$HOME/.fcc/.env"
+remote=$(FCC_URL=http://127.0.0.1:9999/ bin/fcc-worker run -F off -d "$PWD" example)
+if FCC_URL=http://127.0.0.1:9999 bin/fcc-worker run -F off -e codex -d "$PWD" example 2>/dev/null; then exit 1; fi
+grep -qx 'model=' "$FCC_WORKER_DIR/$remote/meta"
+grep -Eq '^endpoint=[a-f0-9]{24}$' "$FCC_WORKER_DIR/$remote/meta"
+if bin/fcc-worker retry "$remote" 2>/dev/null; then exit 1; fi
+echo '{}' > "$FCC_DIAG_CACHE"
 ln -sfn /bin/false "$FCC_WORKER_DIR/curl"
 if bin/fcc-worker run -F off -d "$PWD" example 2>/dev/null; then exit 1; fi
 
@@ -105,7 +122,29 @@ if command -v tmux >/dev/null; then
   socket="$FCC_WORKER_DIR/tmux.sock"
   trap 'tmux -S "$socket" kill-server 2>/dev/null || :; rm -rf -- "$FCC_WORKER_DIR"' EXIT
   TMUX_PANE=$(tmux -S "$socket" -f /dev/null new-session -dP -F '#{pane_id}' 'sleep 20')
-  export TMUX_PANE TMUX="$socket,1,0" FCC_SESSION_ID=thread-two
+  export TMUX_PANE TMUX="$socket,1,0"
+  # Old Codex skills use the low-level commands, not the launcher. Each
+  # entry point must open the inline monitor itself without changing focus.
+  ln -sfn /bin/true "$FCC_WORKER_DIR/systemctl"
+  echo "free | solo | $PWD | read | example" > "$FCC_WORKER_DIR/tasks"
+  strip=$(tmux split-window -d -v -l 2 -t "$TMUX_PANE" -P -F '#{pane_id}' 'sleep 20 # omx hud')
+  before=$(tmux list-panes -F '#{pane_id} #{pane_height} #{pane_active}')
+  for cmd in open run swarm; do
+    case $cmd in
+      open) bin/fcc-worker hud --open >/dev/null ;;
+      run) bin/fcc-worker run -F off -d "$PWD" example >/dev/null ;;
+      swarm) bin/fcc-worker swarm -F off -f "$FCC_WORKER_DIR/tasks" >/dev/null ;;
+    esac
+    [[ $(tmux list-windows | wc -l) == 1 && $(tmux list-panes | wc -l) == 3 ]]
+    pane=$(bin/codex-free-swarm hud status)
+    [[ $(bin/fcc-worker hud --open) == "$pane" ]]
+    [[ $(tmux display-message -pt "$pane" '#{pane_top}') -gt $(tmux display-message -pt "$strip" '#{pane_bottom}') ]]
+    bin/codex-free-swarm hud close
+    [[ $(tmux list-panes -F '#{pane_id} #{pane_height} #{pane_active}') == "$before" ]]
+  done
+  # Outside Codex retain the separately managed window and its return format.
+  unset CODEX_THREAD_ID
+  export FCC_SESSION_ID=thread-two
   FCC_WORKER_DIR=$(realpath --relative-to="$PWD" "$FCC_WORKER_DIR") bin/fcc-worker hud --open >"$FCC_WORKER_DIR/a" & a=$!
   bin/fcc-worker hud --open >"$FCC_WORKER_DIR/b" & b=$!
   wait "$a"; wait "$b"

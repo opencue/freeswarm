@@ -12,6 +12,8 @@ from unittest.mock import patch
 with tempfile.TemporaryDirectory() as home:
     jobs = Path(home, "jobs")
     os.environ.update(HOME=home, FCC_WORKER_DIR=str(jobs), FCC_LANG="en")
+    os.environ.pop("FCC_URL", None)
+    os.environ.pop("FCC_DIAG_CACHE", None)
     diag = runpy.run_path(str(Path(__file__).resolve().parents[1] / "bin/fcc-diag"))
     # Even a cold streak on every live model isn't a provider outage.
     live = {"first": ("ok", 1, ""), "second": ("slow", 2, ""), "dead": ("down", 1, "")}
@@ -40,6 +42,11 @@ with tempfile.TemporaryDirectory() as home:
     assert diag["history_stats"]() == {}
     (job / "attempts.log").write_text(
         "12:00:00 lane=fcc reason=ok code=0\n12:00:01 check code=0 reason=stopped\n")
+    assert diag["history_stats"]() == {}
+    (job / "meta").write_text("model=first\ncheck=1\n")
+    (job / "attempts.log").write_text("12:00:00 lane=fcc reason=ok code=0\n")
+    assert diag["history_stats"]() == {}
+    (job / "meta").write_text("model=first\nendpoint=remote\n")
     assert diag["history_stats"]() == {}
     bad = [None, 42, [], {}, {"model": False}, {"model": []}, "", " "]
     fallbacks = diag["fallback_models"]
@@ -88,7 +95,16 @@ with tempfile.TemporaryDirectory() as home:
             patch("subprocess.run"), patch("sys.stdout", new=io.StringIO()):
         assert diag["main"]() == 0
     result = json.loads(cache.read_text())
-    assert result["suspect"] and not result["healthy"]
+    assert result["suspect"] and not result["healthy"] and result["endpoint"] == "local"
+    with patch.dict(os.environ, FCC_URL="http://127.0.0.1:9999/"):
+        other = runpy.run_path(str(Path(__file__).resolve().parents[1] / "bin/fcc-diag"))
+        assert other["HOST"] == "http://127.0.0.1:9999"
+        assert other["ENV"] != diag["ENV"] and other["CACHE"] != diag["CACHE"]
+        with patch.dict(other["main"].__globals__, server_ok=lambda: True), \
+                patch("sys.argv", ["fcc-diag", "--auto"]), patch("subprocess.run"), \
+                patch("sys.stdout", new=io.StringIO()):
+            assert other["main"]() != 0
+        assert not other["CACHE"].exists()
     worker = Path(__file__).resolve().parents[1] / "bin/fcc-worker"
     subprocess.run(["bash", "-c", """source <(sed -n '/^free_all_down() {/,/^}/p' "$1")
         declare -F free_all_down >/dev/null && ! free_all_down""", "_", worker],

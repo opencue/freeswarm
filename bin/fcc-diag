@@ -10,6 +10,7 @@ Quality order (best first) comes from real coding benchmarks on this machine;
 edit QUALITY to change it. Keys are never printed.
 """
 import concurrent.futures as cf
+import hashlib
 import json
 import os
 import re
@@ -50,11 +51,16 @@ if _ui_lang() == "en":
                 a[i] = x
         _p(*a, **k)
 
-HOST = os.environ.get("FCC_URL", "http://127.0.0.1:8082").rstrip("/")
-ENV = Path.home() / ".fcc/.env"
-LOG = Path.home() / ".fcc/logs/server.log"
+DEFAULT_HOST = "http://127.0.0.1:8082"
+HOST = (os.environ.get("FCC_URL") or DEFAULT_HOST).rstrip("/")
+ENDPOINT = "local" if HOST == DEFAULT_HOST else hashlib.sha256(HOST.encode()).hexdigest()[:24]
+ROUTE_HOME = Path.home() / ".fcc"
+if ENDPOINT != "local":
+    ROUTE_HOME = ROUTE_HOME / "endpoints" / ENDPOINT
+ENV = ROUTE_HOME / ".env"
+LOG = ROUTE_HOME / "logs/server.log"
 WORKERS = Path(os.getenv("FCC_WORKER_DIR", Path.home() / ".fcc/workers"))
-CACHE = Path(os.getenv("FCC_DIAG_CACHE", Path.home() / ".fcc/diag.json"))
+CACHE = Path(os.getenv("FCC_DIAG_CACHE") or ROUTE_HOME / "diag.json")
 
 # Best → worst for agentic coding (tool use + code), measured 2026-12-07.
 QUALITY = [
@@ -109,15 +115,19 @@ def history_stats():
             if log.stat().st_mtime < cutoff:
                 continue
             lines = meta.read_text(errors="replace").splitlines()
+            if next((l[9:] for l in lines if l.startswith("endpoint=")), "local") != ENDPOINT:
+                continue
+            checked = "check=1" in lines
             attempts = []
             for line in log.read_text(errors="replace").splitlines():
                 fields = dict(x.split("=", 1) for x in line.split() if "=" in x)
                 if "lane" in fields:
                     attempts.append(fields)
-                elif (attempts and attempts[-1].get("reason") == "ok" and " check " in line
-                      and (fields.get("reason") or fields.get("code") != "0")):
+                elif attempts and attempts[-1].get("reason") == "ok" and " check " in line:
                     # The check follows its attempt; an apparent success may not have passed.
-                    attempts[-1]["reason"] = fields.get("reason", "check")
+                    attempts[-1]["checked"] = True
+                    if fields.get("reason") or fields.get("code") != "0":
+                        attempts[-1]["reason"] = fields.get("reason", "check")
         except OSError:
             continue
         # Models of the free attempts in order: each retry logs "switched_from=<model> (<reason>)";
@@ -129,6 +139,8 @@ def history_stats():
         free = [a for a in attempts if a.get("lane") == "fcc"]
         for model, a in zip(seq, free):
             reason = a.get("reason", "")
+            if checked and reason == "ok" and not a.get("checked"):
+                continue
             if not model or model == "claude" or reason in NEUTRAL:
                 continue
             ok, n = stats.get(model, (0, 0))
@@ -399,6 +411,9 @@ def main():
         print("  → systemctl --user restart fcc-server ; journalctl --user -u fcc-server -n 50")
         return 2
 
+    if ENDPOINT != "local" and not ENV.is_file():
+        print(f"  no endpoint configuration at {ENV}; keeping server defaults")
+        return 2 if auto else 0
     env = env_values()
     ENV_CACHE.update(env)
     chain = [env.get("MODEL", "")] + fallback_models(env.get("MODEL_FALLBACKS"))
@@ -482,7 +497,7 @@ def main():
     # write cache
     states = {m: {"state": results[m][0], "seconds": round(results[m][1], 2), "detail": results[m][2]}
               for m in models}
-    cache_data = {"ts": int(time.time()), "ranked": best, "healthy": healthy, "states": states,
+    cache_data = {"ts": int(time.time()), "endpoint": ENDPOINT, "ranked": best, "healthy": healthy, "states": states,
                   "suspect": suspect}
     tmp = CACHE.with_suffix(".tmp")
     tmp.write_text(json.dumps(cache_data))

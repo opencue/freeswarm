@@ -23,6 +23,17 @@ cat > "$tmp/missing.jsonl" <<'JSON'
 {"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tool_2","is_error":true,"content":"<tool_use_error>File does not exist.</tool_use_error>"}]}}
 JSON
 
+# Claude can omit is_error on success, but an empty tool_result is not
+# a successful write without a matching structured edit receipt.
+(
+  source <(sed -n '/^edit_status() {/,/^}/p' bin/fcc-worker)
+  sed -n '1s/"Edit"/"Write"/p' "$tmp/missing.jsonl" > "$tmp/receipt.jsonl"
+  echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tool_1"}]}}' >> "$tmp/receipt.jsonl"
+  [[ $(edit_status "$tmp/receipt.jsonl") == '0 failed' ]]
+  sed -i '2s/{/{"tool_use_result":{"type":"create","filePath":"\/fixture\/lean-swarm.sh","structuredPatch":[]},/' "$tmp/receipt.jsonl"
+  [[ $(edit_status "$tmp/receipt.jsonl") == '0 wrote' ]]
+)
+
 cat > "$FCC_CLAUDE_BIN" <<'FAKE'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -93,6 +104,7 @@ echo '{"type":"item.completed","item":{"type":"agent_message","text":"read ok"}}
 echo '{"type":"turn.completed"}'
 FAKE
 chmod +x "$tmp/fcc-codex"
+ln -s /bin/true "$tmp/codex"
 echo "codex | cx | $tmp/read | read | Inspect" > "$HOME/tasks"
 bin/fcc-worker swarm --lean -f "$HOME/tasks" > "$tmp/summary"
 grep -q ' done check=- | read ok' "$tmp/summary"

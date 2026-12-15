@@ -121,10 +121,11 @@ if command -v tmux >/dev/null; then
   live=$FCC_BIN_DIR/codex-free-swarm
   other_hud() { TMUX_PANE=$other CODEX_THREAD_ID=thread-two "$live" hud "$@"; }
   "$live" hud > "$tmp/a" & a=$!
-  "$live" hud > "$tmp/b" & b=$!
+  FCC_SESSION_ID=thread-one "$FCC_BIN_DIR/fcc-worker" hud --open > "$tmp/b" & b=$!
   other_hud > "$tmp/c" & c=$!
   wait "$a"; wait "$b"; wait "$c"
   cmp "$tmp/a" "$tmp/b"
+  [[ $(tmux list-windows | wc -l) == 1 ]]
   one=$(cat "$tmp/a"); two=$(cat "$tmp/c")
   [[ $one != "$two" && $(tmux list-panes | wc -l) == 6 ]]
   owner=$(tmux show-options -pqv -t "$one" @fcc_codex_owner)
@@ -231,6 +232,9 @@ fi
 rm "$FCC_BIN_DIR/fcc-worker" "$FCC_BIN_DIR/fcc-diag"
 echo replacement > "$FCC_BIN_DIR/fcc-diag"
 [[ ! -e $HOME/unlocked ]]
+ln -s /bin/false "$tmp/fault/sha256sum"
+if PATH="$tmp/fault:$PATH" ./uninstall.sh --link-only > /dev/null 2>&1; then exit 1; fi
+[[ -L $skill && -L $FCC_BIN_DIR/codex-free-swarm ]]
 ./uninstall.sh --link-only
 grep -qx replacement "$FCC_BIN_DIR/fcc-diag"
 [[ ! -L $skill && ! -L $FCC_BIN_DIR/codex-free-swarm && -f $tmp/preserved/SKILL.md ]]
@@ -255,7 +259,11 @@ export FCC_BIN_DIR="$tmp/full"
 ./install.sh --link-only > /dev/null
 rm "$tmp/full/codex-free-swarm"
 echo original > "$tmp/full/codex-free-swarm"
-ln -s /bin/true "$tmp/full/systemctl"
+cat > "$tmp/full/systemctl" <<'STUB'
+#!/usr/bin/env bash
+if flock -n "$FCC_BIN_DIR" true; then touch "$HOME/released-too-soon"; fi
+STUB
+chmod +x "$tmp/full/systemctl"
 isolated() {
   env -i HOME="$tmp" PATH="$tmp/full:$(getconf PATH)" FCC_BIN_DIR="$tmp/full" FCC_CLAUDE_BIN=/bin/true \
     NVIDIA_NIM_API_KEY=fixture "$@" >> "$tmp/full-log"
@@ -266,8 +274,13 @@ done
 [[ ! -L $tmp/full/fcc-worker ]]
 cmp "$tmp/full/fcc-worker" bin/fcc-worker
 grep -qx original "$tmp/full"/codex-free-swarm.bak-*
+mv "$tmp/full/codex-free-swarm" "$tmp/missing-copy"
+isolated ./uninstall.sh --link-only
+[[ ! -e $tmp/full/codex-free-swarm && -e $tmp/full/fcc-worker ]]
+mv "$tmp/missing-copy" "$tmp/full/codex-free-swarm"
 echo replacement > "$tmp/full/fcc-worker"
 isolated ./uninstall.sh
+[[ ! -e $tmp/released-too-soon ]]
 grep -qx original "$tmp/full/codex-free-swarm"
 grep -qx replacement "$tmp/full/fcc-worker"
 [[ ! -e $tmp/full/fcc-diag ]]

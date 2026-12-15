@@ -35,7 +35,12 @@ free | trace | /path/to/snapshot | read | Find the retry limit in worker.sh. Ret
 free | test | /path/to/test-copy | write | Create only tests/retry.sh with Write. Cover exhausted retries with a local stub. Return path and assertion.
 ```
 
-4. Run `codex-free-swarm tasks.txt` once for the wave. For a common writer
+4. Run `codex-free-swarm tasks.txt` once for the wave. It opens or reuses a
+   split **below this Codex** automatically. Never create a separate tmux
+   window. If the panel is missing, check `codex-free-swarm hud status` and
+   retry `codex-free-swarm hud` here. A zoomed pane or fewer than 12 rows
+   can prevent splitting; report that instead of moving a different pane.
+   For a common writer
    check, use e.g. `codex-free-swarm -c 'bash -n tests/retry.sh' tasks.txt`
    instead (Linux bubblewrap, read-only /work, no network). Use `free` rows
    by default; `codex` selects the FCC-routed Codex CLI. Never use `claude`,

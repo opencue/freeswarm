@@ -59,13 +59,46 @@ REVIEW_BASH="Bash(grep:*),Bash(ls:*),Bash(cat:*),Bash(head:*),Bash(tail:*),Bash(
 # Workers never get --dangerously-skip-permissions: anything not in -a is denied.
 set -euo pipefail
 
+die() { printf 'fcc-worker: %s\n' "$*" >&2; exit 2; }
+
+canonical_path() {
+  # Validate the NUL-delimited result before a command substitution can
+  # strip a trailing newline and silently switch to a different directory.
+  local path
+  IFS= read -r -d '' path < <(realpath -z "$@") || die "cannot resolve path"
+  [[ ! $path =~ [[:cntrl:]] ]] || die "invalid path"
+  printf '%s' "$path"
+}
+
 ROOT="${FCC_WORKER_DIR:-$HOME/.fcc/workers}"
 mkdir -p "$ROOT"
-ROOT=$(realpath -- "$ROOT")
-HELPERS=${FCC_BIN_DIR:-${FREESWARM_BIN:-$(dirname "$(realpath "$0")")}}
-HELPERS=$(realpath -m -- "$HELPERS")
+ROOT=$(canonical_path -- "$ROOT")
+worker_path=$(canonical_path -- "$0")
+HELPERS=${FCC_BIN_DIR:-${FREESWARM_BIN:-${worker_path%/*}}}
+HELPERS=$(canonical_path -m -- "$HELPERS")
 
-die() { printf 'fcc-worker: %s\n' "$*" >&2; exit 2; }
+# Keep diagnostics, routing and cooling-off decisions local to one server.
+# Unlabelled records predate endpoint selection and belong to the default.
+FCC_URL=${FCC_URL:-http://127.0.0.1:8082}
+while [[ $FCC_URL == */ ]]; do FCC_URL=${FCC_URL%/}; done
+[[ $FCC_URL == http://?* || $FCC_URL == https://?* ]] || die "invalid FCC_URL"
+FCC_ROUTE_ID=local
+route_home=$HOME/.fcc
+if [[ $FCC_URL != http://127.0.0.1:8082 ]]; then
+  FCC_ROUTE_ID=$(printf %s "$FCC_URL" | sha256sum | cut -c1-24)
+  [[ $FCC_ROUTE_ID =~ ^[a-f0-9]{24}$ ]] || die "cannot identify FCC endpoint"
+  route_home+=/endpoints/$FCC_ROUTE_ID
+fi
+export FCC_URL FCC_ROUTE_ID FCC_DIAG_CACHE=${FCC_DIAG_CACHE:-$route_home/diag.json}
+
+codex_path() {
+  local entry result="" dirs=()
+  IFS=: read -r -a dirs <<< "$PATH"
+  for entry in "${dirs[@]}"; do
+    [[ ${entry%/} == */cue/shims ]] || result+=${result:+:}$entry
+  done
+  printf %s "$result"
+}
 
 session_id() {
   local id="${FCC_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-${CODEX_THREAD_ID:-}}}"
@@ -85,7 +118,11 @@ validate_launch() {
   local name=$1 dir=$2 engine=$3 check=$4
   [[ -n $name && $name != */* && ! $name$dir =~ [[:cntrl:]] ]] || die "invalid worker name or path"
   case $engine in
-    codex) command -v fcc-codex >/dev/null || die "fcc-codex not found (free-claude-code)" ;;
+    codex)
+      # fcc-codex reads the local FCC settings, not FCC_URL.
+      [[ $FCC_ROUTE_ID == local ]] || die "fcc-codex does not support a custom FCC_URL"
+      ( PATH=$(codex_path); type -P fcc-codex >/dev/null && type -P codex >/dev/null ) ||
+        die "fcc-codex (free-claude-code) and Codex CLI are required" ;;
     claude) command -v "${FCC_CLAUDE_BIN:-$HOME/.local/bin/claude}" >/dev/null || die "Claude Code CLI not found" ;;
     *) die "-e must be claude or codex" ;;
   esac
@@ -134,9 +171,9 @@ cmd_run() {
   local prompt="${1:-}"
   [ -n "$prompt_file" ] && prompt=$(cat "$prompt_file")   # large prompts (a whole diff) stay off argv
   [ -n "$dir" ] && [ -d "$dir" ] || die "-d DIR must be an existing directory"
-  dir=$(realpath -- "$dir")
+  dir=$(canonical_path -- "$dir") || return 2
   if [[ -n $adddir ]]; then
-    adddir=$(realpath -- "$adddir")
+    adddir=$(canonical_path -- "$adddir") || return 2
     [[ -d $adddir && ! $adddir =~ [[:cntrl:]] ]] || die "invalid additional directory"
   fi
   local dir_id
@@ -151,9 +188,8 @@ cmd_run() {
   fi
   validate_launch "$name" "$dir" "$engine" "$check"
   # A manually started FCC (--no-systemd) has no service to query.
-  local url=${FCC_URL:-http://127.0.0.1:8082}
-  { [[ ${url%/} == http://127.0.0.1:8082 ]] && systemctl --user is-active --quiet fcc-server 2>/dev/null; } ||
-    curl -fs --max-time 3 -o /dev/null -- "${url%/}/v1/models" ||
+  { [[ $FCC_ROUTE_ID == local ]] && systemctl --user is-active --quiet fcc-server 2>/dev/null; } ||
+    curl -fs --max-time 3 -o /dev/null -- "$FCC_URL/v1/models" ||
     die "fcc-server is not running (start fcc-server or its systemd user service)"
   # FCC silently routes an unknown model to its default: reject a pinned -m it does not list.
   if [ -n "$model_override" ] && [ "$model_override" != claude ]; then
@@ -170,6 +206,11 @@ PY
     [ "$known" = no ] && die "unknown model '$model_override' — FCC would silently use its default (list: fcc-worker diag)"
   fi
 
+  # Legacy Codex skills may start workers directly or via 'swarm'. They
+  # share the launcher's per-pane lock and never create detached windows.
+  if [[ -n ${CODEX_THREAD_ID:-} && -n ${TMUX:-} && -n ${TMUX_PANE:-} && ${FCC_HUD_READY:-} != 1 ]]; then
+    codex_hud "$scope" >/dev/null 2>&1 || :
+  fi
   local id; id="$(date +%m%d-%H%M%S)-${name}-$$"
   local w="$ROOT/$id"; mkdir -m 700 -- "$w"
   printf '%s\n' "$prompt" > "$w/prompt.txt"
@@ -177,14 +218,14 @@ PY
 
   # Refresh model health first if the cache is missing or older than 15 min
   # (only on launch; flock stops parallel launches from probing at once).
-  local cache_file="${FCC_DIAG_CACHE:-$HOME/.fcc/diag.json}"
+  local cache_file=$FCC_DIAG_CACHE
   # A custom worker root or hand-started server may not have created it.
-  mkdir -p -- "$HOME/.fcc"
+  mkdir -p -- "$route_home"
   command -v flock >/dev/null || die "flock is required for slot reservations"
   if [ "$model_override" != claude ] && { [ ! -f "$cache_file" ] || [ $(( $(date +%s) - $(stat -c %Y "$cache_file") )) -gt 900 ]; }; then
     # Non-blocking: a foreground probe took 75-90 s and the caller got killed mid-probe
     # (lost worker, 2026-12-08). Route on the stale cache now; the refresh lands for the next launch.
-    setsid -f flock -n "$HOME/.fcc/diag.lock" env NO_COLOR=1 "$HELPERS/fcc-diag" --auto </dev/null >/dev/null 2>&1 || true
+    setsid -f flock -n "$route_home/diag.lock" env NO_COLOR=1 "$HELPERS/fcc-diag" --auto </dev/null >/dev/null 2>&1 || true
   fi
 
   # Determine model: -m override > healthy cache round-robin > empty
@@ -198,7 +239,10 @@ PY
       for w2 in "$ROOT"/*/; do is_running "${w2%/}" && running=$((running + 1)); done
       local arr=($cands)
       # round-robin over the ok models only; limited ones join when nothing ok is left
-      local okn; okn=$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(sum(1 for m in sys.argv[2:] if d["states"][m]["state"]=="ok"))' "${FCC_DIAG_CACHE:-$HOME/.fcc/diag.json}" "${arr[@]}" 2>/dev/null || echo 0)
+      local okn; okn=$(python3 -I -c 'import json,os,sys
+d=json.load(open(sys.argv[1]))
+if d.get("endpoint","local")==os.environ["FCC_ROUTE_ID"]:
+    print(sum(1 for m in sys.argv[2:] if d["states"][m]["state"]=="ok"))' "$cache_file" "${arr[@]}" 2>/dev/null || echo 0)
       [ "${okn:-0}" -ge 2 ] && arr=("${arr[@]:0:$okn}")
       model="${arr[$((running % ${#arr[@]}))]}"
     fi
@@ -207,6 +251,7 @@ PY
   printf 'dir=%s\nallow=%s\ntimeout=%s\nstarted=%s\nsession=%s\nname=%s\nmodel=%s\n' "$dir" "$allow" "$timeout" \
     "$(date +%s)" "$scope" "$name" "$model" > "$w/meta"
   [ -n "$model_override" ] && [ "$model_override" != claude ] && echo "pinned=1" >> "$w/meta"
+  meta_set "$w" endpoint "$FCC_ROUTE_ID"
   printf 'takeover=%s\nkind=%s\nadddir=%s\nengine=%s\n' "$takeover" "$kind" "$adddir" "$engine" >> "$w/meta"
   [ -n "$role" ] && meta_set "$w" role "$role"
   meta_set "$w" dir_id "$dir_id"
@@ -458,7 +503,12 @@ for line in open(sys.argv[1], errors="replace"):
         elif b.get("type") == "tool_result":
             name, path = calls.pop(b.get("tool_use_id"), (None, None))
             if not isinstance(path, str) or not path: continue
-            if not b.get("is_error"):
+            # Some Claude CLI versions omit is_error on success, but do
+            # attach the structured result for the changed file.
+            receipt = event.get("tool_use_result")
+            confirmed = (isinstance(receipt, dict) and receipt.get("filePath") == path
+                         and isinstance(receipt.get("structuredPatch"), list))
+            if b.get("is_error") is False or ("is_error" not in b and confirmed):
                 missing.pop(path, None)
                 failed.discard(path)
                 written = True
@@ -537,16 +587,12 @@ $(cat "$w/handoff.txt")"
     # plugins or hooks (with ~/.codex the free model stalled after its first tool call).
     # No CLAUDE_CODE_SESSION_ID: claude-fcc-hud shows this worker, claude-codex-hud must not too.
     codex=1; stall=${FCC_CODEX_STALL:-300}   # --json emits per item, not per token
-    local home=${FCC_CODEX_HOME:-$HOME/.fcc/codex-home} sb=read-only cx_path="" entry
+    local home=${FCC_CODEX_HOME:-$HOME/.fcc/codex-home} sb=read-only cx_path
     mkdir -p "$home"; [ -f "$home/config.toml" ] || echo '# lean home for fcc-worker -e codex' > "$home/config.toml"
     can_edit "$allow" && sb=workspace-write
     # A guard wrapper may look up the next codex on PATH. Prepending its
     # directory alone would still send it through Cue and replace CODEX_HOME.
-    local dirs=()
-    IFS=: read -r -a dirs <<< "$PATH"
-    for entry in "${dirs[@]}"; do
-      [[ ${entry%/} == */cue/shims ]] || cx_path+=${cx_path:+:}$entry
-    done
+    cx_path=$(codex_path)
     local cx=(exec --json --skip-git-repo-check --color never -C . -s "$sb" -c 'approval_policy="never"' -o "$w/last.md")
     [ -z "$lean_prompt" ] || cx+=(--ephemeral -c 'skills.include_instructions=false' -c 'project_doc_max_bytes=0')
     [ -n "$model" ] && cx+=(-m "$model")
@@ -672,8 +718,7 @@ print(o+i, 1 if hit else 0, 1 if think else 0)' "$w/out.json" "$off" 2>/dev/null
   if (( watch_edits )) && [[ -z $ATTEMPT_REASON ]]; then
     read -r failures writes < <(edit_status "$w/out.json") || ATTEMPT_REASON=failed
     if [[ $writes == denied ]]; then ATTEMPT_REASON=denied
-    elif (( failures )); then ATTEMPT_REASON=missing-edit
-    elif [[ $writes == failed ]]; then ATTEMPT_REASON=write-failed; fi
+    fi
   fi
   if [ -z "$ATTEMPT_REASON" ]; then
     local rc=0; last_result_ok "$w/out.json" || rc=$?
@@ -683,6 +728,8 @@ print(o+i, 1 if hit else 0, 1 if think else 0)' "$w/out.json" "$off" 2>/dev/null
     case "$(meta_get "$w" role)" in bughunter*) [ "$rc" -eq 3 ] && rc=0 ;; esac
     if [[ -n $lean_prompt && ( $rc == 2 || $rc == 4 ) ]]; then ATTEMPT_REASON=denied
     elif [ "$ATTEMPT_CODE" -ne 0 ] || [ "$rc" -eq 1 ] || [ "$rc" -eq 4 ]; then ATTEMPT_REASON=failed
+    elif (( watch_edits && failures )); then ATTEMPT_REASON=missing-edit
+    elif (( watch_edits )) && [[ $writes == failed ]]; then ATTEMPT_REASON=write-failed
     elif [ "$rc" -eq 2 ]; then meta_set "$w" denied_calls "$(grep -a '"type":"result"' "$w/out.json" | tail -1 | python3 -I -c 'import json,sys; print(len(json.loads(sys.stdin.read()).get("permission_denials") or []))' 2>/dev/null)"
     elif [ "$rc" -eq 3 ]; then ATTEMPT_REASON=notools; fi
     # A free write task that reports "done" without changing anything made it up.
@@ -730,7 +777,7 @@ PY
 stall_diag() {
   local w=$1 reason=$2
   local short
-  short=$(python3 -I - "$w" "$reason" "$HOME/.fcc" "$(meta_get "$w" model)" "$(meta_get "$w" started)" \
+  short=$(python3 -I - "$w" "$reason" "$route_home" "$(meta_get "$w" model)" "$(meta_get "$w" started)" \
             "$(ls -d "$ROOT"/*/ 2>/dev/null | while read -r d; do is_running "${d%/}" && echo x; done | wc -l)" <<'PY' 2>/dev/null
 import collections, json, os, re, sys, time
 from datetime import datetime
@@ -798,7 +845,9 @@ path = os.path.join(home, "cooldown.json")
 try: d = json.load(open(path))
 except Exception: d = {}
 if cool and model:  # never cool one of the last two usable models
-    try: states = json.load(open(os.path.join(home, "diag.json"))).get("states", {})
+    try:
+        cache = json.load(open(os.environ["FCC_DIAG_CACHE"]))
+        states = cache.get("states", {}) if cache.get("endpoint", "local") == os.environ["FCC_ROUTE_ID"] else {}
     except Exception: states = {}
     usable = [k for k, v in states.items() if k != model and v.get("state") in ("ok", "slow", "limited") and d.get(k, 0) <= now]
     cool = len(usable) >= 2
@@ -815,7 +864,7 @@ print(verdict)
 PY
 )
   [ -n "$short" ] && meta_set "$w" stall_diag "$short"
-  setsid -f flock -n "$HOME/.fcc/diag.lock" "$HELPERS/fcc-diag" --auto >/dev/null 2>&1 < /dev/null || true
+  setsid -f flock -n "$route_home/diag.lock" "$HELPERS/fcc-diag" --auto >/dev/null 2>&1 < /dev/null || true
 }
 
 # Handoff note for Claude: what the free worker already did, so it continues instead of restarting.
@@ -893,8 +942,9 @@ wrote_files() {
 # True when a fresh diag cache (<15 min, the refresh interval) says no free model is healthy
 # and fcc-diag did not flag that verdict as suspect (all probes failed locally while FCC served).
 free_all_down() {
-  python3 -I -c 'import json,sys,time
+  python3 -I -c 'import json,os,sys,time
 d=json.load(open(sys.argv[1]))
+if d.get("endpoint","local") != os.getenv("FCC_ROUTE_ID","local"): sys.exit(1)
 sys.exit(0 if time.time()-d.get("ts",0)<900 and not d.get("healthy") and not d.get("suspect") else 1)' \
     "${FCC_DIAG_CACHE:-$HOME/.fcc/diag.json}" 2>/dev/null
 }
@@ -905,11 +955,12 @@ meta_set() { printf '%s=%s\n' "$2" "$3" >> "$1/meta"; }
 # Free models worth trying, best first: ok > slow > limited (429 is temporary; FCC's own
 # fallback chain absorbs it), never down / bad-output / cooling down. Args: models to skip.
 candidates() {
-  python3 -I - "${FCC_DIAG_CACHE:-$HOME/.fcc/diag.json}" "$HOME/.fcc/cooldown.json" "$@" <<'PY' 2>/dev/null
-import json, sys, time
+  python3 -I - "$FCC_DIAG_CACHE" "$route_home/cooldown.json" "$@" <<'PY' 2>/dev/null
+import json, os, sys, time
 cache, coolf, skip = sys.argv[1], sys.argv[2], set(sys.argv[3:])
 try: d = json.load(open(cache))
 except Exception: sys.exit(0)
+if d.get("endpoint", "local") != os.environ["FCC_ROUTE_ID"]: sys.exit(0)
 if time.time() - d.get("ts", 0) > 1800: sys.exit(0)
 try: cool = json.load(open(coolf))
 except Exception: cool = {}
@@ -927,7 +978,7 @@ PY
 # provider is full moves to a model on a provider with room; only when every provider is
 # full does it wait ("queued") instead of piling up in the server queue and looking stalled.
 max_workers() {
-  local n=${FCC_MAX_WORKERS:-$(sed -n 's/^PROVIDER_MAX_CONCURRENCY=//p' "$HOME/.fcc/.env" 2>/dev/null | tail -1)}
+  local n=${FCC_MAX_WORKERS:-$(sed -n 's/^PROVIDER_MAX_CONCURRENCY=//p' "${route_home:-$HOME/.fcc}/.env" 2>/dev/null | tail -1)}
   [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -gt 0 ] && echo "$n" || echo 4
 }
 # Slots per provider. Defaults follow what the free tiers bear for Claude Code traffic
@@ -936,16 +987,17 @@ max_workers() {
 # Override: FCC_MAX_NVIDIA_NIM / FCC_MAX_OPEN_ROUTER / FCC_MAX_CEREBRAS, or FCC_MAX_WORKERS
 # for all. A provider that answered mostly 429 in the last minute gets 2 fewer slots (min 1).
 provider_state() {
-  python3 -I - "$(max_workers)" "${FCC_MAX_WORKERS:-}" "$HELPERS/fcc-serverstate" "$1" <<'PY' 2>/dev/null
+  python3 -I - "$(max_workers)" "${FCC_MAX_WORKERS:-}" "$HELPERS/fcc-serverstate" "$1" "${route_home:-$HOME/.fcc}" <<'PY' 2>/dev/null
 import json, os, subprocess, sys, time
 base, forced = int(sys.argv[1]), sys.argv[2]
 caps = {"nvidia_nim": 3, "open_router": 4, "cerebras": 1}
 out = {}
 st = {}
-path = os.path.expanduser("~/.fcc/serverstate.json")
+path = os.path.join(sys.argv[5], "serverstate.json")
 try:
     if not os.path.exists(path) or time.time() - os.path.getmtime(path) > 5:
-        subprocess.run([sys.argv[3]], capture_output=True, timeout=2, check=True)
+        subprocess.run([sys.argv[3], "--out", path, "--log", os.path.join(sys.argv[5], "logs/server.log")],
+                       capture_output=True, timeout=2, check=True)
     if time.time() - os.path.getmtime(path) <= 5:
         data = json.load(open(path))
         rows = data.get("providers") if isinstance(data, dict) else None
@@ -993,7 +1045,9 @@ claim_slot() {
     orig=$(meta_get "$w" model); m=$orig
     # A cold cache needn't mean an unknown provider. Reconsider on every poll.
     if [[ -z $m ]]; then
-      m=$(sed -n 's/^MODEL=//p' "$HOME/.fcc/.env" 2>/dev/null | tail -1 | tr -d "\"'\r")
+      if [[ -f $route_home/.env ]]; then
+        m=$(sed -n 's/^MODEL=//p' "$route_home/.env" 2>/dev/null | tail -1 | tr -d "\"'\r")
+      fi
     fi
     # A busy alternative must not send a retry back to a model that just failed.
     if [ "$(meta_get "$w" pinned)" = 1 ]; then cands=("$m")
@@ -1260,6 +1314,8 @@ cmd_retry() {
     w=${matches[0]%/}
   fi
   [ -d "$w" ] || die "no worker $id"
+  local endpoint; endpoint=$(meta_get "$w" endpoint)
+  [[ ${endpoint:-local} == "$FCC_ROUTE_ID" ]] || die "worker belongs to a different FCC endpoint"
   is_running "$w" && die "$(basename "$w") is still running (stop it first)"
   local m=""
   if [ "${1:-}" = -m ]; then m=${2:?model}; fi
@@ -1300,7 +1356,7 @@ cmd_help() {  # short cheatsheet; the long version is the comment at the top of 
     "fcc-worker review -d DIR [-b BASE]"
   printf '\n%s\n' "$(t "Vezérlés (fcc-worker …):" "Control (fcc-worker …):")"
   help_row 'top' "$(t "minden worker élőben (tmux: prefix + F)" "live view of every worker (tmux: prefix + F)")"
-  help_row 'hud [--watch|--open]' "$(t "saját munkamenet (élőben vagy tmux ablakban)" "this session only (live or in a tmux window)")"
+  help_row 'hud [--watch|--open]' "$(t "saját munkamenet (élőben vagy a Codex alatt)" "this session only (live or below Codex)")"
   help_row 'status' "$(t "mi fut, mi készült el, mi hibázott" "what runs, what finished, what failed")"
   help_row 'result <id>' "$(t "egy worker válasza" "a worker's answer")"
   help_row 'msg <id|all> "text"' "$(t "üzenet egy futó workernek" "message a running worker")"
@@ -1410,17 +1466,22 @@ top_action() {  # s|t|m|r [running ID...]
   printf '\033[H\033[2J'
 }
 
+codex_hud() {
+  CODEX_THREAD_ID="$1" FCC_WORKER_DIR="$ROOT" "${worker_path%/*}/codex-free-swarm" hud
+}
+
 cmd_hud() {
   local scope worker renderer target name window payload out previous="" height columns
   [[ $# -le 1 ]] || die "usage: fcc-worker hud [--watch|--open]"
   scope=$(session_id) || return 2
   [[ -n "$scope" ]] || die "no session: set FCC_SESSION_ID or run inside Codex or Claude Code"
-  worker=$(realpath "$0")
+  worker=$worker_path
   renderer="$(dirname "$worker")/claude-fcc-hud"
   unset FCC_HUD_ALL FCC_HUD_FORCE_ALIVE
   case "${1:-}" in
     --open)
       [[ -n "${TMUX_PANE:-}" && -n "${TMUX:-}" ]] || die "not in tmux; use fcc-worker hud --watch"
+      if [[ -n ${CODEX_THREAD_ID:-} ]]; then codex_hud "$scope"; return; fi
       target=$(tmux display-message -p -t "$TMUX_PANE" '#{session_id}')
       [[ -n "$target" ]] || die "cannot locate this tmux session"
       ROOT=$(realpath "$ROOT")
@@ -1588,7 +1649,7 @@ cmd_swarm() {
     fi
     engine=claude
     [[ $kind != codex ]] || engine=codex
-    d=$(realpath -- "$d")
+    d=$(canonical_path -- "$d") || return 2
     dir_id=$(task_dir_id "$d") || die "line $n: cannot identify task directory"
     dir_ids+=("$dir_id")
     validate_launch "$name" "$d" "$engine" "$row_check"
