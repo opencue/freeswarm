@@ -51,3 +51,11 @@ free | test | /path/to/test-copy | write | Create only tests/retry.sh with Write
    with a concrete correction; respect denials. Integrate verified changes,
    run required checks through the repo's queue and keep its review gates.
    Report verified results and any unfinished work, not raw worker logs.
+
+## Swarm guards (brief the coordinator)
+
+- Start each task brief with `fcc-worker brief NAME` to get the skeleton (GOAL, OWNS, DO NOT TOUCH, DONE WHEN, NOTES).
+- Give every writing worker an `OWNS:` line listing its files; paths must be disjoint — overlapping or nested paths abort the swarm before any worker starts.
+- Workers do not run full typecheck/test/build suites; the coordinator runs them once at the end.
+- New workers queue automatically while the host is overloaded (1-min load / CPU > `FCC_MAX_LOAD_PER_CPU` (default 2.5) or MemAvailable < `FCC_MIN_FREE_MB` (default 2000)).
+- Swarm rules are prepended to every task by default; use `--no-rules` to disable or `FCC_SWARM_RULES_FILE` to supply custom rules.

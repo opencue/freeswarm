@@ -5,7 +5,7 @@ worker=$(realpath "$(dirname "$0")/../bin/fcc-worker")
 tmp=$(mktemp -d)
 export PATH="$tmp:$(getconf PATH)" HOME=$tmp FCC_WORKER_DIR="$tmp/jobs"
 export FCC_BIN_DIR="$tmp" FCC_CLAUDE_BIN="$tmp/model" FCC_DIAG_CACHE="$tmp/diag.json"
-export FCC_MAX_ACTIVE=1 FCC_FREE_RETRIES=0 FCC_CHECK_TIMEOUT=30 FCC_STALL=20
+export FCC_MAX_LOAD_PER_CPU=0 FCC_MIN_FREE_MB=0 FCC_MAX_ACTIVE=1 FCC_FREE_RETRIES=0 FCC_CHECK_TIMEOUT=30 FCC_STALL=20
 unset TMUX TMUX_PANE FCC_URL FCC_HOME
 cleanup() {
   "$worker" stop all >/dev/null 2>&1 || :
