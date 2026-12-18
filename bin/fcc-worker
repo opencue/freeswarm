@@ -61,6 +61,37 @@ set -euo pipefail
 
 die() { printf 'fcc-worker: %s\n' "$*" >&2; exit 2; }
 
+# A. Swarm rules preamble — prints the rules block to stdout.
+swarm_rules() {
+  if [[ -n ${FCC_SWARM_RULES_FILE:-} && -r $FCC_SWARM_RULES_FILE ]]; then
+    cat -- "$FCC_SWARM_RULES_FILE"
+  else
+    cat <<'RULES'
+[swarm rules]
+- You are one of several parallel workers. If this brief has OWNS: lines, edit only those files.
+- Do not commit, push, merge or open pull requests.
+- Do not run full typecheck, test or build suites (tsc -b, a whole vitest/jest run, pnpm gate, make all).
+  Run only a targeted check for the files you own. The coordinator runs the full checks once at the end.
+- End your answer with: the files you changed, and the check you ran with its result.
+RULES
+  fi
+}
+
+# B. OWNS overlap check — pure function, reads LINE<TAB>ABSPATH on stdin.
+# Exits 1 with "line X and line Y both own PATH" on first conflict, else 0.
+owns_conflict() {  # stdin: LINE<TAB>ABSPATH; prints the first overlap (earlier line first), exit 1
+  awk -F '\t' '
+    NF < 2 || $1 !~ /^[0-9]+$/ { next }
+    { p = $2; while (p ~ /\/\.\//) sub(/\/\.\//, "/", p); sub(/\/\.$/, "", p); gsub(/\/+/, "/", p); sub(/(.)\/$/, "\\1", p)
+      for (i = 1; i <= n; i++) {
+        q = path[i]
+        if (p == q || index(p, q "/") == 1) hit = q; else if (index(q, p "/") == 1) hit = p; else continue
+        printf "line %s and line %s both own %s\n", line[i], $1, hit; bad = 1; exit 1
+      }
+      n++; path[n] = p; line[n] = $1 }
+    END { exit bad }'
+}
+
 canonical_path() {
   # Validate the NUL-delimited result before a command substitution can
   # strip a trailing newline and silently switch to a different directory.
@@ -1214,6 +1245,37 @@ PY
 provider_caps() { provider_state ""; }
 provider_backing_off() { [[ -n $1 ]] && provider_state "$1"; }
 
+# Host load gate: returns 0 (busy) when load/CPU > FCC_MAX_LOAD_PER_CPU (default 2.5)
+# or MemAvailable < FCC_MIN_FREE_MB (default 2000). A value of 0 disables that check.
+# Unreadable /proc files = not busy.
+host_busy() {
+  local loadavg_file=${FCC_PROC_LOADAVG:-/proc/loadavg}
+  local meminfo_file=${FCC_PROC_MEMINFO:-/proc/meminfo}
+  local nproc=${FCC_NPROC:-$(nproc 2>/dev/null || echo 1)}
+  local max_load_per_cpu=${FCC_MAX_LOAD_PER_CPU:-2.5}
+  local min_free_mb=${FCC_MIN_FREE_MB:-2000}
+
+  # Check load average
+  if [[ $max_load_per_cpu != 0 ]] && [[ -r $loadavg_file ]]; then
+    local load1
+    load1=$(awk '{print $1}' "$loadavg_file" 2>/dev/null) || load1=""
+    if [[ -n $load1 ]] && awk -v load="$load1" -v cpus="$nproc" -v limit="$max_load_per_cpu" 'BEGIN { exit (load/cpus > limit) ? 0 : 1 }'; then
+      return 0  # busy
+    fi
+  fi
+
+  # Check available memory
+  if [[ $min_free_mb != 0 ]] && [[ -r $meminfo_file ]]; then
+    local memavail_kb
+    memavail_kb=$(awk '/^MemAvailable:/ {print $2}' "$meminfo_file" 2>/dev/null) || memavail_kb=""
+    if [[ -n $memavail_kb ]] && (( memavail_kb < min_free_mb * 1024 )); then
+      return 0  # busy
+    fi
+  fi
+
+  return 1  # not busy
+}
+
 # Per-provider slots under a per-root cap (FCC_MAX_ACTIVE, default 6): the per-provider caps add
 # up to far more than the free tiers bear at once. May switch to a model on a provider with
 # room. Only capacity contention is retryable; lock and I/O errors fail closed.
@@ -1225,6 +1287,13 @@ claim_slot() {
   while :; do
     [ -f "$w/ctl.stop" ] && { rm -f "$w/queued"; return 130; }
     [ -f "$w/ctl.takeover" ] && [ "$(meta_get "$w" takeover)" != off ] && { rm -f "$w/queued"; return 0; }
+    # Host load gate: only new starts wait; running workers are never touched.
+    if host_busy; then
+      [ -f "$w/queued" ] || date +%s > "$w/queued"
+      meta_set "$w" waiting_reason host-load 2>/dev/null || true
+      sleep 3
+      continue
+    fi
     orig=$(meta_get "$w" model); m=$orig
     # A cold cache needn't mean an unknown provider. Reconsider on every poll.
     if [[ -z $m ]]; then
@@ -1551,6 +1620,18 @@ cmd_clean() {
   echo "removed $n finished worker(s) older than $days day(s)"
 }
 
+cmd_brief() {
+  local name=${1:-task}
+  cat <<EOF
+# $name
+GOAL: <one sentence: what must be true when you are done>
+OWNS: <files this worker may edit, comma separated>
+DO NOT TOUCH: <files or areas other workers own>
+DONE WHEN: <the exact check command and its expected result>
+NOTES: <context, links, gotchas>
+EOF
+}
+
 cmd_help() {  # short cheatsheet; the long version is the comment at the top of this file
   help_row() { printf '  %-28s %s\n' "$1" "$2"; }
   printf '%s\n\n' "$(t "fcc-worker — ingyenes LLM workerek" "fcc-worker — coding workers on free LLMs")"
@@ -1570,6 +1651,7 @@ cmd_help() {  # short cheatsheet; the long version is the comment at the top of 
   help_row 'retry <id> [-m claude|MODEL]' "$(t "egy befejezett worker feladatának újrafuttatása" "re-run a finished worker's task")"
   help_row 'diag [--auto]' "$(t "modellek állapota; --auto újrarangsorol (indításkor 15 percenként magától is)" "model health; --auto re-ranks routing (also runs every 15 min on launch)")"
   help_row 'clean [--days N]' "$(t "régi, befejezett workerek törlése" "delete old finished workers")"
+  help_row 'brief [NAME]' "$(t "brief-váz egy swarm-feladathoz" "brief skeleton for a swarm task")"
 }
 
 top_restore() {  # give the terminal back: echo on, cursor visible
@@ -1806,7 +1888,7 @@ PY
 
 # Mixed swarm from a task file. Every line is validated first, so a typo launches nothing.
 cmd_swarm() {
-  local OPTIND=1 file="" timeout=900 wait_flag=0 check="" opt lean=0 takeover=""
+  local OPTIND=1 file="" timeout=900 wait_flag=0 check="" opt lean=0 takeover="" rules=1
   while getopts "f:t:wc:F:-:" opt; do
     case $opt in
       f) file=$OPTARG ;; t) timeout=$OPTARG ;; w) wait_flag=1 ;;
@@ -1817,6 +1899,7 @@ cmd_swarm() {
       -) case $OPTARG in
            lean) lean=1; wait_flag=1 ;;
            wait) wait_flag=1 ;;
+           no-rules) rules=0 ;;
            *) die "unknown option --$OPTARG" ;;
          esac ;;
       *) die "bad option" ;;
@@ -1830,9 +1913,9 @@ cmd_swarm() {
   fi
   takeover=${takeover:-on}
   [[ $timeout =~ ^[1-9][0-9]*$ ]] || die "-t must be a positive number of seconds"
-  [ -f "$file" ] || die "usage: fcc-worker swarm -f FILE [--lean] [-F off] [-t SECONDS] [-w|--wait] [-c CMD]"
+  [ -f "$file" ] || die "usage: fcc-worker swarm -f FILE [--lean] [--no-rules] [-F off] [-t SECONDS] [-w|--wait] [-c CMD]"
   local kinds=() names=() dirs=() access=() tasks=() line kind name d acc task n=0
-  local checks=() dir_ids=() row_check engine dir_id
+  local checks=() dir_ids=() linenos=() row_check engine dir_id
   while IFS= read -r line || [ -n "$line" ]; do
     n=$((n + 1))
     [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
@@ -1866,9 +1949,71 @@ cmd_swarm() {
       task=$(cat "$bf")
     fi
     [ -n "$task" ] || die "line $n: missing TASK"
-    kinds+=("$kind"); names+=("$name"); dirs+=("$d"); access+=("$acc"); tasks+=("$task")
+    kinds+=("$kind"); names+=("$name"); dirs+=("$d"); access+=("$acc"); tasks+=("$task"); linenos+=("$n")
   done < "$file"
   [ ${#kinds[@]} -gt 0 ] || die "no tasks in $file"
+
+  # B. OWNS overlap check — before any worker starts
+  {
+    local i owns_line owns_paths abs_path
+    for i in "${!tasks[@]}"; do
+      [[ ${access[$i]} == read ]] && continue
+      while IFS= read -r owns_line; do
+        [[ -n $owns_line ]] || continue
+        owns_paths=${owns_line#*OWNS:}
+        owns_paths=$(trim "$owns_paths")
+        IFS=', ' read -ra paths <<< "$owns_paths"
+        for abs_path in "${paths[@]}"; do
+          [[ -n $abs_path ]] || continue
+          if [[ $abs_path != /* ]]; then
+            abs_path="${dirs[$i]}/$abs_path"
+          fi
+          abs_path=$(canonical_path -m -- "$abs_path") || die "line ${linenos[$i]}: invalid OWNS path: $abs_path"
+          printf '%d\t%s\n' "${linenos[$i]}" "$abs_path"
+        done
+      done < <(printf '%s\n' "${tasks[$i]}" | grep -E '^[[:space:]]*OWNS:')
+    done
+  } | owns_conflict || exit 2
+
+  # Warning: writing rows sharing same DIR without OWNS:
+  {
+    declare -A dir_has_owns=() dir_write_lines=()
+    for i in "${!tasks[@]}"; do
+      [[ ${access[$i]} == read ]] && continue
+      local d="${dirs[$i]}"
+      local has_owns=0
+      if printf '%s\n' "${tasks[$i]}" | grep -qE '^[[:space:]]*OWNS:'; then
+        has_owns=1
+      fi
+      dir_has_owns["$d,$i"]=$has_owns
+      dir_write_lines["$d"]+="${dir_write_lines["$d"]:+ }$i"
+    done
+    for d in "${!dir_write_lines[@]}"; do
+      local lines=(${dir_write_lines[$d]})
+      [[ ${#lines[@]} -ge 2 ]] || continue
+      local any_missing=0
+      for line in "${lines[@]}"; do
+        [[ ${dir_has_owns["$d,$line"]} -eq 0 ]] && any_missing=1
+      done
+      if (( any_missing )); then
+        for line in "${lines[@]}"; do
+          [[ ${dir_has_owns["$d,$line"]} -eq 0 ]] && printf 'warning: line %d writes in %s without OWNS:\n' "${linenos[$line]}" "$d" >&2
+        done
+      fi
+    done
+  }
+
+  # A. Swarm rules preamble — prefix each task when rules are ON
+  if (( rules )); then
+    local rules_block
+    rules_block=$(swarm_rules)
+    for i in "${!tasks[@]}"; do
+      tasks[$i]="${rules_block}
+
+${tasks[$i]}"
+    done
+  fi
+
   local i id extra failed=0 ids=() labels=()
   for i in "${!kinds[@]}"; do
     case "${kinds[$i]}" in free) extra=() ;; codex) extra=(-e codex) ;; claude) extra=(-m claude) ;; esac
@@ -1932,6 +2077,7 @@ case "${1:-}" in
   top) cmd_top ;;
   hud) shift; cmd_hud "$@" ;;
   swarm) shift; cmd_swarm "$@" ;;
+  brief) shift; cmd_brief "$@" ;;
   ""|help|-h|--help) cmd_help ;;
   *) printf 'fcc-worker: unknown command: %s\n\n' "$1" >&2; cmd_help >&2; exit 2 ;;
 esac

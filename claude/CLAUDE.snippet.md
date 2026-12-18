@@ -28,3 +28,11 @@ workers on free models (NVIDIA NIM, OpenRouter, Cerebras).
   GitGuardex BugHunter when gitguardex is installed, otherwise classic; BugHunter = (prompt + validator from gitguardex's bug-hunter.js via `fcc-bughunter`); CLEAN only when no
   finding anchors to a changed line. `-r classic [-f <focus>]` runs the older tool-using review.
 - Server down → `systemctl --user restart fcc-server`; logs `journalctl --user -u fcc-server`.
+
+## Swarm guards
+
+- Start each brief with `fcc-worker brief NAME` (prints GOAL, OWNS, DO NOT TOUCH, DONE WHEN, NOTES skeleton).
+- Every writing worker needs an `OWNS:` line with disjoint files; overlapping/nested paths abort before start.
+- Workers skip full typecheck/test/build — coordinator runs once.
+- New workers queue while host overloaded (load/CPU > `FCC_MAX_LOAD_PER_CPU` (2.5) or MemAvailable < `FCC_MIN_FREE_MB` (2000)).
+- Rules prepended by default; `--no-rules` disables, `FCC_SWARM_RULES_FILE` overrides.

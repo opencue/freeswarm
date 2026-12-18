@@ -118,6 +118,35 @@ provider limits. Configure FCC and any custom routes for free tiers only.
 Workers send their inputs to those providers. Do not include secrets or
 private data without permission.
 
+## Swarm guards
+
+Four built-in guards keep a swarm safe and predictable:
+
+**Rules preamble** — Every task gets a rules block prepended (unless `--no-rules` is passed).
+The block reminds workers: edit only `OWNS:` files, don't commit/push, skip full test/typecheck suites
+(the coordinator runs them once), and end with the files changed and the check result.
+Custom rules via `FCC_SWARM_RULES_FILE`.
+
+**OWNS overlap check** — Before any worker starts, `fcc-worker swarm` parses every `OWNS:` line,
+normalizes paths to absolute, and aborts (exit 2) if two rows own the same path or one path is a
+directory prefix of another (`a/b` vs `a/b/c.ts`). Error: `line X and line Y both own PATH`.
+Writing rows sharing a DIR without an `OWNS:` line warn but continue.
+
+**Brief skeleton** — `fcc-worker brief [NAME]` prints a ready-to-fill template:
+```
+# NAME
+GOAL: <one sentence: what must be true when you are done>
+OWNS: <files this worker may edit, comma separated>
+DO NOT TOUCH: <files or areas other workers own>
+DONE WHEN: <the exact check command and its expected result>
+NOTES: <context, links, gotchas>
+```
+
+**Host load gate** — In `claim_slot`, new workers wait (re-queue with `waiting_reason=host-load`)
+while the 1-minute load average / CPU count > `FCC_MAX_LOAD_PER_CPU` (default `2.5`)
+or MemAvailable < `FCC_MIN_FREE_MB` (default `2000`). Set either to `0` to disable.
+Running workers are never affected.
+
 ## How routing works
 
 ```mermaid

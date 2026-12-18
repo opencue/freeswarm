@@ -6,7 +6,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 export PATH="$tmp:$(getconf PATH):$PATH"
 export HOME=$tmp FCC_WORKER_DIR="$tmp/.fcc/workers" FCC_SESSION_ID=test
-export FCC_DIAG_CACHE="$HOME/.fcc/diag.json" FCC_MAX_ACTIVE=6 FCC_FREE_RETRIES=1
+export FCC_MAX_LOAD_PER_CPU=0 FCC_MIN_FREE_MB=0 FCC_DIAG_CACHE="$HOME/.fcc/diag.json" FCC_MAX_ACTIVE=6 FCC_FREE_RETRIES=1
 export FCC_CLAUDE_BIN="$tmp/fake" FCC_REQUIRE_WRITES=1 FCC_LEAN_MAX_TURNS=8
 export FCC_BIN_DIR="$tmp" FCC_TEST_SECRET=private-sentinel
 export NVIDIA_API_KEY=sentinel GH_TOKEN=sentinel OPENAI_API_KEY=sentinel ANTHROPIC_CUSTOM_HEADERS=sentinel
