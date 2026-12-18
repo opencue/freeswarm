@@ -1,6 +1,6 @@
 ---
 name: free-swarm
-description: Run an agent swarm with free FCC workers or manage its per-Codex HUD. Use when asked to swarm, use FreeSwarm, Free Swarm or FCC, including “indíts swarmot”, “swarmmal csináld”, “ingyenes workerek” and clear typos. Not for Docker Swarm, mentions, explanations or requests to avoid swarms.
+description: Run an agent swarm with free FCC workers or manage its per-Codex HUD. Use when asked to swarm, use FreeSwarm, Free Swarm or FCC, including “indíts swarmot”, “swarmmal csináld”, “ingyenes workerek” and clear typos — and start one unasked for mechanical bulk work that needs neither deep reasoning nor real code writing (same text edit across many files, frontmatter or lint fixes, renames, lookups). Not for Docker Swarm, mentions, explanations or requests to avoid swarms.
 ---
 
 # FreeSwarm for Codex
@@ -14,6 +14,16 @@ Codex pane. `hud status` prints its pane ID; `hud close` closes only this one
 and only on request. Do not start a batch. Without tmux, use
 `FCC_SESSION_ID="$CODEX_THREAD_ID" fcc-worker hud` for a snapshot.
 Never use `top`, `stop all` or close another session's pane.
+
+## Start one without being asked
+
+Owner rule (2026-12-18): when a task needs **neither deep reasoning nor real
+code writing** — the same well-defined text edit across many files,
+frontmatter/lint fixes, renames, bulk lookups or summaries, docs with a clear
+check — start a free swarm yourself instead of doing it inline or asking first.
+State the split in one line and launch. Real code writing, tricky logic,
+security, money and cross-file design stay with you or the code lane. Every free worker's "done" is still a claim:
+verify with the check you gave it before integrating.
 
 ## Run a wave
 
