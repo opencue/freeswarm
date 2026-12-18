@@ -164,4 +164,37 @@ echo "ok: CLI brief"
   host_busy && { echo "FAIL: should NOT be busy (normal)"; exit 1; } || echo "ok: host_busy normal"
 )
 
+# Test 17: overlap inside one worker is not a conflict
+(
+  source <(sed -n '/^owns_conflict() {/,/^}/p' bin/fcc-worker)
+  printf '3\t/w/src\n3\t/w/src/x.ts\n3\t/w/src/x.ts\n4\t/w/other.ts\n' | owns_conflict > "$tmp/out" 2>&1 || { echo "FAIL: same-row overlap must not conflict"; cat "$tmp/out"; exit 1; }
+  echo "ok: owns_conflict same row"
+)
+
+# Test 18: end to end — prose after OWNS: on an inline row is ignored, backticks are stripped,
+# and a real overlap still aborts before any worker starts.
+(
+  mkdir -p "$tmp/e2e/repo"
+  cat > "$tmp/e2e/tasks.txt" <<EOF
+# rows 3-6 are tasks
+free | a | $tmp/e2e/repo | write | OWNS: a.ts Add retry tests
+free | b | $tmp/e2e/repo | write | OWNS: b.ts Add retry tests
+
+free | c | $tmp/e2e/repo | write | OWNS: \`c.ts\`, d/ fix things
+free | e | $tmp/e2e/repo | write | OWNS: ./c.ts
+EOF
+  set +e
+  FCC_CLAUDE_BIN=/bin/true FCC_WORKER_DIR="$tmp/e2e/w" bin/fcc-worker swarm -f "$tmp/e2e/tasks.txt" > "$tmp/e2e/out" 2>&1; rc=$?
+  set -e
+  [[ $rc == 2 ]] || { echo "FAIL: overlap should exit 2 (got $rc)"; cat "$tmp/e2e/out"; exit 1; }
+  grep -q "line 5 and line 6 both own $tmp/e2e/repo/c.ts" "$tmp/e2e/out" || { echo "FAIL: wrong e2e conflict"; cat "$tmp/e2e/out"; exit 1; }
+  ! grep -qi "Add\|retry" "$tmp/e2e/out" || { echo "FAIL: prose was parsed as a path"; cat "$tmp/e2e/out"; exit 1; }
+  [[ ! -d $tmp/e2e/w ]] || [[ -z $(ls -A "$tmp/e2e/w") ]] || { echo "FAIL: a worker was started"; exit 1; }
+  echo "ok: swarm e2e OWNS parsing"
+)
+
+# Test 19: the load gate gives up after FCC_LOAD_WAIT_MAX (static check of the wait cap)
+grep -q 'FCC_LOAD_WAIT_MAX:-600' bin/fcc-worker || { echo "FAIL: load gate has no wait cap"; exit 1; }
+echo "ok: load gate wait cap"
+
 echo "ok swarm-guards"

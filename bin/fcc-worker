@@ -85,6 +85,7 @@ owns_conflict() {  # stdin: LINE<TAB>ABSPATH; prints the first overlap (earlier 
     { p = $2; while (p ~ /\/\.\//) sub(/\/\.\//, "/", p); sub(/\/\.$/, "", p); gsub(/\/+/, "/", p); sub(/(.)\/$/, "\\1", p)
       for (i = 1; i <= n; i++) {
         q = path[i]
+        if (line[i] == $1) continue  # overlap inside one worker is fine
         if (p == q || index(p, q "/") == 1) hit = q; else if (index(q, p "/") == 1) hit = p; else continue
         printf "line %s and line %s both own %s\n", line[i], $1, hit; bad = 1; exit 1
       }
@@ -1280,7 +1281,7 @@ host_busy() {
 # up to far more than the free tiers bear at once. May switch to a model on a provider with
 # room. Only capacity contention is retryable; lock and I/O errors fail closed.
 claim_slot() {
-  local w=$1 max total_max d m p cands c orig caps
+  local w=$1 max total_max d m p cands c orig caps load_wait_since=""
   max=$(max_workers)
   total_max=${FCC_MAX_ACTIVE:-6}
   [[ "$total_max" =~ ^[1-9][0-9]*$ ]] || total_max=6
@@ -1288,11 +1289,20 @@ claim_slot() {
     [ -f "$w/ctl.stop" ] && { rm -f "$w/queued"; return 130; }
     [ -f "$w/ctl.takeover" ] && [ "$(meta_get "$w" takeover)" != off ] && { rm -f "$w/queued"; return 0; }
     # Host load gate: only new starts wait; running workers are never touched.
-    if host_busy; then
-      [ -f "$w/queued" ] || date +%s > "$w/queued"
-      meta_set "$w" waiting_reason host-load 2>/dev/null || true
-      sleep 3
-      continue
+    # Waits at most FCC_LOAD_WAIT_MAX seconds (default 600, 0 = no limit), so a swarm whose own
+    # workers keep the load up cannot hold its later workers back for ever.
+    if [[ $load_wait_since != done ]] && host_busy; then
+      load_wait_since=${load_wait_since:-$(date +%s)}
+      local load_wait_max=${FCC_LOAD_WAIT_MAX:-600}
+      [[ $load_wait_max =~ ^[0-9]+$ ]] || load_wait_max=600
+      if (( load_wait_max == 0 || $(date +%s) - load_wait_since < load_wait_max )); then
+        [ -f "$w/queued" ] || date +%s > "$w/queued"
+        meta_set "$w" waiting_reason host-load 2>/dev/null || true
+        sleep 3
+        continue
+      fi
+      meta_set "$w" waiting_reason "host-load wait limit reached, starting anyway" 2>/dev/null || true
+      load_wait_since=done
     fi
     orig=$(meta_get "$w" model); m=$orig
     # A cold cache needn't mean an unknown provider. Reconsider on every poll.
@@ -1965,6 +1975,12 @@ cmd_swarm() {
         IFS=', ' read -ra paths <<< "$owns_paths"
         for abs_path in "${paths[@]}"; do
           [[ -n $abs_path ]] || continue
+          # Only path-like tokens count (a "/" or a "."; write directories as src/); the list
+          # ends at the first word that is not one, so prose after OWNS: on an inline row is ignored.
+          abs_path=${abs_path//\`/}; abs_path=${abs_path//\"/}; abs_path=${abs_path//\'/}
+          abs_path=${abs_path%%[;:)]}
+          [[ $abs_path =~ ^[[:alnum:]_./~@+-]+$ && $abs_path == *[/.]* ]] || break
+          [[ $abs_path == *[!.] ]] || abs_path=${abs_path%.}
           if [[ $abs_path != /* ]]; then
             abs_path="${dirs[$i]}/$abs_path"
           fi
