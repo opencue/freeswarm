@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# fcc-worker status: finished workers are worked out once, and a changed worker is worked out again.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+tmp=$(mktemp -d)
+trap 'kill "${alive:-}" 2>/dev/null || true; rm -rf -- "$tmp"' EXIT
+export FCC_HOME="$tmp/.fcc" FCC_WORKER_DIR="$tmp/.fcc/workers" FCC_SESSION_ID=test
+mkdir -p "$FCC_WORKER_DIR"
+fail() { echo "FAIL: $1"; exit 1; }
+status() { bin/fcc-worker status; }
+worker() {  # NAME [EXIT] — the files a worker leaves behind
+  local w="$FCC_WORKER_DIR/$1"
+  mkdir -p "$w"; echo "model=lab/some-model" >"$w/meta"; printf 'do the\nthing %s' "$1" >"$w/prompt.txt"
+  echo 999999999 >"$w/pid"; echo '{"is_error":false}' >"$w/out.json"
+  [ -z "${2:-}" ] || echo "$2" >"$w/exit"
+}
+
+[ "$(status)" = "no workers" ] || fail "empty root"
+worker a 0; worker b 124; worker c; worker d
+sleep 60 & alive=$!
+echo "$alive" >"$FCC_WORKER_DIR/d/pid"
+
+first=$(status)
+[[ $first == *"a "*"done "*"[some-model] do the thing a"* ]] || fail "finished worker: $first"
+[[ $first == *"b "*"timeout "* && $first == *"c "*"lost "* && $first == *"d "*"running "* ]] || fail "states: $first"
+[ "$(status)" = "$first" ] || fail "the second answer differs"
+echo "ok: states"
+
+[ -s "$FCC_WORKER_DIR/a/status-line" ] || fail "a finished worker is not remembered"
+[ ! -e "$FCC_WORKER_DIR/d/status-line" ] || fail "a running worker must not be remembered"
+sed -i 's/thing/THING/' "$FCC_WORKER_DIR/a/status-line"
+[[ $(status) == *"THING a"* ]] || fail "the remembered line is not used"
+echo "ok: remembered"
+
+# A lost worker that finishes after all, a retried one, and a line cut off while being written.
+echo 130 >"$FCC_WORKER_DIR/c/exit"
+echo "$alive" >"$FCC_WORKER_DIR/b/pid"; rm "$FCC_WORKER_DIR/b/exit"
+printf 'half' >"$FCC_WORKER_DIR/a/status-line"
+again=$(status)
+[[ $again == *"c "*"stopped "* ]] || fail "new exit code ignored: $again"
+[[ $again == *"b "*"running "* ]] || fail "restarted worker ignored: $again"
+[[ $again == *"thing a"* && $again != *half* ]] || fail "half-written line used: $again"
+echo "ok: changes"
