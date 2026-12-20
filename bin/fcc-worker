@@ -1476,14 +1476,27 @@ model_short() {
 # Alive but still waiting for a slot. state_of keeps saying "running" (swarm -w relies on it).
 is_queued() { [ -f "$1/queued" ] && [ ! -f "$1/active" ] && is_running "$1"; }
 
+# The line of a worker that is over never changes, so it is kept in its directory. Working it out takes
+# about ten processes; with a thousand old workers and several sessions asking, that alone filled the CPU.
 cmd_status() {
-  local any=0 st
+  local any=0 st w line f
   for w in "$ROOT"/*/; do
     [ -d "$w" ] || continue; any=1
     w=${w%/}
+    line=""
+    for f in exit pid meta out.json prompt.txt; do
+      [ ! -e "$w/$f" ] || [ "$w/status-line" -nt "$w/$f" ] || { f=stale; break; }
+    done
+    # Builtins only. Without the final newline the line is still being written.
+    if [ "$f" != stale ] && IFS= read -r line 2>/dev/null <"$w/status-line" && [ -n "$line" ]; then
+      printf '%s\n' "$line"
+      continue
+    fi
     st=$(state_of "$w")
     is_queued "$w" && st=queued
-    printf '%-34s %-11s%s %s\n' "$(basename "$w")" "$st" "$(model_short "$w")" "$(head -c 70 "$w/prompt.txt" | tr '\n' ' ')"
+    line=$(printf '%-34s %-11s%s %s' "${w##*/}" "$st" "$(model_short "$w")" "$(head -c 70 "$w/prompt.txt" | tr '\n' ' ')")
+    printf '%s\n' "$line"
+    case $st in running | queued) ;; *) { printf '%s\n' "$line" >"$w/status-line"; } 2>/dev/null || true ;; esac
   done
   [ $any = 1 ] || echo "no workers"
 }
