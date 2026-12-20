@@ -80,10 +80,15 @@ def codex_accounts():
     live = CODEX_DIR / "auth.json"
     if filled(live):
         who = identity(live)
+        for _ in range(3):  # caught half-written
+            if who:
+                break
+            time.sleep(0.1)
+            who = identity(live)
         if not who:  # an API key, or a format this does not know: which copy is the live one cannot be told
             return {}
         same = [n for n, p in saved.items() if identity(p) == who]
-        saved.update({n: live for n in same or ["active"]})
+        saved.update({n: live for n in same or ["active-" + hashlib.sha256(repr(who).encode()).hexdigest()[:6]]})
     return saved
 
 
@@ -126,7 +131,11 @@ def codex_home(kind, login):
     link = home / "auth.json"
     # A CLI that replaces the file instead of writing through the link leaves the newer login here: hand it back.
     if link.is_file() and not link.is_symlink():
-        if not login.exists() or link.stat().st_mtime > login.stat().st_mtime:
+        mine, theirs = identity(link), identity(login)
+        if mine and theirs and mine != theirs:  # somebody else has logged in there since
+            own = [p for p in (CODEX_DIR / "accounts").glob("*.json") if identity(p) == mine]
+            os.replace(link, own[0] if own else home / "auth.kept.json")
+        elif not login.exists() or link.stat().st_mtime > login.stat().st_mtime:
             os.replace(link, login)
         else:
             link.unlink()
@@ -228,7 +237,7 @@ def usage(kind, login):
     try:
         if not cache.is_symlink():
             text, at = cache.read_text().strip(), cache.stat().st_mtime
-            if (re.fullmatch(r"ok \d+|full [1-9]\d*|plan", text) and time.time() - at < KEEP) or (text == "login" and login.stat().st_mtime < at > time.time() - 86400) or (text == "unknown" and time.time() - at < 60):
+            if (re.fullmatch(r"ok \d+|full [1-9]\d*|plan", text) and time.time() - at < KEEP) or (text == "login" and login.stat().st_mtime < at > time.time() - 86400) or (text == "unknown" and login.stat().st_mtime < at > time.time() - 60):
                 return text
     except OSError:
         pass

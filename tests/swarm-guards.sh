@@ -258,6 +258,10 @@ FAKE
   login u1 old > "$cx/accounts/alpha.json"; login u2 old > "$cx/accounts/beta.json"; login u2 new > "$cx/auth.json"
   is "the live login stands for its account" "$(readlink "$(bin/fcc-accounts home codex:beta)/auth.json")" "$cx/auth.json"
   is "other logins keep their copy" "$(readlink "$(bin/fcc-accounts home codex:alpha)/auth.json")" "$cx/accounts/alpha.json"
+  home=$(bin/fcc-accounts home codex:beta); rm "$home/auth.json"; login u2 newer > "$home/auth.json"; login u3 other > "$cx/auth.json"
+  bin/fcc-accounts home codex:beta > /dev/null
+  is "a login is never written over another one" "$(cat "$cx/auth.json")" "$(login u3 other)"
+  is "it goes back to its own saved copy" "$(cat "$cx/accounts/beta.json")" "$(login u2 newer)"
   echo '{"OPENAI_API_KEY":"x"}' > "$cx/auth.json"; no "unknown live login: no Codex accounts" codex:beta
   rm "$cx/auth.json" "$cx/accounts/"{alpha,beta}.json
   is "codex auto" "$(pick codex:auto)" "ok codex:one@x.test 7"
