@@ -243,7 +243,8 @@ FAKE
   is "auto with none left" "$(pick claude-auto)" "full claude-auto 100"
   echo full > "$tmp/q/.quota-work"; is "damaged cache ignored" "$(pick work)" "full work 100"
   rm -f "$tmp"/q/.quota-* "$acc/work/report"; is "no report" "$(pick work)" "unknown work"
-  [[ ! -e $tmp/q/.quota-work ]] || { echo "FAIL: unknown was cached"; exit 1; }
+  touch -d "-2 minutes" "$tmp/q/.quota-work"; win work 0.1 allowed 0.1; is "unreadable is asked again" "$(pick work)" "ok work 10"
+  rm -f "$tmp"/q/.quota-* "$acc/work/report"
   echo "Login expired · Run /login to sign in again" > "$acc/work/says"; is "claude login expired" "$(pick work)" "login work"
   rm -f "$tmp"/q/.quota-*; echo "Claude Code can't use your Claude subscription" > "$acc/work/says"; is "subscription ended" "$(pick work)" "plan work"
   is "codex by part of the name" "$(pick codex:ONE)" "ok codex:one@x.test 7"
@@ -252,6 +253,13 @@ FAKE
   [[ -L $home/auth.json ]] || { echo "FAIL: login is not a link"; exit 1; }
   is "only the model is taken over" "$(grep -v '^#' "$home/config.toml")" 'model = "m1"'
   is "codex login expired" "$(pick codex:two)" "login codex:two@x.test"
+  ! bin/fcc-accounts home codex:one 2>/dev/null || { echo "FAIL: home took a part of a name"; exit 1; }
+  login() { echo "{\"tokens\":{\"account_id\":\"w1\",\"id_token\":\"x.$(printf '{"sub":"%s"}' "$1" | base64 -w0 | tr -d =).x\",\"r\":\"$2\"}}"; }
+  login u1 old > "$cx/accounts/alpha.json"; login u2 old > "$cx/accounts/beta.json"; login u2 new > "$cx/auth.json"
+  is "the live login stands for its account" "$(readlink "$(bin/fcc-accounts home codex:beta)/auth.json")" "$cx/auth.json"
+  is "other logins keep their copy" "$(readlink "$(bin/fcc-accounts home codex:alpha)/auth.json")" "$cx/accounts/alpha.json"
+  echo '{"OPENAI_API_KEY":"x"}' > "$cx/auth.json"; no "unknown live login: no Codex accounts" codex:beta
+  rm "$cx/auth.json" "$cx/accounts/"{alpha,beta}.json
   is "codex auto" "$(pick codex:auto)" "ok codex:one@x.test 7"
   touch -d '+5 seconds' "$cx/accounts/two@x.test.json"; echo one-again > "$cx/accounts/two@x.test.json"; touch -d '+5 seconds' "$cx/accounts/two@x.test.json"
   is "used again after a new login" "$(pick codex:two)" "ok codex:two@x.test 7"

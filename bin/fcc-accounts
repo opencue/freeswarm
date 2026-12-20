@@ -15,7 +15,7 @@ figures are not used, they can be months old. Logins are never printed. The acti
 never switched: a Codex worker gets its own CODEX_HOME whose auth.json links to the saved login, so a
 refreshed token is kept for every user of it.
 """
-import json, os, re, subprocess, sys, tempfile, time
+import base64, hashlib, json, os, re, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -58,20 +58,32 @@ def claude_login(name):
     return CLAUDE_DIR / name / ".credentials.json"
 
 
+def identity(path):
+    """Whose Codex login this is: (workspace, user), compared here and never printed. None when unreadable."""
+    try:
+        tokens = json.loads(path.read_text())["tokens"]
+        part = tokens["id_token"].split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
+        auth = claims.get("https://api.openai.com/auth") or {}
+        who = (tokens.get("account_id") or auth.get("chatgpt_account_id"), auth.get("chatgpt_user_id") or claims.get("sub"))
+        return who if all(who) else None
+    except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
+        return None
+
+
 def codex_accounts():
-    """{name: login file}. The active account's login is the live ~/.codex/auth.json, not its saved copy:
-    two copies would refresh the same token and log each other out."""
+    """{name: login file}. The login in use is the live ~/.codex/auth.json, never its saved copy: two copies
+    would refresh the same token and log each other out. It is recognised by what is in the files; the account
+    authmux calls active may be the one pinned to a terminal."""
     skip = {"registry", "sessions", "update-check"}
     saved = {p.stem: p for p in sorted((CODEX_DIR / "accounts").glob("*.json")) if p.stem not in skip and NAME.fullmatch(p.stem)}
-    active = None
-    try:
-        out = subprocess.run(["authmux", "list", "--json"], capture_output=True, text=True, timeout=30).stdout
-        active = next((a["name"] for a in json.loads(out)["data"]["accounts"] if str(a.get("active")).lower() == "true"), None)
-    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
-        pass
     live = CODEX_DIR / "auth.json"
     if filled(live):
-        saved[active or "active"] = live
+        who = identity(live)
+        if not who:  # an API key, or a format this does not know: which copy is the live one cannot be told
+            return {}
+        same = [n for n, p in saved.items() if identity(p) == who]
+        saved.update({n: live for n in same or ["active"]})
     return saved
 
 
@@ -84,21 +96,23 @@ def own_account():
     return Path(path).name if path and Path(path).parent == CLAUDE_DIR else None
 
 
-def resolve(kind):
+def resolve(kind, exact=False):
     """→ (kind with the full name, login file); dies with the reason."""
     if not kind.startswith("codex:"):
         if kind in RESERVED or kind not in claude_names() or not filled(claude_login(kind)):
             die(f"no logged-in Claude account '{kind}' (log in: authmux parallel --login {kind})")
         return kind, claude_login(kind)
     want, all_ = kind[6:], codex_accounts()
-    hits = [want] if want in all_ else [n for n in all_ if want and want.lower() in n.lower()]
+    hits = [want] if want in all_ else [] if exact else [n for n in all_ if want and want.lower() in n.lower()]
     if len(hits) != 1:
         die(f"{'several Codex accounts match' if hits else 'no saved Codex account matches'} '{want}' (see: authmux list)")
     return "codex:" + hits[0], all_[hits[0]]
 
 
 def slug(kind):
-    return re.sub(r"[^\w.-]", "_", kind)
+    """A file name of its own for every account."""
+    safe = re.sub(r"[^\w.-]", "_", kind)
+    return safe if safe == kind else f"{safe}-{hashlib.sha256(kind.encode()).hexdigest()[:8]}"
 
 
 def cli_path():
@@ -160,7 +174,7 @@ def ask_claude(kind):
     env["CLAUDE_CONFIG_DIR"] = str(CLAUDE_DIR / kind)
     run = subprocess.run([os.environ.get("FCC_CLAUDE_BIN") or str(HOME / ".local/bin/claude"), "-p", "Reply with: ok", "--model", "haiku", "--tools", "",
                           "--strict-mcp-config", "--no-session-persistence", "--output-format", "stream-json", "--verbose"],
-                         stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60, env=env, cwd="/")
+                         stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30, env=env, cwd="/")
     info, refusal = None, "unknown"
     for e in json_lines(run.stdout):
         if e.get("type") == "rate_limit_event":
@@ -186,7 +200,7 @@ def ask_codex(kind, login):
     with tempfile.TemporaryDirectory() as work:
         run = subprocess.run([os.environ.get("FCC_CODEX_BIN") or "codex", "exec", "--json", "--skip-git-repo-check", "-C", work, "-s", "read-only",
                               "-c", 'approval_policy="never"', "-c", 'model_reasoning_effort="low"', "-"],
-                             input="Reply with: ok", capture_output=True, text=True, timeout=60,
+                             input="Reply with: ok", capture_output=True, text=True, timeout=30,
                              env={"HOME": str(HOME), "PATH": cli_path(), "LANG": "C.UTF-8", "CODEX_HOME": str(home)})
     codex_home(kind, login)
     limits = None
@@ -197,8 +211,8 @@ def ask_codex(kind, login):
             p = e.get("payload")
             if isinstance(p, dict) and p.get("rate_limits"):
                 limits = p["rate_limits"]
-    said = " ".join(str(e.get("message") or (e.get("error") or {}).get("message") or "") for e in json_lines(run.stdout) if e.get("type") in ("error", "turn.failed"))
-    if re.search(r"log out and sign in|token could not be refreshed|401|unauthorized", said, re.I):
+    said = " ".join(str(e.get("message") or (e["error"].get("message") if isinstance(e.get("error"), dict) else e.get("error")) or "") for e in json_lines(run.stdout) if e.get("type") in ("error", "turn.failed"))
+    if re.search(r"log out and sign in|token could not be refreshed|\b401\b|unauthorized", said, re.I):
         return "login"
     refused = bool(re.search(r"usage limit|limit reached|quota", said, re.I))
     windows = [(float(w.get("used_percent") or 0), w.get("resets_at"), False) for w in ((limits or {}).get("primary"), (limits or {}).get("secondary")) if w]
@@ -208,34 +222,34 @@ def ask_codex(kind, login):
 
 
 def usage(kind, login):
-    """"ok USED", "full EPOCH", "login", "plan" or "unknown"; kept for KEEP seconds, an expired login until the next login."""
+    """"ok USED", "full EPOCH", "login", "plan" or "unknown"; kept for KEEP seconds, an expired login until the next login or a day,
+    an unreadable answer for a minute."""
     cache = ROOT / f".quota-{slug(kind)}"
     try:
         if not cache.is_symlink():
             text, at = cache.read_text().strip(), cache.stat().st_mtime
-            if (re.fullmatch(r"ok \d+|full [1-9]\d*|plan", text) and time.time() - at < KEEP) or (text == "login" and login.stat().st_mtime < at):
+            if (re.fullmatch(r"ok \d+|full [1-9]\d*|plan", text) and time.time() - at < KEEP) or (text == "login" and login.stat().st_mtime < at > time.time() - 86400) or (text == "unknown" and time.time() - at < 60):
                 return text
     except OSError:
         pass
     try:
         text = ask_codex(kind, login) if kind.startswith("codex:") else ask_claude(kind)
-    except (OSError, subprocess.SubprocessError, ValueError):
+    except Exception:  # one odd account must not stop the others from being picked
         text = "unknown"
-    if text != "unknown":  # a network hiccup must not shut the account out
-        try:
-            ROOT.mkdir(parents=True, exist_ok=True)
-            fd, tmp = tempfile.mkstemp(prefix=".quota.", dir=ROOT)
-            with os.fdopen(fd, "w") as f:
-                f.write(text + "\n")
-            os.replace(tmp, cache)
-        except OSError:
-            pass
+    try:
+        ROOT.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix=".quota.", dir=ROOT)
+        with os.fdopen(fd, "w") as f:
+            f.write(text + "\n")
+        os.replace(tmp, cache)
+    except OSError:
+        pass
     return text
 
 
 def every(codex=True, claude=True):
     out = [(n, claude_login(n)) for n in claude_names() if filled(claude_login(n))] if claude else []
-    return out + ([("codex:" + n, f) for n, f in codex_accounts().items()] if codex else [])
+    return out + ([("codex:" + n, f) for n, f in {f: (n, f) for n, f in codex_accounts().items()}.values()] if codex else [])
 
 
 def ask_all(accounts):
@@ -301,7 +315,7 @@ def main(argv):
     elif cmd == "pick" and arg:
         print(pick(arg))
     elif cmd == "home" and arg:
-        kind, login = resolve(arg)
+        kind, login = resolve(arg, exact=True)
         print(codex_home(kind, login) if kind.startswith("codex:") else login.parent)
     else:
         print(__doc__)

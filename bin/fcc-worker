@@ -1643,7 +1643,9 @@ cmd_retry() {
   if [ "${1:-}" = -m ]; then m=${2:?model}; fi
   # Older launch receipts did not mark explicit Claude requests as pinned.
   if [[ -z $m ]] && grep -qx 'model=claude' "$ROOT/.checks/${w##*/}.policy"; then
-    m=$(meta_get "$w" account); m=${m:-claude}
+    m=$(meta_get "$w" account)
+    [[ -z $m ]] || accounts home "$m" > /dev/null || die "its account is gone; choose one with -m"
+    m=${m:-claude}
   elif [[ -z $m && $(meta_get "$w" pinned) == 1 ]]; then
     m=$(meta_get "$w" model)
     [[ -n $m && $m != claude ]] || die "could not recover pinned model"
