@@ -11,6 +11,9 @@ workers on free models (NVIDIA NIM, OpenRouter, Cerebras).
 
 - Use it for EASY / SEARCH / MECHANICAL work: summaries, lookups, boilerplate, docs, simple
   scoped edits with a clear check. You (the main session) stay planner and verifier.
+- Start a free swarm **unasked** when the work needs neither deep reasoning nor real code
+  writing (same text edit across many files, lint/frontmatter fixes, renames, lookups):
+  state the split in one line and launch. Real code writing stays in the code lane.
 - Launch: `fcc-worker run -n <name> -d <dir> -a read|write -t <sec> [-m claude|<model>] "<task>"`
   (`read` = full shell incl. tests/builds but told not to edit; `write` = + Edit/Write, only in a worktree or
   scratch dir). Models are routed round-robin over the healthy ones (`fcc-diag --auto`).

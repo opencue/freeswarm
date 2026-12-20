@@ -5,7 +5,9 @@ description: >
   "free workers", "fcc swarm", "kimi swarm", or asks to run work on free models.
   Splits the task and fans it out to headless Claude Code workers on free models
   (Free Claude Code proxy: Kimi K3.1 Pro on NVIDIA NIM, OpenRouter/Cerebras
-  fallbacks) via `fcc-worker`, then verifies the results itself.
+  fallbacks) via `fcc-worker`, then verifies the results itself. Also start it
+  unasked for mechanical bulk work that needs neither deep reasoning nor real code
+  writing (same text edit across many files, lint/frontmatter fixes, lookups).
 category: orchestration
 ---
 
@@ -14,6 +16,15 @@ category: orchestration
 Run a swarm of **headless Claude Code workers on free models** through the local
 Free Claude Code (FCC) proxy. The main session stays planner and verifier; the
 workers do the bounded, checkable pieces. The main session uses its usual quota.
+
+## Start one without being asked
+
+Owner rule (2026-12-18): when a task needs **neither deep reasoning nor real
+code writing** — the same well-defined text edit across many files,
+frontmatter/lint fixes, renames, bulk lookups or summaries, docs with a clear
+check — start a free swarm yourself instead of doing it inline or asking first.
+State the split in one line and launch. Real code writing, tricky logic,
+security, money and cross-file design stay with you or the code lane.
 
 ## Preconditions (check once, fast)
 
