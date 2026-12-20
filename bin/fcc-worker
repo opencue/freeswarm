@@ -159,7 +159,7 @@ claude_account_dir() { printf '%s/%s' "${FCC_CLAUDE_ACCOUNTS:-$HOME/.claude-acco
 claude_account_ok() { [[ $1 =~ ^claude[0-9]+$ && -s $(claude_account_dir "$1")/.credentials.json ]]; }
 
 # A login token inherited from the session would win over the account's own login.
-ACCOUNT_ENV=(-u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR -u CLAUDE_CODE_OAUTH_REFRESH_TOKEN)
+ACCOUNT_ENV=(-u CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR -u CLAUDE_CODE_OAUTH_REFRESH_TOKEN)
 
 # Has this account usage left? Prints "ok PERCENT", "full RESET_EPOCH" or "unknown".
 # Claude Code itself reports the 5-hour and weekly windows with every answer, so this asks for one
@@ -200,7 +200,7 @@ else:
   mkdir -p "$ROOT"
   # Only a real report is kept: a network hiccup must not shut the account out for 5 minutes.
   [[ $out =~ $valid ]] || { echo unknown; return; }
-  if tmp=$(mktemp "$ROOT/.quota.XXXXXX"); then printf '%s\n' "$out" > "$tmp" && mv -fT "$tmp" "$cache"; fi
+  if tmp=$(mktemp "$ROOT/.quota.XXXXXX"); then printf '%s\n' "$out" > "$tmp" && mv -fT "$tmp" "$cache" || rm -f -- "$tmp"; fi
   printf '%s\n' "$out"
 }
 
@@ -2008,7 +2008,8 @@ cmd_swarm() {
     kind=$(trim "$kind"); name=$(trim "$name"); d=$(trim "$d"); acc=$(trim "$acc"); task=$(trim "$task")
     case "$kind" in
       free|codex|claude) ;;
-      claude[0-9]*) claude_account_ok "$kind" || die "line $n: no logged-in Claude account '$kind' in $(claude_account_dir "")" ;;
+      claude[0-9]*) [[ ${FCC_CLAUDE_MAX_USE:-90} =~ ^[0-9]+$ ]] || die "FCC_CLAUDE_MAX_USE must be a whole number (percent)"
+        claude_account_ok "$kind" || die "line $n: no logged-in Claude account '$kind' in $(claude_account_dir "")" ;;
       *) die "line $n: KIND must be free, codex, claude or a Claude account like claude2" ;;
     esac
     [[ "$takeover" == off && "$kind" == claude* ]] && die "line $n: claude is not allowed with -F off"
