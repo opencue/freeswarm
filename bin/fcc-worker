@@ -158,20 +158,25 @@ can_edit() { [[ ,$1, =~ ,(Write|Edit|MultiEdit|NotebookEdit)[,\(] ]]; }
 claude_account_dir() { printf '%s/%s' "${FCC_CLAUDE_ACCOUNTS:-$HOME/.claude-accounts}" "$1"; }
 claude_account_ok() { [[ $1 =~ ^claude[0-9]+$ && -s $(claude_account_dir "$1")/.credentials.json ]]; }
 
+# A login token inherited from the session would win over the account's own login.
+ACCOUNT_ENV=(-u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR -u CLAUDE_CODE_OAUTH_REFRESH_TOKEN)
+
 # Has this account usage left? Prints "ok PERCENT", "full RESET_EPOCH" or "unknown".
 # Claude Code itself reports the 5-hour and weekly windows with every answer, so this asks for one
 # word on the cheapest model and reads that report; the credentials are never opened here.
 # Kept for 5 minutes, so a swarm asks once. Full = refused, or a window at FCC_CLAUDE_MAX_USE % (90).
 claude_quota() {
-  local cache=$ROOT/.quota-$1 out
+  local cache=$ROOT/.quota-$1 out tmp valid='^(ok [0-9]+|full [1-9][0-9]*)$'
   if [[ -f $cache && ! -L $cache && $(( $(date +%s) - $(stat -c %Y "$cache") )) -lt 300 ]]; then
-    cat "$cache"; return
+    out=$(cat "$cache")
+    if [[ $out =~ $valid ]]; then printf '%s\n' "$out"; return; fi
   fi
-  out=$(cd / && env -u ANTHROPIC_BASE_URL -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u CLAUDECODE -u CLAUDE_CODE_SESSION_ID \
+  # A refused account makes claude exit non-zero; its report still counts.
+  out=$(cd / && { env "${ACCOUNT_ENV[@]}" -u ANTHROPIC_BASE_URL -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u CLAUDECODE -u CLAUDE_CODE_SESSION_ID \
       CLAUDE_CONFIG_DIR="$(claude_account_dir "$1")" timeout 60 "${FCC_CLAUDE_BIN:-$HOME/.local/bin/claude}" -p "Reply with: ok" \
       --model haiku --tools "" --strict-mcp-config --no-session-persistence --output-format stream-json --verbose \
-      < /dev/null 2>/dev/null | python3 -I -c '
-import json, sys
+      < /dev/null 2>/dev/null || true; } | python3 -I -c '
+import json, sys, time
 limit, info = float(sys.argv[1]), None
 for line in sys.stdin:
     try:
@@ -188,14 +193,15 @@ full = [w for w in windows if w.get("status") == "rejected" or used(w) >= limit]
 if info.get("status") == "rejected" and not full:
     full = [info]
 if full:
-    print("full", max(int(w.get("resetsAt") or 0) for w in full))
+    print("full", max(int(w.get("resetsAt") or 0) for w in full) or int(time.time()) + 300)
 else:
     print("ok", round(max(map(used, windows), default=0)))
 ' "${FCC_CLAUDE_MAX_USE:-90}") || out=unknown
   mkdir -p "$ROOT"
   # Only a real report is kept: a network hiccup must not shut the account out for 5 minutes.
-  if [[ ! -L $cache && $out != unknown ]]; then printf '%s\n' "$out" > "$cache"; fi
-  printf '%s\n' "${out:-unknown}"
+  [[ $out =~ $valid ]] || { echo unknown; return; }
+  if tmp=$(mktemp "$ROOT/.quota.XXXXXX"); then printf '%s\n' "$out" > "$tmp" && mv -fT "$tmp" "$cache"; fi
+  printf '%s\n' "$out"
 }
 
 # Called for every row before any work starts, and again for standalone runs.
@@ -283,6 +289,7 @@ cmd_run() {
   [[ $timeout =~ ^[1-9][0-9]*$ ]] || die "-t must be a positive number of seconds"
   local account=""
   if [[ $model_override =~ ^claude[0-9]+$ ]]; then
+    [[ ${FCC_CLAUDE_MAX_USE:-90} =~ ^[0-9]+$ ]] || die "FCC_CLAUDE_MAX_USE must be a whole number (percent)"
     claude_account_ok "$model_override" || die "no logged-in Claude account '$model_override' in $(claude_account_dir "")"
     account=$model_override; model_override=claude
   fi
@@ -780,7 +787,7 @@ End with a short report: files changed, commands run, what is verified, what is 
   local lane_env=(env -u ANTHROPIC_BASE_URL -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN)
   local account; account=$(meta_get "$w" account)
   if [[ $lane == claude && -n $account ]]; then
-    lane_env+=(CLAUDE_CONFIG_DIR="$(claude_account_dir "$account")")
+    lane_env+=("${ACCOUNT_ENV[@]}" CLAUDE_CONFIG_DIR="$(claude_account_dir "$account")")
   fi
   local lane_args=(--strict-mcp-config) prompt_flag=--append-system-prompt
   if [ "$lane" = fcc ]; then

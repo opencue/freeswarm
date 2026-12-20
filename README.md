@@ -297,8 +297,9 @@ claude | auth-fix | ~/wt/c | write | @brief-c.md
 
 `claude2` runs on the account in `~/.claude-accounts/claude2` (`FCC_CLAUDE_ACCOUNTS`; `run -m claude2`
 does the same). Before it starts, Claude Code is asked for one word there and reports the 5-hour and
-weekly usage; the answer is kept for 5 minutes. At `FCC_CLAUDE_MAX_USE` % (90) the task starts on the
-session's own account instead and the launcher says so. An account without a login is rejected
+weekly usage; the answer is kept for 5 minutes. At `FCC_CLAUDE_MAX_USE` % (90), or when the usage
+cannot be read, the task starts on the session's own account instead and the launcher says so; a
+later `retry` of that task stays there unless you add `-m claude2`. An account without a login is rejected
 before any worker starts.
 
 In regular `run` and mixed mode, `read` requests the full shell and tells the worker

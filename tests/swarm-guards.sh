@@ -206,11 +206,12 @@ echo "ok: load gate wait cap"
 echo "$CLAUDE_CONFIG_DIR" >> "$CALLS"
 [[ -n $REPORT ]] && echo "{\"type\":\"rate_limit_event\",\"rate_limit_info\":$REPORT}"
 echo '{"type":"result"}'
+[[ $REPORT != *rejected* ]]   # a refused account exits non-zero
 FAKE
   chmod +x "$tmp/fake-claude"
   export PATH=/usr/bin:$PATH   # a python3 wrapper in the real HOME does not resolve here
   export FCC_CLAUDE_ACCOUNTS=$acc FCC_CLAUDE_BIN=$tmp/fake-claude CALLS=$tmp/calls ROOT=$tmp/q REPORT
-  source <(sed -n '/^claude_account_dir() {/p; /^claude_account_ok() {/p; /^claude_quota() {/,/^}/p' bin/fcc-worker)
+  source <(sed -n '/^claude_account_dir() {/p; /^claude_account_ok() {/p; /^ACCOUNT_ENV=/p; /^claude_quota() {/,/^}/p' bin/fcc-worker)
   is() { [[ $2 == "$3" ]] || { echo "FAIL: $1: got '$2', want '$3'"; exit 1; }; echo "ok: $1"; }
   claude_account_ok claude2 || { echo "FAIL: logged-in account refused"; exit 1; }
   ! claude_account_ok claude4 || { echo "FAIL: account without login accepted"; exit 1; }
@@ -221,6 +222,7 @@ FAKE
   claude_quota claude2 >/dev/null; is "quota asked once" "$(wc -l < "$CALLS")" 1
   REPORT=$(win 0.2 allowed 0.95); is "weekly window used up" "$(claude_quota claude3)" "full 200"
   rm -f "$ROOT"/.quota-*; REPORT=$(win 0.1 rejected 0.1); is "5-hour window refused" "$(claude_quota claude3)" "full 100"
+  echo full > "$ROOT/.quota-claude3"; is "damaged cache ignored" "$(claude_quota claude3)" "full 100"
   rm -f "$ROOT"/.quota-*; REPORT=""; is "no report" "$(claude_quota claude3)" unknown
   [[ ! -e $ROOT/.quota-claude3 ]] || { echo "FAIL: unknown was cached"; exit 1; }
   mkdir -p "$tmp/acc-repo"
