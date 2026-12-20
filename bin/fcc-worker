@@ -5,8 +5,10 @@
 #   fcc-worker run  -d DIR [-a TOOLS] [-t SECONDS] [-n NAME] [-m MODEL|claude] [-F off] [-c CMD] "task prompt"
 #                                # -m claude: real Claude worker; failed/stalled free workers are
 #                                # handed to Claude automatically unless -F off
-#                                # -m claude2: same on the account in ~/.claude-accounts/claude2, when it has
-#                                # usage left; otherwise on this session's own account (says so)
+#                                # -m ACCOUNT: an authmux account (its usage is checked first; none left or an expired
+#                                # login = this session's own Claude account instead, and it says so):
+#                                #   claude2, work …    Claude profile     claude-auto  the one with most usage left
+#                                #   codex:NAME         real Codex login   codex:auto   the one with most usage left
 #                                # -e codex: free attempts run Codex CLI (fcc-codex exec) instead of
 #                                # Claude Code; same routing, retries and Claude takeover. No `msg`.
 #                                # -c CMD: isolated read-only check (bubblewrap, FCC_CHECK_TIMEOUT s, default 600) after
@@ -14,7 +16,7 @@
 #                                # takeover (not with -F off). Still failing at the end: check-failed (exit 3)
 #   fcc-worker swarm -f FILE [--lean] [-F off] [-t SECONDS] [-w|--wait] [-c CMD]
 #                                # mixed swarm, one task per line: KIND | NAME | DIR | ACCESS | TASK
-#                                # KIND free|codex|claude|claudeN (another logged-in account), ACCESS read|write|tool list, TASK text or @file
+#                                # KIND free|codex|claude or an authmux account (below), ACCESS read|write|tool list, TASK text or @file
 #                                # (all lines are checked before any worker starts; prints KIND NAME ID)
 #                                # -c CMD: check for every task whose ACCESS is not `read`
 #                                # --lean: free-only retries, no paid takeover, wait and return one line per task
@@ -27,6 +29,7 @@
 #                                #   CLEAN only when no anchored finding, like the gx --gate-review gate
 #                                # -r classic: the older tool-using review prompt
 #   fcc-worker diag [--auto]     # health/load/model probes; --auto routes best healthy model first
+#   fcc-worker accounts [--json] # authmux accounts with the usage they have left
 #   fcc-worker status            # all workers: running / done / failed
 #   fcc-worker result ID         # final result text of one worker
 #   fcc-worker log ID            # raw stderr/stdout of one worker
@@ -48,7 +51,8 @@
 #   FCC_MAX_ACTIVE   free attempts across providers and sessions in one FCC_WORKER_DIR (default 6);
 #                    the rest wait as `queued`. Claude workers do not count.
 #   FCC_CLAUDE_MAX_USE  an account this % used (5-hour or weekly window) counts as out of usage (default 90)
-#   FCC_CLAUDE_ACCOUNTS directory of the other accounts (default ~/.claude-accounts)
+#   FCC_CLAUDE_ACCOUNTS, FCC_CODEX_ACCOUNTS  where they are (default ~/.claude-accounts, ~/.codex)
+#   FCC_CODEX_MODEL  model of real Codex workers (default: the one in ~/.codex/config.toml)
 #   FCC_STALL        seconds without output before a free attempt is `stalled` (default 150)
 #   FCC_BACKOFF_MAX  extra seconds per attempt a silent worker may wait while its provider is
 #                    backing off from 429s (default 300, 0 = off)
@@ -154,55 +158,14 @@ lean_access() {
 # Match whole file-editing tools, never the Write suffix of TodoWrite.
 can_edit() { [[ ,$1, =~ ,(Write|Edit|MultiEdit|NotebookEdit)[,\(] ]]; }
 
-# Other logged-in Claude Code accounts, one config directory each (authmux layout).
-claude_account_dir() { printf '%s/%s' "${FCC_CLAUDE_ACCOUNTS:-$HOME/.claude-accounts}" "$1"; }
-claude_account_ok() { [[ $1 =~ ^claude[0-9]+$ && -s $(claude_account_dir "$1")/.credentials.json ]]; }
-
+# Accounts authmux manages (Claude profiles, saved Codex logins): bin/fcc-accounts knows them.
+is_account_kind() { [[ -n $1 && $1 != free && $1 != codex && $1 != claude && $1 =~ ^[[:alnum:]][[:alnum:]_.@+:-]*$ ]] &&
+  { [[ $1 == codex:* || $1 == claude-auto || $1 =~ ^claude[0-9]+$ || -d ${FCC_CLAUDE_ACCOUNTS:-$HOME/.claude-accounts}/$1 ]]; }; }
+accounts() { python3 "$HELPERS/fcc-accounts" "$@"; }
 # A login token inherited from the session would win over the account's own login.
 ACCOUNT_ENV=(-u CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR -u CLAUDE_CODE_OAUTH_REFRESH_TOKEN)
-
-# Has this account usage left? Prints "ok PERCENT", "full RESET_EPOCH" or "unknown".
-# Claude Code itself reports the 5-hour and weekly windows with every answer, so this asks for one
-# word on the cheapest model and reads that report; the credentials are never opened here.
-# Kept for 5 minutes, so a swarm asks once. Full = refused, or a window at FCC_CLAUDE_MAX_USE % (90).
-claude_quota() {
-  local cache=$ROOT/.quota-$1 out tmp valid='^(ok [0-9]+|full [1-9][0-9]*)$'
-  if [[ -f $cache && ! -L $cache && $(( $(date +%s) - $(stat -c %Y "$cache") )) -lt 300 ]]; then
-    out=$(cat "$cache")
-    if [[ $out =~ $valid ]]; then printf '%s\n' "$out"; return; fi
-  fi
-  # A refused account makes claude exit non-zero; its report still counts.
-  out=$(cd / && { env "${ACCOUNT_ENV[@]}" -u ANTHROPIC_BASE_URL -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u CLAUDECODE -u CLAUDE_CODE_SESSION_ID \
-      CLAUDE_CONFIG_DIR="$(claude_account_dir "$1")" timeout 60 "${FCC_CLAUDE_BIN:-$HOME/.local/bin/claude}" -p "Reply with: ok" \
-      --model haiku --tools "" --strict-mcp-config --no-session-persistence --output-format stream-json --verbose \
-      < /dev/null 2>/dev/null || true; } | python3 -I -c '
-import json, sys, time
-limit, info = float(sys.argv[1]), None
-for line in sys.stdin:
-    try:
-        event = json.loads(line)
-    except ValueError:
-        continue
-    if isinstance(event, dict) and event.get("type") == "rate_limit_event":
-        info = event.get("rate_limit_info") or info
-if not info:
-    print("unknown"); sys.exit()
-windows = [w for w in (info.get("unifiedWindows") or {}).values() if isinstance(w, dict)]
-used = lambda w: float(w.get("utilization") or 0) * 100
-full = [w for w in windows if w.get("status") == "rejected" or used(w) >= limit]
-if info.get("status") == "rejected" and not full:
-    full = [info]
-if full:
-    print("full", max(int(w.get("resetsAt") or 0) for w in full) or int(time.time()) + 300)
-else:
-    print("ok", round(max(map(used, windows), default=0)))
-' "${FCC_CLAUDE_MAX_USE:-90}") || out=unknown
-  mkdir -p "$ROOT"
-  # Only a real report is kept: a network hiccup must not shut the account out for 5 minutes.
-  [[ $out =~ $valid ]] || { echo unknown; return; }
-  if tmp=$(mktemp "$ROOT/.quota.XXXXXX"); then printf '%s\n' "$out" > "$tmp" && mv -fT "$tmp" "$cache" || rm -f -- "$tmp"; fi
-  printf '%s\n' "$out"
-}
+# Free Codex, or real Codex on an authmux account?
+runs_codex() { if [ "$(meta_get "$1" phase)" = claude ]; then [[ $(meta_get "$1" account) == codex:* ]]; else [ "$(meta_get "$1" engine)" = codex ]; fi; }
 
 # Called for every row before any work starts, and again for standalone runs.
 validate_launch() {
@@ -288,9 +251,8 @@ cmd_run() {
   [ -n "$prompt" ] || die "missing task prompt"
   [[ $timeout =~ ^[1-9][0-9]*$ ]] || die "-t must be a positive number of seconds"
   local account=""
-  if [[ $model_override =~ ^claude[0-9]+$ ]]; then
-    [[ ${FCC_CLAUDE_MAX_USE:-90} =~ ^[0-9]+$ ]] || die "FCC_CLAUDE_MAX_USE must be a whole number (percent)"
-    claude_account_ok "$model_override" || die "no logged-in Claude account '$model_override' in $(claude_account_dir "")"
+  if is_account_kind "$model_override"; then
+    accounts check "$model_override" || exit 2
     account=$model_override; model_override=claude
   fi
   if [[ $model_override == claude ]]; then
@@ -318,13 +280,20 @@ PY
   fi
 
   if [[ -n $account ]]; then
-    local quota; quota=$(claude_quota "$account")
-    if [[ $quota != ok* ]]; then
-      if [[ $quota == full* ]]; then quota="$(t "elfogyott a kerete, újra" "is out of usage until") $(date -d "@${quota#full }" '+%m-%d %H:%M')"
-      else quota=$(t "kerete nem olvasható ki" "usage could not be read"); fi
-      echo "$account $quota — $(t "a munkamenet saját Claude-fiókján indul" "starting on this session's own Claude account"): $name" >&2
-      account=""
-    fi
+    local state picked value
+    read -r state picked value <<< "$(accounts pick "$account")" || true
+    case $state in
+      ok) account=$picked ;;
+      *)
+        case $state in
+          full) state="$(t "elfogyott a kerete, újra" "is out of usage until") $(date -d "@$value" '+%m-%d %H:%M')" ;;
+          login) state=$(t "újra be kell jelentkeztetni (authmux)" "needs a new login (authmux)") ;;
+          plan) state=$(t "előfizetése lejárt vagy rendezetlen" "has no active subscription") ;;
+          *) state=$(t "kerete nem olvasható ki" "usage could not be read") ;;
+        esac
+        echo "$account $state — $(t "a munkamenet saját Claude-fiókján indul" "starting on this session's own Claude account"): $name" >&2
+        account="" ;;
+    esac
   fi
 
   # Legacy Codex skills may start workers directly or via 'swarm'. They
@@ -786,8 +755,11 @@ End with a short report: files changed, commands run, what is verified, what is 
   local bin=${FCC_CLAUDE_BIN:-$HOME/.local/bin/claude}
   local lane_env=(env -u ANTHROPIC_BASE_URL -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN)
   local account; account=$(meta_get "$w" account)
+  local account_home=""
   if [[ $lane == claude && -n $account ]]; then
-    lane_env+=("${ACCOUNT_ENV[@]}" CLAUDE_CONFIG_DIR="$(claude_account_dir "$account")")
+    # Never fall through to another account when this one is gone.
+    account_home=$(accounts home "$account" 2>> "$w/stderr.log") || account_home=/dev/null
+    [[ $account == codex:* ]] || lane_env+=("${ACCOUNT_ENV[@]}" CLAUDE_CONFIG_DIR="$account_home")
   fi
   local lane_args=(--strict-mcp-config) prompt_flag=--append-system-prompt
   if [ "$lane" = fcc ]; then
@@ -820,13 +792,17 @@ End with a short report: files changed, commands run, what is verified, what is 
 $handoff_note"
   [ -f "$w/start.mark" ] || touch "$w/start.mark"   # first attempt: later retries count earlier writes too
   local child start now last fd7 codex=0
-  if [ "$lane" = fcc ] && [ "$(meta_get "$w" engine)" = codex ]; then
+  if { [ "$lane" = fcc ] && [ "$(meta_get "$w" engine)" = codex ]; } || [[ $lane == claude && $account == codex:* ]]; then
     # Codex CLI on the free models. Lean CODEX_HOME = Codex's --bare: no AGENTS.md, skills, MCP,
     # plugins or hooks (with ~/.codex the free model stalled after its first tool call).
     # No CLAUDE_CODE_SESSION_ID: claude-fcc-hud shows this worker, claude-codex-hud must not too.
     codex=1; stall=${FCC_CODEX_STALL:-300}   # --json emits per item, not per token
     local home=${FCC_CODEX_HOME:-$FCC_HOME/codex-home} sb=read-only cx_path
-    mkdir -p "$home"; [ -f "$home/config.toml" ] || echo '# lean home for fcc-worker -e codex' > "$home/config.toml"
+    local cli=fcc-codex
+    if [[ $lane == claude ]]; then   # real Codex on an authmux account
+      cli=${FCC_CODEX_BIN:-codex}; home=$account_home; model=${FCC_CODEX_MODEL:-}
+    fi
+    [[ $lane == claude ]] || mkdir -p "$home"; [[ $lane == claude || -f "$home/config.toml" ]] || echo '# lean home for fcc-worker -e codex' > "$home/config.toml"
     can_edit "$allow" && sb=workspace-write
     # A guard wrapper may look up the next codex on PATH. Prepending its
     # directory alone would still send it through Cue and replace CODEX_HOME.
@@ -843,7 +819,7 @@ End with a short report: files changed, commands run, what is verified, what is 
     [ -z "$lean_prompt" ] || preamble="$lean_prompt Sandbox: $sb."
     setsid env -i HOME="$HOME" PATH="$cx_path" LANG=C.UTF-8 FCC_HOME="$FCC_HOME" \
       CODEX_HOME="$home" FCC_CODEX_HOME="$home" \
-      CODEX_HUD_LABEL="$(meta_get "$w" name)" fcc-codex "${cx[@]}" - <<< "$preamble
+      CODEX_HUD_LABEL="$(meta_get "$w" name)" "$cli" "${cx[@]}" - <<< "$preamble
 
 TASK:
 $task" > "$w/out.json" 2>> "$w/stderr.log" &
@@ -1492,7 +1468,8 @@ state_of() {
 model_short() {
   local w=$1 m
   m=$(meta_get "$w" model)
-  [ "$(meta_get "$w" engine)" = codex ] && [ "$(meta_get "$w" phase)" != claude ] && m="codex·${m##*/}"
+  local account; account=$(meta_get "$w" account)
+  if [[ -n $account ]]; then m=$account; elif runs_codex "$w"; then m="codex·${m##*/}"; fi
   [ -n "$m" ] && printf ' [%s]' "${m##*/}"
 }
 
@@ -1626,7 +1603,7 @@ cmd_msg() {
   text=$(printf '%s' "${*:2}" | tr '\r\n' '  ')
   while read -r w; do
     [ -n "$w" ] || continue
-    if [ "$(meta_get "$w" engine)" = codex ] && [ "$(meta_get "$w" phase)" != claude ]; then
+    if runs_codex "$w"; then
       echo "$(basename "$w"): $(t 'codex worker — nem fogad üzenetet' 'codex worker takes no messages')" >&2; continue
     fi
     printf '%s\n' "$text" >> "$w/inbox"; n=$((n + 1)); echo "$(t üzenet msg) → $(basename "$w")"
@@ -1666,7 +1643,9 @@ cmd_retry() {
   if [ "${1:-}" = -m ]; then m=${2:?model}; fi
   # Older launch receipts did not mark explicit Claude requests as pinned.
   if [[ -z $m ]] && grep -qx 'model=claude' "$ROOT/.checks/${w##*/}.policy"; then
-    m=$(meta_get "$w" account); m=${m:-claude}
+    m=$(meta_get "$w" account)
+    [[ -z $m ]] || accounts home "$m" > /dev/null || die "its account is gone; choose one with -m"
+    m=${m:-claude}
   elif [[ -z $m && $(meta_get "$w" pinned) == 1 ]]; then
     m=$(meta_get "$w" model)
     [[ -n $m && $m != claude ]] || die "could not recover pinned model"
@@ -1734,6 +1713,7 @@ cmd_help() {  # short cheatsheet; the long version is the comment at the top of 
   help_row 'takeover <id|all>' "$(t "futó ingyenes workert most átad Claude-nak" "hand a running free worker to Claude now")"
   help_row 'stop <id|all>' "$(t "leállítás, Claude-átvétel nélkül" "stop without takeover")"
   help_row 'retry <id> [-m claude|MODEL]' "$(t "egy befejezett worker feladatának újrafuttatása" "re-run a finished worker's task")"
+  help_row 'accounts' "$(t "authmux-fiókok és a megmaradt keretük" "authmux accounts and the usage they have left")"
   help_row 'diag [--auto]' "$(t "modellek állapota; --auto újrarangsorol (indításkor 15 percenként magától is)" "model health; --auto re-ranks routing (also runs every 15 min on launch)")"
   help_row 'clean [--days N]' "$(t "régi, befejezett workerek törlése" "delete old finished workers")"
   help_row 'brief [NAME]' "$(t "brief-váz egy swarm-feladathoz" "brief skeleton for a swarm task")"
@@ -2006,13 +1986,15 @@ cmd_swarm() {
     [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
     IFS='|' read -r kind name d acc task <<< "$line"
     kind=$(trim "$kind"); name=$(trim "$name"); d=$(trim "$d"); acc=$(trim "$acc"); task=$(trim "$task")
+    local paid=0
     case "$kind" in
-      free|codex|claude) ;;
-      claude[0-9]*) [[ ${FCC_CLAUDE_MAX_USE:-90} =~ ^[0-9]+$ ]] || die "FCC_CLAUDE_MAX_USE must be a whole number (percent)"
-        claude_account_ok "$kind" || die "line $n: no logged-in Claude account '$kind' in $(claude_account_dir "")" ;;
-      *) die "line $n: KIND must be free, codex, claude or a Claude account like claude2" ;;
+      free|codex) ;;
+      claude) paid=1 ;;
+      *) is_account_kind "$kind" || die "line $n: KIND must be free, codex, claude or an authmux account (fcc-worker accounts)"
+        accounts check "$kind" || die "line $n: cannot use account '$kind'"
+        paid=1 ;;
     esac
-    [[ "$takeover" == off && "$kind" == claude* ]] && die "line $n: claude is not allowed with -F off"
+    [[ "$takeover" == off && $paid == 1 ]] && die "line $n: claude is not allowed with -F off"
     [ -n "$name" ] || die "line $n: missing NAME"
     if (( lean )); then
       [[ $name =~ ^[[:alnum:]_.-]{1,48}$ ]] || die "line $n: use a short NAME (letters, digits, dot, dash or underscore)"
@@ -2112,7 +2094,7 @@ ${tasks[$i]}"
 
   local i id extra failed=0 ids=() labels=()
   for i in "${!kinds[@]}"; do
-    case "${kinds[$i]}" in free) extra=() ;; codex) extra=(-e codex) ;; claude*) extra=(-m "${kinds[$i]}") ;; esac
+    case "${kinds[$i]}" in free) extra=() ;; codex) extra=(-e codex) ;; *) extra=(-m "${kinds[$i]}") ;; esac
     if (( lean )); then extra+=(-k lean); fi
     [[ -z ${checks[$i]} ]] || extra+=(-c "${checks[$i]}")
     id=$(FCC_EXPECT_DIR_ID="${dir_ids[$i]}" "$0" run -F "$takeover" "${extra[@]}" -n "${names[$i]}" -d "${dirs[$i]}" -a "${access[$i]}" -t "$timeout" -P - <<< "${tasks[$i]}") ||
@@ -2120,7 +2102,7 @@ ${tasks[$i]}"
         if (( lean )); then ids+=(""); labels+=("${names[$i]}")
         else echo "${kinds[$i]} ${names[$i]} FAILED-TO-START" >&2; fi
         continue; }
-    (( lean )) || printf '%-8s %-20s %s\n' "${kinds[$i]}" "${names[$i]}" "$id"
+    (( lean )) || printf '%-12s %-20s %s\n' "${kinds[$i]}" "${names[$i]}" "$id"
     ids+=("$id"); labels+=("${kinds[$i]} ${names[$i]}")
   done
   [ "$wait_flag" = 1 ] || return "$failed"
@@ -2162,6 +2144,7 @@ case "${1:-}" in
   _exec) shift; cmd_exec "$@" ;;
   review) shift; cmd_review "$@" ;;
   diag) shift; exec "$HELPERS/fcc-diag" "$@" ;;
+  accounts) shift; accounts list "$@" ;;
   status) cmd_status ;;
   result) shift; cmd_result "$@" ;;
   log) shift; cmd_log "$@" ;;

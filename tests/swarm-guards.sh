@@ -197,39 +197,86 @@ EOF
 grep -q 'FCC_LOAD_WAIT_MAX:-600' bin/fcc-worker || { echo "FAIL: load gate has no wait cap"; exit 1; }
 echo "ok: load gate wait cap"
 
-# --- Other Claude accounts ------------------------------------------------------
+# --- authmux accounts -------------------------------------------------------------
 (
-  acc=$tmp/accounts; mkdir -p "$acc/claude2" "$acc/claude3" "$acc/claude4" "$tmp/q"
-  echo x > "$acc/claude2/.credentials.json"; echo x > "$acc/claude3/.credentials.json"
+  acc=$tmp/accounts cx=$tmp/codex
+  mkdir -p "$acc"/{claude2,work,claude4} "$cx/accounts" "$tmp/q" "$tmp/acc-repo"
+  for a in claude2 work; do echo x > "$acc/$a/.credentials.json"; done
+  for a in one@x.test two@x.test; do echo "$a" > "$cx/accounts/$a.json"; done
+  printf 'model = "m1"\n[mcp_servers.x]\nmodel = "no"\n' > "$cx/config.toml"
   cat > "$tmp/fake-claude" <<'FAKE'
 #!/usr/bin/env bash
-echo "$CLAUDE_CONFIG_DIR" >> "$CALLS"
-[[ -n $REPORT ]] && echo "{\"type\":\"rate_limit_event\",\"rate_limit_info\":$REPORT}"
-echo '{"type":"result"}'
-[[ $REPORT != *rejected* ]]   # a refused account exits non-zero
+echo "${CLAUDE_CONFIG_DIR##*/} ${CLAUDE_CODE_OAUTH_TOKEN:-}" >> "$CALLS"
+r=$(cat "$CLAUDE_CONFIG_DIR/report" 2>/dev/null)
+[[ -n $r ]] && echo "{\"type\":\"rate_limit_event\",\"rate_limit_info\":$r}"
+if [[ -f $CLAUDE_CONFIG_DIR/says ]]; then echo "{\"type\":\"result\",\"is_error\":true,\"result\":\"$(cat "$CLAUDE_CONFIG_DIR/says")\"}"; else echo '{"type":"result"}'; fi
+[[ $r != *rejected* ]]   # a refused account exits non-zero
 FAKE
-  chmod +x "$tmp/fake-claude"
+  cat > "$tmp/fake-codex" <<'FAKE'
+#!/usr/bin/env bash
+who=$(cat "$CODEX_HOME/auth.json"); cat > /dev/null
+case $who in
+  one*) mkdir -p "$CODEX_HOME/sessions"
+        echo '{"payload":{"rate_limits":{"primary":{"used_percent":7.0,"resets_at":100},"secondary":null}}}' > "$CODEX_HOME/sessions/a.jsonl"
+        rm "$CODEX_HOME/auth.json"; echo "one refreshed" > "$CODEX_HOME/auth.json" ;;   # a CLI that replaces the file
+  *) echo '{"type":"error","message":"Your access token could not be refreshed. Please log out and sign in again."}'; exit 1 ;;
+esac
+FAKE
+  chmod +x "$tmp"/fake-claude "$tmp"/fake-codex
   export PATH=/usr/bin:$PATH   # a python3 wrapper in the real HOME does not resolve here
-  export FCC_CLAUDE_ACCOUNTS=$acc FCC_CLAUDE_BIN=$tmp/fake-claude CALLS=$tmp/calls ROOT=$tmp/q REPORT
-  source <(sed -n '/^claude_account_dir() {/p; /^claude_account_ok() {/p; /^ACCOUNT_ENV=/p; /^claude_quota() {/,/^}/p' bin/fcc-worker)
+  export FCC_CLAUDE_ACCOUNTS=$acc FCC_CODEX_ACCOUNTS=$cx FCC_CLAUDE_BIN=$tmp/fake-claude FCC_CODEX_BIN=$tmp/fake-codex CALLS=$tmp/calls FCC_WORKER_DIR=$tmp/q
+  export CLAUDE_CODE_OAUTH_TOKEN=session CLAUDE_CONFIG_DIR=$tmp/runtime@claude9/claude
   is() { [[ $2 == "$3" ]] || { echo "FAIL: $1: got '$2', want '$3'"; exit 1; }; echo "ok: $1"; }
-  claude_account_ok claude2 || { echo "FAIL: logged-in account refused"; exit 1; }
-  ! claude_account_ok claude4 || { echo "FAIL: account without login accepted"; exit 1; }
-  ! claude_account_ok ../claude2 || { echo "FAIL: path accepted as account"; exit 1; }
-  win() { echo "{\"status\":\"allowed\",\"unifiedWindows\":{\"five_hour\":{\"utilization\":$1,\"resetsAt\":100,\"status\":\"$2\"},\"seven_day\":{\"utilization\":$3,\"resetsAt\":200,\"status\":\"allowed\"}}}"; }
-  REPORT=$(win 0.2 allowed 0.4); is "quota left" "$(claude_quota claude2)" "ok 40"
-  is "asked on that account" "$(cat "$CALLS")" "$acc/claude2"
-  claude_quota claude2 >/dev/null; is "quota asked once" "$(wc -l < "$CALLS")" 1
-  REPORT=$(win 0.2 allowed 0.95); is "weekly window used up" "$(claude_quota claude3)" "full 200"
-  rm -f "$ROOT"/.quota-*; REPORT=$(win 0.1 rejected 0.1); is "5-hour window refused" "$(claude_quota claude3)" "full 100"
-  echo full > "$ROOT/.quota-claude3"; is "damaged cache ignored" "$(claude_quota claude3)" "full 100"
-  rm -f "$ROOT"/.quota-*; REPORT=""; is "no report" "$(claude_quota claude3)" unknown
-  [[ ! -e $ROOT/.quota-claude3 ]] || { echo "FAIL: unknown was cached"; exit 1; }
-  mkdir -p "$tmp/acc-repo"
-  echo "claude4 | a | $tmp/acc-repo | read | look" > "$tmp/acc-tasks"
-  ! FCC_WORKER_DIR="$tmp/acc-w" bin/fcc-worker swarm -f "$tmp/acc-tasks" > "$tmp/out" 2>&1 || { echo "FAIL: swarm took an account without login"; exit 1; }
-  grep -q "line 1: no logged-in Claude account 'claude4'" "$tmp/out" || { echo "FAIL: wrong message"; cat "$tmp/out"; exit 1; }
-  echo "ok: swarm rejects an account without login"
+  no() { ! bin/fcc-accounts check "$2" 2>/dev/null || { echo "FAIL: $1"; exit 1; }; echo "ok: $1"; }
+  pick() { bin/fcc-accounts pick "$1"; }
+  win() { echo "{\"status\":\"allowed\",\"unifiedWindows\":{\"five_hour\":{\"utilization\":$2,\"resetsAt\":100,\"status\":\"$3\"},\"seven_day\":{\"utilization\":$4,\"resetsAt\":200,\"status\":\"allowed\"}}}" > "$acc/$1/report"; }
+  bin/fcc-accounts check work; no "no login" claude4; no "path" ../claude2; no "unknown account" codex:nobody; no "ambiguous account" codex:x.test
+  win claude2 0.2 allowed 0.4; win work 0.1 allowed 0.1
+  is "usage left" "$(pick claude2)" "ok claude2 40"
+  is "asked on that account, without the session's token" "$(cat "$CALLS")" "claude2 "
+  pick claude2 >/dev/null; is "asked once" "$(wc -l < "$CALLS")" 1
+  is "auto takes the least used" "$(pick claude-auto)" "ok work 10"
+  is "auto leaves out the session's own" "$(CLAUDE_CONFIG_DIR=$acc/work pick claude-auto)" "ok claude2 40"
+  rm -f "$tmp"/q/.quota-*; win claude2 0.2 allowed 0.95; win work 0.1 rejected 0.1
+  is "weekly window used up" "$(pick claude2)" "full claude2 200"
+  is "5-hour window refused" "$(pick work)" "full work 100"
+  is "auto with none left" "$(pick claude-auto)" "full claude-auto 100"
+  echo full > "$tmp/q/.quota-work"; is "damaged cache ignored" "$(pick work)" "full work 100"
+  rm -f "$tmp"/q/.quota-* "$acc/work/report"; is "no report" "$(pick work)" "unknown work"
+  touch -d "-2 minutes" "$tmp/q/.quota-work"; win work 0.1 allowed 0.1; is "unreadable is asked again" "$(pick work)" "ok work 10"
+  rm -f "$tmp"/q/.quota-* "$acc/work/report"
+  echo "Login expired · Run /login to sign in again" > "$acc/work/says"; is "claude login expired" "$(pick work)" "login work"
+  rm -f "$tmp"/q/.quota-*; echo "Claude Code can't use your Claude subscription" > "$acc/work/says"; is "subscription ended" "$(pick work)" "plan work"
+  is "codex by part of the name" "$(pick codex:ONE)" "ok codex:one@x.test 7"
+  is "a replaced login is handed back" "$(cat "$cx/accounts/one@x.test.json")" "one refreshed"
+  home=$(bin/fcc-accounts home codex:one@x.test)
+  [[ -L $home/auth.json ]] || { echo "FAIL: login is not a link"; exit 1; }
+  is "only the model is taken over" "$(grep -v '^#' "$home/config.toml")" 'model = "m1"'
+  is "codex login expired" "$(pick codex:two)" "login codex:two@x.test"
+  ! bin/fcc-accounts home codex:one 2>/dev/null || { echo "FAIL: home took a part of a name"; exit 1; }
+  login() { echo "{\"tokens\":{\"account_id\":\"w1\",\"id_token\":\"x.$(printf '{"sub":"%s"}' "$1" | base64 -w0 | tr -d =).x\",\"r\":\"$2\"}}"; }
+  login u1 old > "$cx/accounts/alpha.json"; login u2 old > "$cx/accounts/beta.json"; login u2 new > "$cx/auth.json"
+  is "the live login stands for its account" "$(readlink "$(bin/fcc-accounts home codex:beta)/auth.json")" "$cx/auth.json"
+  is "other logins keep their copy" "$(readlink "$(bin/fcc-accounts home codex:alpha)/auth.json")" "$cx/accounts/alpha.json"
+  home=$(bin/fcc-accounts home codex:beta); rm "$home/auth.json"; login u2 newer > "$home/auth.json"; login u3 other > "$cx/auth.json"
+  bin/fcc-accounts home codex:beta > /dev/null
+  is "a login is never written over another one" "$(cat "$cx/auth.json")" "$(login u3 other)"
+  is "it goes back to its own saved copy" "$(cat "$cx/accounts/beta.json")" "$(login u2 newer)"
+  echo '{"OPENAI_API_KEY":"x"}' > "$cx/auth.json"; no "unknown live login: no Codex accounts" codex:beta
+  rm "$cx/auth.json" "$cx/accounts/"{alpha,beta}.json
+  is "codex auto" "$(pick codex:auto)" "ok codex:one@x.test 7"
+  touch -d '+5 seconds' "$cx/accounts/two@x.test.json"; echo one-again > "$cx/accounts/two@x.test.json"; touch -d '+5 seconds' "$cx/accounts/two@x.test.json"
+  is "used again after a new login" "$(pick codex:two)" "ok codex:two@x.test 7"
+  for row in "claude4:no logged-in Claude account 'claude4'" "nosuch:line 1: KIND must be" "codex:nobody:no saved Codex account matches 'nobody'"; do
+    kind=${row%:*}; [[ $row != nosuch* ]] || kind=nosuch
+    echo "$kind | a | $tmp/acc-repo | read | look" > "$tmp/acc-tasks"
+    ! bin/fcc-worker swarm -f "$tmp/acc-tasks" > "$tmp/out" 2>&1 || { echo "FAIL: swarm took $kind"; exit 1; }
+    grep -qF "${row#"$kind":}" "$tmp/out" || { echo "FAIL: wrong message for $kind"; cat "$tmp/out"; exit 1; }
+  done
+  echo "work | a | $tmp/acc-repo | read | look" > "$tmp/acc-tasks"
+  ! bin/fcc-worker swarm -F off -f "$tmp/acc-tasks" > "$tmp/out" 2>&1 || { echo "FAIL: -F off took a paid account"; exit 1; }
+  [[ -z $(ls "$tmp/q") ]] || { echo "FAIL: a worker was started"; exit 1; }
+  echo "ok: swarm rejects accounts it cannot use"
 )
 
 echo "ok swarm-guards"

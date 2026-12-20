@@ -283,8 +283,8 @@ fcc-worker diag [--auto]           # server, load, errors, per-model health
 ```
 
 A swarm file has one task per line, `KIND | NAME | DIR | ACCESS | TASK`. KIND is `free` (free
-Claude Code), `codex` (free Codex), `claude` (real Claude, no FCC slot) or `claude2`, `claude3`…
-(real Claude on another account you are logged in to, see below). TASK is text or
+Claude Code), `codex` (free Codex), `claude` (real Claude, no FCC slot) or an authmux
+account (see below). TASK is text or
 `@brief.md`. `#` lines are comments. Every line is checked before any worker starts, so a typo
 launches nothing. `-m` pinned to a model FCC does not list is rejected at launch.
 
@@ -295,12 +295,22 @@ codex  | refactor | ~/wt/b | write | @brief-b.md
 claude | auth-fix | ~/wt/c | write | @brief-c.md
 ```
 
-`claude2` runs on the account in `~/.claude-accounts/claude2` (`FCC_CLAUDE_ACCOUNTS`; `run -m claude2`
-does the same). Before it starts, Claude Code is asked for one word there and reports the 5-hour and
-weekly usage; the answer is kept for 5 minutes. At `FCC_CLAUDE_MAX_USE` % (90), or when the usage
-cannot be read, the task starts on the session's own account instead and the launcher says so; a
-later `retry` of that task stays there unless you add `-m claude2`. An account without a login is rejected
-before any worker starts.
+**Other accounts.** Everything [authmux](https://www.npmjs.com/package/authmux) manages can run a worker,
+as KIND or with `run`/`retry -m`:
+
+| KIND | runs on |
+|---|---|
+| `claude2`, `work`, … | that Claude profile (`authmux parallel --list`) |
+| `claude-auto` | the Claude profile with most usage left, other than this session's |
+| `codex:NAME` | real Codex on that saved login (`authmux list`; a unique part of the name will do) |
+| `codex:auto` | the saved Codex login with most usage left |
+
+`fcc-worker accounts` lists them with the usage they have left. Before a start the account's own CLI is
+asked for one word and reports its limits (kept 5 minutes). At `FCC_CLAUDE_MAX_USE` % (90), with an
+expired login or when the usage cannot be read, the task starts on the session's own Claude account and
+the launcher says so; a later `retry` stays there unless you add `-m ACCOUNT`. An account that does not
+exist is rejected before any worker starts. authmux's active account is never switched. Kiro accounts
+are not supported: authmux can only switch them for the whole machine.
 
 In regular `run` and mixed mode, `read` requests the full shell and tells the worker
 not to edit files; it is **not** an enforced read-only sandbox. `write` adds Edit and

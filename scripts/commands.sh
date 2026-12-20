@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Shared install and uninstall logic, sourced by install.sh with errexit and pipefail enabled.
 # Keep the lock in the calling shell through service and config changes.
-COMMANDS=(fcc-worker fcc-bughunter fcc-diag claude-fcc-hud fcc-serverstate fcc-statusline codex-free-swarm)
+COMMANDS=(fcc-worker fcc-bughunter fcc-diag fcc-accounts claude-fcc-hud fcc-serverstate fcc-statusline codex-free-swarm)
 CODEX_SKILL=$HOME/.agents/skills/free-swarm
 
 lock_commands() {

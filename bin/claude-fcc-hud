@@ -505,6 +505,7 @@ if ROOT.is_dir():
         if phase == "claude":
             why = info.get("takeover_reason", "")
             model = (L(f"Claude átvette ({REASONS.get(why, why)})", f"Claude took over ({tr(REASONS.get(why, why))})") if why
+                     else "Codex · " + info["account"][6:] if info.get("account", "").startswith("codex:")
                      else f"Claude · {info.get('account') or os.environ.get('FCC_CLAUDE_MODEL', 'sonnet')}")
         elif info.get("engine") == "codex":
             model = f"Codex · {model}" if model else "Codex"

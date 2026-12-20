@@ -19,7 +19,8 @@ workers on free models (NVIDIA NIM, OpenRouter, Cerebras).
   scratch dir). Models are routed round-robin over the healthy ones (`fcc-diag --auto`).
 - A free worker that fails, stalls 150 s, only reasons for 180 s (`FCC_THINK_STALL`) or does no real work is handed to Claude automatically,
   with a handoff note of what it already did (`-F off` disables). `-m claude` = real Claude worker;
-  `-m claude2` (swarm KIND `claude2`) = the same on that other logged-in account while it has usage left.
+  `-m claude2` / `claude-auto` / `codex:NAME` / `codex:auto` (also swarm KINDs) = a worker on that authmux
+  account while it has usage left; `fcc-worker accounts` lists them.
 - `-e codex` runs the free attempt as Codex CLI (`fcc-codex exec`, lean `~/.fcc/codex-home`) instead of
   Claude Code: same routing, retries and Claude takeover, shows as `Codex · <model>`; no `msg`. A pinned `-m` FCC does not list is rejected.
 - Mixed swarm: `fcc-worker swarm -f tasks.txt [-t sec] [-w]`, one task per line `KIND | NAME | DIR | ACCESS | TASK`
