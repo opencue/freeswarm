@@ -283,7 +283,8 @@ fcc-worker diag [--auto]           # server, load, errors, per-model health
 ```
 
 A swarm file has one task per line, `KIND | NAME | DIR | ACCESS | TASK`. KIND is `free` (free
-Claude Code), `codex` (free Codex) or `claude` (real Claude, no FCC slot). TASK is text or
+Claude Code), `codex` (free Codex), `claude` (real Claude, no FCC slot) or `claude2`, `claude3`…
+(real Claude on another account you are logged in to, see below). TASK is text or
 `@brief.md`. `#` lines are comments. Every line is checked before any worker starts, so a typo
 launches nothing. `-m` pinned to a model FCC does not list is rejected at launch.
 
@@ -293,6 +294,13 @@ free   | docs     | ~/wt/a | write | Write the install section of README.md
 codex  | refactor | ~/wt/b | write | @brief-b.md
 claude | auth-fix | ~/wt/c | write | @brief-c.md
 ```
+
+`claude2` runs on the account in `~/.claude-accounts/claude2` (`FCC_CLAUDE_ACCOUNTS`; `run -m claude2`
+does the same). Before it starts, Claude Code is asked for one word there and reports the 5-hour and
+weekly usage; the answer is kept for 5 minutes. At `FCC_CLAUDE_MAX_USE` % (90), or when the usage
+cannot be read, the task starts on the session's own account instead and the launcher says so; a
+later `retry` of that task stays there unless you add `-m claude2`. An account without a login is rejected
+before any worker starts.
 
 In regular `run` and mixed mode, `read` requests the full shell and tells the worker
 not to edit files; it is **not** an enforced read-only sandbox. `write` adds Edit and
