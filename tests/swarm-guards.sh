@@ -197,4 +197,37 @@ EOF
 grep -q 'FCC_LOAD_WAIT_MAX:-600' bin/fcc-worker || { echo "FAIL: load gate has no wait cap"; exit 1; }
 echo "ok: load gate wait cap"
 
+# --- Other Claude accounts ------------------------------------------------------
+(
+  acc=$tmp/accounts; mkdir -p "$acc/claude2" "$acc/claude3" "$acc/claude4" "$tmp/q"
+  echo x > "$acc/claude2/.credentials.json"; echo x > "$acc/claude3/.credentials.json"
+  cat > "$tmp/fake-claude" <<'FAKE'
+#!/usr/bin/env bash
+echo "$CLAUDE_CONFIG_DIR" >> "$CALLS"
+[[ -n $REPORT ]] && echo "{\"type\":\"rate_limit_event\",\"rate_limit_info\":$REPORT}"
+echo '{"type":"result"}'
+FAKE
+  chmod +x "$tmp/fake-claude"
+  export PATH=/usr/bin:$PATH   # a python3 wrapper in the real HOME does not resolve here
+  export FCC_CLAUDE_ACCOUNTS=$acc FCC_CLAUDE_BIN=$tmp/fake-claude CALLS=$tmp/calls ROOT=$tmp/q REPORT
+  source <(sed -n '/^claude_account_dir() {/p; /^claude_account_ok() {/p; /^claude_quota() {/,/^}/p' bin/fcc-worker)
+  is() { [[ $2 == "$3" ]] || { echo "FAIL: $1: got '$2', want '$3'"; exit 1; }; echo "ok: $1"; }
+  claude_account_ok claude2 || { echo "FAIL: logged-in account refused"; exit 1; }
+  ! claude_account_ok claude4 || { echo "FAIL: account without login accepted"; exit 1; }
+  ! claude_account_ok ../claude2 || { echo "FAIL: path accepted as account"; exit 1; }
+  win() { echo "{\"status\":\"allowed\",\"unifiedWindows\":{\"five_hour\":{\"utilization\":$1,\"resetsAt\":100,\"status\":\"$2\"},\"seven_day\":{\"utilization\":$3,\"resetsAt\":200,\"status\":\"allowed\"}}}"; }
+  REPORT=$(win 0.2 allowed 0.4); is "quota left" "$(claude_quota claude2)" "ok 40"
+  is "asked on that account" "$(cat "$CALLS")" "$acc/claude2"
+  claude_quota claude2 >/dev/null; is "quota asked once" "$(wc -l < "$CALLS")" 1
+  REPORT=$(win 0.2 allowed 0.95); is "weekly window used up" "$(claude_quota claude3)" "full 200"
+  rm -f "$ROOT"/.quota-*; REPORT=$(win 0.1 rejected 0.1); is "5-hour window refused" "$(claude_quota claude3)" "full 100"
+  rm -f "$ROOT"/.quota-*; REPORT=""; is "no report" "$(claude_quota claude3)" unknown
+  [[ ! -e $ROOT/.quota-claude3 ]] || { echo "FAIL: unknown was cached"; exit 1; }
+  mkdir -p "$tmp/acc-repo"
+  echo "claude4 | a | $tmp/acc-repo | read | look" > "$tmp/acc-tasks"
+  ! FCC_WORKER_DIR="$tmp/acc-w" bin/fcc-worker swarm -f "$tmp/acc-tasks" > "$tmp/out" 2>&1 || { echo "FAIL: swarm took an account without login"; exit 1; }
+  grep -q "line 1: no logged-in Claude account 'claude4'" "$tmp/out" || { echo "FAIL: wrong message"; cat "$tmp/out"; exit 1; }
+  echo "ok: swarm rejects an account without login"
+)
+
 echo "ok swarm-guards"
