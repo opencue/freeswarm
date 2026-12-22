@@ -253,7 +253,8 @@ except (RuntimeError, OSError, KeyError, ValueError) as error:
     sys.exit(f"fcc-worker shots: {error}")
 finally:
     if chrome:
-        try: chrome.wait(5)
+        os.close(cmd_w)   # Chrome exits when its command pipe closes
+        try: chrome.wait(2)
         except subprocess.TimeoutExpired: pass
         try: os.killpg(chrome.pid, signal.SIGKILL)   # only the group we started
         except ProcessLookupError: pass
@@ -437,7 +438,7 @@ marks = [(i, m.group(1)) for i, l in enumerate(lines)
 verdict, out = "none", ""
 if not last or last.get("is_error"): out = "no verdict: the reviewer ended with an error"
 elif not {os.path.realpath(os.path.join(room, n)) for n in ("mobile.png", "desktop.png")} <= seen: out = "no verdict: the reviewer did not read both screenshots"
-elif not marks: out = "no verdict: the reviewer gave none"
+elif not marks or marks[-1][0] != len(lines) - 1: out = "no verdict: the reviewer did not end with one"
 else:
     at, verdict = marks[-1]
     out = "\n".join(lines[:at] + lines[at + 1:]).strip()[:4000]
@@ -1961,7 +1962,7 @@ except Exception: print(raw[-2000:] or "(no output yet)")' "$w/out.json"
   fi
   case $(meta_get "$w" critic) in
     PASS|FIX)
-      printf '\n--- critic: %s ---\n' "$(meta_get "$w" critic)"; cat -- "$w/critic.txt" 2>/dev/null
+      printf '\n--- critic: %s ---\n' "$(meta_get "$w" critic)"; cat -- "$w/critic.txt" 2>/dev/null || true
       if [[ $(meta_get "$w" critic) == FIX ]]; then
         local repair; repair=$(meta_get "$w" repair)
         [[ $repair != running ]] || is_running "$w" || repair="failed (the worker ended without finishing it)"
@@ -1970,7 +1971,7 @@ except Exception: print(raw[-2000:] or "(no output yet)")' "$w/out.json"
           *) echo "repair: ${repair:-not started}" ;;
         esac
       fi ;;
-    none|stopped) printf '\n--- critic: no verdict ---\n'; cat -- "$w/critic.txt" 2>/dev/null ;;
+    none|stopped) printf '\n--- critic: no verdict ---\n'; cat -- "$w/critic.txt" 2>/dev/null || true ;;
     off) printf '\n--- critic: off ---\n' ;;
   esac
 }
