@@ -67,7 +67,7 @@ cat > "$tmp/cli/fcc-worker" <<'STUB'
 set -eu
 if [[ $1 == hud ]]; then
   [[ $2 == --watch && $FCC_SESSION_ID == thread-one ]] || exit 1
-  echo 'FCC swarm (free)'; touch "$HOME/watching"; exec sleep 15
+  echo 'FCC swarm'; touch "$HOME/watching"; exec sleep 15
 fi
 [[ $FCC_SESSION_ID == thread-one && $1 == swarm && $2 == --lean && $# == 6 ]]
 [[ $3 == -f && $4 == "$HOME/tasks file" && $5 == -c && $6 == 'echo "hello world"' ]]
@@ -192,19 +192,19 @@ if command -v tmux >/dev/null; then
     printf 'session=thread-one\nname=worker-%s\nkind=lean\n' "$i" > "$dir/meta"
   done
   wait_text "$one" worker-6 thread-two
-  [[ $(tmux capture-pane -pt "$one") == *'FCC swarm (free) · 6 running'* ]]
+  [[ $(tmux capture-pane -pt "$one") == *'FCC swarm · 6 running'* ]]
   # A split terminal shouldn't wrap a long Codex model onto a second row.
   tmux resize-window -t "$TMUX_PANE" -x 42
   for i in {2..6}; do
     printf 'engine=codex\nmodel=sample/really-very-long-model-name\n' >> "$FCC_WORKER_DIR/job-$i/meta"
   done
   wait_text "$one" 'Codex' thread-two
-  [[ $(tmux capture-pane -pt "$one") == *'FCC swarm (free) · 6 running'* ]]
+  [[ $(tmux capture-pane -pt "$one") == *'FCC swarm · 6 running'* ]]
   wait_text "$one" worker-6 thread-two
   tmux resize-window -t "$TMUX_PANE" -x 120
   tmux resize-pane -t "$one" -y 3
   wait_text "$one" '5 more' thread-two
-  [[ $(tmux capture-pane -pt "$one") == *'FCC swarm (free) · 6 running'* ]]
+  [[ $(tmux capture-pane -pt "$one") == *'FCC swarm · 6 running'* ]]
   tmux resize-pane -t "$one" -y 12
   for i in {2..6}; do touch "$FCC_WORKER_DIR/job-$i/exit"; done
   touch "$FCC_WORKER_DIR/thread-one/exit"
