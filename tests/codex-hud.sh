@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 FCC_WORKER_DIR=$(mktemp -d)
-export FCC_WORKER_DIR FCC_LANG=en CODEX_THREAD_ID=thread-one
+export FCC_WORKER_DIR FCC_LANG=en CODEX_THREAD_ID=thread-one FCC_MIN_FREE_MB=0
 trap 'rm -rf -- "$FCC_WORKER_DIR"' EXIT
 unset FCC_SESSION_ID CLAUDE_CODE_SESSION_ID FCC_URL FCC_HOME FCC_BIN_DIR FREESWARM_BIN TMUX TMUX_PANE
 export HOME="$FCC_WORKER_DIR/home" PATH="$(getconf PATH):$PATH"

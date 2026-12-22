@@ -129,14 +129,32 @@ echo "ok: CLI brief"
   host_busy && echo "ok: host_busy high load" || { echo "FAIL: should be busy (high load)"; exit 1; }
 )
 
-# Test 13: low memory (MemAvailable < threshold)
+# Test 13: the memory gate waits, lets waiters go one at a time, and gives up without starting
 (
-  source <(sed -n '/^host_busy() {/,/^}/p' bin/fcc-worker)
-  printf '1.0 1.0 1.0 1/100 12345\n' > "$tmp/loadavg"
-  # MemAvailable: 1000 MiB = 1024000 kB < 2000 MiB
-  printf 'MemAvailable: 1024000 kB\n' > "$tmp/meminfo"
-  export FCC_PROC_LOADAVG="$tmp/loadavg" FCC_PROC_MEMINFO="$tmp/meminfo" FCC_NPROC=4 FCC_MAX_LOAD_PER_CPU=2.5 FCC_MIN_FREE_MB=2000
-  host_busy && echo "ok: host_busy low memory" || { echo "FAIL: should be busy (low memory)"; exit 1; }
+  source <(sed -n '/^meta_get() {/,/^}/p;/^meta_set() {/,/^}/p;/^MEM_START_GAP=/,/^# The blocking form/p' bin/fcc-worker)
+  ROOT=$tmp/mem; mkdir -p "$ROOT/a" "$ROOT/b" "$ROOT/c"
+  export FCC_PROC_MEMINFO="$tmp/meminfo"
+  unset FCC_MIN_FREE_MB FCC_LOAD_WAIT_MAX
+  step() { local rc=0; mem_step "$ROOT/$1" || rc=$?; [[ $rc == "$2" ]] || { echo "FAIL: memory gate, $3: got $rc, want $2"; exit 1; }; }
+  mem() { echo "MemAvailable: $(($1 * 1024)) kB" > "$tmp/meminfo"; }
+  mem 2500; step a 1 "below the 3072 default"
+  [[ $(meta_get "$ROOT/a" waiting_reason) == "low memory: 2500 MiB free, needs 3072" ]] || { echo "FAIL: no reason"; exit 1; }
+  FCC_MIN_FREE_MB=0 step b 0 "0 turns it off"
+  mem 8000; step a 0 "memory is back"
+  [[ -z $(meta_get "$ROOT/a" waiting_reason) ]] || { echo "FAIL: reason not cleared"; exit 1; }
+  [[ ! -e $ROOT/.mem-start ]] || { echo "FAIL: a poll wrote the start stamp"; exit 1; }
+  mem_start || { echo "FAIL: first waiter may not start"; exit 1; }
+  step b 1 "second waiter right after the first"
+  if mem_start; then echo "FAIL: two starts inside the gap"; exit 1; fi
+  MEM_SINCE=$(($(date +%s) - 600)); step b 75 "held back by the spacing for the longest wait"
+  echo $(($(date +%s) - MEM_START_GAP)) > "$ROOT/.mem-start"; step b 0 "second waiter after the gap"
+  mem 100; MEM_SINCE=$(($(date +%s) - 600)); FCC_LOAD_WAIT_MAX=08 step c 75 "a leading zero is decimal"
+  rm "$ROOT/.mem-start"; mkdir "$ROOT/.mem-start"; mem 8000; MEM_WAITED=1
+  step c 0 "unusable stamp file"; mem_start 2>/dev/null || { echo "FAIL: unusable stamp blocks the start"; exit 1; }
+  mem 100; MEM_SINCE=$(($(date +%s) - 600)); step c 75 "still short after the longest wait"
+  [[ $(meta_get "$ROOT/c" reason) == "not started: low memory: 100 MiB free"* ]] || { echo "FAIL: no give-up report"; exit 1; }
+  MEM_SINCE=$(($(date +%s) - 600)); FCC_LOAD_WAIT_MAX=0 step c 1 "no limit"
+  echo "ok: memory gate"
 )
 
 # Test 14: both disabled with 0

@@ -545,6 +545,8 @@ if ROOT.is_dir():
             try: since = time.time() - float((worker / "queued").read_text().strip())
             except (OSError, ValueError): since = 0.0
             act, tools, quiet = [f"⏳ sorban vár szabad helyre ({timer(since)})"], 0, 0.0
+            if info.get("waiting_reason", "").startswith("low memory"):
+                act = [L(f"⏳ memóriára vár ({timer(since)})", f"⏳ waiting for memory ({timer(since)})")]
         elif "kind" not in info:  # launched by an older fcc-worker: plain JSON, no live events
             act, tools, quiet = ["régi formátum — csak a végén látszik"], "?", 0.0
         else:
