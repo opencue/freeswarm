@@ -88,7 +88,7 @@ the default server's health history.
 ## Lean mode: no paid takeover
 
 `codex-free-swarm [-c CMD] tasks.txt` wraps `fcc-worker swarm --lean -f tasks.txt [-c CMD]`.
-Lean mode validates all rows, rejects `claude`, waits for the batch, and
+Lean mode validates all rows, rejects `claude` and `design`, waits for the batch, and
 returns a nonzero status if any worker fails. Only another free worker can
 take over. Normal `swarm` without `--lean` is **mixed mode** and may use paid Claude.
 
@@ -126,6 +126,7 @@ Four built-in guards keep a swarm safe and predictable:
 The block reminds workers: edit only `OWNS:` files, don't commit/push, skip full test/typecheck suites
 (the coordinator runs them once), and end with the files changed and the check result.
 Custom rules via `FCC_SWARM_RULES_FILE`.
+`design` rows also get a short design rules block; `FCC_DESIGN_RULES_FILE` replaces it, and `--no-rules` drops both.
 
 **OWNS overlap check** — Before any worker starts, `fcc-worker swarm` parses every `OWNS:` line,
 normalizes paths to absolute, and aborts (exit 2) if two rows own the same path or one path is a
@@ -283,7 +284,7 @@ fcc-worker diag [--auto]           # server, load, errors, per-model health
 ```
 
 A swarm file has one task per line, `KIND | NAME | DIR | ACCESS | TASK`. KIND is `free` (free
-Claude Code), `codex` (free Codex), `claude` (real Claude, no FCC slot) or an authmux
+Claude Code), `codex` (free Codex), `claude` (real Claude, no FCC slot), `design` (visual/UI work, see below) or an authmux
 account (see below). TASK is text or
 `@brief.md`. `#` lines are comments. Every line is checked before any worker starts, so a typo
 launches nothing. `-m` pinned to a model FCC does not list is rejected at launch.
@@ -293,7 +294,12 @@ launches nothing. `-m` pinned to a model FCC does not list is rejected at launch
 free   | docs     | ~/wt/a | write | Write the install section of README.md
 codex  | refactor | ~/wt/b | write | @brief-b.md
 claude | auth-fix | ~/wt/c | write | @brief-c.md
+design | landing  | ~/wt/d | write | @brief-d.md
 ```
+
+**Design work.** `design` is for layout, styling, component looks, landing pages and visual polish. It runs on real
+Claude like `claude-auto`, or like `claude` when no authmux Claude account is available. It is paid, so `--lean` and
+`-F off` reject it before anything starts. A `free` row is never upgraded to it automatically.
 
 **Other accounts.** Everything [authmux](https://www.npmjs.com/package/authmux) manages can run a worker,
 as KIND or with `run`/`retry -m`:

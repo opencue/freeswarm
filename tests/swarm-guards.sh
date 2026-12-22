@@ -279,4 +279,66 @@ FAKE
   echo "ok: swarm rejects accounts it cannot use"
 )
 
+# --- KIND design ------------------------------------------------------------------
+(
+  d=$tmp/design
+  mkdir -p "$d/repo" "$d/accounts/work" "$d/none" "$d/calls"
+  echo x > "$d/accounts/work/.credentials.json"
+  # A copy whose `run` only records what swarm passes to it: no worker is ever launched.
+  sed 's|^  run) shift; cmd_run "\$@" ;;$|  run) shift; . "$FCC_TEST_RUN_STUB" ;;|' bin/fcc-worker > "$d/fcc-worker"
+  grep -qF 'FCC_TEST_RUN_STUB' "$d/fcc-worker" || { echo "FAIL: could not stub run"; exit 1; }
+  chmod +x "$d/fcc-worker"
+  cat > "$d/run-stub" <<'STUB'
+args=$*
+while [[ $1 != -n ]]; do shift; done
+printf '%s\n' "$args" > "$CALLS_DIR/$2.args"
+cat > "$CALLS_DIR/$2.prompt"
+echo "id-$2"
+STUB
+  export PATH=/usr/bin:$PATH FCC_BIN_DIR=$PWD/bin FCC_CLAUDE_BIN=/bin/true FCC_CODEX_ACCOUNTS=$d/none
+  export FCC_CLAUDE_ACCOUNTS=$d/accounts FCC_TEST_RUN_STUB=$d/run-stub CALLS_DIR=$d/calls FCC_WORKER_DIR=$d/q
+  unset FCC_SWARM_RULES_FILE FCC_DESIGN_RULES_FILE
+  fail() { echo "FAIL: $1"; cat "$d/out"; exit 1; }
+  swarm() { rm -f "$d"/calls/*; "$d/fcc-worker" swarm -f "$d/tasks" "$@" > "$d/out" 2>&1; }
+  printf 'free | plain | %s | read | restyle the landing page\ndesign | look | %s | write | polish\n' "$d/repo" "$d/repo" > "$d/tasks"
+
+  swarm || fail "design swarm failed"
+  grep -q -- '-m claude-auto ' "$d/calls/look.args" || fail "design did not take the account path"
+  grep -q '^design  *look  *id-look$' "$d/out" || fail "listing does not show design"
+  ! grep -q -- ' -m ' "$d/calls/plain.args" || fail "a free row was upgraded"
+  echo "ok: design runs as claude-auto"
+
+  p=$(cat "$d/calls/look.prompt")
+  [[ $p == "[swarm rules]"*"[design rules]"*"*.dc.html"*"375px"*"polish" ]] || fail "design block missing or misplaced"
+  ! grep -qF '[design rules]' "$d/calls/plain.prompt" || fail "design block on a free row"
+  echo "ok: design rules only on design rows"
+
+  printf '[my design rules]\n' > "$d/rules"
+  FCC_DESIGN_RULES_FILE=$d/rules swarm || fail "swarm with a design rules file failed"
+  grep -qF '[my design rules]' "$d/calls/look.prompt" && ! grep -qF '[design rules]' "$d/calls/look.prompt" ||
+    fail "FCC_DESIGN_RULES_FILE not used"
+  ! grep -qF '[my design rules]' "$d/calls/plain.prompt" || fail "custom design block on a free row"
+  echo "ok: design rules override"
+
+  FCC_DESIGN_RULES_FILE=$d/rules swarm --no-rules || fail "--no-rules swarm failed"
+  [[ $(cat "$d/calls/look.prompt") == polish ]] || fail "--no-rules kept a rules block"
+  echo "ok: design --no-rules"
+
+  FCC_CLAUDE_ACCOUNTS=$d/none swarm || fail "design without accounts failed"
+  grep -q -- '-m claude ' "$d/calls/look.args" || fail "no fallback to claude"
+  grep -q '^design  *look ' "$d/out" || fail "fallback listing does not show design"
+  grep -qF '[design rules]' "$d/calls/look.prompt" || fail "fallback lost the design block"
+  echo "ok: design without accounts runs as claude"
+
+  for flag in "-F off" --lean; do
+    for dir in accounts none; do
+      rc=0; FCC_CLAUDE_ACCOUNTS=$d/$dir swarm $flag || rc=$?
+      [[ $rc == 2 ]] || fail "$flag took a design row (exit $rc)"
+      grep -qF 'line 2: claude is not allowed with -F off' "$d/out" || fail "wrong $flag message"
+      [[ -z $(ls -A "$d/calls") ]] || fail "$flag: a worker was started"
+    done
+  done
+  echo "ok: design rejected with -F off and --lean"
+)
+
 echo "ok swarm-guards"
