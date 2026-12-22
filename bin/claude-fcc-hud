@@ -560,9 +560,6 @@ if ROOT.is_dir():
         rows.append((info.get("name") or worker.name, model, phase, act, tools, quiet,
                      time.time() - started, diag_label(info), think, text, model_raw, sent, info.get("endpoint", "local")))
 
-if not rows:
-    sys.exit(0)
-
 columns = os.environ.get("COLUMNS", "")
 width = max(30, int(columns) - 4) if re.fullmatch(r"[0-9]{1,5}", columns) else 100
 color = "NO_COLOR" not in os.environ
@@ -603,6 +600,92 @@ def enhance_step(step, quiet, think, text, model, endpoint):
     return step, timer(quiet)
 
 
+CHECKS = {"remote-check.sh": L("otthoni szerver", "home server"), "vercel-check.sh": "Vercel Sandbox"}
+WORKER_STATE = {"queued": L("sorban vár", "queued"), "running": L("fut", "running"),
+                "checking": L("ellenőrzés", "checking")}
+
+
+def check_state(pid):
+    """What a check says about itself: its output is a log file, whose lines before the start are its own notes."""
+    try:
+        with open(f"/proc/{pid}/fd/1", "rb") as fh:
+            fh.seek(max(0, os.fstat(fh.fileno()).st_size - 4096))
+            text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", fh.read().decode("utf-8", "replace"))
+    except OSError:
+        return ""
+    line = next((x for x in reversed(text.splitlines()) if x.strip()), "")
+    if not line or re.match(r"\[(?:gx|remote-check)\]|  \S+/\S+ \(\d+ \w+ ago\)|  … and \d+ more", line):
+        return "⏳ " + L("sorban vár", "queued")
+    return clean(line, 160)
+
+
+def checks():
+    """(name, place, state, seconds) of the checks this session has waiting or running in the background."""
+    found, uid = {}, os.getuid()
+    for entry in os.scandir("/proc"):
+        if not entry.name.isdigit():
+            continue
+        try:
+            if entry.stat().st_uid != uid:
+                continue
+            argv = Path(entry.path, "cmdline").read_bytes().decode("utf-8", "replace").split("\0")[:-1]
+            script = os.path.basename(argv[1]) if len(argv) > 1 else ""
+            place = CHECKS.get(script) or (L("ez a gép", "this machine") if "run-heavy" in argv[1:3] else "")
+            if not place or f"CLAUDE_CODE_SESSION_ID={session}".encode() not in Path(entry.path, "environ").read_bytes().split(b"\0"):
+                continue
+            stat = Path(entry.path, "stat").read_text().rsplit(")", 1)[1].split()
+            found[int(entry.name)] = (int(stat[1]), int(stat[19]), os.path.basename(os.readlink(entry.path + "/cwd")), place)
+        except (OSError, ValueError, IndexError):
+            continue  # it ended meanwhile
+    if not found:
+        return []
+    now = float(Path("/proc/uptime").read_text().split()[0])
+    # A subshell of a check looks like the check itself.
+    return [(name, place, check_state(pid), now - start / os.sysconf("SC_CLK_TCK"))
+            for pid, (parent, start, name, place) in sorted(found.items()) if parent not in found]
+
+
+def server_workers():
+    """Workers this session started on another machine: one small file each, kept up to date by whoever started them."""
+    out = []
+    folder = FCC_HOME / "remote"
+    for path in sorted(folder.iterdir()) if folder.is_dir() else []:
+        info = meta(path)
+        state = WORKER_STATE.get(info.get("state", ""))
+        try:
+            # Nobody updates it any more: better nothing than an old state.
+            if info.get("session") != session or not state or time.time() - path.stat().st_mtime > 180:
+                continue
+        except OSError:
+            continue
+        seconds = info.get("seconds", "")
+        mark = "⏳ " if info["state"] == "queued" else "▸ "
+        out.append((clean(info.get("name") or path.name, 40), f"{L('szerver', 'server')} · {clean(info.get('model', ''), 16)}",
+                    mark + state, int(seconds) if seconds.isdigit() and info["state"] == "running" else None))
+    return out
+
+
+def print_background():
+    agents, waits = server_workers(), checks()
+    if not agents and not waits:
+        return
+    parts = [L(f"{len(agents)} agent a szerveren", f"{len(agents)} on the server")] if agents else []
+    parts += [L(f"{len(waits)} ellenőrzés", f"{len(waits)} check" + "s" * (len(waits) > 1))] if waits else []
+    print(paint("●", "34") + " " + paint(L("Háttérben", "Background"), "1;34") + " " + paint(fit("· " + " · ".join(parts), width - 13), "2"))
+    items = agents + waits
+    names = min(max(len(x[0]) for x in items), 32, max(4, width // 3))
+    places = min(max(len(x[1]) for x in items), 20, max(4, width // 4))
+    for i, (name, place, state, seconds) in enumerate(items):
+        age = "" if seconds is None else timer(seconds)
+        room = width - names - places - len(age) - 11
+        print(f"{paint('└─' if i == len(items) - 1 else '├─', '2')} {paint('◉' if i < len(agents) else '◌', '34')} {paint(fit(name, names).ljust(names), '1')}"
+              f"  {paint(fit(place, places).ljust(places), '36')}  {fit(state, max(8, room))}  {paint(age, '2')}".rstrip())
+
+
+if not os.environ.get("FCC_HUD_ROWS"):  # a pane of its own is for the local workers
+    print_background()
+if not rows:
+    sys.exit(0)
 # Who is working: free models cost nothing, Claude and Codex accounts use up a plan.
 groups = [L("ingyenes", "free") if row[2] != "claude" else "Codex" if row[1].startswith("Codex") else "Claude" for row in rows]
 mix = ", ".join(f"{groups.count(g)} {g}" for g in (L("ingyenes", "free"), "Claude", "Codex") if g in groups)
