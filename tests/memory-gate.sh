@@ -36,6 +36,7 @@ until_true test -f "$w/queued"
 sleep 4   # longer than -t
 [[ ! -e $tmp/started && ! -e $w/exit ]] || { echo "FAIL: started on low memory"; exit 1; }
 "$worker" status | grep -q 'queued (low memory: 500 MiB free, needs 3072)' || { echo "FAIL: status"; "$worker" status; exit 1; }
+[[ ! -e $w/status-line ]] || { echo "FAIL: the line of a waiting worker was kept, so it could never show as lost"; exit 1; }
 echo '{"session_id":"x"}' | FCC_HUD_ALL=1 FCC_LANG=en NO_COLOR=1 "${worker%/*}/claude-fcc-hud" |
   grep -q 'waiting for memory' || { echo "FAIL: HUD"; exit 1; }
 mem 8000

@@ -2040,7 +2040,7 @@ cmd_status() {
     [[ $why != "low memory"* ]] || st="$st ($why)"
     line=$(printf '%-34s %-11s%s %s' "${w##*/}" "$st" "$(model_short "$w")" "$(head -c 70 "$w/prompt.txt" | tr '\n' ' ')")
     printf '%s\n' "$line"
-    case $st in running | queued) ;; *) { printf '%s\n' "$line" >"$w/status-line"; } 2>/dev/null || true ;; esac
+    case $st in running | queued*) ;; *) { printf '%s\n' "$line" >"$w/status-line"; } 2>/dev/null || true ;; esac
   done
   [ $any = 1 ] || echo "no workers"
 }
