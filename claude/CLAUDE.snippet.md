@@ -28,6 +28,10 @@ workers on free models (NVIDIA NIM, OpenRouter, Cerebras).
   `-w` waits, prints each result and exits 0 only if all are done.
   Example: `design | landing | ~/wt/d | write | @brief-d.md`. Visual/UI work in a swarm always uses `design` (paid real
   Claude), never `free` or `codex`; purely mechanical edits in UI files (renames, bulk text replacement) stay on `free`.
+  Name the reference with `DESIGN: <path or URL>` lines in the brief (a missing local path aborts the swarm). A writing
+  design row needs Bash and must save full-page 375px and 1280px screenshots with `fcc-worker shots` (else `no-shots`), then a second Claude reviews them, with one repair
+  round on `VERDICT: FIX`: up to 3 paid runs per row, plus retries. `critic: no verdict` is not a pass;
+  `FCC_DESIGN_CRITIC=off` skips the review.
 - Control: `fcc-worker status|top|result <id>|log <id>|stop <id|all>|takeover <id|all>|msg <id|all> "text"|retry <id> [-m claude]|clean|diag`.
 - Respect the configured slots, disjoint files per worker, never edit in a repo's primary checkout.
   A worker's "done" is a claim: read its diff and run the check yourself.

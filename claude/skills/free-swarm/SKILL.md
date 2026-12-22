@@ -104,6 +104,12 @@ Do not use the paid options below unless the user requests mixed mode.
    - `design` (paid: a `claude-auto` worker, or `claude` without an authmux account) — visual/UI work: layout,
      styling, component looks, landing pages, polish. In a swarm it always uses `design`, never `free` or `codex`;
      purely mechanical edits in UI files (renames, bulk text replacement) stay on `free`. `-F off` and `--lean` reject it.
+     Put `DESIGN: <path or URL>` lines in the brief to name the reference (a missing local path aborts the swarm).
+     With `write` access (Bash required) the worker must save full-page 375px and 1280px screenshots with
+     `fcc-worker shots URL DIR` (else one more attempt, then `no-shots`);
+     a second read-only Claude reviews them and `VERDICT: FIX` gives one repair round (`fcc-worker result ID` shows
+     it). Cost: up to 3 paid Claude runs per row, plus retries. `critic: no verdict` is not a pass, so look at the
+     work yourself; `FCC_DESIGN_CRITIC=off` skips the review.
 
    A single worker: `run`:
    ```bash

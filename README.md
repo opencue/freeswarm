@@ -299,7 +299,32 @@ design | landing  | ~/wt/d | write | @brief-d.md
 
 **Design work.** `design` is for layout, styling, component looks, landing pages and visual polish. It runs on real
 Claude like `claude-auto`, or like `claude` when no authmux Claude account is available. It is paid, so `--lean` and
-`-F off` reject it before anything starts. A `free` row is never upgraded to it automatically.
+`-F off` reject it before anything starts. A `free` row is never upgraded to it automatically; when a writing `free` or
+`codex` task looks like visual work (redesign, landing page, dizájn, …), the launcher only warns and suggests `design`.
+
+A `design` row that may edit (give it `write`; without Bash it is refused before launch; it needs `google-chrome`) works like this:
+
+1. **Screenshots are required.** The worker runs `fcc-worker shots URL DIR`, which saves the full page as `mobile.png`
+   (375px) and `desktop.png` (1280px), at most 6000px tall, into a private folder in its own state directory, never in
+   the project. It drives its own headless Chrome with a temporary profile; a page that scrolls inside an inner box is
+   not unrolled. If either image is missing, the wrong width, older than the attempt or only the first part of the
+   page the command measured, the worker gets one more attempt and then ends as `no-shots` (exit 4).
+2. **A second Claude reviews them.** It gets the task, the reference and the two images (and is told when one is cut),
+   not the first worker's answer. It has no network tool: a URL reference is text only, a referenced file is copied into
+   its folder, and Claude Code's `--restricted` mode confines `Read` to that folder and a referenced directory (Claude
+   Code's enforcement, not an OS sandbox). `VERDICT: FIX` sends its list of defects to the worker for one repair round,
+   with new screenshots and no second review. `fcc-worker result ID` shows the verdict, the list and what became of the
+   repair (`running`, `done`, `stopped`, `failed`, `not started`). A review that fails, times out
+   (`FCC_DESIGN_CRITIC_TIMEOUT`, 300 s) or gives no verdict shows as `critic: no verdict`, never as a pass; the work is
+   kept. `FCC_DESIGN_CRITIC=off` skips the review. A design worker on a free model (`retry -m MODEL`) or with `-F off`
+   gets no review or repair (`critic: off`).
+
+This uses more paid usage: up to 3 Claude runs per design row (worker, review, repair), plus retries.
+
+Put `DESIGN: <path or URL>` lines in the task or brief to name the reference (a markdown link works too). A value with
+a `/`, a `~` or a file extension, and no spaces unless quoted, is a local path: it is read relative to the row's DIR, and
+one that does not exist stops the whole swarm before any worker starts. Other text is passed on with a warning. Without a `DESIGN:` line the row
+runs with a warning.
 
 **Other accounts.** Everything [authmux](https://www.npmjs.com/package/authmux) manages can run a worker,
 as KIND or with `run`/`retry -m`:
