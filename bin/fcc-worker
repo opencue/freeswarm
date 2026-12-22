@@ -16,7 +16,9 @@
 #                                # takeover (not with -F off). Still failing at the end: check-failed (exit 3)
 #   fcc-worker swarm -f FILE [--lean] [-F off] [-t SECONDS] [-w|--wait] [-c CMD]
 #                                # mixed swarm, one task per line: KIND | NAME | DIR | ACCESS | TASK
-#                                # KIND free|codex|claude or an authmux account (below), ACCESS read|write|tool list, TASK text or @file
+#                                # KIND free|codex|claude|design or an authmux account (below), ACCESS read|write|tool list, TASK text or @file
+#                                # design: visual/UI work, paid like claude: runs as claude-auto (as claude when the machine
+#                                # has no logged-in authmux Claude account) and gets design rules after the swarm rules
 #                                # (all lines are checked before any worker starts; prints KIND NAME ID)
 #                                # -c CMD: check for every task whose ACCESS is not `read`
 #                                # --lean: free-only retries, no paid takeover, wait and return one line per task
@@ -52,6 +54,7 @@
 #                    the rest wait as `queued`. Claude workers do not count.
 #   FCC_CLAUDE_MAX_USE  an account this % used (5-hour or weekly window) counts as out of usage (default 90)
 #   FCC_CLAUDE_ACCOUNTS, FCC_CODEX_ACCOUNTS  where they are (default ~/.claude-accounts, ~/.codex)
+#   FCC_SWARM_RULES_FILE, FCC_DESIGN_RULES_FILE  replace the rules blocks of swarm tasks (--no-rules drops both)
 #   FCC_CODEX_MODEL  model of real Codex workers (default: the one in ~/.codex/config.toml)
 #   FCC_STALL        seconds without output before a free attempt is `stalled` (default 150)
 #   FCC_BACKOFF_MAX  extra seconds per attempt a silent worker may wait while its provider is
@@ -81,6 +84,22 @@ swarm_rules() {
 - Do not run full typecheck, test or build suites (tsc -b, a whole vitest/jest run, pnpm gate, make all).
   Run only a targeted check for the files you own. The coordinator runs the full checks once at the end.
 - End your answer with: the files you changed, and the check you ran with its result.
+RULES
+  fi
+}
+
+# Design rules — added after the swarm rules to `design` rows only.
+design_rules() {
+  if [[ -n ${FCC_DESIGN_RULES_FILE:-} && -r $FCC_DESIGN_RULES_FILE ]]; then
+    cat -- "$FCC_DESIGN_RULES_FILE"
+  else
+    cat <<'RULES'
+[design rules]
+- Look at the existing design first (tokens, components, neighbouring pages) and keep it.
+- Never rewrite or port a supplied Claude Design export (*.dc.html).
+- No generic AI look: no gradient heroes, emoji icons or card grids everywhere.
+- It must work at 375px without horizontal scroll, with 44px tap targets, visible focus and readable contrast.
+- Check the result in a real browser screenshot when one is available; otherwise say it was not checked visually.
 RULES
   fi
 }
@@ -1993,7 +2012,7 @@ cmd_swarm() {
   [[ $timeout =~ ^[1-9][0-9]*$ ]] || die "-t must be a positive number of seconds"
   [ -f "$file" ] || die "usage: fcc-worker swarm -f FILE [--lean] [--no-rules] [-F off] [-t SECONDS] [-w|--wait] [-c CMD]"
   local kinds=() names=() dirs=() access=() tasks=() line kind name d acc task n=0
-  local checks=() dir_ids=() linenos=() row_check engine dir_id
+  local checks=() dir_ids=() linenos=() row_check engine dir_id design_model=claude
   while IFS= read -r line || [ -n "$line" ]; do
     n=$((n + 1))
     [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
@@ -2003,7 +2022,11 @@ cmd_swarm() {
     case "$kind" in
       free|codex) ;;
       claude) paid=1 ;;
-      *) is_account_kind "$kind" || die "line $n: KIND must be free, codex, claude or an authmux account (fcc-worker accounts)"
+      # Only an explicit row lands here, never keywords: it spends paid usage. `run` itself falls
+      # back to this session's account when no profile has usage left.
+      design) paid=1
+        ! accounts check claude-auto 2>/dev/null || design_model=claude-auto ;;
+      *) is_account_kind "$kind" || die "line $n: KIND must be free, codex, claude, design or an authmux account (fcc-worker accounts)"
         accounts check "$kind" || die "line $n: cannot use account '$kind'"
         paid=1 ;;
     esac
@@ -2096,9 +2119,13 @@ cmd_swarm() {
 
   # A. Swarm rules preamble — prefix each task when rules are ON
   if (( rules )); then
-    local rules_block
+    local rules_block design_block
     rules_block=$(swarm_rules)
+    design_block=$(design_rules)
     for i in "${!tasks[@]}"; do
+      [[ ${kinds[$i]} != design ]] || tasks[$i]="${design_block}
+
+${tasks[$i]}"
       tasks[$i]="${rules_block}
 
 ${tasks[$i]}"
@@ -2107,7 +2134,7 @@ ${tasks[$i]}"
 
   local i id extra failed=0 ids=() labels=()
   for i in "${!kinds[@]}"; do
-    case "${kinds[$i]}" in free) extra=() ;; codex) extra=(-e codex) ;; *) extra=(-m "${kinds[$i]}") ;; esac
+    case "${kinds[$i]}" in free) extra=() ;; codex) extra=(-e codex) ;; design) extra=(-m "$design_model") ;; *) extra=(-m "${kinds[$i]}") ;; esac
     if (( lean )); then extra+=(-k lean); fi
     [[ -z ${checks[$i]} ]] || extra+=(-c "${checks[$i]}")
     id=$(FCC_EXPECT_DIR_ID="${dir_ids[$i]}" "$0" run -F "$takeover" "${extra[@]}" -n "${names[$i]}" -d "${dirs[$i]}" -a "${access[$i]}" -t "$timeout" -P - <<< "${tasks[$i]}") ||

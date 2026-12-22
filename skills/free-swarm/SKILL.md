@@ -54,7 +54,10 @@ free | test | /path/to/test-copy | write | Create only tests/retry.sh with Write
    check, use e.g. `codex-free-swarm -c 'bash -n tests/retry.sh' tasks.txt`
    instead (Linux bubblewrap, read-only /work, no network). Use `free` rows
    by default; `codex` selects the FCC-routed Codex CLI. Never use `claude`,
-   `-F on` or takeover. The HUD stays open between waves and after failures.
+   `-F on` or takeover. Visual/UI work (layout, styling, landing pages, polish)
+   uses the paid KIND `design` in a swarm, never `free` or `codex`: leave it out
+   of this batch and hand it back to the coordinator. Purely mechanical edits in
+   UI files (renames, bulk text replacement) stay on `free`. The HUD stays open between waves and after failures.
 5. Check the exit status, one-line summaries, actual diffs and tests. Fetch
    `fcc-worker result ID` only for missing evidence or a blocker. If a new
    file is missing, request Write, not Edit. Retry only an unresolved slice

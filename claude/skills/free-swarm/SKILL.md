@@ -88,6 +88,7 @@ Do not use the paid options below unless the user requests mixed mode.
    free   | docs     | ~/wt/a | write | Write the install section of README.md
    codex  | refactor | ~/wt/b | write | @brief-b.md
    claude | auth-fix | ~/wt/c | write | @brief-c.md
+   design | landing  | ~/wt/d | write | @brief-d.md
    ```
    ```bash
    fcc-worker swarm -f tasks.txt [-t <seconds>] [-w]
@@ -100,6 +101,9 @@ Do not use the paid options below unless the user requests mixed mode.
      well-scoped work with a clear check.
    - `claude` (real Claude, takes no FCC slot) — hard logic, security, cross-file
      reasoning, or a task a free worker already failed.
+   - `design` (paid: a `claude-auto` worker, or `claude` without an authmux account) — visual/UI work: layout,
+     styling, component looks, landing pages, polish. In a swarm it always uses `design`, never `free` or `codex`;
+     purely mechanical edits in UI files (renames, bulk text replacement) stay on `free`. `-F off` and `--lean` reject it.
 
    A single worker: `run`:
    ```bash
@@ -196,4 +200,4 @@ only if FCC is unavailable or its review fails.
 - Give every writing worker an `OWNS:` line listing its files; paths must be disjoint — overlapping or nested paths abort the swarm before any worker starts.
 - Workers do not run full typecheck/test/build suites; the coordinator runs them once at the end.
 - New workers queue automatically while the host is overloaded (1-min load / CPU > `FCC_MAX_LOAD_PER_CPU` (default 2.5) or MemAvailable < `FCC_MIN_FREE_MB` (default 2000)).
-- Swarm rules are prepended to every task by default; use `--no-rules` to disable or `FCC_SWARM_RULES_FILE` to supply custom rules.
+- Swarm rules are prepended to every task by default; use `--no-rules` to disable or `FCC_SWARM_RULES_FILE` to supply custom rules. `design` rows also get design rules (`FCC_DESIGN_RULES_FILE` replaces them; `--no-rules` drops both).

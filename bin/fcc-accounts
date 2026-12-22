@@ -23,7 +23,7 @@ HOME = Path.home()
 ROOT = Path(os.environ.get("FCC_WORKER_DIR") or HOME / ".fcc/workers")
 CLAUDE_DIR = Path(os.environ.get("FCC_CLAUDE_ACCOUNTS") or HOME / ".claude-accounts")
 CODEX_DIR = Path(os.environ.get("FCC_CODEX_ACCOUNTS") or HOME / ".codex")
-RESERVED = {"free", "codex", "claude", "claude-auto"}
+RESERVED = {"free", "codex", "claude", "claude-auto", "design"}
 KEEP = 300  # seconds a usage report is kept
 NAME = re.compile(r"[A-Za-z0-9][\w.@+-]*")
 
