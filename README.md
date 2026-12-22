@@ -146,11 +146,18 @@ DONE WHEN: <the exact check command and its expected result>
 NOTES: <context, links, gotchas>
 ```
 
-**Host load gate** — In `claim_slot`, new workers wait (re-queue with `waiting_reason=host-load`)
-while the 1-minute load average / CPU count > `FCC_MAX_LOAD_PER_CPU` (default `2.5`)
-or MemAvailable < `FCC_MIN_FREE_MB` (default `2000`). Set either to `0` to disable.
+**Host load gate** — In `claim_slot`, new free workers wait (re-queue with `waiting_reason=host-load`)
+while the 1-minute load average / CPU count > `FCC_MAX_LOAD_PER_CPU` (default `2.5`, `0` = off).
 A worker waits at most `FCC_LOAD_WAIT_MAX` seconds (default `600`, `0` = no limit), then starts anyway.
-Running workers are never affected.
+
+**Memory gate** — No new worker of any kind (free, Codex, Claude, account, design and its review,
+takeover) starts while MemAvailable < `FCC_MIN_FREE_MB` (MiB, default `3072`, `0` = off). `status`
+and the HUD say it is waiting for memory, and the `-t` time does not run. Workers that waited start
+20 s apart. A worker held back for `FCC_LOAD_WAIT_MAX` seconds does **not** start: it ends as
+`no-memory` (exit 75); waiting for a provider slot starts that count again. If a later attempt
+(retry, takeover, screenshot re-run) gets no memory, `result` still shows the earlier answer. A
+design review or repair that gets no memory is skipped and the finished work stays `done`. Running
+workers are never affected.
 
 ## How routing works
 

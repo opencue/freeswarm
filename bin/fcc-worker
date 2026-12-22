@@ -56,6 +56,11 @@
 # -t  hard timeout in seconds (default 900).
 #
 # Load (environment):
+#   FCC_MIN_FREE_MB  no new worker (free, Codex, Claude, account, takeover, design review) starts while
+#                    MemAvailable is below this many MiB (default 3072, 0 = off). Waiting workers
+#                    start 20 s apart; a worker held back for FCC_LOAD_WAIT_MAX s (default 600,
+#                    0 = no limit; waiting for a provider slot starts the count again) ends as
+#                    `no-memory` (exit 75). Running workers are never stopped.
 #   FCC_MAX_ACTIVE   free attempts across providers and sessions in one FCC_WORKER_DIR (default 6);
 #                    the rest wait as `queued`. Claude workers do not count.
 #   FCC_CLAUDE_MAX_USE  an account this % used (5-hour or weekly window) counts as out of usage (default 90)
@@ -377,7 +382,15 @@ $trusted_prompt
 DESIGN REFERENCE:
 ${refs:-none given}
 PROMPT
-  local child start reason=""
+  local child start reason="" gate=0
+  mem_wait "$w" || gate=$?
+  if (( gate )); then
+    (( gate != 130 )) || CRITIC_VERDICT=stopped
+    echo "no verdict: the reviewer was not started (stopped, or low memory)" > "$w/critic.txt"
+    forget_mem_wait "$w"
+    rm -rf -- "$room"
+    return
+  fi
   : > "$w/critic.json"
   ( cd -- "$room" && exec setsid "${lane_env[@]}" "${FCC_CLAUDE_BIN:-$HOME/.local/bin/claude}" -p \
       --append-system-prompt "You are a read-only design reviewer. Never modify anything. Do not spawn agents." \
@@ -471,6 +484,8 @@ $(<"$w/critic.txt")"
       ATTEMPT_LAUNCHED=0
       run_checked "$w" claude "$timeout" "" "$allow" "$adddir"; reason=$ATTEMPT_REASON
       if (( ! ATTEMPT_LAUNCHED )); then repair="not started"; mv -f "$w/first.json" "$w/out.json" 2>/dev/null
+        # The work itself succeeded: no memory for the repair does not undo that.
+        if [[ $reason == no-memory ]]; then reason=""; forget_mem_wait "$w"; fi
       else case $reason in "") repair=done ;; stopped) repair=stopped ;; *) repair=failed ;; esac
       fi
       meta_set "$w" repair "$repair" ;;
@@ -834,13 +849,20 @@ cmd_exec() {
     [ -n "$next" ] || break
     mv -f "$w/out.json" "$w/fcc.json" 2>/dev/null
     save_handoff "$w" "$reason"
+    local checked_before; checked_before=$(meta_get "$w" check_result)
     # A queued retry may never start. Keep its verdict separate from the
     # previous attempt (which is still recorded in attempts.log).
     meta_set "$w" check_result ""
     rm -f "$w/active"
     meta_set "$w" switched_from "$(slot_model "$w") ($reason)"
     meta_set "$w" model "$next" || { echo 3 > "$w/exit"; return; }
-    claim_slot "$w" "${tried[@]}" || { echo $? > "$w/exit"; return; }
+    local rc=0
+    claim_slot "$w" "${tried[@]}" || rc=$?
+    if (( rc )); then   # never launched: the earlier answer stays the result
+      mv -f "$w/fcc.json" "$w/out.json" 2>/dev/null
+      (( rc != 75 )) || meta_set "$w" check_result "$checked_before"
+      echo "$rc" > "$w/exit"; return
+    fi
     if [ "$takeover" != off ] && [ -f "$w/ctl.takeover" ]; then
       rm -f "$w/ctl.takeover" "$w/active"; reason=manual; meta_set "$w" takeover_reason manual; break
     fi
@@ -859,13 +881,17 @@ cmd_exec() {
     meta_set "$w" phase claude
     meta_set "$w" takeover_reason "$reason"
     save_handoff "$w" "$reason"
+    ATTEMPT_LAUNCHED=0
     run_checked "$w" claude "$timeout" "" "$allow" "$adddir"; reason=$ATTEMPT_REASON
+    (( ATTEMPT_LAUNCHED )) || mv -f "$w/fcc.json" "$w/out.json" 2>/dev/null
   fi
   # A real Claude worker has no retry of its own: one more go when the screenshots are missing.
   if [[ $lane == claude && $reason == screenshots && ! -f $w/ctl.stop ]]; then
     mv -f "$w/out.json" "$w/first.json" 2>/dev/null
     handoff_note="HANDOFF: your previous attempt did not leave valid screenshots ($SHOTS_PROBLEM). Keep its changes and take both."
+    ATTEMPT_LAUNCHED=0
     run_checked "$w" claude "$timeout" "" "$allow" "$adddir"; reason=$ATTEMPT_REASON
+    (( ATTEMPT_LAUNCHED )) || mv -f "$w/first.json" "$w/out.json" 2>/dev/null
   fi
   [[ -z $reason ]] && needs_shots "$w" && design_review "$w" "$dir" "$paid"
   [ "$kind" = lean ] && meta_set "$w" reason "$reason"
@@ -882,6 +908,7 @@ cmd_exec() {
     task-directory) echo 2 > "$w/exit" ;;
     check|check-error) echo 3 > "$w/exit" ;;
     screenshots) echo 4 > "$w/exit" ;;
+    no-memory) echo 75 > "$w/exit" ;;
     *) [ "${ATTEMPT_CODE:-1}" -ne 0 ] && echo "$ATTEMPT_CODE" > "$w/exit" || echo 1 > "$w/exit" ;;
   esac
 }
@@ -987,6 +1014,17 @@ run_checked() {
   local w=$1 rc child log_fd logger marker limit=${FCC_CHECK_TIMEOUT:-600}
   local checked=0
   [[ -n $trusted_check ]] && checked=1
+  # Free attempts passed the memory gate in claim_slot; every paid start passes it here,
+  # outside the attempt's -t time.
+  if [[ $2 == claude ]]; then
+    local gate=0
+    mem_wait "$w" || gate=$?
+    if (( gate )); then
+      ATTEMPT_REASON=no-memory
+      (( gate != 130 )) || ATTEMPT_REASON=stopped
+      return 0
+    fi
+  fi
   # Revalidate after queueing and before every retry or takeover, not just
   # before running the acceptance check on a successful attempt.
   check_target "$w" "$checked" || return 0
@@ -1722,17 +1760,13 @@ PY
 provider_caps() { provider_state ""; }
 provider_backing_off() { [[ -n $1 ]] && provider_state "$1"; }
 
-# Host load gate: returns 0 (busy) when load/CPU > FCC_MAX_LOAD_PER_CPU (default 2.5)
-# or MemAvailable < FCC_MIN_FREE_MB (default 2000). A value of 0 disables that check.
-# Unreadable /proc files = not busy.
+# Host load gate: returns 0 (busy) when load/CPU > FCC_MAX_LOAD_PER_CPU (default 2.5, 0 = off).
+# An unreadable /proc/loadavg = not busy.
 host_busy() {
   local loadavg_file=${FCC_PROC_LOADAVG:-/proc/loadavg}
-  local meminfo_file=${FCC_PROC_MEMINFO:-/proc/meminfo}
   local nproc=${FCC_NPROC:-$(nproc 2>/dev/null || echo 1)}
   local max_load_per_cpu=${FCC_MAX_LOAD_PER_CPU:-2.5}
-  local min_free_mb=${FCC_MIN_FREE_MB:-2000}
 
-  # Check load average
   if [[ $max_load_per_cpu != 0 ]] && [[ -r $loadavg_file ]]; then
     local load1
     load1=$(awk '{print $1}' "$loadavg_file" 2>/dev/null) || load1=""
@@ -1741,16 +1775,80 @@ host_busy() {
     fi
   fi
 
-  # Check available memory
-  if [[ $min_free_mb != 0 ]] && [[ -r $meminfo_file ]]; then
-    local memavail_kb
-    memavail_kb=$(awk '/^MemAvailable:/ {print $2}' "$meminfo_file" 2>/dev/null) || memavail_kb=""
-    if [[ -n $memavail_kb ]] && (( memavail_kb < min_free_mb * 1024 )); then
-      return 0  # busy
-    fi
-  fi
-
   return 1  # not busy
+}
+
+# Memory gate: no new local model process starts while MemAvailable < FCC_MIN_FREE_MB (default
+# 3072, 0 = off). One poll for worker $1: 0 = may start, 1 = wait, 75 = held back for
+# FCC_LOAD_WAIT_MAX seconds, do not start. Unlike the load gate it never starts anyway. Workers
+# that waited start MEM_START_GAP seconds apart, so one's memory use shows before the next goes.
+# Polling never writes the stamp; only mem_start does, at a real start.
+MEM_START_GAP=20
+MEM_SINCE="" MEM_WAITED=""
+mem_step() {
+  local w=$1 min=${FCC_MIN_FREE_MB:-3072} max=${FCC_LOAD_WAIT_MAX:-600} stamp=$ROOT/.mem-start
+  local free now why last=""
+  [[ $min =~ ^[0-9]{1,9}$ ]] || min=3072
+  [[ $max =~ ^[0-9]{1,9}$ ]] || max=600
+  (( 10#$min )) || return 0
+  free=$(awk '/^MemAvailable:/ {print int($2 / 1024)}' "${FCC_PROC_MEMINFO:-/proc/meminfo}" 2>/dev/null) || free=""
+  now=$(date +%s)
+  [[ ! -f $stamp || ! -r $stamp ]] || last=$(<"$stamp")
+  if [[ -n $free ]] && (( free < 10#$min )); then
+    why="low memory: $free MiB free, needs $min"
+  elif [[ $last =~ ^[0-9]+$ ]] && (( now - last < MEM_START_GAP )); then
+    why="low memory: waiting workers start one at a time"
+  else
+    [[ $(meta_get "$w" waiting_reason) != "low memory"* ]] || meta_set "$w" waiting_reason "" 2>/dev/null || true
+    return 0
+  fi
+  MEM_WAITED=1
+  MEM_SINCE=${MEM_SINCE:-$now}
+  [[ $(meta_get "$w" waiting_reason) == "$why" ]] || meta_set "$w" waiting_reason "$why" 2>/dev/null || true
+  if (( 10#$max && now - MEM_SINCE >= 10#$max )); then
+    meta_set "$w" reason "not started: $why (waited $max s)" 2>/dev/null || true
+    echo "fcc-worker: not started: $why (waited $max s)" >> "$w/stderr.log"
+    return 75
+  fi
+  return 1
+}
+
+# Called right before a start that mem_step allowed. 1 = another waiter has just started.
+# Look and stamp under one lock, or two waiters both see an old stamp. A stamp file that cannot
+# be opened or written costs the spacing only, never the start.
+mem_start() {
+  [[ -n $MEM_WAITED ]] || return 0
+  (
+    stamp=$ROOT/.mem-start last=""
+    { exec 8>> "$stamp"; } 2>/dev/null || exit 0
+    flock -w 10 8 || exit 1
+    now=$(date +%s) last=$(<"$stamp")
+    [[ ! $last =~ ^[0-9]+$ ]] || (( now - last >= MEM_START_GAP )) || exit 1
+    echo "$now" > "$stamp" || true
+  )
+}
+
+# A skipped optional step (design review, repair) leaves no "not started" note on the worker.
+forget_mem_wait() {
+  [[ $(meta_get "$1" waiting_reason) == "low memory"* ]] || return 0
+  meta_set "$1" waiting_reason ""; meta_set "$1" reason ""
+}
+
+# The blocking form, for starts that take no provider slot (Claude and Codex accounts, takeovers,
+# design review). 0 = start, 75 = do not start, 130 = stopped while waiting.
+mem_wait() {
+  local w=$1 rc
+  while :; do
+    [[ ! -f $w/ctl.stop ]] || { rm -f "$w/queued"; return 130; }
+    rc=0; mem_step "$w" || rc=$?
+    if (( rc == 0 )); then mem_start || rc=1; fi
+    if (( rc != 1 )); then
+      MEM_SINCE="" MEM_WAITED=""
+      rm -f "$w/queued"; return "$rc"
+    fi
+    [[ -f $w/queued ]] || date +%s > "$w/queued"
+    sleep 3
+  done
 }
 
 # Per-provider slots under a per-root cap (FCC_MAX_ACTIVE, default 6): the per-provider caps add
@@ -1779,6 +1877,17 @@ claim_slot() {
       fi
       meta_set "$w" waiting_reason "host-load wait limit reached, starting anyway" 2>/dev/null || true
       load_wait_since=done
+    fi
+    # Before the slot is taken: a worker waiting for memory must not hold one.
+    local mem=0
+    mem_step "$w" || mem=$?
+    if (( mem == 1 )); then
+      [ -f "$w/queued" ] || date +%s > "$w/queued"
+      sleep 3
+      continue
+    elif (( mem )); then
+      rm -f "$w/queued"
+      return "$mem"
     fi
     orig=$(meta_get "$w" model); m=$orig
     # A cold cache needn't mean an unknown provider. Reconsider on every poll.
@@ -1810,11 +1919,12 @@ claim_slot() {
       done
       [ "$total" -lt "$total_max" ] || exit 75
       # Only a genuinely unknown server default uses just the global cap.
-      if (( ! ${#cands[@]} )); then touch "$w/active"; exit $?; fi
+      if (( ! ${#cands[@]} )); then mem_start || exit 76; touch "$w/active"; exit $?; fi
       for c in "${cands[@]}"; do
         p=${c%%/*}
         [[ -n $p ]] || exit 2
         if [ "${used[$p]:-0}" -lt "${cap[$p]:-$max}" ]; then
+          mem_start || exit 76
           # Publish the actual provider before making the reservation visible.
           if [[ -z $orig && $c == "$m" ]]; then
             meta_set "$w" reserved_model "$c" || exit 2
@@ -1827,11 +1937,15 @@ claim_slot() {
       done
       exit 75
     ); then
+      MEM_SINCE="" MEM_WAITED=""
       rm -f "$w/queued"
       return 0
-    elif [[ $? != 75 ]]; then
-      echo 'Could not reserve a provider slot' >&2
-      return 2
+    else
+      case $? in
+        75) MEM_SINCE="" ;;   # held back by the slots now, not by memory
+        76) ;;                # another waiter started first
+        *) echo 'Could not reserve a provider slot' >&2; return 2 ;;
+      esac
     fi
     [ -f "$w/queued" ] || date +%s > "$w/queued"
     sleep 3
@@ -1877,6 +1991,7 @@ state_of() {
   if [ "$code" = 125 ]; then echo stalled; return; fi
   if [ "$code" = 126 ]; then echo denied; return; fi
   if [ "$code" = 130 ]; then echo stopped; return; fi
+  if [ "$code" = 75 ] && [[ $(meta_get "$w" waiting_reason) == "low memory"* ]]; then echo no-memory; return; fi
   # check_result too: a worker without -c may exit 3 for its own reasons.
   if [ "$code" = 3 ] && [ "$(meta_get "$w" check_result)" = fail ]; then echo check-failed; return; fi
   if [ "$code" = 3 ] && [ "$(meta_get "$w" check_result)" = error ]; then echo check-error; return; fi
@@ -1920,6 +2035,9 @@ cmd_status() {
     fi
     st=$(state_of "$w")
     is_queued "$w" && st=queued
+    local why=""
+    [[ $st != queued && $st != no-memory ]] || why=$(meta_get "$w" waiting_reason)
+    [[ $why != "low memory"* ]] || st="$st ($why)"
     line=$(printf '%-34s %-11s%s %s' "${w##*/}" "$st" "$(model_short "$w")" "$(head -c 70 "$w/prompt.txt" | tr '\n' ' ')")
     printf '%s\n' "$line"
     case $st in running | queued) ;; *) { printf '%s\n' "$line" >"$w/status-line"; } 2>/dev/null || true ;; esac
@@ -1933,6 +2051,7 @@ cmd_result() {
   if [[ ! -s $w/out.json && ! -f $w/critic.txt ]]; then
     if [[ -f $w/exit ]]; then
       printf '%s (no model output, exit %s)\n' "$(state_of "$w")" "$(cat "$w/exit")"
+      [[ $(state_of "$w") != no-memory ]] || meta_get "$w" reason
     else
       echo "(no output yet)"
     fi
@@ -1947,6 +2066,8 @@ except Exception: print(raw[-2000:] or "(no output yet)")' "$w/out.json"
   else
     echo "(no model output)"
   fi
+  [[ $(state_of "$w") != no-memory ]] ||
+    printf '\n--- no-memory: the next attempt was not started (%s); above is the earlier one ---\n' "$(meta_get "$w" waiting_reason)"
   local role; role=$(meta_get "$w" role)
   if [ -f "$w/exit" ] && [[ "$role" == bughunter* ]]; then
     echo; echo "--- validated by gitguardex ---"

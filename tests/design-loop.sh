@@ -7,7 +7,7 @@ repo=$PWD
 tmp=$(mktemp -d)
 chrome=$(command -v google-chrome || true)
 trap 'for f in "$tmp"/.fcc/workers/*/pid; do [[ -f ${f%pid}exit ]] || kill "$(cat "$f" 2>/dev/null)" 2>/dev/null || true; done; rm -rf -- "$tmp"' EXIT
-export HOME=$tmp FCC_WORKER_DIR="$tmp/.fcc/workers" FCC_SESSION_ID=test PATH="$tmp/bin:/usr/bin:/bin"
+export FCC_MIN_FREE_MB=0 HOME=$tmp FCC_WORKER_DIR="$tmp/.fcc/workers" FCC_SESSION_ID=test PATH="$tmp/bin:/usr/bin:/bin"
 export FCC_BIN_DIR=$repo/bin FCC_CLAUDE_BIN=$tmp/bin/claude FCC_CLAUDE_ACCOUNTS=$tmp/accounts FCC_CODEX_ACCOUNTS=$tmp/none
 unset TMUX TMUX_PANE FCC_URL FCC_HOME FCC_SWARM_RULES_FILE FCC_DESIGN_RULES_FILE FCC_DESIGN_CRITIC FCC_DESIGN_CRITIC_TIMEOUT CLAUDE_CONFIG_DIR
 mkdir -p "$tmp/bin" "$FCC_WORKER_DIR" "$tmp/accounts"
