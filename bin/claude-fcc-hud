@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Claude-style status-line block for fcc-worker workers of the current session.
 
-  ● FCC swarm (ingyenes) · 2 fut
-  ├─ ◯ diag-cache · nemotron-3-ultra · 12 eszköz · 2m 10s
-  │  ⎿ ír fcc-diag
-  └─ ◉ hud · Claude átvette (elakadt) · 3 eszköz · 40s
-     ⎿ olvas claude-fcc-hud
+  ● FCC swarm · 2 fut · 1 ingyenes, 1 Claude
+  ├─ ◯ diag-cache  nemotron-ultra             ⚙ 12  2m 10s
+  │    ✓ olvas fcc-worker
+  │    ▸ ír fcc-diag (+4 −1)  3s
+  └─ ◉ hud         Claude átvette (elakadt)   ⚙ 3   40s
+       ▸ Run the tests  12s
 
 Reads the status-line JSON on stdin (session_id) and ~/.fcc/workers/<id>/
 (meta, pid, exit, out.json stream-json log) written by ~/.local/bin/fcc-worker.
@@ -93,7 +94,6 @@ EN = [  # Hungarian source text -> English (longest first)
     (" hely)", " slots)"),
     ("nem jött válasz a ", "no answer from "),
     (" felől", ""),
-    ("FCC swarm (ingyenes)", "FCC swarm (free)"),
     ("Claude átvette", "Claude took over"),
     ("review-ellenőrzés", "review check"),
     ("nem hívott eszközt", "no tool calls"),
@@ -136,6 +136,7 @@ STEP_PREFIX = [(hu, en) for hu, en in EN if hu.startswith(("végrehajtja: ", "es
 def tr_step(step):
     """Translate only the label at the start of a step (and the error tag at its end), never the
     file names, commands or worker text that follow."""
+    step = re.sub(r"végrehajtja: " + SAID, "", step, count=1)
     if LANG == "hu":
         return step
     mark = ""
@@ -167,6 +168,34 @@ def timer(sec):
 def clean(text, n=60):
     text = " ".join("".join(ch if ch.isprintable() else " " for ch in str(text)).split())
     return text[:n]
+
+
+SETUP = re.compile(
+    r"""(?:cd\s+(?:"[^"]*"|'[^']*'|[^\s;&|]+)|set\s+[-+][\w\s-]*?|export\s+[^;&|]*|[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|\$\([^()]*\)|[^\s;&|]*))\s*(?:&&|;|\n)\s*""")
+WRAPPER = re.compile(
+    r"(?:for\s+\w+\s+in\s+(?:\$\([^()]*\)|[^;\n$]*)\s*[;\n]\s*do\s+"
+    r"|(?:[A-Z_][A-Z0-9_]*=[^\s;&|]*|nohup|command|gx\s+run-heavy(?:\s+--)?|timeout(?:\s+-\S+)*\s+[\d.]+[smh]?)\s+)(?=\S)")
+HEREDOC = re.compile(r"(cat|tee|python3?|node|bash|sh)\b([^\n]*?)<<-?\s*['\"]?\w+['\"]?")
+SAID = "\x01"  # before a description the worker gave itself: shown without "running"
+
+
+def command_label(command):
+    """The part of a shell command that says what it does: not the cd, the variables or the wrapper before it."""
+    text = str(command or "").strip()
+    while True:
+        setup = SETUP.match(text) or WRAPPER.match(text)
+        if not setup or not text[setup.end():]:
+            break
+        text = text[setup.end():]
+    text = re.sub(r"\s*[;\n]\s*done\s*$", "", text)
+    script = HEREDOC.match(text)
+    if script:  # the body of an inline script says little in one line
+        target = re.search(r">>?\s*(\S+)", script.group(2)) or (re.match(r"\s+(\S+)", script.group(2)) if script.group(1) == "tee" else None)
+        if script.group(1) in ("cat", "tee"):
+            return clean("→ " + os.path.basename(target.group(1).strip("'\"")), 160) if target else "cat"
+        return script.group(1) + " " + L("beágyazott szkript", "inline script")
+    text = re.sub(r"(?<![\w.~…*}/-])(?:/[^\s/'\";|&)]+){2,}/([^\s/'\";|&)]+)", r"…/\1", text)  # long absolute paths: the last part
+    return clean(text, 160)
 
 
 def _lines(text):
@@ -212,7 +241,9 @@ def describe_(block):
     if name == "NotebookEdit":
         return f"{verb} {base}"
     if name == "Bash":
-        return f"{verb} {clean(a.get('command', ''), 56)}"
+        said = clean(a.get("description") or "", 160)
+        label = command_label(a.get("command"))
+        return SAID + said if said else "ír " + label[2:] if label.startswith("→ ") else f"{verb} {label}"
     if name == "Grep":
         where = a.get("path") or a.get("glob") or ""
         where = (" · " + clean(os.path.basename(str(where).rstrip('/')) or str(where), 24)) if where else ""
@@ -245,7 +276,7 @@ def partial_target(buf):
     key, val = m.group(1), m.group(2).replace("\\n", " ").replace('\\"', '"').replace("\\\\", "\\")
     if key in ("file_path", "path"):
         return os.path.basename(val.rstrip("/")) or val
-    return clean(val, 40)
+    return command_label(val) if key == "command" else clean(val, 40)
 
 
 DELTA_TAIL = 64 * 1024  # only json-parse delta lines within last 64 KiB
@@ -382,7 +413,7 @@ def activity(log, model=None):
             if kind == "command_execution":
                 cmd = re.sub(r"^\S*bash -lc '?(.*?)'?$", r"\1", str(it.get("command", "")), flags=re.S)
                 if not done:
-                    push("végrehajtja: " + clean(cmd, 50))
+                    push("végrehajtja: " + command_label(cmd))
                 else:
                     tools += 1
                     code = it.get("exit_code")
@@ -567,10 +598,13 @@ def enhance_step(step, quiet, think, text, model, endpoint):
             return f"{step} {int(quiet)}s · {prov}"
     if step_hu == "befejezi" or step.startswith("⏳"):
         return step
-    return f"{step} {int(quiet)}s"
+    return step, timer(quiet)
 
 
-print(paint("●", "35") + " " + paint(L(f"FCC swarm (ingyenes) · {len(rows)} fut", f"FCC swarm (free) · {len(rows)} running"), "1;35"))
+# Who is working: free models cost nothing, Claude and Codex accounts use up a plan.
+groups = [L("ingyenes", "free") if row[2] != "claude" else "Codex" if row[1].startswith("Codex") else "Claude" for row in rows]
+mix = ", ".join(f"{groups.count(g)} {g}" for g in (L("ingyenes", "free"), "Claude", "Codex") if g in groups)
+print(paint("●", "35") + " " + paint("FCC swarm", "1;35") + " " + paint(fit(f"· {L(f'{len(rows)} fut', f'{len(rows)} running')} · {mix}", width - len("● FCC swarm ")), "2"))
 # Reserve the header on each redraw. A long-lived pane may have been opened
 # for one worker and now need to show a whole wave, plus diagnostics.
 height = os.environ.get("FCC_HUD_ROWS", "")
@@ -583,60 +617,59 @@ if available and len(rows) > available:
 else:
     hidden = 0
 per_worker = (available - bool(hidden)) // len(rows) if available and rows else None
+# One column each for name, model and tool count. In a narrow pane the model gives way first, then the name.
+tool_w = max((len(str(row[4])) for row in rows), default=1)
+time_w = max((len(timer(row[6])) for row in rows), default=2)
+room_w = width - len("├─ ◯ ") - len("  ") * 3 - len("⚙ ") - tool_w - time_w
+name_w = min(max((len(row[0]) for row in rows), default=4), 32, max(4, room_w - 8))
+model_w = min(max((len(row[1]) for row in rows), default=1), max(1, room_w - name_w))
 for i, (name, model, phase, act, tools, quiet, elapsed, diag, think, text, model_raw, sent, endpoint) in enumerate(rows):
     last = i == len(rows) - 1
     branch, stem = ("└─", "   ") if last else ("├─", "│  ")
-    dot = paint("◉", "33") if phase == "claude" else paint("◯", "35")
-    mtxt, ttxt = model, timer(elapsed)
-    fixed = len(f"{branch} X  ·  · ⚙ {tools} · {ttxt}")
-    mtxt = fit(mtxt, max(1, width - fixed - min(12, len(name))))
-    shown_name = fit(name, max(4, width - fixed - len(mtxt)))
-    head = (f"{branch} {dot} {paint(shown_name, '1;35' if phase != 'claude' else '1;33')}"
-            f" {paint('·', '2')} {paint(mtxt, '1;36' if phase != 'claude' else '1;33')}"
-            f" {paint('·', '2')} {paint('⚙ ' + str(tools), '1')} {paint('·', '2')} {paint(ttxt, '33')}")
-    print(head)
+    paid = phase == "claude"
+    print(f"{paint(branch, '2')} {paint('◉', '33') if paid else paint('◯', '35')} {paint(fit(name, name_w).ljust(name_w), '1')}"
+          f"  {paint(fit(model, model_w).ljust(model_w), '33' if paid else '36')}"
+          f"  {paint('⚙ ' + str(tools).ljust(tool_w), '2')}  {paint(timer(elapsed), '2')}")
     if per_worker == 1:
         continue
+    usual = 3 if len(rows) <= 3 else 2 if len(rows) <= 6 else 1  # a big wave stays on one screen
     try:
-        nsteps = max(1, int(os.environ.get("FCC_HUD_STEPS", "4")))
+        nsteps = max(1, int(os.environ.get("FCC_HUD_STEPS", usual)))
     except ValueError:
-        nsteps = 4
+        nsteps = usual
     if per_worker:
         if per_worker < 3:
             sent = diag = ""
         elif per_worker == 3 and diag:
             sent = ""
         nsteps = min(nsteps, per_worker - 1 - bool(sent) - bool(diag))
-    raw = act[-nsteps:]
+    # History keeps what was done; "thinking" and "answering" only matter while they last.
+    raw = ([x for x in act[:-1] if x not in ("gondolkodik", "válaszol", "vár a modellre")] + act[-1:])[-nsteps:]
     shown = [tr_step(x) for x in raw]
     # A failed call the worker moved past (a later call ran) is shown as recovered, not as a failure.
     recovered = {j for j, x in enumerate(raw) if x.startswith("✗ ")
                  and any(y.startswith("végrehajtja: ") for y in raw[j + 1:])}
+    lead = paint(stem, "2") + "  "
+    room = width - 7  # stem(3) + indent(2) + mark(2)
     if sent:
-        print(paint(fit(stem + "✉ " + L("üzenet: ", "msg: ") + fit(sent, 40), width), '2'))
+        print(lead + paint("✉ " + fit(sent, room), "2"))
     if diag:
-        print(paint(stem, '2') + paint('⚕ ' + fit(tr(diag), max(10, width - 12)), '33'))
+        print(lead + paint("⚕ " + fit(tr(diag), room), "33"))
     for j, step in enumerate(shown):
-        cur = j == len(shown) - 1
-        lead = paint(stem, "2") + (paint("⎿", "2") + " " if j == 0 else "  ")
-        room = width - 5  # stem(3) + "⎿ "/indent(2)
-        if cur:
-            text = enhance_step(step, quiet, think, text, model_raw if phase != "claude" else "", endpoint)
-            warn = warn_plain = ""
+        if j == len(shown) - 1:
+            now = enhance_step(step, quiet, think, text, model_raw if not paid else "", endpoint)
+            warn = ""
             if quiet >= QUIET_WARN and step != tr_step("befejezi"):
-                silent = L(" csend", " silent")
-                warn_plain = "  ⚠ " + timer(quiet) + silent
-                warn = "  " + paint("⚠ " + timer(quiet) + silent, "33")
-            text = fit(text, max(10, room - 2 - len(warn_plain)))
-            print(f"{lead}{paint('▸ ', '1;35')}{paint(text, '1;35')}{warn}")
-        else:
-            if step.startswith("✗ ") and j in recovered:
-                print(f"{lead}{paint('↻', '33')} {paint(fit(step[2:], max(10, room - 2)), '33')}")
-            elif step.startswith("✗ "):
-                print(f"{lead}{paint('✗', '31')} {paint(fit(step[2:], max(10, room - 2)), '31')}")
-            elif step.startswith("⊘ "):
-                print(f"{lead}{paint('⊘', '2')} {paint(fit(step[2:], max(10, room - 2)), '2')}")
-            else:
-                print(f"{lead}{paint('✓', '32')} {fit(step, max(10, room - 2))}")
+                warn = "  ⚠ " + timer(quiet) + L(" csend", " silent")
+            now, age = now if isinstance(now, tuple) else (now, "")
+            age = "" if warn or not age else "  " + age
+            print(f"{lead}{paint('▸', '1;35')} {fit(now, max(10, room - len(warn) - len(age)))}{paint(age, '2')}{paint(warn, '33')}")
+            continue
+        mark, body, style = "✓", step, "2"
+        if step.startswith("✗ "):
+            mark, body, style = ("↻", step[2:], "33") if j in recovered else ("✗", step[2:], "31")
+        elif step.startswith("⊘ "):
+            mark, body = "⊘", step[2:]
+        print(f"{lead}{paint(mark, '32' if mark == '✓' else style)} {paint(fit(body, room), style)}")
 if hidden:
     print(paint(L(f"… még {hidden}", f"… {hidden} more"), "2"))

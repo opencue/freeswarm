@@ -2331,7 +2331,7 @@ cmd_hud() {
       return 0
     fi
     if [[ -z $out ]]; then
-      out=$(printf '\033[1;35m● %s\033[0m' "$(t 'FCC swarm (ingyenes) · várakozás workerekre' 'FCC swarm (free) · waiting for workers')")
+      out=$(printf '\033[1;35m● %s\033[0m' "$(t 'FCC swarm · várakozás workerekre' 'FCC swarm · waiting for workers')")
     fi
     if [[ "$height:$columns:$out" != "$previous" ]]; then
       # Clip instead of scrolling the header off-screen on a narrow resize
