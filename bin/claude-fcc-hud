@@ -619,6 +619,9 @@ if available and len(rows) > available:
 else:
     hidden = 0
 per_worker = (available - bool(hidden)) // len(rows) if available and rows else None
+# Claude's own mark and orange, so its workers stand out from the free ones and from Codex.
+CLAUDE = "38;5;173"
+rows = [(row[0], f"✻ {row[1]}", *row[2:]) if row[1].startswith("Claude") else row for row in rows]
 # One column each for name, model and tool count. In a narrow pane the model gives way first, then the name.
 tool_w = max((len(str(row[4])) for row in rows), default=1)
 time_w = max((len(timer(row[6])) for row in rows), default=2)
@@ -629,8 +632,8 @@ for i, (name, model, phase, act, tools, quiet, elapsed, diag, think, text, model
     last = i == len(rows) - 1
     branch, stem = ("└─", "   ") if last else ("├─", "│  ")
     paid = phase == "claude"
-    print(f"{paint(branch, '2')} {paint('◉', '33') if paid else paint('◯', '35')} {paint(fit(name, name_w).ljust(name_w), '1')}"
-          f"  {paint(fit(model, model_w).ljust(model_w), '33' if paid else '36')}"
+    print(f"{paint(branch, '2')} {paint('◉', CLAUDE if model.startswith('✻') else '33') if paid else paint('◯', '35')} {paint(fit(name, name_w).ljust(name_w), '1')}"
+          f"  {paint(fit(model, model_w).ljust(model_w), CLAUDE if model.startswith('✻') else '33' if paid else '36')}"
           f"  {paint('⚙ ' + str(tools).ljust(tool_w), '2')}  {paint(timer(elapsed), '2')}")
     if per_worker == 1:
         continue
