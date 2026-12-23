@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="assets/logo.svg" alt="" width="72">
+
 # FreeSwarm
 
 **Codex or Claude Code plans and verifies. Free workers run in parallel.**
@@ -211,6 +213,22 @@ part: it makes Claude Code talk to free providers. free-swarm is the swarm on to
 | model and key fallback per request | routing per worker, slots, queue |
 | concurrency limit per provider | stall diagnosis, cooldown, Claude takeover |
 | Admin UI for keys and models | live HUD, messages, free review, skill, installer |
+
+## Pair it with hasznoserver
+
+Many workers on one machine soon want to build and test at the same moment.
+[hasznoserver](https://github.com/haszno-labs/hasznoserver) moves those runs to a spare Linux machine, with one line for all
+sessions. Its README shows how to put that line above the workers in the same status line.
+
+## The logo in your terminal
+
+The HUD starts with 🐝. To see the FreeSwarm logo there, in [kitty](https://sw.kovidgoyal.net/kitty/): copy
+`assets/FreeSwarmMark.ttf` to `~/.local/share/fonts` (macOS: `~/Library/Fonts`), add the line below to `kitty.conf`, and restart kitty. Every 🐝 in that
+terminal then shows the logo.
+
+```
+symbol_map U+1F41D FreeSwarm Mark
+```
 
 ## Pair it with gitguardex
 

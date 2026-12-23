@@ -523,7 +523,10 @@ def diag_label(info):
 
 rows = []
 if ROOT.is_dir():
-    for worker in sorted(ROOT.iterdir()):
+    # Thousands of finished workers stay in the folder: skip them by name, before any other look at them.
+    with os.scandir(ROOT) as found:
+        names = sorted(e.name for e in found if os.environ.get("FCC_HUD_FORCE_ALIVE") or not os.path.exists(e.path + "/exit"))
+    for worker in map(ROOT.joinpath, names):
         if not (os.environ.get("FCC_HUD_FORCE_ALIVE") or alive(worker)):
             continue
         info = meta(worker / "meta")
@@ -606,7 +609,8 @@ def enhance_step(step, quiet, think, text, model, endpoint):
 # Who is working: free models cost nothing, Claude and Codex accounts use up a plan.
 groups = [L("ingyenes", "free") if row[2] != "claude" else "Codex" if row[1].startswith("Codex") else "Claude" for row in rows]
 mix = ", ".join(f"{groups.count(g)} {g}" for g in (L("ingyenes", "free"), "Claude", "Codex") if g in groups)
-print(paint("●", "35") + " " + paint("FCC swarm", "1;35") + " " + paint(fit(f"· {L(f'{len(rows)} fut', f'{len(rows)} running')} · {mix}", width - len("● FCC swarm ")), "2"))
+logo, cells = ("🐝", 2) if "NO_COLOR" not in os.environ else ("●", 1)  # assets/FreeSwarmMark.ttf draws the FreeSwarm logo in its place
+print(paint(logo, "35") + " " + paint("FCC swarm", "1;35") + " " + paint(fit(f"· {L(f'{len(rows)} fut', f'{len(rows)} running')} · {mix}", width - cells - len(" FCC swarm ")), "2"))
 # Reserve the header on each redraw. A long-lived pane may have been opened
 # for one worker and now need to show a whole wave, plus diagnostics.
 height = os.environ.get("FCC_HUD_ROWS", "")
