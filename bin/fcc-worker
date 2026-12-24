@@ -2051,33 +2051,69 @@ server_start() {  # NAME DIR ACCESS TIMEOUT MODEL < task → id
   out=$(cd "$dir" && bash "$script" swarm -f "$tmp/tasks.txt" < /dev/null) || out=""
   rm -rf -- "$tmp"
   id=$(printf '%s\n' "$out" | grep -E "$SERVER_ID" | tail -n 1) || return 1
-  printf 'script=%s\ndir=%s\nname=%s\nsession=%s\nstate=queued\n' "$script" "$dir" "$1" "$(session_id 2>/dev/null || true)" > "$ROOT/.server/$id"
+  printf 'script=%s\ndir=%s\nname=%s\nsession=%s\nmodel=%s\naccess=%s\nstate=queued\nsince=%s\n' "$script" "$dir" "$1" \
+    "$(session_id 2>/dev/null || true)" "$5" "$access" "$(date +%s)" > "$ROOT/.server/$id"
   printf '%s\n' "$id"
 }
 
-# Ask for the state of the jobs that are not finished, at most every FCC_SERVER_POLL seconds (default 60). No answer
-# leaves the last known state: an unreachable machine is not a failed job.
+# New state of a job: replaces the changing lines of its record. A finished job stays finished, so a slow answer from
+# before a `stop` cannot bring it back.
+server_put() {  # ID STATE SINCE AHEAD
+  local f=$ROOT/.server/$1
+  (
+    exec 8>> "$ROOT/.server/.write"; flock 8
+    server_open "$(server_get "$1" state)" || exit 0
+    { sed -E '/^(state|since|ahead|seen)=/d' "$f"
+      printf 'state=%s\nsince=%s\nahead=%s\nseen=%s\n' "$2" "$3" "$4" "$(date +%s)"; } > "$ROOT/.server/.put" && mv -f "$ROOT/.server/.put" "$f"
+  )
+}
+
+# Ask for the state of the jobs that are not finished, at most every FCC_SERVER_POLL seconds (default 60). It can take
+# long, so `status` and the HUD run it in the background (server_ask) and show the last known state. No answer leaves
+# that as it is: an unreachable machine is not a failed job.
 server_refresh() {
-  local stamp=$ROOT/.server/.asked now last="" f id script seen="" asked=" " state
+  local stamp=$ROOT/.server/.asked now last=0 f id script out seen="" asked=" " answered=" " state secs since ahead
   [[ -d $ROOT/.server ]] || return 0
+  exec 7>> "$ROOT/.server/.asking"
+  flock -w "${FCC_SERVER_TIMEOUT:-60}" 7 || { exec 7>&-; return 0; }
   now=$(date +%s)
-  [[ ! -r $stamp ]] || last=$(<"$stamp")
-  [[ ! $last =~ ^[0-9]+$ ]] || (( now - last >= ${FCC_SERVER_POLL:-60} )) || return 0
+  [[ ! -f $stamp ]] || last=$(stat -c %Y "$stamp")
+  if (( now - last < ${FCC_SERVER_POLL:-60} )); then exec 7>&-; return 0; fi
   for f in "$ROOT"/.server/*; do
     id=${f##*/}
     is_server_job "$id" && server_open "$(server_get "$id" state)" || continue
+    script=$(server_get "$id" script)
+    [[ -f $script ]] || script=$(server_script "$(server_get "$id" dir)" 2>/dev/null) || continue
     # Every worktree has its own copy of the launcher, all for the same machine: one answer usually has all jobs.
-    if ! grep -q "^$id"$'\t' <<< "$seen"; then
-      script=$(server_get "$id" script)
-      [[ -f $script ]] || script=$(server_script "$(server_get "$id" dir)" 2>/dev/null) || continue
-      [[ $asked != *" $script "* ]] || continue
+    if ! grep -q "^$id"$'\t' <<< "$seen" && [[ $asked != *" $script "* ]]; then
       asked+="$script "
-      echo "$now" > "$stamp"
-      seen+=$'\n'$(timeout "${FCC_SERVER_TIMEOUT:-60}" bash "$script" status < /dev/null 2>/dev/null) || continue
+      touch "$stamp"
+      if out=$(timeout "${FCC_SERVER_TIMEOUT:-60}" bash "$script" status 7>&- < /dev/null 2>/dev/null); then
+        seen+=$'\n'$out; answered+="$script "
+      fi
     fi
-    state=$(awk -F'\t' -v id="$id" '$1 == id { print $2; exit }' <<< "$seen")
+    IFS=$'\t' read -r state secs < <(awk -F'\t' -v id="$id" '$1 == id { print $2 "\t" $3; exit }' <<< "$seen") || true
+    now=$(date +%s)
+    if [[ -z $state ]]; then
+      [[ $answered == *" $script "* ]] || continue
+      state=lost   # it answered and does not know this job (any more)
+    fi
     [[ $state =~ ^[a-z-]+$ ]] || continue
-    [[ $state == "$(server_get "$id" state)" ]] || echo "state=$state" >> "$f"
+    since=$(server_get "$id" since) ahead=""
+    if [[ $state == queued ]]; then ahead=$(awk -F'\t' -v id="$id" '$2 == "queued" && $1 < id { n++ } END { print n + 0 }' <<< "$seen")
+    elif ! server_open "$state"; then since=$now
+    elif [[ $secs =~ ^[0-9]{1,9}$ ]]; then since=$((now - 10#$secs)); fi
+    server_put "$id" "$state" "$since" "$ahead"
+  done
+  exec 7>&-
+}
+server_ask() {  # the same in the background, when it is due and a job is open
+  local f stamp=$ROOT/.server/.asked
+  [[ ! -f $stamp ]] || (( $(date +%s) - $(stat -c %Y "$stamp") >= ${FCC_SERVER_POLL:-60} )) || return 0
+  for f in "$ROOT"/.server/*; do
+    is_server_job "${f##*/}" && server_open "$(server_get "${f##*/}" state)" || continue
+    setsid -f "$0" _server_refresh > /dev/null 2>&1 < /dev/null || true
+    return 0
   done
 }
 
@@ -2102,8 +2138,8 @@ room_here() {
 }
 
 cmd_status() {
-  local any=0 st w line f
-  server_refresh
+  local any=0 st w line f why now
+  server_ask
   for w in "$ROOT"/*/; do
     [ -d "$w" ] || continue; any=1
     w=${w%/}
@@ -2118,7 +2154,7 @@ cmd_status() {
     fi
     st=$(state_of "$w")
     is_queued "$w" && st=queued
-    local why=""
+    why=""
     [[ $st != queued && $st != no-memory ]] || why=$(meta_get "$w" waiting_reason)
     [[ $why != "low memory"* ]] || st="$st ($why)"
     line=$(printf '%-34s %-11s%s %s' "${w##*/}" "$st" "$(model_short "$w")" "$(head -c 70 "$w/prompt.txt" | tr '\n' ' ')")
@@ -2127,7 +2163,13 @@ cmd_status() {
   done
   for f in "$ROOT"/.server/*; do
     is_server_job "${f##*/}" || continue; any=1
-    printf '%-34s %-11s[server] %s\n' "${f##*/}" "$(server_get "${f##*/}" state)" "$(server_get "${f##*/}" name)"
+    st=$(server_get "${f##*/}" state) why=""
+    if server_open "$st"; then
+      [[ $st != queued || -z $(server_get "${f##*/}" ahead) ]] || why=" ($(server_get "${f##*/}" ahead) before it)"
+      now=$(date +%s) line=$(server_get "${f##*/}" seen)
+      [[ ! $line =~ ^[0-9]+$ ]] || (( now - line < 300 )) || why+=" (no answer from the server for $(( (now - line) / 60 )) min)"
+    fi
+    printf '%-34s %-11s[server] %s%s\n' "${f##*/}" "$st" "$(server_get "${f##*/}" name)" "$why"
   done
   [ $any = 1 ] || echo "no workers"
 }
@@ -2262,7 +2304,7 @@ cmd_stop() {
   # By full id only: `all` and a part of a name mean the workers of this machine.
   if is_server_job "${1:-}"; then
     bash "$(server_get "$1" script)" stop "$1" < /dev/null || die "could not stop $1 on the server"
-    echo "state=stopped" >> "$ROOT/.server/$1"; echo "stop → $1 (server)"; return
+    server_put "$1" stopped "$(date +%s)" ""; echo "stop → $1 (server)"; return
   fi
   while read -r w; do
     [ -n "$w" ] || continue
@@ -2886,6 +2928,7 @@ case "${1:-}" in
   status) cmd_status ;;
   result) shift; cmd_result "$@" ;;
   log) shift; cmd_log "$@" ;;
+  _server_refresh) server_refresh ;;
   stop) shift; cmd_stop "$@" ;;
   takeover) shift; cmd_takeover "$@" ;;
   msg) shift; cmd_msg "$@" ;;

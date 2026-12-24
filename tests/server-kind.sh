@@ -22,8 +22,9 @@ case $1 in
     cat "$3" >> "$HOME/rows"; cat "$(dirname "$3")/task.md" >> "$HOME/briefs"
     [ ! -e "$HOME/refuse" ] || { echo "commit first" >&2; exit 2; }
     n=$(($(cat "$HOME/n" 2>/dev/null || echo 0) + 1)); echo "$n" > "$HOME/n"
-    printf '1224-1900%02d-%s-00a%s\n' "$n" "$(cut -d' ' -f1 "$3")" "$n" ;;
-  status) [ ! -e "$HOME/offline" ] || exit 96; cat "$HOME/states" 2>/dev/null || true ;;
+    id=$(printf '1224-1900%02d-%s-00a%s' "$n" "$(cut -d' ' -f1 "$3")" "$n")
+    printf '%s\tqueued\t0\t-\tx\n' "$id" >> "$HOME/states"; echo "$id" ;;
+  status) sleep "$(cat "$HOME/slow" 2>/dev/null || echo 0)"; [ ! -e "$HOME/offline" ] || exit 96; cat "$HOME/states" 2>/dev/null || true ;;
   result) echo "the answer of $2" ;;
   fetch) echo "patch:  /somewhere/$2.patch" ;;
 esac
@@ -40,8 +41,12 @@ grep -q 'look at it' "$tmp/briefs" && grep -q '\[swarm rules\]' "$tmp/briefs" ||
 echo "ok: rows reach the launcher"
 
 printf '%s\trunning\t5\t-\tx\n%s\tqueued\t0\t-\tx\n' "$a" "$b" > "$tmp/states"
-"$worker" status > "$tmp/out"
-grep -q "^$a .*running.*\[server\] Big Review" "$tmp/out" && grep -q "^$b .*queued" "$tmp/out" || fail "status: $(cat "$tmp/out")"
+echo 3 > "$tmp/slow"
+before=$(date +%s%N); "$worker" status > "$tmp/out"; took=$((($(date +%s%N) - before) / 1000000))
+(( took < 2000 )) || fail "status waited for the server: $took ms"
+rm "$tmp/slow"
+"$worker" _server_refresh; "$worker" status > "$tmp/out"
+grep -q "^$a .*running.*\[server\] Big Review" "$tmp/out" && grep -q "^$b .*queued .*edit (0 before it)" "$tmp/out" || fail "status: $(cat "$tmp/out")"
 [[ $("$worker" result "$a") == *"no output yet: running"* ]] || fail "result of a running job"
 printf '%s\tdone\t5\t-\tx\n%s\tqueued\t0\t-\tx\n' "$a" "$b" > "$tmp/states"
 out=$("$worker" result "$a")
@@ -49,7 +54,12 @@ out=$("$worker" result "$a")
 touch "$tmp/offline"
 "$worker" status | grep -q "^$b .*queued" || fail "an unreachable server must keep the last state"
 rm "$tmp/offline"
-echo "ok: status and result"
+hud() { echo "{\"session_id\":\"$1\"}" | FCC_LANG=hu NO_COLOR=1 COLUMNS=140 "${worker%/*}/claude-fcc-hud"; }
+hud test > "$tmp/out"
+grep -q '0 fut · 1 vár a szerveren · 1 kész' "$tmp/out" && grep -q 'edit .*Sonnet · szerver' "$tmp/out" &&
+  grep -q 'sorban vár a szerveren · 0 van előtte' "$tmp/out" && grep -q 'Big Review .*Opus · szerver' "$tmp/out" || fail "hud: $(cat "$tmp/out")"
+[[ -z $(hud other) ]] || fail "another session sees the job"
+echo "ok: status, result and HUD"
 
 "$worker" stop all > /dev/null 2>&1 && fail "stop all has nothing local to stop"
 ! grep -q '^stop' "$tmp/calls" || fail "stop all reached the server"
