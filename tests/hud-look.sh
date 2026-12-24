@@ -28,10 +28,17 @@ hasnt 'cd /home'
 
 worker two $'phase=claude\naccount=claude4' '{"command":"for i in 1 2 3; do timeout 60 cat /home/me/shop/src/deep/file.ts; done"}'
 worker three $'phase=claude\naccount=codex:work' '{"command":"cd /only/a/folder"}'
+echo '{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"tool_use","name":"Bash"}}}' >> "$tmp/two/out.json"
 out=$(hud)
 has '3 running · 1 free, 1 Claude, 1 Codex'
 has 'cat …/file.ts'
 has 'cd …/folder'
+has '✻ Claude · claude4'  # no session start in the log yet
+has '1 step '
+echo '{"type":"system","subtype":"init","cwd":"/a","model":"claude-sonnet-5-6"}' >> "$tmp/two/out.json"
+out=$(hud)
+has '✻ Sonnet 5.6 · claude4'
+has '3 running · 1 free, 1 Claude, 1 Codex'
 # Narrow panes: every line fits, and nothing wraps.
 for COLUMNS in 34 60; do export COLUMNS; while IFS= read -r line; do ((${#line} <= COLUMNS)) || { echo "too wide ($COLUMNS): $line"; exit 1; }; done < <(LC_ALL=C.UTF-8 hud); done
 echo 'HUD look checks passed'
