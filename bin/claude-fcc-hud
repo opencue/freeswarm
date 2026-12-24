@@ -705,7 +705,7 @@ shared = next(iter(models)) if compact and len(models) == 1 else ""
 notes = [mix, broken and L(f"{broken} hibázott", f"{broken} failed"),
          stuck and L(f"{stuck} elakadt", f"{stuck} stuck"), ended and L(f"{ended} kész", f"{ended} done"), shared.removeprefix("Claude ")]
 if shared:
-    rows = [(row[0], "Claude" + ("" if row[-1]["short"] == "Claude" else " · " + row[-1]["short"]), *row[2:]) if row[-1]["claude"] else row for row in rows]
+    rows = [(row[0], "✻ " + row[-1]["short"], *row[2:]) if row[-1]["claude"] == shared else row for row in rows]
 if compact:  # what needs a look comes first, what is over comes last
     rows.sort(key=lambda row: 0 if row[-1]["stuck"] or row[-1]["done"] not in (None, "0") else 1 if row[-1]["done"] is None else 2)
 logo, cells = ("🐝", 2) if "NO_COLOR" not in os.environ else ("●", 1)  # assets/FreeSwarmMark.ttf draws the FreeSwarm logo in its place
@@ -724,8 +724,8 @@ else:
 per_worker = (available - bool(hidden)) // len(rows) if available and rows else None
 # Claude's own mark and orange, so its workers stand out from the free ones and from Codex.
 CLAUDE = "38;5;173"
-# The mark already says Claude: the word gives its room to "Sonnet 5.6" or to the account.
-rows = [(row[0], "✻ " + re.sub(r"^Claude (?:· Claude |· |(?=[A-Z]))", "", row[1]), *row[2:]) if row[1].startswith("Claude") else row for row in rows]
+# The mark already says Claude: the word gives its room to "Sonnet 5.6".
+rows = [(row[0], "✻ " + re.sub(r"^Claude (?=[A-Z])", "", row[1]), *row[2:]) if row[1].startswith("Claude") else row for row in rows]
 
 
 def state_mark(paid, claude, x):
@@ -751,7 +751,7 @@ def now_text(act, quiet, x):
 part_w = max((len(row[4]) for row in rows), default=0)
 if width < 60:  # the number alone still says where it is
     rows = [(*row[:4], row[4].split(" ")[0], *row[5:]) for row in rows]
-    part_w = max(len(row[4]) for row in rows)
+    part_w = max((len(row[4]) for row in rows), default=0)
 time_w = max((len(timer(row[6])) for row in rows), default=2)
 now_w = max(0, min(width - 40 - part_w, 90)) if compact else 0  # one row per worker: the rest of the line is what it does
 room_w = width - len("├─ ◯ ") - len("  ") * (4 if now_w else 3) - part_w - time_w
@@ -771,6 +771,8 @@ for i, (name, model, phase, act, part, quiet, elapsed, diag, think, text, model_
           f"  {paint(part.ljust(part_w), '36')}"
           + (f"  {paint(fit(now_text(act, quiet, x), now_w).ljust(now_w), '33' if x['stuck'] else '2' if x['done'] else '')}" if now_w else "")
           + f"  {paint(timer(elapsed), '2')}")
+    if x["done"] and not compact and per_worker != 1:
+        print(paint(stem, "2") + "  " + paint(fit(now_text(act, quiet, x), width - 5), "2"))
     if per_worker == 1 or compact or x["done"] is not None:
         continue
     usual = 3 if len(rows) <= 3 else 2 if len(rows) <= 6 else 1  # a big wave stays on one screen
