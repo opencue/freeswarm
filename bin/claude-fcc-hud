@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Claude-style status-line block for fcc-worker workers of the current session.
 
-  ● FCC swarm · 2 fut · 1 ingyenes, 1 Claude
-  ├─ ◯ diag-cache  nemotron-ultra                     12 lépés  2m 10s
-  │    ✓ olvas fcc-worker
-  │    ▸ ír fcc-diag (+4 −1)  3s
-  └─ ◉ hud         ✻ Sonnet 5.6 átvette (elakadt)   3 lépés  40s
-       ▸ Run the tests  12s
+Three or more workers get one row each: what it does right now, and which part of the job that is.
+
+  ● FCC swarm · 3 fut · 1 ingyenes, 2 Claude · 1 elakadt · Sonnet 5.6
+  ├─ ▲ hz-digest   ✻ claude2  1/4 megismerés  gondolkodik (előtte: olvas stats.ts) · 3m 5s csend  8m 2s
+  ├─ ● hz-supply   ✻ claude5  3/4 ellenőrzés  futtat pnpm test                                    5m 9s
+  └─ ● docs        gpt-oss    2/4 írás        ír README.md (+4 −1)                                40s
+
+One or two workers also show their last steps below the row.
 
 Reads the status-line JSON on stdin (session_id) and ~/.fcc/workers/<id>/
 (meta, pid, exit, out.json stream-json log) written by ~/.local/bin/fcc-worker.
@@ -166,7 +168,7 @@ def timer(sec):
 
 
 def clean(text, n=60):
-    text = " ".join("".join(ch if ch.isprintable() else " " for ch in str(text)).split())
+    text = " ".join("".join(ch if ch.isprintable() else " " for ch in str(text)[:n * 8 + 200]).split())
     return text[:n]
 
 
@@ -181,7 +183,7 @@ SAID = "\x01"  # before a description the worker gave itself: shown without "run
 
 def command_label(command):
     """The part of a shell command that says what it does: not the cd, the variables or the wrapper before it."""
-    text = str(command or "").strip()
+    text = str(command or "")[:4000].strip()  # a long inline script says no more than its first lines
     while True:
         setup = SETUP.match(text) or WRAPPER.match(text)
         if not setup or not text[setup.end():]:
@@ -313,17 +315,36 @@ def _delta_texts(log, st):
     return think, text
 
 
+WRITES = re.compile(r"\bsed\s+(?:-\w+\s+)*-i|\bperl\s+-\w*i|\.write_text\(|\.write\(|writeFileSync|open\([^)]*,\s*['\"][wa]"
+                    r"|\bgit\s+(?:apply|mv|rm)\b|\bapply_patch\b|\b(?:cat|tee)\b[^|;&\n]*?(?:>|\btee\s)\s*(?!/tmp/|/dev/|&|\$)[\w./~\"']")
+CHECKS = re.compile(r"(?:^|[\s/:])(?:tests?|vitest|jest|pytest|tsc|typecheck|lint|eslint|build|gate|shots|ego-browser|playwright"
+                    r"|shellcheck|py_compile|remote-check\S*|\S+\.test\.\w+)(?=$|[\s:;&|\"'])|^git\s+diff\b|^bash\s+-n\b")
+LOOKS = re.compile(r"(?:cat|sed|grep|rg|ls|head|tail|find|wc|git\s+(?:log|show|status))\b")
+ANSWER = 40  # text pieces in a row before it is the closing report, not a remark between two steps
+
+
+def next_part(part, tool, command=""):
+    """Which part of the job the worker is in after this call: "look", "write" or "check"."""
+    if tool in ("Edit", "MultiEdit", "Write", "NotebookEdit"):
+        return "write"
+    if tool == "Bash" and isinstance(command, str):
+        if WRITES.search(command if len(command) <= 6000 else command[:4000] + "\n" + command[-2000:]):
+            return "write"
+        label = command_label(command)
+        # Checks before the first change only show the worker how things stand.
+        if part != "look" and not LOOKS.match(label) and CHECKS.search(label):
+            return "check"
+    return part
+
+
 def activity(log, model=None):
-    """(steps, tool-use count, seconds since last event, thinking tail, text tail) from a stream-json log tail."""
-    tools = 0
+    """(steps, part of the job, seconds since last event, thinking tail, text tail) from a stream-json log tail."""
     try:
         st = log.stat()
         quiet = time.time() - st.st_mtime
         with log.open("rb") as fh:
             whole = fh.read() if st.st_size <= 4 << 20 else b""
             if not whole:
-                # Only the tail of a big log is parsed, but the steps are counted over all of it.
-                tools = sum(b"content_block_start" in raw and b'"tool_use"' in raw for raw in fh)
                 fh.seek(max(0, st.st_size - TAIL))
                 data = fh.read()
                 data = data.split(b"\n", 1)[1] if st.st_size > TAIL and b"\n" in data else data
@@ -332,13 +353,11 @@ def activity(log, model=None):
                 if len(whole) > TAIL and b"\n" in data:
                     data = data.split(b"\n", 1)[1]
     except OSError:
-        return ["indul"], 0, 0.0, "", ""
-    if whole:
-        for raw in whole.splitlines():
-            if b'"tool_use"' in raw and b"content_block_start" in raw:
-                tools += 1
+        return ["indul"], "look", 0.0, "", ""
     lines = whole.splitlines() if whole else data.splitlines()
     steps = []
+    # The beginning of a big log is not read: by then the worker is past its first look.
+    part, said = "look" if whole or not data else "write", 0
 
     def push(label):
         # history keeps actions only: a finished "waiting" step is dropped, and the live
@@ -359,6 +378,7 @@ def activity(log, model=None):
                 continue
             if b"text_delta" in raw:
                 delta = "válaszol"
+                said += 1
                 continue
         try:
             ev = json.loads(raw)
@@ -374,6 +394,7 @@ def activity(log, model=None):
             et = e.get("type")
             if et == "content_block_start":
                 cb = e.get("content_block") or {}
+                said = 0
                 kind = cb.get("type")
                 if kind == "thinking":
                     push("gondolkodik")
@@ -384,13 +405,18 @@ def activity(log, model=None):
                     push(f"eszközt hív: {name}")
             elif et == "content_block_delta":
                 d = e.get("delta") or {}
-                if d.get("type") == "input_json_delta" and name and steps and steps[-1].startswith("eszközt hív: "):
+                said += d.get("type") == "text_delta"
+                if d.get("type") == "input_json_delta" and name and len(buf) < 2000 and steps and steps[-1].startswith("eszközt hív: "):
                     buf += d.get("partial_json") or ""
                     tgt = partial_target(buf)
                     if tgt:
                         steps[-1] = f"eszközt hív: {name} {tgt}"
         elif etype == "assistant":
             blocks = (ev.get("message") or {}).get("content") or []
+            for b in blocks:
+                if isinstance(b, dict) and b.get("type") == "tool_use":
+                    a = b.get("input")
+                    part = next_part(part, b.get("name"), a.get("command") if isinstance(a, dict) else "")
             if blocks and isinstance(blocks[-1], dict) and blocks[-1].get("type") == "tool_use":
                 push("végrehajtja: " + (describe(blocks[-1]) or "?"))
         elif etype == "user":
@@ -415,9 +441,9 @@ def activity(log, model=None):
             if kind == "command_execution":
                 cmd = re.sub(r"^\S*bash -lc '?(.*?)'?$", r"\1", str(it.get("command", "")), flags=re.S)
                 if not done:
+                    part = next_part(part, "Bash", cmd)
                     push("végrehajtja: " + command_label(cmd))
                 else:
-                    tools += 1
                     code = it.get("exit_code")
                     if isinstance(code, int) and code != 0:
                         for i in range(len(steps) - 1, -1, -1):
@@ -426,13 +452,11 @@ def activity(log, model=None):
                                 break
                     push("vár a modellre")
             elif kind == "file_change" and done:
-                tools += 1
+                part = "write"
                 files = [Path(str(c.get("path", ""))).name for c in it.get("changes") or []]
                 push("végrehajtja: Edit " + clean(", ".join(f for f in files if f) or "?", 50))
                 push("vár a modellre")
             elif kind == "mcp_tool_call":
-                if done:
-                    tools += 1
                 push(f"végrehajtja: {it.get('tool') or 'MCP'}")
             elif kind == "reasoning":
                 push("gondolkodik")
@@ -451,7 +475,9 @@ def activity(log, model=None):
             text = _delta_texts(log, st)[1]
     if not steps and delta:
         steps.append(delta)
-    return steps or ["indul"], tools, quiet, think, text
+    if steps and (steps[-1] == "befejezi" or steps[-1] == "válaszol" and said >= ANSWER):
+        part = "end"
+    return steps or ["indul"], part, quiet, think, text
 
 
 SERVERSTATE_BIN = Path(__file__).resolve().with_name("fcc-serverstate")
@@ -540,13 +566,43 @@ def diag_label(info):
     return d
 
 
+DONE_SHOWN = 60  # a finished worker stays this long, so its result is seen
+
+
+def part_label(part, readonly):
+    if not part:
+        return ""
+    if readonly:
+        return "2/2 " + L("összegzés", "report") if part == "end" else "1/2 " + L("átnézés", "reading")
+    return {"look": "1/4 " + L("megismerés", "reading"), "write": "2/4 " + L("írás", "writing"),
+            "check": "3/4 " + L("ellenőrzés", "checking"), "end": "4/4 " + L("összegzés", "report")}[part]
+
+
+def just_done(worker):
+    """(exit code, when) of a worker that finished within the last minute."""
+    try:
+        when = (worker / "exit").stat().st_mtime
+        code = (worker / "exit").read_text().strip()
+    except OSError:
+        return None
+    return (code, when) if code and time.time() - when < DONE_SHOWN else None
+
+
+def unseen(exit_file):
+    try:
+        return time.time() - os.stat(exit_file).st_mtime < DONE_SHOWN
+    except OSError:
+        return True
+
+
 rows = []
 if ROOT.is_dir():
     # Thousands of finished workers stay in the folder: skip them by name, before any other look at them.
     with os.scandir(ROOT) as found:
-        names = sorted(e.name for e in found if os.environ.get("FCC_HUD_FORCE_ALIVE") or not os.path.exists(e.path + "/exit"))
+        names = sorted(e.name for e in found if os.environ.get("FCC_HUD_FORCE_ALIVE") or unseen(e.path + "/exit"))
     for worker in map(ROOT.joinpath, names):
-        if not (os.environ.get("FCC_HUD_FORCE_ALIVE") or alive(worker)):
+        done = just_done(worker)
+        if not (done or os.environ.get("FCC_HUD_FORCE_ALIVE") or alive(worker)):
             continue
         info = meta(worker / "meta")
         if info.get("session") != session and not os.environ.get("FCC_HUD_ALL"):
@@ -555,8 +611,10 @@ if ROOT.is_dir():
         model_raw = info.get("model", "")
         model = alias(model_raw)
         phase = info.get("phase", "fcc")
+        claude, who, why = False, "", ""
         if phase == "claude":
             why = info.get("takeover_reason", "")
+            claude = not info.get("account", "").startswith("codex:")
             who = claude_name(worker / "out.json")
             model = (L(f"{who} átvette ({REASONS.get(why, why)})", f"{who} took over ({tr(REASONS.get(why, why))})") if why
                      else "Codex · " + info["account"][6:] if info.get("account", "").startswith("codex:")
@@ -568,21 +626,28 @@ if ROOT.is_dir():
         if (worker / "queued").exists():
             try: since = time.time() - float((worker / "queued").read_text().strip())
             except (OSError, ValueError): since = 0.0
-            act, tools, quiet = [f"⏳ sorban vár szabad helyre ({timer(since)})"], 0, 0.0
+            act, part, quiet = [f"⏳ sorban vár szabad helyre ({timer(since)})"], "", 0.0
             if info.get("waiting_reason", "").startswith("low memory"):
                 act = [L(f"⏳ memóriára vár ({timer(since)})", f"⏳ waiting for memory ({timer(since)})")]
         elif "kind" not in info:  # launched by an older fcc-worker: plain JSON, no live events
-            act, tools, quiet = ["régi formátum — csak a végén látszik"], "?", 0.0
+            act, part, quiet = ["régi formátum — csak a végén látszik"], "", 0.0
         else:
-            act, tools, quiet, think, text = activity(worker / "out.json", model_raw)
+            act, part, quiet, think, text = activity(worker / "out.json", model_raw)
         sent = ""
         try:
             lines = [l.strip() for l in (worker / "inbox.sent").read_text(errors="replace").splitlines() if l.strip()]
             sent = lines[-1] if lines else ""
         except OSError:
             pass
-        rows.append((info.get("name") or worker.name, model, phase, act, tools, quiet,
-                     time.time() - started, diag_label(info), think, text, model_raw, sent, info.get("endpoint", "local")))
+        allow = info.get("allow", "")
+        label = part_label(part, bool(allow) and not re.search(r"\b(Edit|Write)\b", allow))
+        # With one row per worker the model moves to the header, and the row keeps the account.
+        short = L("Claude átvette", "Claude took over") if why else info.get("account") or "Claude"
+        rows.append((info.get("name") or worker.name, model, phase, act, label, quiet,
+                     (done[1] if done else time.time()) - started, diag_label(info), think, text, model_raw, sent, info.get("endpoint", "local"),
+                     {"done": done and done[0], "claude": who if claude else "", "short": short,
+                      # A running command is quiet by nature; a silent model is not.
+                      "stuck": not done and quiet >= QUIET_WARN and not act[-1].startswith(("végrehajtja: ", "⏳", "befejezi"))}))
 
 if not rows:
     sys.exit(0)
@@ -628,10 +693,23 @@ def enhance_step(step, quiet, think, text, model, endpoint):
 
 
 # Who is working: free models cost nothing, Claude and Codex accounts use up a plan.
-groups = [L("ingyenes", "free") if row[2] != "claude" else "Codex" if row[1].startswith("Codex") else "Claude" for row in rows]
+running = [row for row in rows if row[-1]["done"] is None]
+groups = [L("ingyenes", "free") if row[2] != "claude" else "Codex" if row[1].startswith("Codex") else "Claude" for row in running]
 mix = ", ".join(f"{groups.count(g)} {g}" for g in (L("ingyenes", "free"), "Claude", "Codex") if g in groups)
+stuck = sum(row[-1]["stuck"] for row in rows)
+ended = sum(row[-1]["done"] == "0" for row in rows)
+broken = len(rows) - len(running) - ended
+compact = len(rows) > 2 and not os.environ.get("FCC_HUD_STEPS")
+models = {row[-1]["claude"] for row in rows} - {"", "Claude"}
+shared = next(iter(models)) if compact and len(models) == 1 else ""
+notes = [mix, broken and L(f"{broken} hibázott", f"{broken} failed"),
+         stuck and L(f"{stuck} elakadt", f"{stuck} stuck"), ended and L(f"{ended} kész", f"{ended} done"), shared.removeprefix("Claude ")]
+if shared:
+    rows = [(row[0], "Claude" + ("" if row[-1]["short"] == "Claude" else " · " + row[-1]["short"]), *row[2:]) if row[-1]["claude"] else row for row in rows]
+if compact:  # what needs a look comes first, what is over comes last
+    rows.sort(key=lambda row: 0 if row[-1]["stuck"] or row[-1]["done"] not in (None, "0") else 1 if row[-1]["done"] is None else 2)
 logo, cells = ("🐝", 2) if "NO_COLOR" not in os.environ else ("●", 1)  # assets/FreeSwarmMark.ttf draws the FreeSwarm logo in its place
-print(paint(logo, "35") + " " + paint("FCC swarm", "1;35") + " " + paint(fit(f"· {L(f'{len(rows)} fut', f'{len(rows)} running')} · {mix}", width - cells - len(" FCC swarm ")), "2"))
+print(paint(logo, "35") + " " + paint("FCC swarm", "1;35") + " " + paint(fit("· " + " · ".join([L(f"{len(running)} fut", f"{len(running)} running"), *filter(None, notes)]), width - cells - len(" FCC swarm ")), "2"))
 # Reserve the header on each redraw. A long-lived pane may have been opened
 # for one worker and now need to show a whole wave, plus diagnostics.
 height = os.environ.get("FCC_HUD_ROWS", "")
@@ -646,28 +724,54 @@ else:
 per_worker = (available - bool(hidden)) // len(rows) if available and rows else None
 # Claude's own mark and orange, so its workers stand out from the free ones and from Codex.
 CLAUDE = "38;5;173"
-# The mark already says Claude: with a known model the word gives its room to "Sonnet 5.6".
-rows = [(row[0], "✻ " + re.sub(r"^Claude (?=[A-Z])", "", row[1]), *row[2:]) if row[1].startswith("Claude") else row for row in rows]
+# The mark already says Claude: the word gives its room to "Sonnet 5.6" or to the account.
+rows = [(row[0], "✻ " + re.sub(r"^Claude (?:· Claude |· |(?=[A-Z]))", "", row[1]), *row[2:]) if row[1].startswith("Claude") else row for row in rows]
 
 
-def steps_done(n):
-    return f"{n} " + L("lépés", "step" if n == 1 else "steps") if width >= 40 else f"⚙ {n}"
+def state_mark(paid, claude, x):
+    if x["done"] is not None:
+        return paint("✓", "32") if x["done"] == "0" else paint("✗", "31")
+    return paint("▲", "33") if x["stuck"] else paint("●", CLAUDE if claude else "33" if paid else "35")
 
 
-# One column each for name, model and tool count. In a narrow pane the model gives way first, then the name.
-tool_w = max((len(steps_done(row[4])) for row in rows), default=1)
+def now_text(act, quiet, x):
+    """What the worker does right now, in one line; while it thinks, also what it did before that."""
+    if x["done"] is not None:
+        return L("kész", "done") if x["done"] == "0" else L(f"hibával állt le (kód {x['done']})", f"failed (exit {x['done']})")
+    doing = tr_step(act[-1])
+    if act[-1] in ("gondolkodik", "válaszol", "vár a modellre"):
+        before = next((a for a in reversed(act[:-1]) if a.startswith(("végrehajtja: ", "✗ ", "⊘ "))), "")
+        if before:
+            doing += L(" (előtte: ", " (before: ") + tr_step(before) + ")"
+    doing = doing.replace("végrehajtja: ", "")
+    return f"{timer(quiet)}{L(' csend', ' silent')} · {doing}" if x["stuck"] else doing
+
+
+# One column each for name, model, part and time. In a narrow pane the model gives way first, then the name.
+part_w = max((len(row[4]) for row in rows), default=0)
+if width < 60:  # the number alone still says where it is
+    rows = [(*row[:4], row[4].split(" ")[0], *row[5:]) for row in rows]
+    part_w = max(len(row[4]) for row in rows)
 time_w = max((len(timer(row[6])) for row in rows), default=2)
-room_w = width - len("├─ ◯ ") - len("  ") * 3 - tool_w - time_w
+now_w = max(0, min(width - 40 - part_w, 90)) if compact else 0  # one row per worker: the rest of the line is what it does
+room_w = width - len("├─ ◯ ") - len("  ") * (4 if now_w else 3) - part_w - time_w
 name_w = min(max((len(row[0]) for row in rows), default=4), 32, max(4, room_w - 8))
+if now_w:
+    name_w = min(name_w, 24, max(8, room_w // 4))
 model_w = min(max((len(row[1]) for row in rows), default=1), max(1, room_w - name_w))
-for i, (name, model, phase, act, tools, quiet, elapsed, diag, think, text, model_raw, sent, endpoint) in enumerate(rows):
+if now_w:
+    model_w = min(model_w, 24, max(9, room_w // 4))
+    now_w = max(1, room_w - name_w - model_w)
+for i, (name, model, phase, act, part, quiet, elapsed, diag, think, text, model_raw, sent, endpoint, x) in enumerate(rows):
     last = i == len(rows) - 1
     branch, stem = ("└─", "   ") if last else ("├─", "│  ")
     paid = phase == "claude"
-    print(f"{paint(branch, '2')} {paint('◉', CLAUDE if model.startswith('✻') else '33') if paid else paint('◯', '35')} {paint(fit(name, name_w).ljust(name_w), '1')}"
+    print(f"{paint(branch, '2')} {state_mark(paid, model.startswith('✻'), x)} {paint(fit(name, name_w).ljust(name_w), '1')}"
           f"  {paint(fit(model, model_w).ljust(model_w), CLAUDE if model.startswith('✻') else '33' if paid else '36')}"
-          f"  {paint(steps_done(tools).ljust(tool_w), '2')}  {paint(timer(elapsed), '2')}")
-    if per_worker == 1:
+          f"  {paint(part.ljust(part_w), '36')}"
+          + (f"  {paint(fit(now_text(act, quiet, x), now_w).ljust(now_w), '33' if x['stuck'] else '2' if x['done'] else '')}" if now_w else "")
+          + f"  {paint(timer(elapsed), '2')}")
+    if per_worker == 1 or compact or x["done"] is not None:
         continue
     usual = 3 if len(rows) <= 3 else 2 if len(rows) <= 6 else 1  # a big wave stays on one screen
     try:

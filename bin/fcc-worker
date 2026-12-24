@@ -97,6 +97,7 @@ swarm_rules() {
 - Do not commit, push, merge or open pull requests.
 - Do not run full typecheck, test or build suites (tsc -b, a whole vitest/jest run, pnpm gate, make all).
   Run only a targeted check for the files you own. The coordinator runs the full checks once at the end.
+- Give every shell call a short plain description of its purpose, in the language of the task. The user watches it live.
 - End your answer with: the files you changed, and the check you ran with its result.
 RULES
   fi

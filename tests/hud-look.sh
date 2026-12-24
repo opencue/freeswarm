@@ -28,17 +28,26 @@ hasnt 'cd /home'
 
 worker two $'phase=claude\naccount=claude4' '{"command":"for i in 1 2 3; do timeout 60 cat /home/me/shop/src/deep/file.ts; done"}'
 worker three $'phase=claude\naccount=codex:work' '{"command":"cd /only/a/folder"}'
-echo '{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"tool_use","name":"Bash"}}}' >> "$tmp/two/out.json"
 out=$(hud)
 has '3 running · 1 free, 1 Claude, 1 Codex'
 has 'cat …/file.ts'
 has 'cd …/folder'
 has '✻ Claude · claude4'  # no session start in the log yet
-has '1 step '
+has '1/4 reading'
 echo '{"type":"system","subtype":"init","cwd":"/a","model":"claude-sonnet-5-6"}' >> "$tmp/two/out.json"
 out=$(hud)
-has '✻ Sonnet 5.6 · claude4'
-has '3 running · 1 free, 1 Claude, 1 Codex'
+has '✻ claude4'
+has '3 running · 1 free, 1 Claude, 1 Codex · Sonnet 5.6'  # one model for all: named once, in the header
+# Which part of the job: a change, then a check, then the end with its result.
+step() { printf '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"%s","input":%s}]}}\n' "$1" "$2" >> "$tmp/two/out.json"; out=$(hud); }
+step Bash '{"command":"pnpm test"}'; has '1/4 reading'
+step Edit '{"file_path":"/a/b.ts","old_string":"x","new_string":"y"}'; has '2/4 writing'
+step Read '{"file_path":"/a/c.ts"}'; has '2/4 writing'
+step Bash '{"command":"pnpm test"}'; has '3/4 checking'
+echo 0 > "$tmp/two/exit"; out=$(hud)
+has '2 running · 1 free, 1 Codex · 1 done'
+has '✓ two'
+rm "$tmp/two/exit"
 # Narrow panes: every line fits, and nothing wraps.
 for COLUMNS in 34 60; do export COLUMNS; while IFS= read -r line; do ((${#line} <= COLUMNS)) || { echo "too wide ($COLUMNS): $line"; exit 1; }; done < <(LC_ALL=C.UTF-8 hud); done
 echo 'HUD look checks passed'
