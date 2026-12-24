@@ -187,6 +187,7 @@ flowchart LR
 | ⚡ **Parallel free workers** | `fcc-worker run -d DIR -a read\|write "task"`, full shell, no `--dangerously-skip-permissions` |
 | 🤖 **Codex engine** | `fcc-worker run -e codex ...` runs the free attempt as Codex CLI (`fcc-codex exec`) in a lean `~/.fcc/codex-home`; same routing, retry and Claude takeover; shows as `Codex · <model>`, no `msg` |
 | 🐝 **Mixed swarm** | `fcc-worker swarm -f tasks.txt -w`: free Claude Code, free Codex and real Claude workers from one file, validated before anything starts |
+| 🖥️ **Project server** | KIND `server[:MODEL]` hands a row to the project's own launcher (`scripts/server-worker.sh`); KIND `any` runs here while memory allows, else there. `status`, `result`, `stop <id>`, `clean` and `-w` cover both; patches are fetched, never applied |
 | 🧭 **Smart routing** | health probes, per-provider slots, queue, model cooldown |
 | 🛟 **Recovery** | stall diagnosis → next free model → optional paid takeover in mixed mode |
 | 👀 **Live HUD** | Thread-scoped Codex pane, Claude Code status line and `tmux` (`prefix + F`): model, last steps, provider 429s |
