@@ -315,12 +315,15 @@ def _delta_texts(log, st):
 
 def activity(log, model=None):
     """(steps, tool-use count, seconds since last event, thinking tail, text tail) from a stream-json log tail."""
+    tools = 0
     try:
         st = log.stat()
         quiet = time.time() - st.st_mtime
         with log.open("rb") as fh:
             whole = fh.read() if st.st_size <= 4 << 20 else b""
             if not whole:
+                # Only the tail of a big log is parsed, but the steps are counted over all of it.
+                tools = sum(b"content_block_start" in raw and b'"tool_use"' in raw for raw in fh)
                 fh.seek(max(0, st.st_size - TAIL))
                 data = fh.read()
                 data = data.split(b"\n", 1)[1] if st.st_size > TAIL and b"\n" in data else data
@@ -330,7 +333,6 @@ def activity(log, model=None):
                     data = data.split(b"\n", 1)[1]
     except OSError:
         return ["indul"], 0, 0.0, "", ""
-    tools = 0
     if whole:
         for raw in whole.splitlines():
             if b'"tool_use"' in raw and b"content_block_start" in raw:
@@ -511,13 +513,14 @@ def alias(model):
 
 
 def claude_name(log):
-    """"Claude Sonnet 5.6" from the last session start in the worker's log; plain "Claude" until it is there."""
+    """"Claude Sonnet 5.6" from the session start in the worker's log; plain "Claude" until it is there."""
     found = None
     try:
         with log.open("rb") as fh:
             for raw in fh:
                 if b'"subtype":"init"' in raw[:200]:
-                    found = re.search(rb'"model":"claude-([a-z]+)-(\d+)(?:-(\d{1,2})(?!\d))?', raw) or found
+                    found = re.search(rb'"model":"claude-([a-z]+)-(\d+)(?:-(\d{1,2})(?!\d))?', raw)
+                    break
     except OSError:
         pass
     if not found:
@@ -648,7 +651,7 @@ rows = [(row[0], "✻ " + re.sub(r"^Claude (?=[A-Z])", "", row[1]), *row[2:]) if
 
 
 def steps_done(n):
-    return f"{n} " + L("lépés", "step" if n == 1 else "steps")
+    return f"{n} " + L("lépés", "step" if n == 1 else "steps") if width >= 40 else f"⚙ {n}"
 
 
 # One column each for name, model and tool count. In a narrow pane the model gives way first, then the name.

@@ -28,6 +28,7 @@ hasnt 'cd /home'
 
 worker two $'phase=claude\naccount=claude4' '{"command":"for i in 1 2 3; do timeout 60 cat /home/me/shop/src/deep/file.ts; done"}'
 worker three $'phase=claude\naccount=codex:work' '{"command":"cd /only/a/folder"}'
+echo '{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"tool_use","name":"Bash"}}}' >> "$tmp/two/out.json"
 out=$(hud)
 has '3 running · 1 free, 1 Claude, 1 Codex'
 has 'cat …/file.ts'
