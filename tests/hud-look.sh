@@ -32,6 +32,12 @@ out=$(hud)
 has '3 running · 1 free, 1 Claude, 1 Codex'
 has 'cat …/file.ts'
 has 'cd …/folder'
+has '✻ Claude · claude4'  # no session start in the log yet
+has '1 step '
+echo '{"type":"system","subtype":"init","cwd":"/a","model":"claude-sonnet-5-6"}' >> "$tmp/two/out.json"
+out=$(hud)
+has '✻ Sonnet 5.6 · claude4'
+has '3 running · 1 free, 1 Claude, 1 Codex'
 # Narrow panes: every line fits, and nothing wraps.
 for COLUMNS in 34 60; do export COLUMNS; while IFS= read -r line; do ((${#line} <= COLUMNS)) || { echo "too wide ($COLUMNS): $line"; exit 1; }; done < <(LC_ALL=C.UTF-8 hud); done
 echo 'HUD look checks passed'

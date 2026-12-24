@@ -2,10 +2,10 @@
 """Claude-style status-line block for fcc-worker workers of the current session.
 
   ● FCC swarm · 2 fut · 1 ingyenes, 1 Claude
-  ├─ ◯ diag-cache  nemotron-ultra             ⚙ 12  2m 10s
+  ├─ ◯ diag-cache  nemotron-ultra                     12 lépés  2m 10s
   │    ✓ olvas fcc-worker
   │    ▸ ír fcc-diag (+4 −1)  3s
-  └─ ◉ hud         Claude átvette (elakadt)   ⚙ 3   40s
+  └─ ◉ hud         ✻ Sonnet 5.6 átvette (elakadt)   3 lépés  40s
        ▸ Run the tests  12s
 
 Reads the status-line JSON on stdin (session_id) and ~/.fcc/workers/<id>/
@@ -510,6 +510,22 @@ def alias(model):
     return ALIASES.get(base, base[:16])
 
 
+def claude_name(log):
+    """"Claude Sonnet 5.6" from the last session start in the worker's log; plain "Claude" until it is there."""
+    found = None
+    try:
+        with log.open("rb") as fh:
+            for raw in fh:
+                if b'"subtype":"init"' in raw[:200]:
+                    found = re.search(rb'"model":"claude-([a-z]+)-(\d+)(?:-(\d{1,2})(?!\d))?', raw) or found
+    except OSError:
+        pass
+    if not found:
+        return "Claude"
+    family, major, minor = (x.decode() if x else "" for x in found.groups())
+    return f"Claude {family.capitalize()} {major}" + (f".{minor}" if minor else "")
+
+
 def diag_label(info):
     d = info.get("stall_diag", "")
     if not d:
@@ -538,9 +554,11 @@ if ROOT.is_dir():
         phase = info.get("phase", "fcc")
         if phase == "claude":
             why = info.get("takeover_reason", "")
-            model = (L(f"Claude átvette ({REASONS.get(why, why)})", f"Claude took over ({tr(REASONS.get(why, why))})") if why
+            who = claude_name(worker / "out.json")
+            model = (L(f"{who} átvette ({REASONS.get(why, why)})", f"{who} took over ({tr(REASONS.get(why, why))})") if why
                      else "Codex · " + info["account"][6:] if info.get("account", "").startswith("codex:")
-                     else f"Claude · {info.get('account') or os.environ.get('FCC_CLAUDE_MODEL', 'sonnet')}")
+                     else f"{who} · {info['account']}" if info.get("account")
+                     else who if who != "Claude" else f"Claude · {os.environ.get('FCC_CLAUDE_MODEL', 'sonnet')}")
         elif info.get("engine") == "codex":
             model = f"Codex · {model}" if model else "Codex"
         think = text = ""
@@ -625,11 +643,18 @@ else:
 per_worker = (available - bool(hidden)) // len(rows) if available and rows else None
 # Claude's own mark and orange, so its workers stand out from the free ones and from Codex.
 CLAUDE = "38;5;173"
-rows = [(row[0], f"✻ {row[1]}", *row[2:]) if row[1].startswith("Claude") else row for row in rows]
+# The mark already says Claude: with a known model the word gives its room to "Sonnet 5.6".
+rows = [(row[0], "✻ " + re.sub(r"^Claude (?=[A-Z])", "", row[1]), *row[2:]) if row[1].startswith("Claude") else row for row in rows]
+
+
+def steps_done(n):
+    return f"{n} " + L("lépés", "step" if n == 1 else "steps")
+
+
 # One column each for name, model and tool count. In a narrow pane the model gives way first, then the name.
-tool_w = max((len(str(row[4])) for row in rows), default=1)
+tool_w = max((len(steps_done(row[4])) for row in rows), default=1)
 time_w = max((len(timer(row[6])) for row in rows), default=2)
-room_w = width - len("├─ ◯ ") - len("  ") * 3 - len("⚙ ") - tool_w - time_w
+room_w = width - len("├─ ◯ ") - len("  ") * 3 - tool_w - time_w
 name_w = min(max((len(row[0]) for row in rows), default=4), 32, max(4, room_w - 8))
 model_w = min(max((len(row[1]) for row in rows), default=1), max(1, room_w - name_w))
 for i, (name, model, phase, act, tools, quiet, elapsed, diag, think, text, model_raw, sent, endpoint) in enumerate(rows):
@@ -638,7 +663,7 @@ for i, (name, model, phase, act, tools, quiet, elapsed, diag, think, text, model
     paid = phase == "claude"
     print(f"{paint(branch, '2')} {paint('◉', CLAUDE if model.startswith('✻') else '33') if paid else paint('◯', '35')} {paint(fit(name, name_w).ljust(name_w), '1')}"
           f"  {paint(fit(model, model_w).ljust(model_w), CLAUDE if model.startswith('✻') else '33' if paid else '36')}"
-          f"  {paint('⚙ ' + str(tools).ljust(tool_w), '2')}  {paint(timer(elapsed), '2')}")
+          f"  {paint(steps_done(tools).ljust(tool_w), '2')}  {paint(timer(elapsed), '2')}")
     if per_worker == 1:
         continue
     usual = 3 if len(rows) <= 3 else 2 if len(rows) <= 6 else 1  # a big wave stays on one screen
