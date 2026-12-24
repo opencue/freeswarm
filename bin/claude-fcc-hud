@@ -760,7 +760,7 @@ if now_w:
     name_w = min(name_w, 24, max(8, room_w // 4))
 model_w = min(max((len(row[1]) for row in rows), default=1), max(1, room_w - name_w))
 if now_w:
-    model_w = min(model_w, 24, max(9, room_w // 4))
+    model_w = min(model_w, 24, max(9, room_w // 3))  # "✻ Sonnet 5.6 · claude5" fits from 100 columns
     now_w = max(1, room_w - name_w - model_w)
 for i, (name, model, phase, act, part, quiet, elapsed, diag, think, text, model_raw, sent, endpoint, x) in enumerate(rows):
     last = i == len(rows) - 1
