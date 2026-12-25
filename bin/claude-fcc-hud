@@ -783,6 +783,8 @@ def state_mark(paid, claude, x):
 
 def now_text(act, quiet, x):
     """What the worker does right now, in one line; while it thinks, also what it did before that."""
+    if x.get("server") and x["done"] not in (None, "0"):
+        return L("leállítva", "stopped") if x["done"] == "stopped" else L("nem sikerült", "did not succeed")
     if x["done"] is not None:
         return L("kész", "done") if x["done"] == "0" else L(f"hibával állt le (kód {x['done']})", f"failed (exit {x['done']})")
     if x.get("server"):

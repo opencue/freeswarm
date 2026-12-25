@@ -76,6 +76,19 @@ out=$("$worker" swarm -w -f "$tmp/tasks") || fail "-w: $out"
 [[ $out == *"— done"* && $out == *"the answer of 1224-190003-small-00a3"* ]] || fail "-w result: $out"
 echo "ok: any goes to the server on low memory, -w waits for it"
 
+# The worktree of a job is gone: another job's launcher answers for it. No answer at all: -w gives up.
+printf 'server | gone | %s | read | q\n' "$repo" > "$tmp/tasks"
+gone=$("$worker" swarm -f "$tmp/tasks" | grep -oE '1224-[0-9]+-gone-[0-9a-f]+')
+sed -i "s#^script=.*#script=/nowhere#; s#^dir=.*#dir=/nowhere#" "$FCC_WORKER_DIR/.server/$gone"
+printf '%s\tdone\t5\t-\tx\n' "$gone" > "$tmp/states"
+[[ $("$worker" result "$gone") == *"the answer of $gone"* ]] || fail "a job without its worktree"
+touch "$tmp/offline"
+printf 'server | lost | %s | read | q\n' "$repo" > "$tmp/tasks"
+! FCC_SERVER_GIVE_UP=1 timeout 60 "$worker" swarm -w -f "$tmp/tasks" > "$tmp/out" 2>&1 || fail "-w without an answer must fail"
+grep -q -- '— queued' "$tmp/out" || fail "-w did not give up: $(cat "$tmp/out")"
+rm "$tmp/offline"
+echo "ok: lost worktree and silent server"
+
 touch "$tmp/refuse"
 printf 'server | no | %s | read | q\n' "$repo" > "$tmp/tasks"
 ! "$worker" swarm -f "$tmp/tasks" > /dev/null 2> "$tmp/err" || fail "a refused start must fail"

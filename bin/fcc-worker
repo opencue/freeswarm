@@ -2037,6 +2037,16 @@ server_script() {  # DIR → the launcher
 }
 server_get() { sed -n "s/^$2=//p" "$ROOT/.server/$1" 2>/dev/null | tail -n 1; }
 is_server_job() { [[ ${1:-} =~ $SERVER_ID && -f $ROOT/.server/$1 ]]; }
+# The launcher a job was started with, or (its worktree is gone) that of any other job: all are for the same machine.
+server_launcher() {  # ID
+  local f script
+  for f in "$ROOT/.server/$1" "$ROOT"/.server/*; do
+    is_server_job "${f##*/}" || continue
+    script=$(server_get "${f##*/}" script)
+    [[ ! -f $script ]] || { printf '%s\n' "$script"; return 0; }
+  done
+  server_script "$(server_get "$1" dir)" 2>/dev/null
+}
 server_open() { case $1 in queued|running|checking|unknown) return 0 ;; *) return 1 ;; esac; }
 
 server_start() {  # NAME DIR ACCESS TIMEOUT MODEL < task → id
@@ -2082,10 +2092,9 @@ server_refresh() {
   for f in "$ROOT"/.server/*; do
     id=${f##*/}
     is_server_job "$id" && server_open "$(server_get "$id" state)" || continue
-    script=$(server_get "$id" script)
-    [[ -f $script ]] || script=$(server_script "$(server_get "$id" dir)" 2>/dev/null) || continue
+    script=$(server_launcher "$id") || script=""
     # Every worktree has its own copy of the launcher, all for the same machine: one answer usually has all jobs.
-    if ! grep -q "^$id"$'\t' <<< "$seen" && [[ $asked != *" $script "* ]]; then
+    if ! grep -q "^$id"$'\t' <<< "$seen" && [[ -n $script && $asked != *" $script "* ]]; then
       asked+="$script "
       touch "$stamp"
       if out=$(timeout "${FCC_SERVER_TIMEOUT:-60}" bash "$script" status 7>&- < /dev/null 2>/dev/null); then
@@ -2095,7 +2104,7 @@ server_refresh() {
     IFS=$'\t' read -r state secs < <(awk -F'\t' -v id="$id" '$1 == id { print $2 "\t" $3; exit }' <<< "$seen") || true
     now=$(date +%s)
     if [[ -z $state ]]; then
-      [[ $answered == *" $script "* ]] || continue
+      [[ -n $script && $answered == *" $script "* ]] || continue
       state=lost   # it answered and does not know this job (any more)
     fi
     [[ $state =~ ^[a-z-]+$ ]] || continue
@@ -2106,6 +2115,15 @@ server_refresh() {
     server_put "$id" "$state" "$since" "$ahead"
   done
   exec 7>&-
+}
+# Has the server been asked for this job for $2 seconds without an answer? Nobody asking is not silence.
+SILENT=0
+server_silent() {  # ID SECONDS; sets SILENT
+  local seen asked
+  seen=$(server_get "$1" seen); [[ $seen =~ ^[0-9]+$ ]] || seen=$(server_get "$1" since)
+  [[ $seen =~ ^[0-9]+$ && -f $ROOT/.server/.asked ]] || return 1
+  asked=$(stat -c %Y "$ROOT/.server/.asked")
+  SILENT=$((asked - seen)); (( SILENT >= $2 ))
 }
 server_ask() {  # the same in the background, when it is due and a job is open
   local f stamp=$ROOT/.server/.asked
@@ -2118,10 +2136,10 @@ server_ask() {  # the same in the background, when it is due and a job is open
 }
 
 server_result() {  # ID
-  local script; script=$(server_get "$1" script)
+  local script
   FCC_SERVER_POLL=0 server_refresh
   if server_open "$(server_get "$1" state)"; then echo "(no output yet: $(server_get "$1" state) on the server)"; return 0; fi
-  [[ -f $script ]] || script=$(server_script "$(server_get "$1" dir)") || { echo "(the launcher of this job is gone)"; return 1; }
+  script=$(server_launcher "$1") || { echo "(the launcher of this job is gone)"; return 1; }
   # A failed job may still have an answer. `fetch` saves answer and patch and prints both paths; it applies nothing.
   bash "$script" result "$1" < /dev/null || true
   printf '\n--- server job: %s ---\n' "$(server_get "$1" state)"
@@ -2138,7 +2156,7 @@ room_here() {
 }
 
 cmd_status() {
-  local any=0 st w line f why now
+  local any=0 st w line f why
   server_ask
   for w in "$ROOT"/*/; do
     [ -d "$w" ] || continue; any=1
@@ -2166,8 +2184,7 @@ cmd_status() {
     st=$(server_get "${f##*/}" state) why=""
     if server_open "$st"; then
       [[ $st != queued || -z $(server_get "${f##*/}" ahead) ]] || why=" ($(server_get "${f##*/}" ahead) before it)"
-      now=$(date +%s) line=$(server_get "${f##*/}" seen)
-      [[ ! $line =~ ^[0-9]+$ ]] || (( now - line < 300 )) || why+=" (no answer from the server for $(( (now - line) / 60 )) min)"
+      server_silent "${f##*/}" 300 && why+=" (no answer from the server for $(( SILENT / 60 )) min)"
     fi
     printf '%-34s %-11s[server] %s%s\n' "${f##*/}" "$st" "$(server_get "${f##*/}" name)" "$why"
   done
@@ -2288,7 +2305,7 @@ VERDICT: BLOCKED    (at least one CRITICAL or HIGH finding with evidence)"
     -a "Read,Glob,Grep,$REVIEW_BASH" "$prompt"
 }
 
-cmd_log() { local w="$ROOT/${1:?ID}"; cat "$w/stderr.log" "$w/out.json" 2>/dev/null | tail -60; }
+cmd_log() { ! is_server_job "${1:-}" || die "a server job has no log here: fcc-worker result $1"; local w="$ROOT/${1:?ID}"; cat "$w/stderr.log" "$w/out.json" 2>/dev/null | tail -60; }
 
 resolve_ids() {  # ID prefix | all → worker dirs that are running
   local arg=${1:?ID or all} w
@@ -2303,7 +2320,8 @@ cmd_stop() {
   local w n=0
   # By full id only: `all` and a part of a name mean the workers of this machine.
   if is_server_job "${1:-}"; then
-    bash "$(server_get "$1" script)" stop "$1" < /dev/null || die "could not stop $1 on the server"
+    local script; script=$(server_launcher "$1") || die "the launcher of $1 is gone"
+    bash "$script" stop "$1" < /dev/null || die "could not stop $1 on the server"
     server_put "$1" stopped "$(date +%s)" ""; echo "stop → $1 (server)"; return
   fi
   while read -r w; do
@@ -2740,7 +2758,7 @@ cmd_swarm() {
     fi
     if [[ $kind == any ]]; then
       # The server only gets committed code: with uncommitted changes the row waits for memory here instead.
-      if room_here "$here" || ! server_script "$d" >/dev/null || [[ -n $(git -C "$d" status --porcelain --untracked-files=no 2>/dev/null) ]]; then
+      if room_here "$here" || ! server_script "$d" >/dev/null || [[ -n $(git -C "$d" status --porcelain 2>/dev/null) ]]; then
         kind=claude; here=$((here + 1))
       else kind=server; fi
     fi
@@ -2863,7 +2881,7 @@ ${tasks[$i]}"
       local model=${FCC_SERVER_MODEL:-sonnet}
       [[ ${kinds[$i]} != server:* ]] || model=${kinds[$i]#server:}
       id=$(server_start "${names[$i]}" "${dirs[$i]}" "${access[$i]}" "$timeout" "$model" <<< "${tasks[$i]}") ||
-        { failed=1; echo "${kinds[$i]} ${names[$i]} FAILED-TO-START" >&2; continue; }
+        { failed=1; echo "${kinds[$i]} ${names[$i]} FAILED-TO-START (if the connection broke, it may run there: scripts/server-worker.sh status)" >&2; continue; }
       printf '%-12s %-20s %s\n' "${kinds[$i]}" "${names[$i]}" "$id"
       ids+=("$id"); labels+=("${kinds[$i]} ${names[$i]}")
       continue
@@ -2889,8 +2907,10 @@ ${tasks[$i]}"
       [[ -n $id ]] || continue
       if is_server_job "$id"; then
         server_refresh
-        ! server_open "$(server_get "$id" state)" || { busy=1; break; }
-        continue
+        server_open "$(server_get "$id" state)" || continue
+        # An hour without an answer: stop waiting. The job keeps its state, it may still run there.
+        ! server_silent "$id" "${FCC_SERVER_GIVE_UP:-3600}" || continue
+        busy=1; break
       fi
       w="$ROOT/$id"; st=$(state_of "$w")
       if [ "$st" = running ] ||
@@ -2911,7 +2931,7 @@ ${tasks[$i]}"
       lean_summary "$ROOT/${ids[$i]}" "$st"
     else
       printf '\n=== %s %s — %s\n' "${labels[$i]}" "${ids[$i]}" "$st"
-      cmd_result "${ids[$i]}" 2>/dev/null | tail -n 15
+      cmd_result "${ids[$i]}" 2>/dev/null | tail -n 15 || failed=1
     fi
     [ "$st" = done ] || failed=1
   done
