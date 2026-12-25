@@ -649,6 +649,52 @@ if ROOT.is_dir():
                       # A running command is quiet by nature; a silent model is not.
                       "stuck": not done and quiet >= QUIET_WARN and not act[-1].startswith(("végrehajtja: ", "⏳", "befejezi"))}))
 
+def server_rows():
+    """Jobs on the project's own machine: their last known state, from the records fcc-worker keeps in .server."""
+    folder, now, stale = ROOT / ".server", time.time(), False
+    try:
+        records = sorted(f for f in folder.iterdir() if not f.name.startswith("."))
+    except OSError:
+        return
+    for record in records:
+        info = meta(record)
+        if info.get("session") != session and not os.environ.get("FCC_HUD_ALL"):
+            continue
+        state = info.get("state", "")
+        since = int(info["since"]) if re.fullmatch(r"[0-9]{1,12}", info.get("since", "")) else int(now)
+        is_open = state in ("queued", "running", "checking")
+        if not is_open and now - since >= DONE_SHOWN:
+            continue
+        stale |= is_open
+        part = ""
+        if state == "queued":
+            ahead = info.get("ahead", "")
+            act = L("⏳ sorban vár a szerveren", "⏳ queued on the server") + (L(f" · {ahead} van előtte", f" · {ahead} before it") if ahead else "")
+        elif state == "checking":
+            act, part = L("a módosítás ellenőrzése", "checking the change"), part_label("check", False)
+        else:
+            act = L("dolgozik a szerveren", "working on the server")
+        seen = info.get("seen", "")
+        if is_open and seen.isdigit() and now - int(seen) >= 300:
+            act += L(f" · {timer(now - int(seen))} óta nincs válasz", f" · no answer for {timer(now - int(seen))}")
+        model = "Claude " + clean(info.get("model", "") or "sonnet", 20).capitalize() + L(" · szerver", " · server")
+        yield (clean(info.get("name", "") or record.name), model, "claude", [act], part, 0.0, now - since if is_open else 0, "", "", "", "", "", "",
+               {"done": None if is_open else "0" if state == "done" else clean(state, 12), "claude": "", "short": "", "stuck": False,
+                "server": True, "waits": state == "queued"})
+    # The question takes seconds: asked in the background, at most once a minute for all sessions together.
+    try:
+        due = now - (folder / ".asked").stat().st_mtime >= 60
+    except OSError:
+        due = True
+    if stale and due:
+        try:
+            subprocess.Popen([str(Path(__file__).resolve().parent / "fcc-worker"), "_server_refresh"], start_new_session=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            pass
+
+
+rows += server_rows()
 if not rows:
     sys.exit(0)
 
@@ -693,16 +739,17 @@ def enhance_step(step, quiet, think, text, model, endpoint):
 
 
 # Who is working: free models cost nothing, Claude and Codex accounts use up a plan.
-running = [row for row in rows if row[-1]["done"] is None]
+waits = sum(row[-1].get("waits", False) for row in rows)  # on the server: they use nothing yet
+running = [row for row in rows if row[-1]["done"] is None and not row[-1].get("waits")]
 groups = [L("ingyenes", "free") if row[2] != "claude" else "Codex" if row[1].startswith("Codex") else "Claude" for row in running]
 mix = ", ".join(f"{groups.count(g)} {g}" for g in (L("ingyenes", "free"), "Claude", "Codex") if g in groups)
 stuck = sum(row[-1]["stuck"] for row in rows)
 ended = sum(row[-1]["done"] == "0" for row in rows)
-broken = len(rows) - len(running) - ended
+broken = len(rows) - len(running) - waits - ended
 compact = len(rows) > 2 and not os.environ.get("FCC_HUD_STEPS")
 models = {row[-1]["claude"] for row in rows} - {"", "Claude"}
 shared = next(iter(models)) if compact and len(models) == 1 else ""
-notes = [mix, broken and L(f"{broken} hibázott", f"{broken} failed"),
+notes = [mix, waits and L(f"{waits} vár a szerveren", f"{waits} waiting on the server"), broken and L(f"{broken} hibázott", f"{broken} failed"),
          stuck and L(f"{stuck} elakadt", f"{stuck} stuck"), ended and L(f"{ended} kész", f"{ended} done"), shared.removeprefix("Claude ")]
 if shared:
     rows = [(row[0], "✻ " + row[-1]["short"], *row[2:]) if row[-1]["claude"] == shared else row for row in rows]
@@ -736,8 +783,12 @@ def state_mark(paid, claude, x):
 
 def now_text(act, quiet, x):
     """What the worker does right now, in one line; while it thinks, also what it did before that."""
+    if x.get("server") and x["done"] not in (None, "0"):
+        return L("leállítva", "stopped") if x["done"] == "stopped" else L("nem sikerült", "did not succeed")
     if x["done"] is not None:
         return L("kész", "done") if x["done"] == "0" else L(f"hibával állt le (kód {x['done']})", f"failed (exit {x['done']})")
+    if x.get("server"):
+        return act[-1]
     doing = tr_step(act[-1])
     if act[-1] in ("gondolkodik", "válaszol", "vár a modellre"):
         before = next((a for a in reversed(act[:-1]) if a.startswith(("végrehajtja: ", "✗ ", "⊘ "))), "")
@@ -800,7 +851,7 @@ for i, (name, model, phase, act, part, quiet, elapsed, diag, think, text, model_
         print(lead + paint("⚕ " + fit(tr(diag), room), "33"))
     for j, step in enumerate(shown):
         if j == len(shown) - 1:
-            now = enhance_step(step, quiet, think, text, model_raw if not paid else "", endpoint)
+            now = step if x.get("server") else enhance_step(step, quiet, think, text, model_raw if not paid else "", endpoint)
             warn = ""
             if quiet >= QUIET_WARN and step != tr_step("befejezi"):
                 warn = "  ⚠ " + timer(quiet) + L(" csend", " silent")

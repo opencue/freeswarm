@@ -26,6 +26,9 @@
 #                                # (all lines are checked before any worker starts; prints KIND NAME ID)
 #                                # -c CMD: check for every task whose ACCESS is not `read`
 #                                # --lean: free-only retries, no paid takeover, wait and return one line per task
+#                                # server[:MODEL]: paid Claude on the project's own machine, through DIR's scripts/server-worker.sh:
+#                                #   only committed code goes there; its patch is fetched, never applied. No -F off, no --lean
+#                                # any: claude here while memory allows, else (and only for committed code) server
 #   fcc-worker shots URL DIR      # full-page DIR/mobile.png (375px) and DIR/desktop.png (1280px) of a file:// or
 #                                # http(s):// page, at most 6000px tall (own headless google-chrome)
 #   fcc-worker hud [--watch|--open] # current Codex or Claude session only
@@ -61,6 +64,8 @@
 #                    start 20 s apart; a worker held back for FCC_LOAD_WAIT_MAX s (default 600,
 #                    0 = no limit; waiting for a provider slot starts the count again) ends as
 #                    `no-memory` (exit 75). Running workers are never stopped.
+#   FCC_SERVER_WORKER  the launcher `server` rows use (default: scripts/server-worker.sh of DIR's repository)
+#   FCC_SERVER_MODEL   its model when the row names none (default sonnet)
 #   FCC_MAX_ACTIVE   free attempts across providers and sessions in one FCC_WORKER_DIR (default 6);
 #                    the rest wait as `queued`. Claude workers do not count.
 #   FCC_CLAUDE_MAX_USE  an account this % used (5-hour or weekly window) counts as out of usage (default 90)
@@ -2020,8 +2025,139 @@ is_queued() { [ -f "$1/queued" ] && [ ! -f "$1/active" ] && is_running "$1"; }
 
 # The line of a worker that is over never changes, so it is kept in its directory. Working it out takes
 # about ten processes; with a thousand old workers and several sessions asking, that alone filled the CPU.
+# ── Jobs on the project's own machine (KIND server) ─────────────────────────────────────────────
+# The project's launcher (scripts/server-worker.sh) uploads the commit, queues and runs the job; here is only one small
+# record per job, $ROOT/.server/<id>, with its last known state. Nothing of it runs or waits on this machine.
+SERVER_ID='^[0-9]{4}-[0-9]{6}-[a-z0-9][a-z0-9-]{0,30}-[0-9a-f]{4}$'
+server_script() {  # DIR → the launcher
+  local top
+  if [[ -n ${FCC_SERVER_WORKER:-} ]]; then top=$FCC_SERVER_WORKER
+  else top=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null)/scripts/server-worker.sh; fi
+  [[ -f $top ]] && printf '%s\n' "$top"
+}
+server_get() { sed -n "s/^$2=//p" "$ROOT/.server/$1" 2>/dev/null | tail -n 1; }
+is_server_job() { [[ ${1:-} =~ $SERVER_ID && -f $ROOT/.server/$1 ]]; }
+# The launcher a job was started with, or (its worktree is gone) that of any other job: all are for the same machine.
+server_launcher() {  # ID
+  local f script
+  for f in "$ROOT/.server/$1" "$ROOT"/.server/*; do
+    is_server_job "${f##*/}" || continue
+    script=$(server_get "${f##*/}" script)
+    [[ ! -f $script ]] || { printf '%s\n' "$script"; return 0; }
+  done
+  server_script "$(server_get "$1" dir)" 2>/dev/null
+}
+server_open() { case $1 in queued|running|checking|unknown) return 0 ;; *) return 1 ;; esac; }
+
+server_start() {  # NAME DIR ACCESS TIMEOUT MODEL < task → id
+  local name dir=$2 access=read script tmp out id
+  script=$(server_script "$dir") || { echo "fcc-worker: no scripts/server-worker.sh in $dir" >&2; return 1; }
+  if [[ $3 == write || $3 == full ]] || can_edit "$3"; then access=write; fi
+  name=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9' '-' | sed 's/^-*//' | cut -c1-31)
+  mkdir -p "$ROOT/.server"
+  tmp=$(mktemp -d "$ROOT/.server/.new.XXXXXX") || return 1
+  cat > "$tmp/task.md"
+  printf '%s | %s,model=%s,time=%s | @task.md\n' "${name:-task}" "$access" "$5" "$4" > "$tmp/tasks.txt"
+  out=$(cd "$dir" && bash "$script" swarm -f "$tmp/tasks.txt" < /dev/null) || out=""
+  rm -rf -- "$tmp"
+  id=$(printf '%s\n' "$out" | grep -E "$SERVER_ID" | tail -n 1) || return 1
+  printf 'script=%s\ndir=%s\nname=%s\nsession=%s\nmodel=%s\naccess=%s\nstate=queued\nsince=%s\n' "$script" "$dir" "$1" \
+    "$(session_id 2>/dev/null || true)" "$5" "$access" "$(date +%s)" > "$ROOT/.server/$id"
+  printf '%s\n' "$id"
+}
+
+# New state of a job: replaces the changing lines of its record. A finished job stays finished, so a slow answer from
+# before a `stop` cannot bring it back.
+server_put() {  # ID STATE SINCE AHEAD
+  local f=$ROOT/.server/$1
+  (
+    exec 8>> "$ROOT/.server/.write"; flock 8
+    server_open "$(server_get "$1" state)" || exit 0
+    { sed -E '/^(state|since|ahead|seen)=/d' "$f"
+      printf 'state=%s\nsince=%s\nahead=%s\nseen=%s\n' "$2" "$3" "$4" "$(date +%s)"; } > "$ROOT/.server/.put" && mv -f "$ROOT/.server/.put" "$f"
+  )
+}
+
+# Ask for the state of the jobs that are not finished, at most every FCC_SERVER_POLL seconds (default 60). It can take
+# long, so `status` and the HUD run it in the background (server_ask) and show the last known state. No answer leaves
+# that as it is: an unreachable machine is not a failed job.
+server_refresh() {
+  local stamp=$ROOT/.server/.asked now last=0 f id script out seen="" asked=" " answered=" " state secs since ahead
+  [[ -d $ROOT/.server ]] || return 0
+  exec 7>> "$ROOT/.server/.asking"
+  flock -w "${FCC_SERVER_TIMEOUT:-60}" 7 || { exec 7>&-; return 0; }
+  now=$(date +%s)
+  [[ ! -f $stamp ]] || last=$(stat -c %Y "$stamp")
+  if (( now - last < ${FCC_SERVER_POLL:-60} )); then exec 7>&-; return 0; fi
+  for f in "$ROOT"/.server/*; do
+    id=${f##*/}
+    is_server_job "$id" && server_open "$(server_get "$id" state)" || continue
+    script=$(server_launcher "$id") || script=""
+    # Every worktree has its own copy of the launcher, all for the same machine: one answer usually has all jobs.
+    if ! grep -q "^$id"$'\t' <<< "$seen" && [[ -n $script && $asked != *" $script "* ]]; then
+      asked+="$script "
+      touch "$stamp"
+      if out=$(timeout "${FCC_SERVER_TIMEOUT:-60}" bash "$script" status 7>&- < /dev/null 2>/dev/null); then
+        seen+=$'\n'$out; answered+="$script "
+      fi
+    fi
+    IFS=$'\t' read -r state secs < <(awk -F'\t' -v id="$id" '$1 == id { print $2 "\t" $3; exit }' <<< "$seen") || true
+    now=$(date +%s)
+    if [[ -z $state ]]; then
+      [[ -n $script && $answered == *" $script "* ]] || continue
+      state=lost   # it answered and does not know this job (any more)
+    fi
+    [[ $state =~ ^[a-z-]+$ ]] || continue
+    since=$(server_get "$id" since) ahead=""
+    if [[ $state == queued ]]; then ahead=$(awk -F'\t' -v id="$id" '$2 == "queued" && $1 < id { n++ } END { print n + 0 }' <<< "$seen")
+    elif ! server_open "$state"; then since=$now
+    elif [[ $secs =~ ^[0-9]{1,9}$ ]]; then since=$((now - 10#$secs)); fi
+    server_put "$id" "$state" "$since" "$ahead"
+  done
+  exec 7>&-
+}
+# Has the server been asked for this job for $2 seconds without an answer? Nobody asking is not silence.
+SILENT=0
+server_silent() {  # ID SECONDS; sets SILENT
+  local seen asked
+  seen=$(server_get "$1" seen); [[ $seen =~ ^[0-9]+$ ]] || seen=$(server_get "$1" since)
+  [[ $seen =~ ^[0-9]+$ && -f $ROOT/.server/.asked ]] || return 1
+  asked=$(stat -c %Y "$ROOT/.server/.asked")
+  SILENT=$((asked - seen)); (( SILENT >= $2 ))
+}
+server_ask() {  # the same in the background, when it is due and a job is open
+  local f stamp=$ROOT/.server/.asked
+  [[ ! -f $stamp ]] || (( $(date +%s) - $(stat -c %Y "$stamp") >= ${FCC_SERVER_POLL:-60} )) || return 0
+  for f in "$ROOT"/.server/*; do
+    is_server_job "${f##*/}" && server_open "$(server_get "${f##*/}" state)" || continue
+    setsid -f "$0" _server_refresh > /dev/null 2>&1 < /dev/null || true
+    return 0
+  done
+}
+
+server_result() {  # ID
+  local script
+  FCC_SERVER_POLL=0 server_refresh
+  if server_open "$(server_get "$1" state)"; then echo "(no output yet: $(server_get "$1" state) on the server)"; return 0; fi
+  script=$(server_launcher "$1") || { echo "(the launcher of this job is gone)"; return 1; }
+  # A failed job may still have an answer. `fetch` saves answer and patch and prints both paths; it applies nothing.
+  bash "$script" result "$1" < /dev/null || true
+  printf '\n--- server job: %s ---\n' "$(server_get "$1" state)"
+  bash "$script" fetch "$1" < /dev/null || true
+}
+
+# KIND any: memory here for one more Claude? $1 = how many this swarm already starts (they do not show in the numbers yet).
+room_here() {
+  local min=${FCC_MIN_FREE_MB:-3072} free
+  [[ $min =~ ^[0-9]{1,9}$ ]] || min=3072
+  (( 10#$min )) || return 0
+  free=$(awk '/^MemAvailable:/ {print int($2 / 1024)}' "${FCC_PROC_MEMINFO:-/proc/meminfo}" 2>/dev/null) || free=""
+  [[ -z $free ]] || (( free - $1 * 1024 >= 10#$min ))
+}
+
 cmd_status() {
-  local any=0 st w line f
+  local any=0 st w line f why
+  server_ask
   for w in "$ROOT"/*/; do
     [ -d "$w" ] || continue; any=1
     w=${w%/}
@@ -2036,18 +2172,28 @@ cmd_status() {
     fi
     st=$(state_of "$w")
     is_queued "$w" && st=queued
-    local why=""
+    why=""
     [[ $st != queued && $st != no-memory ]] || why=$(meta_get "$w" waiting_reason)
     [[ $why != "low memory"* ]] || st="$st ($why)"
     line=$(printf '%-34s %-11s%s %s' "${w##*/}" "$st" "$(model_short "$w")" "$(head -c 70 "$w/prompt.txt" | tr '\n' ' ')")
     printf '%s\n' "$line"
     case $st in running | queued*) ;; *) { printf '%s\n' "$line" >"$w/status-line"; } 2>/dev/null || true ;; esac
   done
+  for f in "$ROOT"/.server/*; do
+    is_server_job "${f##*/}" || continue; any=1
+    st=$(server_get "${f##*/}" state) why=""
+    if server_open "$st"; then
+      [[ $st != queued || -z $(server_get "${f##*/}" ahead) ]] || why=" ($(server_get "${f##*/}" ahead) before it)"
+      server_silent "${f##*/}" 300 && why+=" (no answer from the server for $(( SILENT / 60 )) min)"
+    fi
+    printf '%-34s %-11s[server] %s%s\n' "${f##*/}" "$st" "$(server_get "${f##*/}" name)" "$why"
+  done
   [ $any = 1 ] || echo "no workers"
 }
 
 cmd_result() {
   [[ ${1:-} != */* && ${1:-} != . && ${1:-} != .. ]] || die "invalid worker id"
+  if is_server_job "${1:-}"; then server_result "$1"; return; fi
   local w="$ROOT/${1:?ID}"; [ -d "$w" ] || die "no worker $1"
   if [[ ! -s $w/out.json && ! -f $w/critic.txt ]]; then
     if [[ -f $w/exit ]]; then
@@ -2159,7 +2305,7 @@ VERDICT: BLOCKED    (at least one CRITICAL or HIGH finding with evidence)"
     -a "Read,Glob,Grep,$REVIEW_BASH" "$prompt"
 }
 
-cmd_log() { local w="$ROOT/${1:?ID}"; cat "$w/stderr.log" "$w/out.json" 2>/dev/null | tail -60; }
+cmd_log() { ! is_server_job "${1:-}" || die "a server job has no log here: fcc-worker result $1"; local w="$ROOT/${1:?ID}"; cat "$w/stderr.log" "$w/out.json" 2>/dev/null | tail -60; }
 
 resolve_ids() {  # ID prefix | all → worker dirs that are running
   local arg=${1:?ID or all} w
@@ -2172,6 +2318,12 @@ resolve_ids() {  # ID prefix | all → worker dirs that are running
 
 cmd_stop() {
   local w n=0
+  # By full id only: `all` and a part of a name mean the workers of this machine.
+  if is_server_job "${1:-}"; then
+    local script; script=$(server_launcher "$1") || die "the launcher of $1 is gone"
+    bash "$script" stop "$1" < /dev/null || die "could not stop $1 on the server"
+    server_put "$1" stopped "$(date +%s)" ""; echo "stop → $1 (server)"; return
+  fi
   while read -r w; do
     [ -n "$w" ] || continue
     touch "$w/ctl.stop"; n=$((n + 1)); echo "stop → $(basename "$w")"
@@ -2263,6 +2415,12 @@ cmd_clean() {
       n=$((n + 1))
     fi
   done
+  for w in "$ROOT"/.server/*; do
+    is_server_job "${w##*/}" || continue
+    ! server_open "$(server_get "${w##*/}" state)" || continue
+    [ -n "$(find "$w" -mtime +"$((days - 1))" -print 2>/dev/null)" ] || [ "$days" = 0 ] || continue
+    rm -f -- "$w"; n=$((n + 1))
+  done
   echo "removed $n finished worker(s) older than $days day(s)"
 }
 
@@ -2286,6 +2444,7 @@ cmd_help() {  # short cheatsheet; the long version is the comment at the top of 
     "fcc-worker run -n NAME -d DIR -a read|write [-c CMD] \"$(t feladat task)\"" \
     "fcc-worker swarm -f tasks.txt [--lean] [-F off] [-w]     # KIND | NAME | DIR | ACCESS | TASK" \
     "fcc-worker review -d DIR [-b BASE]"
+  printf '  %s\n' "$(t "KIND server[:MODELL] = a projekt saját szerverén; any = itt, ha van memória, különben ott" "KIND server[:MODEL] = on the project's own server; any = here while memory allows, else there")"
   printf '\n%s\n' "$(t "Vezérlés (fcc-worker …):" "Control (fcc-worker …):")"
   help_row 'top' "$(t "minden worker élőben (tmux: prefix + F)" "live view of every worker (tmux: prefix + F)")"
   help_row 'hud [--watch|--open]' "$(t "saját munkamenet (élőben vagy a Codex alatt)" "this session only (live or below Codex)")"
@@ -2562,7 +2721,7 @@ cmd_swarm() {
   [[ $timeout =~ ^[1-9][0-9]*$ ]] || die "-t must be a positive number of seconds"
   [ -f "$file" ] || die "usage: fcc-worker swarm -f FILE [--lean] [--no-rules] [-F off] [-t SECONDS] [-w|--wait] [-c CMD]"
   local kinds=() names=() dirs=() access=() tasks=() line kind name d acc task n=0
-  local checks=() dir_ids=() linenos=() row_check engine dir_id design_model=claude
+  local checks=() dir_ids=() linenos=() row_check engine dir_id design_model=claude here=0
   while IFS= read -r line || [ -n "$line" ]; do
     n=$((n + 1))
     [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
@@ -2572,11 +2731,14 @@ cmd_swarm() {
     case "$kind" in
       free|codex) ;;
       claude) paid=1 ;;
+      any|server|server:*) paid=1
+        (( ! lean )) || die "line $n: $kind is paid Claude, not for --lean"
+        [[ $kind != server:* || ${kind#server:} =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] || die "line $n: bad model in KIND" ;;
       # Only an explicit row lands here, never keywords: it spends paid usage. `run` itself falls
       # back to this session's account when no profile has usage left.
       design) paid=1
         ! accounts check claude-auto 2>/dev/null || design_model=claude-auto ;;
-      *) is_account_kind "$kind" || die "line $n: KIND must be free, codex, claude, design or an authmux account (fcc-worker accounts)"
+      *) is_account_kind "$kind" || die "line $n: KIND must be free, codex, claude, design, server, any or an authmux account (fcc-worker accounts)"
         accounts check "$kind" || die "line $n: cannot use account '$kind'"
         paid=1 ;;
     esac
@@ -2593,6 +2755,17 @@ cmd_swarm() {
     if (( lean )); then
       if [[ $acc == write ]] || can_edit "$acc"; then row_check=$check; fi
     elif [[ $acc != read ]]; then row_check=$check
+    fi
+    if [[ $kind == any ]]; then
+      # The server only gets committed code: with uncommitted changes the row waits for memory here instead.
+      if room_here "$here" || ! server_script "$d" >/dev/null || [[ -n $(git -C "$d" status --porcelain 2>/dev/null) ]]; then
+        kind=claude; here=$((here + 1))
+      else kind=server; fi
+    fi
+    if [[ $kind == server* ]]; then
+      server_script "$d" >/dev/null || die "line $n: no scripts/server-worker.sh in the repository of $d"
+      [[ -z $check ]] || echo "note: line $n: -c is not used on the server, which checks a patch itself" >&2
+      row_check=""
     fi
     engine=claude
     [[ $kind != codex ]] || engine=codex
@@ -2704,6 +2877,15 @@ ${tasks[$i]}"
 
   local i id extra failed=0 ids=() labels=()
   for i in "${!kinds[@]}"; do
+    if [[ ${kinds[$i]} == server* ]]; then
+      local model=${FCC_SERVER_MODEL:-sonnet}
+      [[ ${kinds[$i]} != server:* ]] || model=${kinds[$i]#server:}
+      id=$(server_start "${names[$i]}" "${dirs[$i]}" "${access[$i]}" "$timeout" "$model" <<< "${tasks[$i]}") ||
+        { failed=1; echo "${kinds[$i]} ${names[$i]} FAILED-TO-START (if the connection broke, it may run there: scripts/server-worker.sh status)" >&2; continue; }
+      printf '%-12s %-20s %s\n' "${kinds[$i]}" "${names[$i]}" "$id"
+      ids+=("$id"); labels+=("${kinds[$i]} ${names[$i]}")
+      continue
+    fi
     case "${kinds[$i]}" in free) extra=() ;; codex) extra=(-e codex) ;; design) extra=(-m "$design_model" -k design) ;; *) extra=(-m "${kinds[$i]}") ;; esac
     if (( lean )); then extra+=(-k lean); fi
     [[ -z ${checks[$i]} ]] || extra+=(-c "${checks[$i]}")
@@ -2723,6 +2905,13 @@ ${tasks[$i]}"
     busy=0
     for id in "${ids[@]}"; do
       [[ -n $id ]] || continue
+      if is_server_job "$id"; then
+        server_refresh
+        server_open "$(server_get "$id" state)" || continue
+        # An hour without an answer: stop waiting. The job keeps its state, it may still run there.
+        ! server_silent "$id" "${FCC_SERVER_GIVE_UP:-3600}" || continue
+        busy=1; break
+      fi
       w="$ROOT/$id"; st=$(state_of "$w")
       if [ "$st" = running ] ||
          { [ "$st" = lost ] && [ ! -f "$w/pid" ] && [ $(( $(date +%s) - $(meta_get "$w" started) )) -lt 60 ]; }; then
@@ -2737,12 +2926,12 @@ ${tasks[$i]}"
       printf '%s failed-to-start check=not-run\n' "${labels[$i]}"
       continue
     fi
-    st=$(state_of "$ROOT/${ids[$i]}")
+    if is_server_job "${ids[$i]}"; then st=$(server_get "${ids[$i]}" state); else st=$(state_of "$ROOT/${ids[$i]}"); fi
     if (( lean )); then
       lean_summary "$ROOT/${ids[$i]}" "$st"
     else
       printf '\n=== %s %s — %s\n' "${labels[$i]}" "${ids[$i]}" "$st"
-      cmd_result "${ids[$i]}" 2>/dev/null | tail -n 15
+      cmd_result "${ids[$i]}" 2>/dev/null | tail -n 15 || failed=1
     fi
     [ "$st" = done ] || failed=1
   done
@@ -2759,6 +2948,7 @@ case "${1:-}" in
   status) cmd_status ;;
   result) shift; cmd_result "$@" ;;
   log) shift; cmd_log "$@" ;;
+  _server_refresh) server_refresh ;;
   stop) shift; cmd_stop "$@" ;;
   takeover) shift; cmd_takeover "$@" ;;
   msg) shift; cmd_msg "$@" ;;

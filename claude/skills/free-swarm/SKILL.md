@@ -101,6 +101,9 @@ Do not use the paid options below unless the user requests mixed mode.
      well-scoped work with a clear check.
    - `claude` (real Claude, takes no FCC slot) — hard logic, security, cross-file
      reasoning, or a task a free worker already failed.
+   - `server[:MODEL]` (paid Claude on the project's own machine, for repositories with `scripts/server-worker.sh`): takes no
+     memory here. Only committed code goes there; `fcc-worker result ID` prints the answer and where the patch was saved.
+   - `any` (paid): `claude` here while memory allows, otherwise `server`. The default choice for a paid row on a busy machine.
    - `design` (paid: a `claude-auto` worker, or `claude` without an authmux account) — visual/UI work: layout,
      styling, component looks, landing pages, polish. In a swarm it always uses `design`, never `free` or `codex`;
      purely mechanical edits in UI files (renames, bulk text replacement) stay on `free`. `-F off` and `--lean` reject it.

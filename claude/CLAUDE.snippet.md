@@ -24,7 +24,7 @@ workers on free models (NVIDIA NIM, OpenRouter, Cerebras).
 - `-e codex` runs the free attempt as Codex CLI (`fcc-codex exec`, lean `~/.fcc/codex-home`) instead of
   Claude Code: same routing, retries and Claude takeover, shows as `Codex · <model>`; no `msg`. A pinned `-m` FCC does not list is rejected.
 - Mixed swarm: `fcc-worker swarm -f tasks.txt [-t sec] [-w]`, one task per line `KIND | NAME | DIR | ACCESS | TASK`
-  (KIND `free|codex|claude|design`, TASK text or `@brief.md`, `#` = comment). All lines are validated before any worker starts;
+  (KIND `free|codex|claude|design|server[:MODEL]|any`, TASK text or `@brief.md`, `#` = comment). All lines are validated before any worker starts;
   `-w` waits, prints each result and exits 0 only if all are done.
   Example: `design | landing | ~/wt/d | write | @brief-d.md`. Visual/UI work in a swarm always uses `design` (paid real
   Claude), never `free` or `codex`; purely mechanical edits in UI files (renames, bulk text replacement) stay on `free`.
