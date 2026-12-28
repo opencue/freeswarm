@@ -2157,7 +2157,7 @@ room_here() {
 
 # The start of a worker's task, without the rule blocks (swarm_rules, design_rules) before it.
 task_head() {
-  awk '/^\[[a-z ]+ rules\]$/ { rules = 1; next } rules && /^(- |  |$)/ { next } { rules = 0; print }' "$1" 2>/dev/null | head -c 70 | tr '\n' ' '
+  awk '/^\[[a-z ]+ rules\]$/ { rules = 1 } /^$/ && !task { rules = 0; next } rules { next } { task = 1; print }' "$1" 2>/dev/null | head -c 70 | tr '\n' ' '
 }
 
 cmd_status() {

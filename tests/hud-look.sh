@@ -2,7 +2,7 @@
 # What the HUD shows for a worker's shell commands, and who it says is working.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+root=$(mktemp -d); trap 'rm -rf "$root"' EXIT; tmp=$root
 export FCC_WORKER_DIR=$tmp FCC_HOME=$tmp FCC_LANG=en NO_COLOR=1 FCC_HUD_FORCE_ALIVE=1 COLUMNS=110
 unset FCC_HUD_ALL FCC_HUD_STEPS FCC_HUD_ROWS
 
@@ -65,11 +65,24 @@ out=$(hud)
 has '● feat-side-menu '
 has 'task: Mend the menu'
 hasnt 'Do not commit'
+out=$(FCC_HUD_ROWS=20 hud)  # a pane of its own shows it too, when there is room
+has 'task: Mend the menu'
+out=$(FCC_HUD_ROWS=3 hud)
+hasnt 'task:'
+[ "$(wc -l <<< "$out")" -le 3 ] || { echo "higher than the pane: $out"; exit 1; }
 # The same job started again: the older attempt goes, and alone it is not "0 running".
 echo 1 > "$tmp/fix-1/exit"; cp -r "$tmp/fix-1" "$tmp/fix-1b"; echo 0 > "$tmp/fix-1b/exit"
 out=$(hud)
 has 'FCC swarm · 1 done'
 hasnt '✗'
+printf 'name=fix-1-r\n' >> "$tmp/fix-1b/meta"; out=$(hud)  # what `retry` calls it
+hasnt '✗'
+# Another task under the same name in the same folder is another job; a task may be a list.
+printf '[swarm rules]\n- Do not commit.\n\n- Paint the door\n- Close it\n' > "$tmp/fix-1b/prompt.txt"; out=$(hud)
+has '1 failed · 1 done'
+rm "$tmp/fix-1b/exit"; out=$(hud)
+has 'task: Paint the door'
+echo 0 > "$tmp/fix-1b/exit"; cp "$tmp/fix-1/prompt.txt" "$tmp/fix-1b/"
 # Many finished ones: three rows, all counted.
 for i in 1 2 3 4 5; do worker "job-of-$i" ''; echo 0 > "$tmp/job-of-$i/exit"; done
 out=$(hud)

@@ -581,10 +581,12 @@ def task_line(worker):
         return ""
     rules = False
     for line in lines:
-        if RULES.fullmatch(line.strip()):
+        if not line.strip():
+            rules = False  # a block ends with the empty line after it
+        elif RULES.fullmatch(line.strip()):
             rules = True
-        elif line.strip() and not (rules and line.startswith(("- ", "  "))):
-            line = re.sub(r"^(?:task|feladat)(?: \w{1,2})?:\s*", "", line.lstrip("# "), flags=re.I)
+        elif not rules:
+            line = re.sub(r"^(?:task|feladat)(?: \w{1,2})?:\s*", "", re.sub(r"^[#\s]+|^\s*[-*] ", "", line), flags=re.I)
             return "" if line.startswith("@") else clean(line, 200)
     return ""
 
@@ -698,10 +700,12 @@ if ROOT.is_dir():
         label = part_label(part, bool(allow) and not re.search(r"\b(Edit|Write)\b", allow))
         # With one row per worker the model moves to the header, and the row keeps the account.
         short = L("Claude átvette", "Claude took over") if why else info.get("account") or "Claude"
+        task = task_line(worker)
         rows.append((shown_name(info.get("name") or worker.name, info.get("dir", "")), model, phase, act, label, quiet,
                      (done[1] if done else time.time()) - started, diag_label(info), think, text, model_raw, sent, info.get("endpoint", "local"),
-                     {"done": done and done[0], "claude": who if claude else "", "short": short, "task": task_line(worker),
-                      "job": (info.get("name"), info.get("dir")), "ago": time.time() - done[1] if done else 0,
+                     {"done": done and done[0], "claude": who if claude else "", "short": short, "task": task,
+                      # `retry` adds -r to the name; another task in the same folder is another job.
+                      "job": (info.get("session"), re.sub(r"(?:-r)+$", "", info.get("name", "")), info.get("dir"), task), "ago": time.time() - done[1] if done else 0,
                       "answer": answer_line(worker / "out.json") if done else "",
                       # A running command is quiet by nature; a silent model is not.
                       "stuck": not done and quiet >= QUIET_WARN and not act[-1].startswith(("végrehajtja: ", "⏳", "befejezi"))}))
@@ -737,7 +741,7 @@ def server_rows():
         model = "Claude " + clean(info.get("model", "") or "sonnet", 20).capitalize() + L(" · szerver", " · server")
         yield (clean(info.get("name", "") or record.name), model, "claude", [act], part, 0.0, now - since if is_open else 0, "", "", "", "", "", "",
                {"done": None if is_open else "0" if state == "done" else clean(state, 12), "claude": "", "short": "", "stuck": False,
-                "server": True, "waits": state == "queued"})
+                "server": True, "waits": state == "queued", "ago": 0 if is_open else now - since})
     # The question takes seconds: asked in the background, at most once a minute for all sessions together.
     try:
         due = now - (folder / ".asked").stat().st_mtime >= 60
@@ -818,7 +822,7 @@ if shared:
 if compact:  # what needs a look comes first, what is over comes last
     rows.sort(key=lambda row: 0 if row[-1]["stuck"] or row[-1]["done"] not in (None, "0") else 1 if row[-1]["done"] is None else 2)
 logo, cells = ("🐝", 2) if "NO_COLOR" not in os.environ else ("●", 1)  # assets/FreeSwarmMark.ttf draws the FreeSwarm logo in its place
-print(paint(logo, "35") + " " + paint("FCC swarm", "1;35") + " " + paint(fit("· " + " · ".join(filter(None, [(running or not (ended or broken)) and L(f"{len(running)} fut", f"{len(running)} running"), *notes])), width - cells - len(" FCC swarm ")), "2"))
+print(paint(logo, "35") + " " + paint("FCC swarm", "1;35") + " " + paint(fit("· " + " · ".join(filter(None, [(running or waits or not (ended or broken)) and L(f"{len(running)} fut", f"{len(running)} running"), *notes])), width - cells - len(" FCC swarm ")), "2"))
 # Reserve the header on each redraw. A long-lived pane may have been opened
 # for one worker and now need to show a whole wave, plus diagnostics.
 height = os.environ.get("FCC_HUD_ROWS", "")
@@ -891,6 +895,7 @@ for i, (name, model, phase, act, part, quiet, elapsed, diag, think, text, model_
         print(paint(stem, "2") + "  " + paint(fit(now_text(act, quiet, x), width - 5), "2"))
     if per_worker == 1 or compact or x["done"] is not None:
         continue
+    task = x.get("task")
     usual = 3 if len(rows) <= 3 else 2 if len(rows) <= 6 else 1  # a big wave stays on one screen
     try:
         nsteps = max(1, int(os.environ.get("FCC_HUD_STEPS", usual)))
@@ -901,7 +906,9 @@ for i, (name, model, phase, act, part, quiet, elapsed, diag, think, text, model_
             sent = diag = ""
         elif per_worker == 3 and diag:
             sent = ""
-        nsteps = min(nsteps, per_worker - 1 - bool(sent) - bool(diag))
+        left = per_worker - 1 - bool(sent) - bool(diag)
+        task = x.get("task") if left > 1 else ""  # the current step goes before it
+        nsteps = min(nsteps, left - bool(task))
     # History keeps what was done; "thinking" and "answering" only matter while they last.
     raw = ([x for x in act[:-1] if x not in ("gondolkodik", "válaszol", "vár a modellre")] + act[-1:])[-nsteps:]
     shown = [tr_step(x) for x in raw]
@@ -910,8 +917,8 @@ for i, (name, model, phase, act, part, quiet, elapsed, diag, think, text, model_
                  and any(y.startswith("végrehajtja: ") for y in raw[j + 1:])}
     lead = paint(stem, "2") + "  "
     room = width - 7  # stem(3) + indent(2) + mark(2)
-    if x.get("task") and not per_worker:
-        print(lead + paint(fit(L("feladat: ", "task: ") + x["task"], room), "36"))
+    if task:
+        print(lead + paint(fit(L("feladat: ", "task: ") + task, room), "36"))
     if sent:
         print(lead + paint("✉ " + fit(sent, room), "2"))
     if diag:
