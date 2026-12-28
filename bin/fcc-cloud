@@ -339,8 +339,9 @@ cmd_test() {
     git -c core.hooksPath=/dev/null worktree add -q -b "fcc-cloud/$id" "$store/fcc-cloud/$id" "$job"; } > "$dir/start.log" 2>&1 ||
     { why_not "$id" >&2; ( cmd_clean "$id" ) > /dev/null 2>&1; die "the job could not be pushed to GitHub"; }
   test_brief "$id" > "$dir/brief"
-  # About three starts at a time: each needs 170 MB of this computer for some seconds.
-  rc=0; ( flock 7; launch "$id" ) 7>> "$ROOT/.start$((RANDOM % 3))" || rc=$?
+  # About three starts at a time: each needs 170 MB of this computer for some seconds. What claude leaves running must not
+  # hold the place (7>&-).
+  rc=0; ( flock 7; launch "$id" 7>&- ) 7>> "$ROOT/.start$((RANDOM % 3))" || rc=$?
   if (( rc )); then
     why_not "$id" >&2; rm -f "$dir/queued"; ( cmd_clean "$id" ) > /dev/null 2>&1
     (( rc == 75 )) && return 75; die "no cloud session was started"
