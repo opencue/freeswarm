@@ -1780,7 +1780,7 @@ host_busy() {
   if [[ $max_load_per_cpu != 0 ]] && [[ -r $loadavg_file ]]; then
     local load1
     load1=$(awk '{print $1}' "$loadavg_file" 2>/dev/null) || load1=""
-    if [[ -n $load1 ]] && awk -v load="$load1" -v cpus="$nproc" -v limit="$max_load_per_cpu" 'BEGIN { exit (load/cpus > limit) ? 0 : 1 }'; then
+    if [[ -n $load1 ]] && awk -v avg="$load1" -v cpus="$nproc" -v limit="$max_load_per_cpu" 'BEGIN { exit (avg/cpus > limit) ? 0 : 1 }'; then
       return 0  # busy
     fi
   fi

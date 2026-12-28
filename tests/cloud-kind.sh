@@ -21,6 +21,7 @@ cat > "$tmp/claude" <<'STUB'
 if [ "$1" = -p ]; then echo "$*" >> "$FAKE/messages"; echo '{"ok": true}'; exit; fi
 [ -t 1 ] || { echo "Error: --cloud requires an interactive terminal."; exit 1; }
 [ -z "${ANTHROPIC_API_KEY:-}" ] || { echo "a key reached the session"; exit 1; }
+[ ! -e "$FAKE/asks" ] || { printf 'No, exit\n Yes, I trust this folder\n'; sleep 20; }
 [ ! -e "$FAKE/full" ] || { echo "no memory"; exit 75; }
 [ ! -e "$FAKE/refuse" ] || { echo "Error: not signed in"; exit 1; }
 printf '%s\n' "$*" >> "$FAKE/briefs"
@@ -78,6 +79,10 @@ touch "$tmp/refuse"
 ! "$worker" swarm -f "$tmp/one" > /dev/null 2> "$tmp/err" || fail "a refused start"
 grep -q 'not signed in' "$tmp/err" && [[ $(ls "$FCC_WORKER_DIR/.cloud" | wc -l) == 3 ]] || fail "refused: $(cat "$tmp/err")"
 rm "$tmp/refuse"
+touch "$tmp/asks"; before=$SECONDS
+! "$worker" swarm -f "$tmp/one" > /dev/null 2> "$tmp/err" || fail "a folder nobody trusts"
+grep -q "open claude once in $repo" "$tmp/err" && (( SECONDS - before < 10 )) || fail "trust: $(cat "$tmp/err")"
+rm "$tmp/asks"
 ! "$worker" swarm -F off -f "$tmp/one" > /dev/null 2>&1 || fail "-F off must refuse paid rows"
 ! "$worker" swarm --lean -f "$tmp/one" > /dev/null 2>&1 || fail "--lean must refuse paid rows"
 echo "ok: refusals"

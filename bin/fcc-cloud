@@ -92,12 +92,22 @@ take() (  # ID
 # through a file, not through the command line of a shell.
 # 75 from the claude program: this computer has no memory for one more just now. The job goes back into the line.
 launch() {  # ID → 0 started, 75 later, 1 refused
-  local dir=$ROOT/$1 session rc=1
+  local dir=$ROOT/$1 session rc=1 pid
   printf '%s\n' 'exec "$1" --model "$2" --cloud "$(cat "$3")"' > "$dir/start.sh"
   if cd -- "$(get "$1" tree)" 2> "$dir/start.log"; then
     TERM=xterm-256color as_account "$1" timeout -k 5 "${FCC_CLOUD_START:-90}" script -qec \
-      "$(printf '%q ' bash "$dir/start.sh" "$CLAUDE" "$(get "$1" model)" "$dir/brief")" /dev/null < /dev/null > "$dir/start.log" 2>&1
-    rc=$?
+      "$(printf '%q ' bash "$dir/start.sh" "$CLAUDE" "$(get "$1" model)" "$dir/brief")" /dev/null < /dev/null > "$dir/start.log" 2>&1 &
+    pid=$!
+    # A folder this account has never opened: claude asks whether to trust it. That is for its owner to answer.
+    while kill -0 "$pid" 2>/dev/null; do
+      if grep -aqE 'trust.{1,12}this.{1,12}folder' "$dir/start.log"; then
+        kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+        echo "claude does not trust this folder yet: open claude once in $PWD, say yes, then start the row again" > "$dir/start.log"
+        return 1
+      fi
+      sleep .5
+    done
+    wait "$pid"; rc=$?
   fi
   session=$(grep -aoE 'claude\.ai/code/session_[A-Za-z0-9]+' "$dir/start.log" | head -n 1); session=${session##*/}
   if [[ -z $session ]]; then
