@@ -8,7 +8,8 @@ Three or more workers get one row each: what it does right now, and which part o
   ├─ ● hz-supply   ✻ claude5  3/4 ellenőrzés  futtat pnpm test                                    5m 9s
   └─ ● docs        gpt-oss    2/4 írás        ír README.md (+4 −1)                                40s
 
-One or two workers also show their last steps below the row.
+One or two workers also show their task and their last steps below the row. A finished worker stays for ten minutes with
+the first line of its answer.
 
 Reads the status-line JSON on stdin (session_id) and ~/.fcc/workers/<id>/
 (meta, pid, exit, out.json stream-json log) written by ~/.local/bin/fcc-worker.
@@ -140,7 +141,7 @@ def tr_step(step):
     file names, commands or worker text that follow."""
     step = re.sub(r"végrehajtja: " + SAID, "", step, count=1)
     if LANG == "hu":
-        return step
+        return step.replace("végrehajtja: ", "", 1)
     mark = ""
     if step.startswith(("✗ ", "⊘ ")):
         mark, step = step[:2], step[2:]
@@ -566,7 +567,61 @@ def diag_label(info):
     return d
 
 
-DONE_SHOWN = 60  # a finished worker stays this long, so its result is seen
+DONE_SHOWN = 600  # a finished worker stays this long, so its result is seen
+DONE_ROWS = 3  # at most so many of them; the header counts them all
+RULES = re.compile(r"\[[a-z ]+ rules\]")  # the blocks fcc-worker puts before a swarm task
+
+
+def task_line(worker):
+    """The first line of the task itself, without the rules every swarm worker gets before it."""
+    try:
+        with (worker / "prompt.txt").open(errors="replace") as fh:
+            lines = fh.read(8192).splitlines()
+    except OSError:
+        return ""
+    rules = False
+    for line in lines:
+        if RULES.fullmatch(line.strip()):
+            rules = True
+        elif line.strip() and not (rules and line.startswith(("- ", "  "))):
+            line = re.sub(r"^(?:task|feladat)(?: \w{1,2})?:\s*", "", line.lstrip("# "), flags=re.I)
+            return "" if line.startswith("@") else clean(line, 200)
+    return ""
+
+
+def shown_name(name, folder):
+    """A numbered name such as "fix-1" says nothing: its folder says what it works on."""
+    number = re.fullmatch(r"[A-Za-z]+-?(\d+)", name)
+    if not number:
+        return name
+    base = re.sub(r"(?:-(?:\d+|[0-9a-f]{7,40}))+$", "", os.path.basename(folder.rstrip("/")))
+    base = re.sub(r"^fix-swarm-", "", base)
+    if len(base) < 4 or base.startswith("tmp"):
+        return name
+    return clean(base, 40) + (f" #{number.group(1)}" if int(number.group(1)) > 1 else "")
+
+
+def answer_line(log):
+    """The first line of a finished worker's answer."""
+    try:
+        with log.open("rb") as fh:
+            fh.seek(max(0, log.stat().st_size - TAIL))
+            lines = fh.read().splitlines()
+    except OSError:
+        return ""
+    for raw in reversed(lines):
+        try:
+            ev = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(ev, dict):
+            continue
+        item = ev.get("item") if isinstance(ev.get("item"), dict) else {}
+        text = ev.get("result") if ev.get("type") == "result" else item.get("text") if item.get("type") == "agent_message" else None
+        if isinstance(text, str) and text.strip():
+            first = next((x for x in text.splitlines() if x.strip(" #*-`>|")), "")
+            return clean(re.sub(r"[*`]|^[#>\s-]+", "", first), 200)
+    return ""
 
 
 def part_label(part, readonly):
@@ -579,7 +634,7 @@ def part_label(part, readonly):
 
 
 def just_done(worker):
-    """(exit code, when) of a worker that finished within the last minute."""
+    """(exit code, when) of a worker that finished within DONE_SHOWN."""
     try:
         when = (worker / "exit").stat().st_mtime
         code = (worker / "exit").read_text().strip()
@@ -643,9 +698,11 @@ if ROOT.is_dir():
         label = part_label(part, bool(allow) and not re.search(r"\b(Edit|Write)\b", allow))
         # With one row per worker the model moves to the header, and the row keeps the account.
         short = L("Claude átvette", "Claude took over") if why else info.get("account") or "Claude"
-        rows.append((info.get("name") or worker.name, model, phase, act, label, quiet,
+        rows.append((shown_name(info.get("name") or worker.name, info.get("dir", "")), model, phase, act, label, quiet,
                      (done[1] if done else time.time()) - started, diag_label(info), think, text, model_raw, sent, info.get("endpoint", "local"),
-                     {"done": done and done[0], "claude": who if claude else "", "short": short,
+                     {"done": done and done[0], "claude": who if claude else "", "short": short, "task": task_line(worker),
+                      "job": (info.get("name"), info.get("dir")), "ago": time.time() - done[1] if done else 0,
+                      "answer": answer_line(worker / "out.json") if done else "",
                       # A running command is quiet by nature; a silent model is not.
                       "stuck": not done and quiet >= QUIET_WARN and not act[-1].startswith(("végrehajtja: ", "⏳", "befejezi"))}))
 
@@ -694,6 +751,9 @@ def server_rows():
             pass
 
 
+# A job that was started again shows its newest worker only.
+newest = {row[-1]["job"]: i for i, row in enumerate(rows)}
+rows = [row for i, row in enumerate(rows) if row[-1]["done"] is None or newest[row[-1]["job"]] == i]
 rows += server_rows()
 if not rows:
     sys.exit(0)
@@ -746,6 +806,8 @@ mix = ", ".join(f"{groups.count(g)} {g}" for g in (L("ingyenes", "free"), "Claud
 stuck = sum(row[-1]["stuck"] for row in rows)
 ended = sum(row[-1]["done"] == "0" for row in rows)
 broken = len(rows) - len(running) - waits - ended
+over = sorted((row for row in rows if row[-1]["done"] is not None), key=lambda row: (row[-1]["done"] == "0", row[-1].get("ago", 0)))
+rows = [row for row in rows if not any(row is x for x in over[DONE_ROWS:])]
 compact = len(rows) > 2 and not os.environ.get("FCC_HUD_STEPS")
 models = {row[-1]["claude"] for row in rows} - {"", "Claude"}
 shared = next(iter(models)) if compact and len(models) == 1 else ""
@@ -756,7 +818,7 @@ if shared:
 if compact:  # what needs a look comes first, what is over comes last
     rows.sort(key=lambda row: 0 if row[-1]["stuck"] or row[-1]["done"] not in (None, "0") else 1 if row[-1]["done"] is None else 2)
 logo, cells = ("🐝", 2) if "NO_COLOR" not in os.environ else ("●", 1)  # assets/FreeSwarmMark.ttf draws the FreeSwarm logo in its place
-print(paint(logo, "35") + " " + paint("FCC swarm", "1;35") + " " + paint(fit("· " + " · ".join([L(f"{len(running)} fut", f"{len(running)} running"), *filter(None, notes)]), width - cells - len(" FCC swarm ")), "2"))
+print(paint(logo, "35") + " " + paint("FCC swarm", "1;35") + " " + paint(fit("· " + " · ".join(filter(None, [(running or not (ended or broken)) and L(f"{len(running)} fut", f"{len(running)} running"), *notes])), width - cells - len(" FCC swarm ")), "2"))
 # Reserve the header on each redraw. A long-lived pane may have been opened
 # for one worker and now need to show a whole wave, plus diagnostics.
 height = os.environ.get("FCC_HUD_ROWS", "")
@@ -786,7 +848,10 @@ def now_text(act, quiet, x):
     if x.get("server") and x["done"] not in (None, "0"):
         return L("leállítva", "stopped") if x["done"] == "stopped" else L("nem sikerült", "did not succeed")
     if x["done"] is not None:
-        return L("kész", "done") if x["done"] == "0" else L(f"hibával állt le (kód {x['done']})", f"failed (exit {x['done']})")
+        said = L("kész", "done") if x["done"] == "0" else L(f"hibával állt le (kód {x['done']})", f"failed (exit {x['done']})")
+        if x.get("ago", 0) >= 60:
+            said += L(f" {int(x['ago'] // 60)} perce", f" {int(x['ago'] // 60)}m ago")
+        return said + (" · " + x["answer"] if x.get("answer") else "")
     if x.get("server"):
         return act[-1]
     doing = tr_step(act[-1])
@@ -845,6 +910,8 @@ for i, (name, model, phase, act, part, quiet, elapsed, diag, think, text, model_
                  and any(y.startswith("végrehajtja: ") for y in raw[j + 1:])}
     lead = paint(stem, "2") + "  "
     room = width - 7  # stem(3) + indent(2) + mark(2)
+    if x.get("task") and not per_worker:
+        print(lead + paint(fit(L("feladat: ", "task: ") + x["task"], room), "36"))
     if sent:
         print(lead + paint("✉ " + fit(sent, room), "2"))
     if diag:

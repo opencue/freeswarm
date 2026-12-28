@@ -47,7 +47,32 @@ step Bash '{"command":"pnpm test"}'; has '3/4 checking'
 echo 0 > "$tmp/two/exit"; out=$(hud)
 has '2 running · 1 free, 1 Codex · 1 done'
 has '✓ two'
+# What a finished worker answered stays readable for ten minutes.
+echo '{"type":"result","result":"\n## Fixed **the menu**.\nMore."}' >> "$tmp/two/out.json"
+touch -d '-5 minutes' "$tmp/two/exit"; out=$(hud)
+has 'done 5m ago · Fixed the menu.'
+touch -d '-11 minutes' "$tmp/two/exit"; out=$(FCC_HUD_FORCE_ALIVE='' hud)
+hasnt 'two'
 rm "$tmp/two/exit"
 # Narrow panes: every line fits, and nothing wraps.
 for COLUMNS in 34 60; do export COLUMNS; while IFS= read -r line; do ((${#line} <= COLUMNS)) || { echo "too wide ($COLUMNS): $line"; exit 1; }; done < <(LC_ALL=C.UTF-8 hud); done
+export COLUMNS=110
+# A numbered name is replaced by what the folder is about; the task stands below, without the swarm rules before it.
+FCC_WORKER_DIR=$tmp/named; tmp=$FCC_WORKER_DIR; mkdir "$tmp"
+worker fix-1 'dir=/a/.worktrees/fix-swarm-feat-side-menu-90c51994-161930-82371-1' '{"command":"pnpm test"}'
+printf '[swarm rules]\n- Do not commit.\n  Not even once.\n\n[design rules]\n- Look first.\n\n# Task B: Mend the menu\nmore\n' > "$tmp/fix-1/prompt.txt"
+out=$(hud)
+has '● feat-side-menu '
+has 'task: Mend the menu'
+hasnt 'Do not commit'
+# The same job started again: the older attempt goes, and alone it is not "0 running".
+echo 1 > "$tmp/fix-1/exit"; cp -r "$tmp/fix-1" "$tmp/fix-1b"; echo 0 > "$tmp/fix-1b/exit"
+out=$(hud)
+has 'FCC swarm · 1 done'
+hasnt '✗'
+# Many finished ones: three rows, all counted.
+for i in 1 2 3 4 5; do worker "job-of-$i" ''; echo 0 > "$tmp/job-of-$i/exit"; done
+out=$(hud)
+has '6 done'
+[ "$(grep -c '✓' <<< "$out")" = 3 ] || { echo "not three rows: $out"; exit 1; }
 echo 'HUD look checks passed'
