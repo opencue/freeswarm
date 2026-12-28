@@ -21,10 +21,10 @@ cat > "$tmp/claude" <<'STUB'
 if [ "$1" = -p ]; then echo "$*" >> "$FAKE/messages"; echo '{"ok": true}'; exit; fi
 [ -t 1 ] || { echo "Error: --cloud requires an interactive terminal."; exit 1; }
 [ -z "${ANTHROPIC_API_KEY:-}" ] || { echo "a key reached the session"; exit 1; }
-[ ! -e "$FAKE/asks" ] || { printf 'No, exit\n Yes, I trust this folder\n'; sleep 20; }
+[ ! -e "$FAKE/asks" ] || { printf 'No, exit\n Yes, I trust this folder\n'; exec sleep 77; }
 [ ! -e "$FAKE/full" ] || { echo "no memory"; exit 75; }
 [ ! -e "$FAKE/refuse" ] || { echo "Error: not signed in"; exit 1; }
-printf '%s\n' "$*" >> "$FAKE/briefs"
+printf '%s\n' "$*" >> "$FAKE/briefs"; echo "${CLAUDE_CONFIG_DIR:-default}" >> "$FAKE/accounts"
 echo "View: https://claude.ai/code/session_01Fake$RANDOM?from=cli"
 STUB
 chmod +x "$tmp/claude"
@@ -82,6 +82,7 @@ rm "$tmp/refuse"
 touch "$tmp/asks"; before=$SECONDS
 ! "$worker" swarm -f "$tmp/one" > /dev/null 2> "$tmp/err" || fail "a folder nobody trusts"
 grep -q "open claude once in $repo" "$tmp/err" && (( SECONDS - before < 10 )) || fail "trust: $(cat "$tmp/err")"
+sleep 1; ! pgrep -f "$FCC_WORKER_DIR/.cloud/.*/start.sh" > /dev/null || fail "the refused start still runs"
 rm "$tmp/asks"
 ! "$worker" swarm -F off -f "$tmp/one" > /dev/null 2>&1 || fail "-F off must refuse paid rows"
 ! "$worker" swarm --lean -f "$tmp/one" > /dev/null 2>&1 || fail "--lean must refuse paid rows"
@@ -133,6 +134,19 @@ for _ in $(seq 20); do "$worker" _server_refresh; seen "^$m .*running" && break;
 seen "^$m .*running" || fail "it did not start when there was memory"
 answer "$m" done; "$worker" _server_refresh
 echo "ok: a full computer only delays the start"
+
+# A waiting job starts on the account it was queued with, whoever wakes the line. An account that is gone is refused.
+"$worker" clean --days 0 > /dev/null 2>&1 || true
+mkdir "$tmp/acc-a" "$tmp/acc-b"; : > "$tmp/accounts"; touch "$tmp/full"
+(unset CLAUDE_CONFIG_DIR; "$worker" swarm -f "$tmp/one") > "$tmp/o1" 2>/dev/null
+sleep 1.1; CLAUDE_CONFIG_DIR=$tmp/acc-a "$worker" swarm -f "$tmp/one" > "$tmp/o2" 2>/dev/null
+pkill -f "$bin/fcc-cloud _pump" || true; rm "$tmp/full"; sleep 1.2
+for _ in $(seq 20); do CLAUDE_CONFIG_DIR=$tmp/acc-b "$worker" _server_refresh; [[ $(wc -l < "$tmp/accounts") == 2 ]] && break; sleep .5; done
+[[ $(cat "$tmp/accounts") == "default"$'\n'"$tmp/acc-a" ]] || fail "accounts: $(cat "$tmp/accounts")"
+for f in o1 o2; do answer "$(grep -oE '[0-9]{4}-[0-9]{6}-third-[0-9a-f]{4}' "$tmp/$f")" done; done; "$worker" _server_refresh
+! CLAUDE_CONFIG_DIR=$tmp/nowhere "$worker" swarm -f "$tmp/one" > /dev/null 2> "$tmp/err" || fail "an account that is gone"
+grep -q 'account folder of this job is gone' "$tmp/err" || fail "gone: $(cat "$tmp/err")"
+echo "ok: every job runs on its own account"
 
 # KIND any without memory here: the project's server while it is free, else the cloud.
 export FCC_PROC_MEMINFO="$tmp/meminfo"; echo "MemAvailable: 1000 kB" > "$tmp/meminfo"

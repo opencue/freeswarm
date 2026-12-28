@@ -2747,7 +2747,7 @@ cmd_swarm() {
   [[ $timeout =~ ^[1-9][0-9]*$ ]] || die "-t must be a positive number of seconds"
   [ -f "$file" ] || die "usage: fcc-worker swarm -f FILE [--lean] [--no-rules] [-F off] [-t SECONDS] [-w|--wait] [-c CMD]"
   local kinds=() names=() dirs=() access=() tasks=() line kind name d acc task n=0
-  local checks=() dir_ids=() linenos=() row_check engine dir_id design_model=claude here=0 there="" cloudy
+  local checks=() dir_ids=() linenos=() row_check engine dir_id design_model=claude here=0 there="" there_of="" cloudy
   while IFS= read -r line || [ -n "$line" ]; do
     n=$((n + 1))
     [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
@@ -2786,7 +2786,8 @@ cmd_swarm() {
       # The server only gets committed code: with uncommitted changes the row waits for memory here instead.
       if room_here "$here" || [[ -n $(git -C "$d" status --porcelain 2>/dev/null) ]]; then kind=claude
       else
-        [[ -n $there ]] || there=$(server_load "$d")
+        cloudy=$(server_script "$d" || true)
+        [[ -n $there && $there_of == "$cloudy" ]] || { there=$(server_load "$d"); there_of=$cloudy; }
         cloudy=0; (( there < 2 )) || ! (cd -- "$d" && bash "$HELPERS/fcc-cloud" check) < /dev/null > /dev/null 2>&1 || cloudy=1
         if (( cloudy )); then kind=cloud
         elif server_script "$d" >/dev/null; then kind=server; there=$((there + 1))

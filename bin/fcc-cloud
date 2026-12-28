@@ -17,12 +17,14 @@ ID='^[0-9]{4}-[0-9]{6}-[a-z0-9][a-z0-9-]{0,30}-[0-9a-f]{4}$'
 die() { echo "fcc-cloud: $*" >&2; exit "${2:-2}"; }
 get() { sed -n "s/^$2=//p" "$ROOT/$1/job" 2>/dev/null | tail -n 1; }
 known() { [[ ${1:-} =~ $ID && -f $ROOT/$1/job ]] || die "unknown job: ${1:-}"; }
-# The account a job was started with, also when another window asks: the sessions of other accounts are not visible.
-claude_env=(env -u ANTHROPIC_BASE_URL -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u CLAUDECODE)
-as_account() {  # ID COMMAND…
-  local config; config=$(get "$1" config); shift
-  [[ -z $config || ! -d $config ]] || set -- "CLAUDE_CONFIG_DIR=$config" "$@"
-  "${claude_env[@]}" "$@"
+# Sets `as`, the start of a claude command on the account the job was queued with. The window that wakes the line may be on
+# another account: its folder is never used instead.
+account_of() {  # ID
+  local config; config=$(get "$1" config)
+  as=(env -u ANTHROPIC_BASE_URL -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u CLAUDECODE -u CLAUDE_CONFIG_DIR)
+  [[ -n $config ]] || return 0
+  [[ -d $config ]] || { echo "the account folder of this job is gone: $config"; return 1; }
+  as+=("CLAUDE_CONFIG_DIR=$config")
 }
 export GIT_TERMINAL_PROMPT=0
 umask 077   # an address of a repository can hold a token
@@ -32,7 +34,7 @@ pull() {  # ID
   local head store; store=$(get "$1" store)
   head=$(timeout 30 git ls-remote "$(get "$1" url)" "refs/heads/fcc-cloud/$1" 2>/dev/null) || return 96
   [[ -z $head ]] ||
-    timeout 60 git --git-dir="$store" fetch -q --no-tags --no-write-fetch-head "$(get "$1" url)" "+refs/heads/fcc-cloud/$1:refs/fcc-cloud/$1" 2>/dev/null || return 96
+    timeout 60 git --git-dir="$store" -c gc.auto=0 -c maintenance.auto=false fetch -q --no-tags --no-write-fetch-head "$(get "$1" url)" "+refs/heads/fcc-cloud/$1:refs/fcc-cloud/$1" 2>/dev/null || return 96
 }
 
 # The state of a job, from its branch. A finished one stays as it is.
@@ -76,7 +78,7 @@ running_jobs() {
 }
 next_job() {  # the one that has waited longest
   local d
-  for d in "$ROOT"/*/; do [[ ! -e $d/queued ]] || { basename "$d"; return 0; }; done
+  for d in "$ROOT"/*/; do [[ ! -e $d/queued || ! -f $d/job ]] || { basename "$d"; return 0; }; done
   return 1
 }
 
@@ -92,10 +94,11 @@ take() (  # ID
 # through a file, not through the command line of a shell.
 # 75 from the claude program: this computer has no memory for one more just now. The job goes back into the line.
 launch() {  # ID → 0 started, 75 later, 1 refused
-  local dir=$ROOT/$1 session rc=1 pid
+  local dir=$ROOT/$1 session rc=1 pid as
   printf '%s\n' 'exec "$1" --model "$2" --cloud "$(cat "$3")"' > "$dir/start.sh"
-  if cd -- "$(get "$1" tree)" 2> "$dir/start.log"; then
-    TERM=xterm-256color as_account "$1" timeout -k 5 "${FCC_CLOUD_START:-90}" script -qec \
+  if cd -- "$(get "$1" tree)" 2> "$dir/start.log" && account_of "$1" > "$dir/start.log"; then
+    # One plain command, so that $! is timeout itself and a kill reaches everything under it.
+    "${as[@]}" TERM=xterm-256color timeout -k 5 "${FCC_CLOUD_START:-90}" script -qec \
       "$(printf '%q ' bash "$dir/start.sh" "$CLAUDE" "$(get "$1" model)" "$dir/brief")" /dev/null < /dev/null > "$dir/start.log" 2>&1 &
     pid=$!
     # A folder this account has never opened: claude asks whether to trust it. That is for its owner to answer.
@@ -127,15 +130,17 @@ cmd__pump() {
   local id d rc
   exec 8>> "$ROOT/.pump"; flock -n 8 || return 0
   while id=$(next_job); do
-    for d in "$ROOT"/*/; do [[ ! -f $d/job || -s $d/state || -e $d/queued ]] || refresh "$(basename "$d")" > /dev/null; done
+    for d in "$ROOT"/*/; do [[ ! -f $d/job || -s $d/state || -e $d/queued ]] || refresh "$(basename "$d")" > /dev/null 8>&-; done
     rc=75
     if take "$id"; then rc=0; ( launch "$id" ) 8>&- || rc=$?; fi
     case $rc in
       0) ;;
-      75) sleep "${FCC_CLOUD_PUMP:-30}" 8>&-; refresh "$id" > /dev/null ;;
+      75) sleep "${FCC_CLOUD_PUMP:-30}" 8>&-; refresh "$id" > /dev/null 8>&- ;;
       *) echo failed > "$ROOT/$id/state" ;;
     esac
   done
+  # A job that came after the last look could not start a loop of its own while this one held the lock.
+  exec 8>&-; wake
 }
 
 # Is this commit on GitHub? The session clones from there. The refs of this clone may be old, so GitHub itself is asked.
@@ -205,10 +210,10 @@ cmd_swarm() {
   [[ $id =~ $ID ]] || die "bad name: $name"
   dir=$ROOT/$id; mkdir "$dir" || exit 1
   brief "$id" "$sha" "$access" "${secs:-1800}" < "$task" > "$dir/brief"
-  touch "$dir/queued"
   printf 'name=%s\nurl=%s\nstore=%s\ntree=%s\nbase=%s\naccess=%s\nmodel=%s\nconfig=%s\ntime=%s\nstarted=%s\n' "$name" "$url" \
     "$(git rev-parse --path-format=absolute --git-common-dir)" "$PWD" "$sha" "$access" "${model:-sonnet}" "${CLAUDE_CONFIG_DIR:-}" \
-    "${secs:-1800}" "$(date +%s)" > "$dir/job"
+    "${secs:-1800}" "$(date +%s)" > "$dir/job.new"
+  touch "$dir/queued"; mv "$dir/job.new" "$dir/job"   # only whole jobs are seen by the loop
   # With a free place it starts at once, so that a refusal (not signed in, no access) is seen here.
   if take "$id"; then
     launch "$id"; rc=$?
@@ -248,7 +253,8 @@ cmd_stop() {
   # `lost` only means that nothing is expected any more: the session may still be at work.
   case $(refresh "$1") in done|failed|stopped) return 0 ;; esac
   [[ -n $(get "$1" session) ]] || die "$1 is just starting, try again in a minute" 1
-  as_account "$1" timeout 60 "$CLAUDE" -p "Stop now: start nothing more, push nothing more." --cloud "$(get "$1" session)" \
+  local as; account_of "$1" >&2 || die "stop it at https://claude.ai/code/$(get "$1" session)" 1
+  "${as[@]}" timeout 60 "$CLAUDE" -p "Stop now: start nothing more, push nothing more." --cloud "$(get "$1" session)" \
     --output-format json < /dev/null > "$ROOT/$1/stop.json" 2>&1 && grep -q '"ok": *true' "$ROOT/$1/stop.json" ||
     die "the message did not arrive; stop it at https://claude.ai/code/$(get "$1" session)" 1
   echo stopped > "$ROOT/$1/state"
