@@ -27,6 +27,12 @@ first=$(status)
 [ "$(status)" = "$first" ] || fail "the second answer differs"
 echo "ok: states"
 
+printf '[swarm rules]\n- Do not commit.\n  Never.\n\nMend the menu\n' >"$FCC_WORKER_DIR/a/prompt.txt"
+echo 'old line with [our own rules]' >"$FCC_WORKER_DIR/a/status-line"
+[[ $(status) == *"[some-model] Mend the menu"* ]] || fail "the task is hidden behind the swarm rules"
+printf 'do the\nthing a' >"$FCC_WORKER_DIR/a/prompt.txt"; rm "$FCC_WORKER_DIR/a/status-line"; first=$(status)
+echo "ok: the task without the rules"
+
 [ -s "$FCC_WORKER_DIR/a/status-line" ] || fail "a finished worker is not remembered"
 [ ! -e "$FCC_WORKER_DIR/d/status-line" ] || fail "a running worker must not be remembered"
 sed -i 's/thing/THING/' "$FCC_WORKER_DIR/a/status-line"

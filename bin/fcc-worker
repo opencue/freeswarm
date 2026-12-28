@@ -2155,6 +2155,11 @@ room_here() {
   [[ -z $free ]] || (( free - $1 * 1024 >= 10#$min ))
 }
 
+# The start of a worker's task, without the rule blocks (swarm_rules, design_rules) before it.
+task_head() {
+  awk '/^\[[a-z ]+ rules\]$/ { rules = 1 } /^$/ && !task { rules = 0; next } rules { next } { task = 1; print }' "$1" 2>/dev/null | head -c 70 | tr '\n' ' '
+}
+
 cmd_status() {
   local any=0 st w line f why
   server_ask
@@ -2166,7 +2171,7 @@ cmd_status() {
       [ ! -e "$w/$f" ] || [ "$w/status-line" -nt "$w/$f" ] || { f=stale; break; }
     done
     # Builtins only. Without the final newline the line is still being written.
-    if [ "$f" != stale ] && IFS= read -r line 2>/dev/null <"$w/status-line" && [ -n "$line" ]; then
+    if [ "$f" != stale ] && IFS= read -r line 2>/dev/null <"$w/status-line" && [ -n "$line" ] && [[ ! $line =~ \[[a-z\ ]+\ rules\] ]]; then
       printf '%s\n' "$line"
       continue
     fi
@@ -2175,7 +2180,7 @@ cmd_status() {
     why=""
     [[ $st != queued && $st != no-memory ]] || why=$(meta_get "$w" waiting_reason)
     [[ $why != "low memory"* ]] || st="$st ($why)"
-    line=$(printf '%-34s %-11s%s %s' "${w##*/}" "$st" "$(model_short "$w")" "$(head -c 70 "$w/prompt.txt" | tr '\n' ' ')")
+    line=$(printf '%-34s %-11s%s %s' "${w##*/}" "$st" "$(model_short "$w")" "$(task_head "$w/prompt.txt")")
     printf '%s\n' "$line"
     case $st in running | queued*) ;; *) { printf '%s\n' "$line" >"$w/status-line"; } 2>/dev/null || true ;; esac
   done
