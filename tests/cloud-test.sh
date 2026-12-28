@@ -59,17 +59,21 @@ run 'exit 124'; [[ $rc == 124 ]] || fail "a 124 of its own: $rc"
 touch "$tmp/silent"; FCC_CLOUD_TEST_WAIT=2 run true; [[ $rc == 96 ]] && grep -q 'no answer from' "$tmp/err" || fail "silence: $rc"
 [[ -z $(branches) && -z $(ls "$FCC_WORKER_DIR/.cloud") ]] || fail "a test without a result left something"
 # An answer that the script did not write, or that contradicts itself, counts for nothing.
-sha=$(git rev-parse HEAD)
-for told in "done:all tests passed" "failed:exit=0"$'\n'"head=$sha" "failed:exit=256"$'\n'"head=$sha" "done:exit=0"$'\n'"head=${sha//[0-9]/0}" "done:exit=0"$'\n'"head=$sha"; do   # the last one has no output with it
-  "$worker" test true > "$tmp/out" 2> "$tmp/err" & pid=$!
+sha=$(git rev-parse HEAD) good="done:exit=0"$'\n'"head=$(git rev-parse HEAD)" n=0
+log=$(printf '100644 blob %s\tlog\n' "$(echo said | git hash-object -w --stdin)" | git mktree)
+for told in "done:all tests passed" "failed:exit=0"$'\n'"head=$sha" "failed:exit=256"$'\n'"head=$sha" "done:exit=0"$'\n'"head=${sha//[0-9]/0}" "$good" "$good" "$good"; do
+  "$worker" test true > "$tmp/out" 2> "$tmp/err" & pid=$! n=$((n + 1))
   for _ in $(seq 50); do id=$(ls "$FCC_WORKER_DIR/.cloud" 2>/dev/null | head -n 1); [[ -n $id && -n $(branches) ]] && grep -q '^session=' "$FCC_WORKER_DIR/.cloud/$id/job" && break; sleep .2; done
-  git fetch -q origin "fcc-cloud/$id"; git push -q origin "$(git commit-tree -p FETCH_HEAD -m "FCC-CLOUD $id ${told%%:*}" -m "${told#*:}" 'FETCH_HEAD^{tree}'):refs/heads/fcc-cloud/$id"
-  rc=0; wait "$pid" || rc=$?; [[ $rc == 96 ]] || fail "taken for a result: $told: $rc $(cat "$tmp/out")"
+  git fetch -q origin "fcc-cloud/$id"; by=$(git rev-parse FETCH_HEAD) tree=$log
+  [[ $n != 5 ]] || tree=$by^{tree}   # the fifth brings no output, the sixth never began, the seventh is right
+  [[ $n == 6 ]] || by=$(git commit-tree -p "$by" -m "FCC-CLOUD $id started" "$log")
+  git push -q origin "$(git commit-tree -p "$by" -m "FCC-CLOUD $id ${told%%:*}" -m "${told#*:}" "$tree"):refs/heads/fcc-cloud/$id"
+  rc=0; wait "$pid" || rc=$?; [[ $rc == $([[ $n == 7 ]] && echo 0 || echo 96) ]] || fail "answer $n: $told: $rc $(cat "$tmp/out" "$tmp/err")"
 done
 rm "$tmp/silent"
 echo "ok: no result is never a pass"
 
-"$worker" test "touch $tmp/began; until [ -e $tmp/go-on ]; do sleep .2; done; touch $tmp/ended" > /dev/null 2>&1 & pid=$!
+"$worker" test "touch $tmp/began; until [ -e $tmp/go-on ]; do sleep .2; done; touch $tmp/ended" > /dev/null 2> "$tmp/began.err" & pid=$!
 for _ in $(seq 100); do [[ ! -e $tmp/began ]] || break; sleep .2; done; [[ -e $tmp/began ]] || fail "it did not begin"
 FCC_CLOUD_TESTS=1 run true; [[ $rc == 75 ]] || fail "no place: $rc"
 FCC_CLOUD_TESTS=2 run 'echo beside'; [[ $rc == 0 ]] || fail "a second place: $rc"
@@ -79,6 +83,7 @@ for _ in $(seq 50); do [[ -n $(ls "$FCC_WORKER_DIR/.cloud") ]] || break; sleep .
 [[ -z $(branches) && -z $(ls "$FCC_WORKER_DIR/.cloud") ]] || fail "a stopped test left something"
 touch "$tmp/go-on"; for _ in $(seq 50); do [[ ! -e $tmp/ended ]] || break; sleep .2; done; sleep 2
 [[ -z $(branches) ]] || fail "the session brought the branch back"
+grep -q 'has begun there$' "$tmp/began.err" || fail "nobody was told that it began"
 echo "ok: places, and a stopped test"
 
 # The caller was killed without a chance to clean up: the next test does it.

@@ -80,9 +80,9 @@ running_jobs() {  # [test]
   done
   echo "$n"
 }
-next_job() {  # the one that has waited longest
+next_job() {  # the one that has waited longest; a test does not wait here
   local d
-  for d in "$ROOT"/*/; do [[ ! -e $d/queued || ! -f $d/job ]] || { basename "$d"; return 0; }; done
+  for d in "$ROOT"/*/; do [[ ! -e $d/queued || ! -f $d/job || $(get "$(basename "$d")" kind) == test ]] || { basename "$d"; return 0; }; done
   return 1
 }
 
@@ -329,7 +329,7 @@ take_test() (  # SHA SECONDS → id
 ) 9>> "$ROOT/.lock"
 
 cmd_test() {
-  local NO_RESULT=96 want="" secs=1800 url sha id dir job="" state rc told store nap=""
+  local NO_RESULT=96 want="" secs=1800 url sha id dir job="" state rc told store nap="" begun=""
   while [[ ${1:-} == -[st] && -n ${2:-} ]]; do
     if [[ $1 == -s ]]; then want=$2; else secs=$2; fi; shift 2
   done
@@ -350,7 +350,9 @@ cmd_test() {
     { why_not "$id" >&2
       # Only the branch that this job made: another computer may have had the same name.
       [[ -z $job ]] || timeout 30 git push -q --no-verify --force-with-lease="refs/heads/fcc-cloud/$id:$job" "$url" ":refs/heads/fcc-cloud/$id" 2>/dev/null
-      forget "$id"; die "the job could not be pushed to GitHub"; }
+      if told=$(timeout 30 git ls-remote "$url" "refs/heads/fcc-cloud/$id" 2>/dev/null) && [[ -z $job || $told != "$job"* ]]; then forget "$id"
+      else echo lost > "$dir/state"; fi   # it may still stand there: the next test tries again
+      die "the job could not be pushed to GitHub"; }
   test_brief "$id" > "$dir/brief"
   # About three starts at a time: each needs 170 MB of this computer for some seconds. What claude leaves running must not
   # hold the place (7>&-).
@@ -362,13 +364,17 @@ cmd_test() {
   SECONDS=0
   echo "[fcc-cloud] ${sha:0:12} runs in https://claude.ai/code/$(get "$id" session)" >&2
   while state=$(refresh "$id"); [[ $state == running ]]; do
+    if [[ -z $begun && -n $(git --git-dir="$store" log -1 --no-show-signature --format=%P "refs/fcc-cloud/$id" 2>/dev/null) ]]; then
+      begun=1; echo "[fcc-cloud] ${sha:0:12} has begun there" >&2
+    fi
     # Nothing heard after some minutes: the session came up without quota, or cannot reach GitHub.
-    if (( SECONDS > ${FCC_CLOUD_TEST_WAIT:-420} )) && [[ -z $(git --git-dir="$store" log -1 --format=%P "refs/fcc-cloud/$id" 2>/dev/null) ]]; then break; fi
+    [[ -n $begun ]] || (( SECONDS <= ${FCC_CLOUD_TEST_WAIT:-420} )) || break
     sleep "${FCC_CLOUD_TEST_POLL:-10}" & nap=$!; wait "$nap"; nap=""
   done
   told=$(git --git-dir="$store" log -1 --no-show-signature --format=%b "refs/fcc-cloud/$id" 2>/dev/null)
   rc=$(sed -nE 's/^exit=(0|[1-9][0-9]{0,2})$/\1/p' <<< "$told")
-  if [[ $rc =~ ^[0-9]+$ && $state == $( (( rc )) && echo failed || echo done) ]] && (( rc < 256 )) && grep -qx "head=$sha" <<< "$told" &&
+  if [[ $rc =~ ^[0-9]+$ && $state == $( (( rc )) && echo failed || echo done) ]] && (( rc < 256 )) && [[ $(sed -n 's/^head=//p' <<< "$told") == "$sha" ]] &&
+    [[ $(git --git-dir="$store" rev-parse -q --verify "refs/fcc-cloud/$id~2") == "$job" ]] &&   # begun, then ended
     git --git-dir="$store" show "refs/fcc-cloud/$id:log" > "$dir/log" 2>/dev/null; then
     < "$dir/log" LC_ALL=C tr -d '\000-\010\013-\037\177'
     echo "[fcc-cloud] ${sha:0:12} exit=$rc ($(sed -nE 's/^seconds=([0-9]+)$/\1/p' <<< "$told") s in the cloud, $(grep -xE 'USAGE( [a-z_]+=[0-9]+)+' <<< "$told"))" >&2
