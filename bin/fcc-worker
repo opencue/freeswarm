@@ -2171,7 +2171,7 @@ cmd_status() {
       [ ! -e "$w/$f" ] || [ "$w/status-line" -nt "$w/$f" ] || { f=stale; break; }
     done
     # Builtins only. Without the final newline the line is still being written.
-    if [ "$f" != stale ] && IFS= read -r line 2>/dev/null <"$w/status-line" && [ -n "$line" ] && [[ $line != *"[swarm rules]"* ]]; then
+    if [ "$f" != stale ] && IFS= read -r line 2>/dev/null <"$w/status-line" && [ -n "$line" ] && [[ ! $line =~ \[[a-z\ ]+\ rules\] ]]; then
       printf '%s\n' "$line"
       continue
     fi

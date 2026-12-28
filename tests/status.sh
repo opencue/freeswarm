@@ -28,7 +28,7 @@ first=$(status)
 echo "ok: states"
 
 printf '[swarm rules]\n- Do not commit.\n  Never.\n\nMend the menu\n' >"$FCC_WORKER_DIR/a/prompt.txt"
-echo 'old line with [swarm rules]' >"$FCC_WORKER_DIR/a/status-line"
+echo 'old line with [our own rules]' >"$FCC_WORKER_DIR/a/status-line"
 [[ $(status) == *"[some-model] Mend the menu"* ]] || fail "the task is hidden behind the swarm rules"
 printf 'do the\nthing a' >"$FCC_WORKER_DIR/a/prompt.txt"; rm "$FCC_WORKER_DIR/a/status-line"; first=$(status)
 echo "ok: the task without the rules"

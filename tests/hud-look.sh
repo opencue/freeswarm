@@ -88,4 +88,11 @@ for i in 1 2 3 4 5; do worker "job-of-$i" ''; echo 0 > "$tmp/job-of-$i/exit"; do
 out=$(hud)
 has '6 done'
 [ "$(grep -c '✓' <<< "$out")" = 3 ] || { echo "not three rows: $out"; exit 1; }
+echo 1 > "$tmp/job-of-1/exit"; touch -d '-9 minutes' "$tmp/job-of-1/exit"; out=$(hud)
+has '1 failed · 5 done'  # a failure keeps its row, however old
+has '✗ job-of-1'
+# The same first line, another task: another job.
+for i in 1 2; do worker "rev$i" $'dir=/a/shop\nname=review'; printf 'Review the branch.\nFocus %s\n' "$i" > "$tmp/rev$i/prompt.txt"; echo 1 > "$tmp/rev$i/exit"; done
+out=$(hud)
+has '3 failed · 5 done'
 echo 'HUD look checks passed'

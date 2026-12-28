@@ -14,6 +14,7 @@ the first line of its answer.
 Reads the status-line JSON on stdin (session_id) and ~/.fcc/workers/<id>/
 (meta, pid, exit, out.json stream-json log) written by ~/.local/bin/fcc-worker.
 """
+import hashlib
 import json
 import os
 import re
@@ -603,6 +604,15 @@ def shown_name(name, folder):
     return clean(base, 40) + (f" #{number.group(1)}" if int(number.group(1)) > 1 else "")
 
 
+def job_of(worker, info):
+    """What makes two workers attempts at one job. `retry` adds -r to the name and keeps the task."""
+    try:
+        task = hashlib.sha256((worker / "prompt.txt").read_bytes()).digest()
+    except OSError:
+        task = b""
+    return info.get("session"), re.sub(r"(?:-r)+$", "", info.get("name", "")), info.get("dir"), task
+
+
 def answer_line(log):
     """The first line of a finished worker's answer."""
     try:
@@ -652,7 +662,7 @@ def unseen(exit_file):
         return True
 
 
-rows = []
+rows, found_workers = [], []
 if ROOT.is_dir():
     # Thousands of finished workers stay in the folder: skip them by name, before any other look at them.
     with os.scandir(ROOT) as found:
@@ -664,51 +674,57 @@ if ROOT.is_dir():
         info = meta(worker / "meta")
         if info.get("session") != session and not os.environ.get("FCC_HUD_ALL"):
             continue
-        started = int(info["started"]) if info.get("started", "").isdigit() else int(time.time())
-        model_raw = info.get("model", "")
-        model = alias(model_raw)
-        phase = info.get("phase", "fcc")
-        claude, who, why = False, "", ""
-        if phase == "claude":
-            why = info.get("takeover_reason", "")
-            claude = not info.get("account", "").startswith("codex:")
-            who = claude_name(worker / "out.json")
-            model = (L(f"{who} átvette ({REASONS.get(why, why)})", f"{who} took over ({tr(REASONS.get(why, why))})") if why
-                     else "Codex · " + info["account"][6:] if info.get("account", "").startswith("codex:")
-                     else f"{who} · {info['account']}" if info.get("account")
-                     else who if who != "Claude" else f"Claude · {os.environ.get('FCC_CLAUDE_MODEL', 'sonnet')}")
-        elif info.get("engine") == "codex":
-            model = f"Codex · {model}" if model else "Codex"
-        think = text = ""
-        if (worker / "queued").exists():
-            try: since = time.time() - float((worker / "queued").read_text().strip())
-            except (OSError, ValueError): since = 0.0
-            act, part, quiet = [f"⏳ sorban vár szabad helyre ({timer(since)})"], "", 0.0
-            if info.get("waiting_reason", "").startswith("low memory"):
-                act = [L(f"⏳ memóriára vár ({timer(since)})", f"⏳ waiting for memory ({timer(since)})")]
-        elif "kind" not in info:  # launched by an older fcc-worker: plain JSON, no live events
-            act, part, quiet = ["régi formátum — csak a végén látszik"], "", 0.0
-        else:
-            act, part, quiet, think, text = activity(worker / "out.json", model_raw)
-        sent = ""
-        try:
-            lines = [l.strip() for l in (worker / "inbox.sent").read_text(errors="replace").splitlines() if l.strip()]
-            sent = lines[-1] if lines else ""
-        except OSError:
-            pass
-        allow = info.get("allow", "")
-        label = part_label(part, bool(allow) and not re.search(r"\b(Edit|Write)\b", allow))
-        # With one row per worker the model moves to the header, and the row keeps the account.
-        short = L("Claude átvette", "Claude took over") if why else info.get("account") or "Claude"
-        task = task_line(worker)
-        rows.append((shown_name(info.get("name") or worker.name, info.get("dir", "")), model, phase, act, label, quiet,
-                     (done[1] if done else time.time()) - started, diag_label(info), think, text, model_raw, sent, info.get("endpoint", "local"),
-                     {"done": done and done[0], "claude": who if claude else "", "short": short, "task": task,
-                      # `retry` adds -r to the name; another task in the same folder is another job.
-                      "job": (info.get("session"), re.sub(r"(?:-r)+$", "", info.get("name", "")), info.get("dir"), task), "ago": time.time() - done[1] if done else 0,
-                      "answer": answer_line(worker / "out.json") if done else "",
-                      # A running command is quiet by nature; a silent model is not.
-                      "stuck": not done and quiet >= QUIET_WARN and not act[-1].startswith(("végrehajtja: ", "⏳", "befejezi"))}))
+        found_workers.append((worker, info, done, job_of(worker, info)))
+    # A job that was started again shows its newest worker only.
+    newest = {job: worker for worker, _, _, job in found_workers}
+    found_workers = [w for w in found_workers if not w[2] or newest[w[3]] == w[0]]
+# Failures first, then the latest. The others are counted only: their logs are not read at every refresh.
+unread = sorted((w for w in found_workers if w[2]), key=lambda w: (w[2][0] == "0", -w[2][1]))[DONE_ROWS:]
+for worker, info, done, _ in found_workers:
+    if any(worker == w[0] for w in unread):
+        continue
+    started = int(info["started"]) if info.get("started", "").isdigit() else int(time.time())
+    model_raw = info.get("model", "")
+    model = alias(model_raw)
+    phase = info.get("phase", "fcc")
+    claude, who, why = False, "", ""
+    if phase == "claude":
+        why = info.get("takeover_reason", "")
+        claude = not info.get("account", "").startswith("codex:")
+        who = claude_name(worker / "out.json")
+        model = (L(f"{who} átvette ({REASONS.get(why, why)})", f"{who} took over ({tr(REASONS.get(why, why))})") if why
+                 else "Codex · " + info["account"][6:] if info.get("account", "").startswith("codex:")
+                 else f"{who} · {info['account']}" if info.get("account")
+                 else who if who != "Claude" else f"Claude · {os.environ.get('FCC_CLAUDE_MODEL', 'sonnet')}")
+    elif info.get("engine") == "codex":
+        model = f"Codex · {model}" if model else "Codex"
+    think = text = ""
+    if (worker / "queued").exists():
+        try: since = time.time() - float((worker / "queued").read_text().strip())
+        except (OSError, ValueError): since = 0.0
+        act, part, quiet = [f"⏳ sorban vár szabad helyre ({timer(since)})"], "", 0.0
+        if info.get("waiting_reason", "").startswith("low memory"):
+            act = [L(f"⏳ memóriára vár ({timer(since)})", f"⏳ waiting for memory ({timer(since)})")]
+    elif "kind" not in info:  # launched by an older fcc-worker: plain JSON, no live events
+        act, part, quiet = ["régi formátum — csak a végén látszik"], "", 0.0
+    else:
+        act, part, quiet, think, text = activity(worker / "out.json", model_raw)
+    sent = ""
+    try:
+        lines = [l.strip() for l in (worker / "inbox.sent").read_text(errors="replace").splitlines() if l.strip()]
+        sent = lines[-1] if lines else ""
+    except OSError:
+        pass
+    allow = info.get("allow", "")
+    label = part_label(part, bool(allow) and not re.search(r"\b(Edit|Write)\b", allow))
+    # With one row per worker the model moves to the header, and the row keeps the account.
+    short = L("Claude átvette", "Claude took over") if why else info.get("account") or "Claude"
+    rows.append((shown_name(info.get("name") or worker.name, info.get("dir", "")), model, phase, act, label, quiet,
+                 (done[1] if done else time.time()) - started, diag_label(info), think, text, model_raw, sent, info.get("endpoint", "local"),
+                 {"done": done and done[0], "claude": who if claude else "", "short": short, "task": task_line(worker), "ago": time.time() - done[1] if done else 0,
+                  "answer": answer_line(worker / "out.json") if done else "",
+                  # A running command is quiet by nature; a silent model is not.
+                  "stuck": not done and quiet >= QUIET_WARN and not act[-1].startswith(("végrehajtja: ", "⏳", "befejezi"))}))
 
 def server_rows():
     """Jobs on the project's own machine: their last known state, from the records fcc-worker keeps in .server."""
@@ -755,9 +771,6 @@ def server_rows():
             pass
 
 
-# A job that was started again shows its newest worker only.
-newest = {row[-1]["job"]: i for i, row in enumerate(rows)}
-rows = [row for i, row in enumerate(rows) if row[-1]["done"] is None or newest[row[-1]["job"]] == i]
 rows += server_rows()
 if not rows:
     sys.exit(0)
@@ -809,7 +822,8 @@ groups = [L("ingyenes", "free") if row[2] != "claude" else "Codex" if row[1].sta
 mix = ", ".join(f"{groups.count(g)} {g}" for g in (L("ingyenes", "free"), "Claude", "Codex") if g in groups)
 stuck = sum(row[-1]["stuck"] for row in rows)
 ended = sum(row[-1]["done"] == "0" for row in rows)
-broken = len(rows) - len(running) - waits - ended
+broken = len(rows) - len(running) - waits - ended + sum(w[2][0] != "0" for w in unread)
+ended += sum(w[2][0] == "0" for w in unread)
 over = sorted((row for row in rows if row[-1]["done"] is not None), key=lambda row: (row[-1]["done"] == "0", row[-1].get("ago", 0)))
 rows = [row for row in rows if not any(row is x for x in over[DONE_ROWS:])]
 compact = len(rows) > 2 and not os.environ.get("FCC_HUD_STEPS")
