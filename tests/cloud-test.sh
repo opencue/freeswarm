@@ -61,14 +61,14 @@ touch "$tmp/silent"; FCC_CLOUD_TEST_WAIT=2 run true; [[ $rc == 96 ]] && grep -q 
 # An answer that the script did not write, or that contradicts itself, counts for nothing.
 sha=$(git rev-parse HEAD) good="done:exit=0"$'\n'"head=$(git rev-parse HEAD)" n=0
 log=$(printf '100644 blob %s\tlog\n' "$(echo said | git hash-object -w --stdin)" | git mktree)
-for told in "done:all tests passed" "failed:exit=0"$'\n'"head=$sha" "failed:exit=256"$'\n'"head=$sha" "done:exit=0"$'\n'"head=${sha//[0-9]/0}" "$good" "$good" "$good"; do
+for told in "done:all tests passed" "failed:exit=0"$'\n'"head=$sha" "failed:exit=256"$'\n'"head=$sha" "done:exit=0"$'\n'"head=${sha//[0-9]/0}" "$good" "$good" "$good" "$good"; do
   "$worker" test true > "$tmp/out" 2> "$tmp/err" & pid=$! n=$((n + 1))
   for _ in $(seq 50); do id=$(ls "$FCC_WORKER_DIR/.cloud" 2>/dev/null | head -n 1); [[ -n $id && -n $(branches) ]] && grep -q '^session=' "$FCC_WORKER_DIR/.cloud/$id/job" && break; sleep .2; done
   git fetch -q origin "fcc-cloud/$id"; by=$(git rev-parse FETCH_HEAD) tree=$log
-  [[ $n != 5 ]] || tree=$by^{tree}   # the fifth brings no output, the sixth never began, the seventh is right
-  [[ $n == 6 ]] || by=$(git commit-tree -p "$by" -m "FCC-CLOUD $id started" "$log")
+  [[ $n != 5 ]] || tree=$by^{tree}   # the fifth brings no output, the sixth never began, the seventh says something else, the eighth is right
+  [[ $n == 6 ]] || by=$(git commit-tree -p "$by" -m "FCC-CLOUD $id $([[ $n == 7 ]] && echo prepared || echo started)" "$log")
   git push -q origin "$(git commit-tree -p "$by" -m "FCC-CLOUD $id ${told%%:*}" -m "${told#*:}" "$tree"):refs/heads/fcc-cloud/$id"
-  rc=0; wait "$pid" || rc=$?; [[ $rc == $([[ $n == 7 ]] && echo 0 || echo 96) ]] || fail "answer $n: $told: $rc $(cat "$tmp/out" "$tmp/err")"
+  rc=0; wait "$pid" || rc=$?; [[ $rc == $([[ $n == 8 ]] && echo 0 || echo 96) ]] || fail "answer $n: $told: $rc $(cat "$tmp/out" "$tmp/err")"
 done
 rm "$tmp/silent"
 echo "ok: no result is never a pass"

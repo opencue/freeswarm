@@ -43,6 +43,8 @@ pull() {  # ID
 refresh() {  # ID → state; 96: no answer
   local id=$1 dir=$ROOT/$1 state="" rc=0
   [[ ! -s $dir/state ]] || { cat "$dir/state"; return 0; }
+  # A test is watched by its own caller, so that nobody else asks GitHub for it.
+  if [[ $(get "$id" kind) == test && ${WATCHED:-} != "$id" ]]; then kill -0 "$(get "$id" caller)" 2>/dev/null && echo running || echo lost; return 0; fi
   if [[ -e $dir/queued ]]; then
     if (( $(date +%s) - $(sed -n 's/^started=//p' "$dir/job" | head -n 1) > 43200 )); then rm -f "$dir/queued"; echo lost | tee "$dir/state"; else echo queued; fi
     return 0
@@ -246,7 +248,7 @@ if [ "${1:-}" != go ]; then
 fi
 export GIT_AUTHOR_NAME=fcc-cloud GIT_AUTHOR_EMAIL=fcc-cloud@localhost GIT_COMMITTER_NAME=fcc-cloud GIT_COMMITTER_EMAIL=fcc-cloud@localhost
 branch=refs/heads/fcc-cloud/$id rc=96
-last=$(git ls-remote origin "$branch" | cut -f1)
+last=$(git rev-parse HEAD)   # this branch as it was sent here
 say() {  # STATE FILE TEXT: the newest commit of the branch. With the lease nothing comes back that the caller has deleted.
   local tree new
   tree=$(printf '100644 blob %s\tlog\n' "$(git hash-object -w "$2")" | git mktree) &&
@@ -344,7 +346,7 @@ cmd_test() {
   trap 'trap "" INT TERM HUP; [[ -z $nap ]] || kill "$nap" 2>/dev/null; setsid -f bash "$0" clean "$id" > /dev/null 2>&1 < /dev/null; exit 143' INT TERM HUP
   # The session is cloned from the branch of the folder it is started in: a small worktree, which Claude trusts like the
   # repository it belongs to.
-  { job=$(test_commit "$id" "$sha" "$1" "$secs") && timeout 60 git push -q --no-verify "$url" "$job:refs/heads/fcc-cloud/$id" &&
+  { job=$(test_commit "$id" "$sha" "$1" "$secs") && echo "job=$job" >> "$dir/job" && timeout 60 git push -q --no-verify "$url" "$job:refs/heads/fcc-cloud/$id" &&
     git update-ref "refs/remotes/origin/fcc-cloud/$id" "$job" &&
     git -c core.hooksPath=/dev/null worktree add -q -b "fcc-cloud/$id" "$store/fcc-cloud/$id" "$job"; } > "$dir/start.log" 2>&1 ||
     { why_not "$id" >&2
@@ -361,7 +363,7 @@ cmd_test() {
     why_not "$id" >&2; rm -f "$dir/queued"; ( cmd_clean "$id" ) > /dev/null 2>&1
     (( rc == 75 )) && return 75; die "no cloud session was started"
   fi
-  SECONDS=0
+  SECONDS=0 WATCHED=$id
   echo "[fcc-cloud] ${sha:0:12} runs in https://claude.ai/code/$(get "$id" session)" >&2
   while state=$(refresh "$id"); [[ $state == running ]]; do
     if [[ -z $begun && -n $(git --git-dir="$store" log -1 --no-show-signature --format=%P "refs/fcc-cloud/$id" 2>/dev/null) ]]; then
@@ -374,7 +376,7 @@ cmd_test() {
   told=$(git --git-dir="$store" log -1 --no-show-signature --format=%b "refs/fcc-cloud/$id" 2>/dev/null)
   rc=$(sed -nE 's/^exit=(0|[1-9][0-9]{0,2})$/\1/p' <<< "$told")
   if [[ $rc =~ ^[0-9]+$ && $state == $( (( rc )) && echo failed || echo done) ]] && (( rc < 256 )) && [[ $(sed -n 's/^head=//p' <<< "$told") == "$sha" ]] &&
-    [[ $(git --git-dir="$store" rev-parse -q --verify "refs/fcc-cloud/$id~2") == "$job" ]] &&   # begun, then ended
+    [[ $(git --git-dir="$store" log -1 --no-show-signature --format='%P %s' "refs/fcc-cloud/$id~1") == "$job FCC-CLOUD $id started" ]] &&
     git --git-dir="$store" show "refs/fcc-cloud/$id:log" > "$dir/log" 2>/dev/null; then
     < "$dir/log" LC_ALL=C tr -d '\000-\010\013-\037\177'
     echo "[fcc-cloud] ${sha:0:12} exit=$rc ($(sed -nE 's/^seconds=([0-9]+)$/\1/p' <<< "$told") s in the cloud, $(grep -xE 'USAGE( [a-z_]+=[0-9]+)+' <<< "$told"))" >&2
@@ -434,12 +436,14 @@ forget() {  # ID: what a job left on this computer
 
 cmd_clean() {
   known "$1"
-  local store ref=refs/fcc-cloud/$1 sha left
+  local store ref=refs/fcc-cloud/$1 sha left job
   store=$(get "$1" store)
   # The clone it was started from is gone: an empty one is enough to delete the branch.
   [[ -d $store ]] || { store=$ROOT/$1/store; git init -q --bare "$store" && sed -i "s|^store=.*|store=$store|" "$ROOT/$1/job"; }
   pull "$1" || die "$1 stays: GitHub did not answer, so its branch could not be deleted" 96
-  if sha=$(git --git-dir="$store" rev-parse -q --verify "$ref" 2>/dev/null); then
+  job=$(get "$1" job)   # of a test: a branch of that name that did not grow from it belongs to another computer
+  if sha=$(git --git-dir="$store" rev-parse -q --verify "$ref" 2>/dev/null) &&
+     { [[ -z $job ]] || git --git-dir="$store" merge-base --is-ancestor "$job" "$sha" 2>/dev/null; }; then
     timeout 30 git --git-dir="$store" push -q --no-verify --force-with-lease="refs/heads/fcc-cloud/$1:$sha" "$(get "$1" url)" ":refs/heads/fcc-cloud/$1" 2>/dev/null
     left=$(timeout 30 git ls-remote "$(get "$1" url)" "refs/heads/fcc-cloud/$1" 2>/dev/null) && [[ -z $left ]] ||
       die "$1 stays: its branch could not be deleted" 1
