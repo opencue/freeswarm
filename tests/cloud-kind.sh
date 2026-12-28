@@ -87,4 +87,20 @@ echo "ok: stop and clean"
 d=$("$worker" swarm -t 60 -f "$tmp/one" | grep -oE '[0-9]{4}-[0-9]{6}-third-[0-9a-f]{4}')
 sed -i 's/^started=.*/started=1000/' "$FCC_WORKER_DIR/.cloud/$d/job"
 "$worker" _server_refresh; "$worker" status | grep -q "^$d .*lost" || fail "a job that never answered"
-echo "ok: silence ends as lost"
+answer "$d" done
+[[ $("$worker" result "$d") == *"report of $d"* ]] || fail "an answer that came late"
+echo "ok: silence ends as lost, a late answer is still found"
+
+# One repository is gone: the other jobs are still seen, and the dead one ends too.
+"$worker" clean --days 0 > /dev/null
+printf 'cloud | dead | %s | read | q\ncloud | alive | %s | read | q\n' "$repo" "$repo" > "$tmp/two"
+out=$("$worker" swarm -f "$tmp/two"); x=$(grep -oE '[0-9-]+-dead-[0-9a-f]{4}' <<< "$out") y=$(grep -oE '[0-9-]+-alive-[0-9a-f]{4}' <<< "$out")
+sed -i "s#^url=.*#url=$tmp/nowhere.git#" "$FCC_WORKER_DIR/.cloud/$x/job"
+answer "$y" failed
+"$worker" _server_refresh; "$worker" status > "$tmp/out"
+grep -q "^$y .*failed" "$tmp/out" && grep -q "^$x .*running" "$tmp/out" || fail "one dead repository: $(cat "$tmp/out")"
+sed -i 's/^started=.*/started=1000/' "$FCC_WORKER_DIR/.cloud/$x/job"
+"$worker" _server_refresh; "$worker" status | grep -q "^$x .*lost" || fail "the dead job never ends"
+"$worker" clean --days 0 > /dev/null 2>&1; "$worker" status > "$tmp/out"
+grep -q "^$x " "$tmp/out" && ! grep -q "^$y " "$tmp/out" || fail "clean must keep what it could not delete: $(cat "$tmp/out")"
+echo "ok: one unreachable repository does not hide the others"

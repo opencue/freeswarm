@@ -2,7 +2,7 @@
 # fcc-cloud — launcher of the `cloud` rows of fcc-worker: one Claude cloud session (claude.ai/code) per task.
 # It speaks the language of a project's scripts/server-worker.sh, so fcc-worker treats both alike:
 #   fcc-cloud swarm -f FILE   one row `NAME | ACCESS,model=M,time=S | @task.md`, started from the repository in the current folder
-#   fcc-cloud status | result ID | fetch ID | stop ID | clean ID
+#   fcc-cloud check | status | result ID | fetch ID | stop ID | clean ID
 #
 # Real Claude, on the quota of the signed-in account; the machine itself costs nothing extra. A session has its own machine
 # (about 4 cores, 16 GB) and its own clone, so its tests run there. It only sees what is on GitHub.
@@ -11,7 +11,7 @@
 #   FCC_CLOUD_MAX    open cloud jobs at a time (default 2)
 #   FCC_CLAUDE_BIN   the claude program (default ~/.local/bin/claude, never a wrapper that rebuilds its login)
 set -uo pipefail
-ROOT=${FCC_WORKER_DIR:-$HOME/.cache/fcc-worker}/.cloud
+ROOT=${FCC_WORKER_DIR:-${FCC_HOME:-$HOME/.fcc}/workers}/.cloud
 CLAUDE=${FCC_CLAUDE_BIN:-$HOME/.local/bin/claude}
 ID='^[0-9]{4}-[0-9]{6}-[a-z0-9][a-z0-9-]{0,30}-[0-9a-f]{4}$'
 die() { echo "fcc-cloud: $*" >&2; exit "${2:-2}"; }
@@ -19,32 +19,43 @@ get() { sed -n "s/^$2=//p" "$ROOT/$1/job" 2>/dev/null | tail -n 1; }
 known() { [[ ${1:-} =~ $ID && -f $ROOT/$1/job ]] || die "unknown job: ${1:-}"; }
 claude_env=(env -u ANTHROPIC_BASE_URL -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u CLAUDECODE)
 export GIT_TERMINAL_PROMPT=0
+umask 077   # an address of a repository can hold a token
 
-# The state of a job, from its branch. done and failed stay as they are.
-refresh() {  # ID → state; 96: GitHub did not answer
-  local id=$1 dir=$ROOT/$1 store url head subject state started limit
-  [[ ! -s $dir/state ]] || { cat "$dir/state"; return 0; }
-  store=$(get "$id" store) url=$(get "$id" url) started=$(get "$id" started) limit=$(get "$id" time)
-  head=$(timeout 30 git ls-remote "$url" "refs/heads/fcc-cloud/$id" 2>/dev/null) || return 96
-  head=${head%%[[:space:]]*}
-  if [[ -n $head ]]; then
-    timeout 60 git --git-dir="$store" fetch -q --no-tags --no-write-fetch-head "$url" "+refs/heads/fcc-cloud/$id:refs/fcc-cloud/$id" 2>/dev/null || return 96
-    subject=$(git --git-dir="$store" log -1 --no-show-signature --format=%s "refs/fcc-cloud/$id")
-    state=$(sed -nE "s/^FCC-CLOUD $id (done|failed)\$/\1/p" <<< "$subject")
-    [[ -z $state ]] || { echo "$state" | tee "$dir/state"; return 0; }
-  fi
-  # A quarter of an hour after its time without an answer: nothing more is expected.
-  if (( $(date +%s) - started > limit + 900 )); then echo lost | tee "$dir/state"; else echo running; fi
+# Bring the job's branch here, when it has one. 96: GitHub, or the clone the job was started from, did not answer.
+pull() {  # ID
+  local head store; store=$(get "$1" store)
+  head=$(timeout 30 git ls-remote "$(get "$1" url)" "refs/heads/fcc-cloud/$1" 2>/dev/null) || return 96
+  [[ -z $head ]] ||
+    timeout 60 git --git-dir="$store" fetch -q --no-tags --no-write-fetch-head "$(get "$1" url)" "+refs/heads/fcc-cloud/$1:refs/fcc-cloud/$1" 2>/dev/null || return 96
 }
 
+# The state of a job, from its branch. A finished one stays as it is.
+refresh() {  # ID → state; 96: no answer
+  local id=$1 dir=$ROOT/$1 state="" rc=0
+  [[ ! -s $dir/state ]] || { cat "$dir/state"; return 0; }
+  pull "$id" || rc=96
+  state=$(git --git-dir="$(get "$id" store)" log -1 --no-show-signature --format=%s "refs/fcc-cloud/$id" 2>/dev/null |
+    sed -nE "s/^FCC-CLOUD $id (done|failed)\$/\1/p")
+  # A quarter of an hour after its time without an answer nothing more is expected, also when GitHub cannot be asked:
+  # a job of a repository that is gone must not hold its place for ever. `result` still looks once more.
+  if [[ -z $state ]] && (( $(date +%s) - $(get "$id" started) > $(get "$id" time) + 900 )); then state=lost; fi
+  [[ -z $state ]] || { echo "$state" | tee "$dir/state"; return 0; }
+  echo running; return "$rc"
+}
+
+# 96 only when no open job could be asked: one unreachable repository does not hide the others.
 cmd_status() {
-  local d id state rc=0
+  local d id state out="" asked=0 answered=0 rc
   for d in "$ROOT"/*/; do
     id=$(basename "$d"); [[ $id =~ $ID && -f $d/job ]] || continue
-    state=$(refresh "$id") || { rc=96; continue; }
-    printf '%s\t%s\t%s\t-\t%s\n' "$id" "$state" "$(($(date +%s) - $(get "$id" started)))" "$(get "$id" name)"
+    [[ -s $d/state ]] || asked=$((asked + 1))
+    rc=0; [[ -s $d/state ]] && answered=$((answered - 1))
+    state=$(refresh "$id") || rc=$?
+    (( rc )) || answered=$((answered + 1))
+    out+=$(printf '%s\t%s\t%s\t-\t%s' "$id" "$state" "$(($(date +%s) - $(get "$id" started)))" "$(get "$id" name)")$'\n'
   done
-  return "$rc"
+  (( ! asked || answered )) || return 96
+  printf '%s' "$out"
 }
 
 open_jobs() {
@@ -94,6 +105,16 @@ BRIEF
   cat
 }
 
+# Can the commit in the current folder go to the cloud? Sets url and sha.
+cmd_check() {
+  command -v script > /dev/null || die "needs the program script (package util-linux)"
+  url=$(git remote get-url origin 2>/dev/null) || die "no origin in $PWD"
+  [[ $url =~ github\.com[:/] || -n ${FCC_CLOUD_ANY_REMOTE:-} ]] || die "a cloud session needs a repository on GitHub"
+  [[ -z $(git status --porcelain --untracked-files=no) ]] || die "commit first: a cloud session only sees what is on GitHub"
+  sha=$(git rev-parse -q --verify HEAD) || die "no commit yet"
+  on_github "$url" "$sha" || die "push first: ${sha:0:12} is not on GitHub"
+}
+
 cmd_swarm() {
   [[ ${1:-} == -f && -f ${2:-} ]] || die "usage: fcc-cloud swarm -f FILE"
   local name opts task model access secs url sha id dir log session max=${FCC_CLOUD_MAX:-2}
@@ -104,12 +125,7 @@ cmd_swarm() {
   task=$(dirname "$2")/${task#@}
   [[ -f $task && $access =~ ^(read|write)$ ]] || die "bad row in $2"
   [[ $max =~ ^[0-9]+$ ]] || max=2
-  command -v script > /dev/null || die "needs the program script (package util-linux)"
-  url=$(git remote get-url origin 2>/dev/null) || die "no origin in $PWD"
-  [[ $url =~ github\.com[:/] || -n ${FCC_CLOUD_ANY_REMOTE:-} ]] || die "a cloud session needs a repository on GitHub"
-  [[ -z $(git status --porcelain --untracked-files=no) ]] || die "commit first: a cloud session only sees what is on GitHub"
-  sha=$(git rev-parse HEAD) || die "no commit yet"
-  on_github "$url" "$sha" || die "push first: ${sha:0:12} is not on GitHub"
+  cmd_check
   mkdir -p "$ROOT"
   # The place is taken before the slow start, so that two swarms cannot take the same one.
   exec 9>> "$ROOT/.lock"; flock 9
@@ -128,7 +144,7 @@ cmd_swarm() {
   log=$dir/start.log
   TERM=xterm-256color timeout -k 5 "${FCC_CLOUD_START:-90}" "${claude_env[@]}" script -qec \
     "$(printf '%q ' bash "$dir/start.sh" "$CLAUDE" "${model:-sonnet}" "$dir/brief")" /dev/null < /dev/null > "$log" 2>&1
-  session=$(grep -aoE 'session_[A-Za-z0-9]+' "$log" | head -n 1)
+  session=$(grep -aoE 'claude\.ai/code/session_[A-Za-z0-9]+' "$log" | head -n 1); session=${session##*/}
   if [[ -z $session ]]; then
     sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g' "$log" | tr -d '\r' | grep -v '^[[:space:]]*$' | tail -n 5 >&2
     rm -rf -- "$dir"
@@ -138,10 +154,13 @@ cmd_swarm() {
   echo "$id"
 }
 
+# The text comes from another machine: without control characters, which a terminal would obey.
 cmd_result() {
   known "$1"
   local store; store=$(get "$1" store)
-  git --git-dir="$store" log -1 --no-show-signature --format=%b "refs/fcc-cloud/$1" 2>/dev/null || echo "(no answer came back)"
+  case $(cat "$ROOT/$1/state" 2>/dev/null) in lost|stopped) pull "$1" ;; esac   # it may have answered after all
+  git --git-dir="$store" log -1 --no-show-signature --format=%b "refs/fcc-cloud/$1" 2>/dev/null | LC_ALL=C tr -d '\000-\010\013-\037\177'
+  (( ! PIPESTATUS[0] )) || echo "(no answer came back)"
   echo "session: https://claude.ai/code/$(get "$1" session)"
 }
 
@@ -151,16 +170,17 @@ cmd_fetch() {
   store=$(get "$1" store) base=$(get "$1" base)
   git --git-dir="$store" rev-parse -q --verify "$ref" > /dev/null || { echo "nothing was pushed"; return 1; }
   cmd_result "$1" > "$dir/answer.md"; echo "answer: $dir/answer.md"
-  git --git-dir="$store" diff --binary "$base" "$ref" > "$dir/patch"
+  git --git-dir="$store" diff --binary --no-color --no-ext-diff --no-textconv "$base" "$ref" > "$dir/patch"
   [[ -s $dir/patch ]] || { rm -f "$dir/patch"; return 0; }
   [[ $(get "$1" access) == write ]] || echo "warning: a read task changed files"
-  git --git-dir="$store" diff --stat "$base" "$ref" | tail -n 20
+  git --git-dir="$store" diff --stat --no-color --no-ext-diff --no-textconv "$base" "$ref" | tail -n 20
   printf 'patch:  %s\napply:  git apply --3way %q\nbranch: fcc-cloud/%s\n' "$dir/patch" "$dir/patch" "$1"
 }
 
 # A script cannot end a session: it gets a message, which it reads after the command it is running.
 cmd_stop() {
   known "$1"
+  refresh "$1" > /dev/null
   [[ ! -s $ROOT/$1/state ]] || return 0
   timeout 60 "${claude_env[@]}" "$CLAUDE" -p "Stop now: start nothing more, push nothing more." --cloud "$(get "$1" session)" \
     --output-format json < /dev/null > "$ROOT/$1/stop.json" 2>&1 && grep -q '"ok": *true' "$ROOT/$1/stop.json" ||
@@ -168,19 +188,24 @@ cmd_stop() {
   echo stopped > "$ROOT/$1/state"
 }
 
-# The record and the job's own branch on GitHub, unless something was pushed there since it was read.
+# The job's own branch on GitHub, unless something is pushed there meanwhile, then the record. Without an answer both stay.
 cmd_clean() {
   known "$1"
-  local store ref=refs/fcc-cloud/$1 sha
+  local store ref=refs/fcc-cloud/$1 sha left
   store=$(get "$1" store)
-  sha=$(git --git-dir="$store" rev-parse -q --verify "$ref" 2>/dev/null) &&
+  pull "$1" || die "$1 stays: GitHub did not answer, so its branch could not be deleted" 96
+  if sha=$(git --git-dir="$store" rev-parse -q --verify "$ref" 2>/dev/null); then
     timeout 30 git --git-dir="$store" push -q --no-verify --force-with-lease="refs/heads/fcc-cloud/$1:$sha" "$(get "$1" url)" ":refs/heads/fcc-cloud/$1" 2>/dev/null
-  [[ -z $sha ]] || git --git-dir="$store" update-ref -d "$ref"
+    left=$(timeout 30 git ls-remote "$(get "$1" url)" "refs/heads/fcc-cloud/$1" 2>/dev/null) && [[ -z $left ]] ||
+      die "$1 stays: its branch could not be deleted" 1
+    git --git-dir="$store" update-ref -d "$ref"
+  fi
   rm -rf -- "${ROOT:?}/$1"
 }
 
 case ${1:-} in
   swarm|result|fetch|stop|clean) c=$1; shift; "cmd_$c" "$@" ;;
+  check) cmd_check ;;
   status) cmd_status ;;
   *) sed -n '2,13p' "$0"; exit 2 ;;
 esac

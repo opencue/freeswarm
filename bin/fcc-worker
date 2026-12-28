@@ -2433,7 +2433,7 @@ cmd_clean() {
     ! server_open "$(server_get "${w##*/}" state)" || continue
     [ -n "$(find "$w" -mtime +"$((days - 1))" -print 2>/dev/null)" ] || [ "$days" = 0 ] || continue
     # In the cloud a job also has a branch of its own on GitHub.
-    [[ $(server_place "${w##*/}") != cloud ]] || bash "$HELPERS/fcc-cloud" clean "${w##*/}" < /dev/null || true
+    [[ $(server_place "${w##*/}") != cloud ]] || bash "$HELPERS/fcc-cloud" clean "${w##*/}" < /dev/null || continue
     rm -f -- "$w"; n=$((n + 1))
   done
   echo "removed $n finished worker(s) older than $days day(s)"
@@ -2785,7 +2785,7 @@ cmd_swarm() {
     elif [[ $kind == cloud* ]]; then
       cloud=$((cloud + 1))
       (( cloud <= ${FCC_CLOUD_MAX:-2} )) || die "line $n: at most ${FCC_CLOUD_MAX:-2} cloud rows (FCC_CLOUD_MAX)"
-      git -C "$d" rev-parse -q --verify HEAD > /dev/null 2>&1 || die "line $n: no repository in $d"
+      (cd -- "$d" && bash "$HELPERS/fcc-cloud" check < /dev/null) || die "line $n: $d cannot go to the cloud"
       [[ -z $check ]] || echo "note: line $n: -c is not used in the cloud, name the check in the task" >&2
       row_check=""
     fi
