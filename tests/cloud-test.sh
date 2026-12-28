@@ -21,9 +21,10 @@ cat > "$tmp/claude" <<'STUB'
 [ ! -e "$FAKE/refuse" ] || { echo "Error: not signed in"; exit 1; }
 [ ! -e "$FAKE/full" ] || exit 75
 printf '%s\n' "$*" >> "$FAKE/briefs"
-line=$(grep -m1 '^  git fetch -q origin fcc-cloud/' <<< "$*")
+line=$(grep -m1 '^  cp run.sh /tmp/' <<< "$*")
 if [ ! -e "$FAKE/silent" ]; then
-  vm=$(mktemp -d "$FAKE/vm.XXXX"); git clone -q --depth 1 "file://$FAKE/hub.git" "$vm"
+  trap '' HUP   # the end of this terminal
+  vm=$(mktemp -d "$FAKE/vm.XXXX"); git clone -q --depth 1 -b "$(git branch --show-current)" "file://$FAKE/hub.git" "$vm"
   (cd "$vm" && CLAUDE_CODE_REMOTE=true setsid bash -c "$line" > "$vm.said" 2>&1 < /dev/null &)
 fi
 echo "View: https://claude.ai/code/session_01Fake$RANDOM?from=cli"
@@ -32,8 +33,9 @@ chmod +x "$tmp/claude"
 
 run -d "$repo" 'cat file; echo "it'\''s \"quoted\" $CLAUDE_CODE_REMOTE"; printf "\033[31mred\n"; git status --porcelain'
 [[ $rc == 0 && $(cat "$tmp/out") == $'one\nit\'s "quoted" true\n[31mred' ]] || fail "a pass: $rc $(cat "$tmp/out" "$tmp/err")"
-grep -q -- '--model haiku --cloud' "$tmp/briefs" && grep -q 'exit=0 (.* s in the cloud' "$tmp/err" || fail "model or note: $(cat "$tmp/err")"
-[[ -z $(branches) && -z $(git for-each-ref refs/fcc-cloud) && -z $(ls "$FCC_WORKER_DIR/.cloud") ]] || fail "something was left"
+grep -q -- '--model haiku --cloud' "$tmp/briefs" && grep -q 'exit=0 (.* s in the cloud' "$tmp/err" &&
+  [[ $(ls -A "$tmp"/vm.*/ | grep -v '^\.git$' | tr '\n' ' ') == ".claude run.sh " ]] || fail "model or note: $(cat "$tmp/err")"
+[[ -z $(branches) && -z $(git for-each-ref refs/fcc-cloud) && -z $(ls "$FCC_WORKER_DIR/.cloud") && -z $(ls .git/fcc-cloud) ]] || fail "something was left"
 run 'echo no >&2; exit 7'; [[ $rc == 7 && $(cat "$tmp/out") == no ]] || fail "its own exit code: $rc"
 echo "ok: output and exit code come back, nothing is left"
 
