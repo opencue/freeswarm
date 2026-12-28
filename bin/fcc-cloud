@@ -157,7 +157,8 @@ on_github() {  # URL SHA
     ! git merge-base --is-ancestor "$2" "$sha" 2>/dev/null || return 0
   done < <(grep -E 'refs/heads/(main|master|dev|develop)$' <<< "$heads"
            grep -F "refs/heads/$(git symbolic-ref -q --short HEAD || echo /)" <<< "$heads")
-  return 1
+  # An older commit of another branch that still stands there.
+  [[ -n $(git for-each-ref --contains "$2" --format='refs/heads/%(refname:lstrip=3)' refs/remotes/origin | grep -xFf <(cut -f2 <<< "$heads")) ]]
 }
 
 brief() {  # ID SHA ACCESS SECONDS < task
@@ -234,8 +235,8 @@ cmd_swarm() {
 # 31,000 tokens to start with instead of 106,000 (measured 2026-12-28 in a repository with a long CLAUDE.md; the options
 # --tools, --safe-mode and --system-prompt of claude do not reach a cloud session). The tested commit gets a folder of its own.
 # 75: no place now, 96: no result (not started, no answer); any other code is the command's own.
-test_script() {  # ID SHA COMMAND
-  printf '#!/usr/bin/env bash\nid=%q sha=%q cmd=%q\n' "$1" "$2" "$3"
+test_script() {  # ID SHA COMMAND SECONDS
+  printf '#!/usr/bin/env bash\nid=%q sha=%q cmd=%q secs=%q\n' "$1" "$2" "$3" "$4"
   cat <<'SCRIPT'
 work=/tmp/$id
 if [ "${1:-}" != go ]; then
@@ -252,8 +253,14 @@ say() {  # STATE FILE TEXT: the newest commit of the branch. With the lease noth
     new=$(git commit-tree "$tree" -p "$last" -m "FCC-CLOUD $id $1" -m "$3") &&
     git push -q --no-verify --force-with-lease="$branch:$last" origin "$new:$branch" 2> "$work/push" && last=$new
 }
-echo > "$work/none"; say started "$work/none" ""
-if git fetch -q origin "$sha" && git worktree add -q --detach "$work/tree" "$sha"; then (cd "$work/tree" && exec bash -c "$cmd") < /dev/null; rc=$?
+# Nothing runs before the caller can see that it does: he may have gone meanwhile, and asked somewhere else.
+echo > "$work/none"
+say started "$work/none" "" || { sleep 10; say started "$work/none" ""; } || { sleep 20; say started "$work/none" ""; } ||
+  { echo "FINISHED, not started: nobody waits for it" > "$work/end"; exit 1; }
+if git fetch -q origin "$sha" && git worktree add -q --detach "$work/tree" "$sha"; then
+  begin=$SECONDS
+  (cd "$work/tree" && exec timeout -k 15 "$secs" bash -c "$cmd") < /dev/null; rc=$?
+  [[ ! $rc =~ ^(124|137)$ ]] || (( SECONDS - begin < secs )) || { echo "[fcc-cloud] stopped after $secs s: no result"; rc=96; }
 else echo "[fcc-cloud] the commit could not be checked out: no result"; fi
 state=failed; [ "$rc" != 0 ] || state=done
 usage=$(python3 -c 'import glob,json,os;u={};[u.__setitem__(m["id"],m["usage"]) for f in glob.glob((os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"))+"/projects/**/*.jsonl",recursive=True) for l in open(f) for m in [json.loads(l).get("message")] if isinstance(m,dict) and m.get("usage") and m.get("id")];s=lambda k:sum(x.get(k) or 0 for x in u.values());print("USAGE messages=%d output=%d input=%d cache_write=%d cache_read=%d"%(len(u),s("output_tokens"),s("input_tokens"),s("cache_creation_input_tokens"),s("cache_read_input_tokens")))' 2>/dev/null)
@@ -277,7 +284,7 @@ test_settings() {
 JSON
 }
 
-test_commit() {  # ID SHA COMMAND → a commit without a parent: run.sh and .claude/settings.json
+test_commit() {  # ID SHA COMMAND SECONDS → a commit without a parent: run.sh and .claude/settings.json
   local run set
   run=$(test_script "$@" | git hash-object -w --stdin) && set=$(test_settings | git hash-object -w --stdin) &&
     set=$(printf '100644 blob %s\tsettings.json\n' "$set" | git mktree) &&
@@ -324,7 +331,7 @@ cmd_test() {
   while [[ ${1:-} == -[st] && -n ${2:-} ]]; do
     if [[ $1 == -s ]]; then want=$2; else secs=$2; fi; shift 2
   done
-  [[ $# == 1 && -n $1 && $secs =~ ^[1-9][0-9]{1,5}$ ]] || die 'usage: fcc-cloud test [-s COMMIT] [-t SECONDS] "COMMAND"'
+  [[ $# == 1 && -n $1 && $secs =~ ^[1-9][0-9]{0,5}$ ]] || die 'usage: fcc-cloud test [-s COMMIT] [-t SECONDS] "COMMAND"'
   cmd_check "$want"
   store=$(git rev-parse --path-format=absolute --git-common-dir)
   mkdir -p "$ROOT"
@@ -335,7 +342,8 @@ cmd_test() {
   trap 'trap "" INT TERM HUP; [[ -z $nap ]] || kill "$nap" 2>/dev/null; setsid -f bash "$0" clean "$id" > /dev/null 2>&1 < /dev/null; exit 143' INT TERM HUP
   # The session is cloned from the branch of the folder it is started in: a small worktree, which Claude trusts like the
   # repository it belongs to.
-  { job=$(test_commit "$id" "$sha" "$1") && timeout 60 git push -q --no-verify origin "$job:refs/heads/fcc-cloud/$id" &&
+  { job=$(test_commit "$id" "$sha" "$1" "$secs") && timeout 60 git push -q --no-verify "$url" "$job:refs/heads/fcc-cloud/$id" &&
+    git update-ref "refs/remotes/origin/fcc-cloud/$id" "$job" &&
     git -c core.hooksPath=/dev/null worktree add -q -b "fcc-cloud/$id" "$store/fcc-cloud/$id" "$job"; } > "$dir/start.log" 2>&1 ||
     { why_not "$id" >&2; ( cmd_clean "$id" ) > /dev/null 2>&1; die "the job could not be pushed to GitHub"; }
   test_brief "$id" > "$dir/brief"
@@ -361,7 +369,7 @@ cmd_test() {
   else
     rc=96; echo "[fcc-cloud] no answer from https://claude.ai/code/$(get "$id" session): no result" >&2
   fi
-  ( cmd_clean "$id" ) > /dev/null 2>&1
+  ( cmd_clean "$id" ) > /dev/null   # what could not be deleted is said, and the next test tries again
   return "$rc"
 }
 

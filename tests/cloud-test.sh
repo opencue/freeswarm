@@ -44,12 +44,16 @@ git commit -qam second; run true; [[ $rc == 96 ]] && grep -q 'push first' "$tmp/
 git push -q origin main; echo three > file
 run -s HEAD~1 'cat file'; [[ $rc == 0 && $(cat "$tmp/out") == one ]] || fail "-s: $rc $(cat "$tmp/out" "$tmp/err")"
 run -s nothing true; [[ $rc == 96 ]] || fail "no such commit: $rc"
+git checkout -q file; git checkout -qb side; echo four > file; git commit -qam four; old=$(git rev-parse HEAD); git commit -q --allow-empty -m five; git push -q origin side; git checkout -q main
+run -s "$old" 'cat file'; [[ $rc == 0 && $(cat "$tmp/out") == four ]] || fail "an older commit of another branch: $rc $(cat "$tmp/err")"
 run; [[ $rc == 96 ]] || fail "no command: $rc"
 git checkout -q file
 echo "ok: only commits that are on GitHub"
 
 touch "$tmp/refuse"; run true; [[ $rc == 96 ]] && grep -q 'not signed in' "$tmp/err" || fail "refused: $rc"; rm "$tmp/refuse"
 touch "$tmp/full"; run true; [[ $rc == 75 ]] || fail "no memory for the start: $rc"; rm "$tmp/full"
+before=$SECONDS; run -t 2 'echo begun; sleep 60'; [[ $rc == 96 && $(cat "$tmp/out") == begun*"stopped after 2 s"* ]] && (( SECONDS - before < 40 )) || fail "over its time: $rc $(cat "$tmp/out")"
+run 'exit 124'; [[ $rc == 124 ]] || fail "a 124 of its own: $rc"
 touch "$tmp/silent"; FCC_CLOUD_TEST_WAIT=2 run true; [[ $rc == 96 ]] && grep -q 'no answer from' "$tmp/err" || fail "silence: $rc"
 [[ -z $(branches) && -z $(ls "$FCC_WORKER_DIR/.cloud") ]] || fail "a test without a result left something"
 # A model that writes the answer itself: without the exit code of the script it counts for nothing.
