@@ -747,7 +747,7 @@ def server_rows():
         part = ""
         if state == "queued":
             ahead = info.get("ahead", "")
-            act = L("⏳ sorban vár a szerveren", "⏳ queued on the server") + (L(f" · {ahead} van előtte", f" · {ahead} before it") if ahead else "")
+            act = (L("⏳ sorban vár a felhőre", "⏳ waiting for the cloud") if cloud else L("⏳ sorban vár a szerveren", "⏳ queued on the server")) + (L(f" · {ahead} van előtte", f" · {ahead} before it") if ahead else "")
         elif state == "checking":
             act, part = L("a módosítás ellenőrzése", "checking the change"), part_label("check", False)
         else:
@@ -758,7 +758,7 @@ def server_rows():
         model = "Claude " + clean(info.get("model", "") or "sonnet", 20).capitalize() + (L(" · felhő", " · cloud") if cloud else L(" · szerver", " · server"))
         yield (clean(info.get("name", "") or record.name), model, "claude", [act], part, 0.0, now - since if is_open else 0, "", "", "", "", "", "",
                {"done": None if is_open else "0" if state == "done" else clean(state, 12), "claude": "", "short": "", "stuck": False,
-                "server": True, "waits": state == "queued", "ago": 0 if is_open else now - since})
+                "server": True, "waits": state == "queued", "cloud": cloud, "ago": 0 if is_open else now - since})
     # The question takes seconds: asked in the background, at most once a minute for all sessions together.
     try:
         due = now - (folder / ".asked").stat().st_mtime >= 60
@@ -830,7 +830,8 @@ rows = [row for row in rows if not any(row is x for x in over[DONE_ROWS:])]
 compact = len(rows) > 2 and not os.environ.get("FCC_HUD_STEPS")
 models = {row[-1]["claude"] for row in rows} - {"", "Claude"}
 shared = next(iter(models)) if compact and len(models) == 1 else ""
-notes = [mix, waits and L(f"{waits} vár a szerveren", f"{waits} waiting on the server"), broken and L(f"{broken} hibázott", f"{broken} failed"),
+in_line = {row[-1].get("cloud") for row in rows if row[-1].get("waits")}
+notes = [mix, waits and (L(f"{waits} vár a szerveren", f"{waits} waiting on the server") if in_line == {False} else L(f"{waits} sorban vár", f"{waits} waiting")), broken and L(f"{broken} hibázott", f"{broken} failed"),
          stuck and L(f"{stuck} elakadt", f"{stuck} stuck"), ended and L(f"{ended} kész", f"{ended} done"), shared.removeprefix("Claude ")]
 if shared:
     rows = [(row[0], "✻ " + row[-1]["short"], *row[2:]) if row[-1]["claude"] == shared else row for row in rows]

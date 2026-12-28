@@ -6,7 +6,7 @@ bin=$(realpath "$(dirname "$0")/../bin") worker=$(realpath "$(dirname "$0")/../b
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 export PATH="$tmp:$(getconf PATH)" HOME=$tmp FCC_WORKER_DIR="$tmp/jobs" FCC_BIN_DIR="$bin" FCC_SESSION_ID=test FCC_SERVER_POLL=0
-export GIT_CONFIG_GLOBAL="$tmp/gitconfig" FCC_CLAUDE_BIN="$tmp/claude" FCC_CLOUD_ANY_REMOTE=1 FAKE=$tmp ANTHROPIC_API_KEY=must-not-reach-it
+export GIT_CONFIG_GLOBAL="$tmp/gitconfig" FCC_CLAUDE_BIN="$tmp/claude" FCC_CLOUD_ANY_REMOTE=1 FCC_CLOUD_PUMP=1 FAKE=$tmp ANTHROPIC_API_KEY=must-not-reach-it
 unset TMUX TMUX_PANE FCC_CLOUD_MAX FCC_CLOUD_MODEL CODEX_THREAD_ID
 printf '[user]\n name = t\n email = t@t\n[init]\n defaultBranch = main\n' > "$tmp/gitconfig"
 fail() { echo "FAIL: $*"; exit 1; }
@@ -42,13 +42,18 @@ echo "ok: rows start sessions"
 grep -q "^$a .*running.*\[cloud\] Big Look" "$tmp/out" || fail "status: $(cat "$tmp/out")"
 [[ $("$worker" result "$a") == *"running in the cloud"* ]] || fail "result while running"
 printf 'cloud | third | %s | read | q\n' "$repo" > "$tmp/one"
-! "$worker" swarm -f "$tmp/one" > /dev/null 2> "$tmp/err" || fail "a third open job"
-grep -q 'already 2 open' "$tmp/err" || fail "limit: $(cat "$tmp/err")"
+q=$("$worker" swarm -f "$tmp/one" | grep -oE '[0-9]{4}-[0-9]{6}-third-[0-9a-f]{4}') || fail "a third job must wait"
+sleep 3; "$worker" _server_refresh; "$worker" status > "$tmp/out"
+grep -q "^$q .*queued .*third (0 before it)" "$tmp/out" && [[ $(ls "$FCC_WORKER_DIR/.cloud"/*/start.log | wc -l) == 2 ]] || fail "queue: $(cat "$tmp/out")"
 echo '{"session_id":"test"}' | FCC_LANG=hu NO_COLOR=1 COLUMNS=140 "$bin/claude-fcc-hud" > "$tmp/out"
-grep -q 'Opus · felhő' "$tmp/out" && grep -q 'dolgozik a felhőben' "$tmp/out" || fail "hud: $(cat "$tmp/out")"
+grep -q 'Opus · felhő' "$tmp/out" && grep -q 'dolgozik a felhőben' "$tmp/out" && grep -q '2 Claude · 1 sorban vár' "$tmp/out" && grep -q 'sorban vár a felhőre' "$tmp/out" || fail "hud: $(cat "$tmp/out")"
 echo "ok: status, limit and HUD"
 
 answer "$a" done
+for _ in $(seq 20); do "$worker" _server_refresh; "$worker" status | grep -q "^$q .*running" && break; sleep .5; done
+"$worker" status | grep -q "^$q .*running" || fail "the waiting job did not start when a place was free"
+answer "$q" done
+echo "ok: the third waits and starts by itself"
 answer "$b" half file two
 out=$("$worker" result "$a")
 [[ $out == *"report of $a; it's \"quoted\""* && $out == *"session_01Fake"* && $out == *"cloud job: done"* && $out != *patch:* ]] || fail "result: $out"
@@ -68,10 +73,8 @@ grep -q 'push first' "$tmp/err" || fail "unpushed: $(cat "$tmp/err")"
 git push -q origin main
 touch "$tmp/refuse"
 ! "$worker" swarm -f "$tmp/one" > /dev/null 2> "$tmp/err" || fail "a refused start"
-grep -q 'not signed in' "$tmp/err" && [[ $(ls "$FCC_WORKER_DIR/.cloud" | wc -l) == 2 ]] || fail "refused: $(cat "$tmp/err")"
+grep -q 'not signed in' "$tmp/err" && [[ $(ls "$FCC_WORKER_DIR/.cloud" | wc -l) == 3 ]] || fail "refused: $(cat "$tmp/err")"
 rm "$tmp/refuse"
-printf 'cloud | a | %s | read | q\n' "$repo" "$repo" "$repo" > "$tmp/three"
-! "$worker" swarm -f "$tmp/three" > /dev/null 2>&1 || fail "three rows"
 ! "$worker" swarm -F off -f "$tmp/one" > /dev/null 2>&1 || fail "-F off must refuse paid rows"
 ! "$worker" swarm --lean -f "$tmp/one" > /dev/null 2>&1 || fail "--lean must refuse paid rows"
 echo "ok: refusals"
@@ -79,6 +82,14 @@ echo "ok: refusals"
 c=$("$worker" swarm -f "$tmp/one" | grep -oE '[0-9]{4}-[0-9]{6}-third-[0-9a-f]{4}')
 "$worker" stop "$c" | grep -q "stop → $c (cloud)" || fail "stop"
 grep -q 'Stop now.*--cloud session_01Fake' "$tmp/messages" || fail "the message"
+# Overdue, but maybe still at work: the message goes out all the same. A waiting job just leaves the line.
+export FCC_CLOUD_MAX=1
+c=$("$worker" swarm -t 60 -f "$tmp/one" | grep -oE '[0-9]{4}-[0-9]{6}-third-[0-9a-f]{4}'); w=$("$worker" swarm -f "$tmp/one" | grep -oE '[0-9]{4}-[0-9]{6}-third-[0-9a-f]{4}')
+[[ $c != "$w" ]] || fail "ids"
+"$worker" stop "$w" > /dev/null; [[ $(wc -l < "$tmp/messages") == 1 && ! -e $FCC_WORKER_DIR/.cloud/$w/queued ]] || fail "stop of a waiting job"
+sed -i 's/^started=.*/started=1000/' "$FCC_WORKER_DIR/.cloud/$c/job"
+"$worker" stop "$c" > /dev/null; [[ $(wc -l < "$tmp/messages") == 2 ]] || fail "stop of an overdue job sent nothing"
+unset FCC_CLOUD_MAX
 "$worker" clean --days 0 > /dev/null
 [[ $("$worker" status) == "no workers" && -z $(git ls-remote origin 'refs/heads/fcc-cloud/*') && -z $(git for-each-ref refs/fcc-cloud) ]] || fail "clean left something"
 [[ -n $(git ls-remote origin refs/heads/main) ]] || fail "clean went too far"
@@ -104,3 +115,19 @@ sed -i 's/^started=.*/started=1000/' "$FCC_WORKER_DIR/.cloud/$x/job"
 "$worker" clean --days 0 > /dev/null 2>&1; "$worker" status > "$tmp/out"
 grep -q "^$x " "$tmp/out" && ! grep -q "^$y " "$tmp/out" || fail "clean must keep what it could not delete: $(cat "$tmp/out")"
 echo "ok: one unreachable repository does not hide the others"
+
+# KIND any without memory here: the project's server while it is free, else the cloud.
+export FCC_PROC_MEMINFO="$tmp/meminfo"; echo "MemAvailable: 1000 kB" > "$tmp/meminfo"
+mkdir -p "$tmp/launcher"
+cat > "$tmp/launcher/server-worker.sh" <<'STUB'
+#!/usr/bin/env bash
+case $1 in status) cat "$FAKE/server" ;; swarm) echo 1224-190001-any-00a1 ;; esac
+STUB
+export FCC_SERVER_WORKER="$tmp/launcher/server-worker.sh"
+printf 'any | any | %s | read | q\n' "$repo" > "$tmp/any"
+printf 'x\trunning\t5\t-\tx\n' > "$tmp/server"
+"$worker" swarm -f "$tmp/any" > "$tmp/out"; grep -q '^server ' "$tmp/out" || fail "any with a free server: $(cat "$tmp/out")"
+printf 'x\trunning\t5\t-\tx\ny\tqueued\t5\t-\tx\n' > "$tmp/server"
+"$worker" swarm -f "$tmp/any" > "$tmp/out"; grep -q '^cloud ' "$tmp/out" || fail "any with a busy server: $(cat "$tmp/out")"
+echo "MemAvailable: 90000000 kB" > "$tmp/meminfo"
+echo "ok: any finds the free place"
