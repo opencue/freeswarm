@@ -4,7 +4,8 @@
 set -euo pipefail
 bin=$(realpath "$(dirname "$0")/../bin") worker=$(realpath "$(dirname "$0")/../bin/fcc-worker")
 tmp=$(mktemp -d)
-trap 'rm -rf -- "$tmp"' EXIT
+# The script of a job works below /tmp, as it does on a real machine.
+trap 'grep -ohE "/tmp/[0-9]{4}-[0-9]{6}-test-[0-9a-f]{4}" "$tmp/briefs" 2>/dev/null | sort -u | while read -r d; do rm -rf -- "$d" "$d.sh"; done; rm -rf -- "$tmp"' EXIT
 export PATH="$tmp:$(getconf PATH)" HOME=$tmp FCC_WORKER_DIR="$tmp/jobs" FCC_BIN_DIR="$bin" FCC_SESSION_ID=test FAKE=$tmp
 export GIT_CONFIG_GLOBAL="$tmp/gitconfig" FCC_CLAUDE_BIN="$tmp/claude" FCC_CLOUD_ANY_REMOTE=1 FCC_CLOUD_TEST_POLL=1
 unset TMUX TMUX_PANE FCC_CLOUD_TESTS FCC_CLOUD_TEST_MODEL CODEX_THREAD_ID CLAUDE_CONFIG_DIR
@@ -56,11 +57,14 @@ before=$SECONDS; run -t 2 'echo begun; sleep 60'; [[ $rc == 96 && $(cat "$tmp/ou
 run 'exit 124'; [[ $rc == 124 ]] || fail "a 124 of its own: $rc"
 touch "$tmp/silent"; FCC_CLOUD_TEST_WAIT=2 run true; [[ $rc == 96 ]] && grep -q 'no answer from' "$tmp/err" || fail "silence: $rc"
 [[ -z $(branches) && -z $(ls "$FCC_WORKER_DIR/.cloud") ]] || fail "a test without a result left something"
-# A model that writes the answer itself: without the exit code of the script it counts for nothing.
-"$worker" test true > "$tmp/out" 2> "$tmp/err" & pid=$!
-for _ in $(seq 50); do id=$(ls "$FCC_WORKER_DIR/.cloud" 2>/dev/null | head -n 1); [[ -n $id && -n $(branches) ]] && grep -q '^session=' "$FCC_WORKER_DIR/.cloud/$id/job" && break; sleep .2; done
-git fetch -q origin "fcc-cloud/$id"; git push -q origin "$(git commit-tree -p FETCH_HEAD -m "FCC-CLOUD $id done" -m "all tests passed" 'FETCH_HEAD^{tree}'):refs/heads/fcc-cloud/$id"
-rc=0; wait "$pid" || rc=$?; [[ $rc == 96 ]] || fail "prose was taken for a result: $rc $(cat "$tmp/out")"
+# An answer that the script did not write, or that contradicts itself, counts for nothing.
+sha=$(git rev-parse HEAD)
+for told in "done:all tests passed" "failed:exit=0"$'\n'"head=$sha" "failed:exit=256"$'\n'"head=$sha" "done:exit=0"$'\n'"head=${sha//[0-9]/0}"; do
+  "$worker" test true > "$tmp/out" 2> "$tmp/err" & pid=$!
+  for _ in $(seq 50); do id=$(ls "$FCC_WORKER_DIR/.cloud" 2>/dev/null | head -n 1); [[ -n $id && -n $(branches) ]] && grep -q '^session=' "$FCC_WORKER_DIR/.cloud/$id/job" && break; sleep .2; done
+  git fetch -q origin "fcc-cloud/$id"; git push -q origin "$(git commit-tree -p FETCH_HEAD -m "FCC-CLOUD $id ${told%%:*}" -m "${told#*:}" 'FETCH_HEAD^{tree}'):refs/heads/fcc-cloud/$id"
+  rc=0; wait "$pid" || rc=$?; [[ $rc == 96 ]] || fail "taken for a result: $told: $rc $(cat "$tmp/out")"
+done
 rm "$tmp/silent"
 echo "ok: no result is never a pass"
 
@@ -74,11 +78,13 @@ for _ in $(seq 50); do [[ -n $(ls "$FCC_WORKER_DIR/.cloud") ]] || break; sleep .
 [[ -z $(branches) && -z $(ls "$FCC_WORKER_DIR/.cloud") ]] || fail "a stopped test left something"
 touch "$tmp/go-on"; for _ in $(seq 50); do [[ ! -e $tmp/ended ]] || break; sleep .2; done; sleep 2
 [[ -z $(branches) ]] || fail "the session brought the branch back"
-pkill -f "/tmp/$id.sh" || true; rm -rf "/tmp/$id" "/tmp/$id.sh"
 echo "ok: places, and a stopped test"
 
 # The caller was killed without a chance to clean up: the next test does it.
 touch "$tmp/silent"; "$worker" test true > /dev/null 2>&1 & pid=$!
 for _ in $(seq 50); do [[ -z $(branches) ]] || break; sleep .2; done; sleep 1; kill -9 "$pid"; wait "$pid" 2>/dev/null || true
 rm "$tmp/silent"; FCC_CLOUD_TESTS=1 run 'echo free'; [[ $rc == 0 && -z $(branches) ]] || fail "a dead caller holds its place: $rc $(cat "$tmp/err")"
+git clone -q "$tmp/hub.git" "$tmp/gone"; touch "$tmp/silent"; "$worker" test -d "$tmp/gone" true > /dev/null 2>&1 & pid=$!
+for _ in $(seq 50); do [[ -z $(branches) ]] || break; sleep .2; done; sleep 1; kill -9 "$pid"; wait "$pid" 2>/dev/null || true
+rm "$tmp/silent"; rm -rf "$tmp/gone"; FCC_CLOUD_TESTS=1 run 'echo free'; [[ $rc == 0 ]] || fail "a clone that is gone holds its place: $rc $(cat "$tmp/err")"
 echo "ok: a dead caller holds no place"
