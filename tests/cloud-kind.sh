@@ -10,6 +10,8 @@ export GIT_CONFIG_GLOBAL="$tmp/gitconfig" FCC_CLAUDE_BIN="$tmp/claude" FCC_CLOUD
 unset TMUX TMUX_PANE FCC_CLOUD_MAX FCC_CLOUD_MODEL CODEX_THREAD_ID
 printf '[user]\n name = t\n email = t@t\n[init]\n defaultBranch = main\n' > "$tmp/gitconfig"
 fail() { echo "FAIL: $*"; exit 1; }
+# Into a file first: grep -q ends early, and pipefail would take the broken pipe for a failure.
+seen() { "$worker" status > "$tmp/seen"; grep -q "$1" "$tmp/seen"; }
 
 git init -q --bare "$tmp/hub.git"
 repo=$tmp/repo; git init -q "$repo"; cd "$repo"
@@ -19,6 +21,7 @@ cat > "$tmp/claude" <<'STUB'
 if [ "$1" = -p ]; then echo "$*" >> "$FAKE/messages"; echo '{"ok": true}'; exit; fi
 [ -t 1 ] || { echo "Error: --cloud requires an interactive terminal."; exit 1; }
 [ -z "${ANTHROPIC_API_KEY:-}" ] || { echo "a key reached the session"; exit 1; }
+[ ! -e "$FAKE/full" ] || { echo "no memory"; exit 75; }
 [ ! -e "$FAKE/refuse" ] || { echo "Error: not signed in"; exit 1; }
 printf '%s\n' "$*" >> "$FAKE/briefs"
 echo "View: https://claude.ai/code/session_01Fake$RANDOM?from=cli"
@@ -50,8 +53,8 @@ grep -q 'Opus · felhő' "$tmp/out" && grep -q 'dolgozik a felhőben' "$tmp/out"
 echo "ok: status, limit and HUD"
 
 answer "$a" done
-for _ in $(seq 20); do "$worker" _server_refresh; "$worker" status | grep -q "^$q .*running" && break; sleep .5; done
-"$worker" status | grep -q "^$q .*running" || fail "the waiting job did not start when a place was free"
+for _ in $(seq 20); do "$worker" _server_refresh; seen "^$q .*running" && break; sleep .5; done
+seen "^$q .*running" || fail "the waiting job did not start when a place was free"
 answer "$q" done
 echo "ok: the third waits and starts by itself"
 answer "$b" half file two
@@ -97,7 +100,7 @@ echo "ok: stop and clean"
 
 d=$("$worker" swarm -t 60 -f "$tmp/one" | grep -oE '[0-9]{4}-[0-9]{6}-third-[0-9a-f]{4}')
 sed -i 's/^started=.*/started=1000/' "$FCC_WORKER_DIR/.cloud/$d/job"
-"$worker" _server_refresh; "$worker" status | grep -q "^$d .*lost" || fail "a job that never answered"
+"$worker" _server_refresh; seen "^$d .*lost" || fail "a job that never answered"
 answer "$d" done
 [[ $("$worker" result "$d") == *"report of $d"* ]] || fail "an answer that came late"
 echo "ok: silence ends as lost, a late answer is still found"
@@ -111,10 +114,20 @@ answer "$y" failed
 "$worker" _server_refresh; "$worker" status > "$tmp/out"
 grep -q "^$y .*failed" "$tmp/out" && grep -q "^$x .*running" "$tmp/out" || fail "one dead repository: $(cat "$tmp/out")"
 sed -i 's/^started=.*/started=1000/' "$FCC_WORKER_DIR/.cloud/$x/job"
-"$worker" _server_refresh; "$worker" status | grep -q "^$x .*lost" || fail "the dead job never ends"
+"$worker" _server_refresh; seen "^$x .*lost" || fail "the dead job never ends"
 "$worker" clean --days 0 > /dev/null 2>&1; "$worker" status > "$tmp/out"
 grep -q "^$x " "$tmp/out" && ! grep -q "^$y " "$tmp/out" || fail "clean must keep what it could not delete: $(cat "$tmp/out")"
 echo "ok: one unreachable repository does not hide the others"
+
+# No memory for the start itself: the job waits instead of failing.
+"$worker" clean --days 0 > /dev/null 2>&1 || true
+touch "$tmp/full"; m=$("$worker" swarm -f "$tmp/one" 2> "$tmp/err" | grep -oE '[0-9]{4}-[0-9]{6}-third-[0-9a-f]{4}') || fail "a full computer: $(cat "$tmp/err")"
+sleep 2; "$worker" _server_refresh; seen "^$m .*queued" || fail "it does not wait"
+rm "$tmp/full"
+for _ in $(seq 20); do "$worker" _server_refresh; seen "^$m .*running" && break; sleep .5; done
+seen "^$m .*running" || fail "it did not start when there was memory"
+answer "$m" done; "$worker" _server_refresh
+echo "ok: a full computer only delays the start"
 
 # KIND any without memory here: the project's server while it is free, else the cloud.
 export FCC_PROC_MEMINFO="$tmp/meminfo"; echo "MemAvailable: 1000 kB" > "$tmp/meminfo"

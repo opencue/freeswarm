@@ -40,7 +40,7 @@ refresh() {  # ID → state; 96: no answer
   local id=$1 dir=$ROOT/$1 state="" rc=0
   [[ ! -s $dir/state ]] || { cat "$dir/state"; return 0; }
   if [[ -e $dir/queued ]]; then
-    if (( $(date +%s) - $(get "$id" started) > 43200 )); then rm -f "$dir/queued"; echo lost | tee "$dir/state"; else echo queued; fi
+    if (( $(date +%s) - $(sed -n 's/^started=//p' "$dir/job" | head -n 1) > 43200 )); then rm -f "$dir/queued"; echo lost | tee "$dir/state"; else echo queued; fi
     return 0
   fi
   pull "$id" || rc=96
@@ -90,15 +90,20 @@ take() (  # ID
 
 # Start the session of a job that has a place. `claude --cloud` wants a terminal: script gives it one. The brief goes
 # through a file, not through the command line of a shell.
-launch() {  # ID
-  local dir=$ROOT/$1 session
+# 75 from the claude program: this computer has no memory for one more just now. The job goes back into the line.
+launch() {  # ID → 0 started, 75 later, 1 refused
+  local dir=$ROOT/$1 session rc=1
   printf '%s\n' 'exec "$1" --model "$2" --cloud "$(cat "$3")"' > "$dir/start.sh"
   if cd -- "$(get "$1" tree)" 2> "$dir/start.log"; then
     TERM=xterm-256color as_account "$1" timeout -k 5 "${FCC_CLOUD_START:-90}" script -qec \
       "$(printf '%q ' bash "$dir/start.sh" "$CLAUDE" "$(get "$1" model)" "$dir/brief")" /dev/null < /dev/null > "$dir/start.log" 2>&1
+    rc=$?
   fi
   session=$(grep -aoE 'claude\.ai/code/session_[A-Za-z0-9]+' "$dir/start.log" | head -n 1); session=${session##*/}
-  [[ -n $session ]] || return 1
+  if [[ -z $session ]]; then
+    [[ $rc == 75 ]] || return 1
+    touch "$dir/queued"; return 75
+  fi
   echo "session=$session" >> "$dir/job"
 }
 why_not() { sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g' "$ROOT/$1/start.log" | LC_ALL=C tr -d '\000-\010\013-\037\177' | grep -v '^[[:space:]]*$' | tail -n 5; }
@@ -109,12 +114,17 @@ wake() {
   setsid -f bash "$0" _pump > /dev/null 2>&1 < /dev/null || true
 }
 cmd__pump() {
-  local id d
+  local id d rc
   exec 8>> "$ROOT/.pump"; flock -n 8 || return 0
   while id=$(next_job); do
     for d in "$ROOT"/*/; do [[ ! -f $d/job || -s $d/state || -e $d/queued ]] || refresh "$(basename "$d")" > /dev/null; done
-    if take "$id"; then ( launch "$id" ) 8>&- || echo failed > "$ROOT/$id/state"
-    else sleep "${FCC_CLOUD_PUMP:-30}" 8>&-; refresh "$id" > /dev/null; fi
+    rc=75
+    if take "$id"; then rc=0; ( launch "$id" ) 8>&- || rc=$?; fi
+    case $rc in
+      0) ;;
+      75) sleep "${FCC_CLOUD_PUMP:-30}" 8>&-; refresh "$id" > /dev/null ;;
+      *) echo failed > "$ROOT/$id/state" ;;
+    esac
   done
 }
 
@@ -172,7 +182,7 @@ cmd_check() {
 
 cmd_swarm() {
   [[ ${1:-} == -f && -f ${2:-} ]] || die "usage: fcc-cloud swarm -f FILE"
-  local name opts task model access secs url sha id dir
+  local name opts task model access secs url sha id dir rc
   IFS='|' read -r name opts task < "$2"
   name=${name//[[:space:]]/} opts=${opts//[[:space:]]/} task=${task//[[:space:]]/}
   access=${opts%%,*}
@@ -191,7 +201,9 @@ cmd_swarm() {
     "${secs:-1800}" "$(date +%s)" > "$dir/job"
   # With a free place it starts at once, so that a refusal (not signed in, no access) is seen here.
   if take "$id"; then
-    launch "$id" || { why_not "$id" >&2; rm -rf -- "$dir"; die "no cloud session was started" 1; }
+    launch "$id"; rc=$?
+    (( rc != 75 )) || { echo "fcc-cloud: $id waits, this computer has no memory for the start just now" >&2; wake; }
+    (( rc == 0 || rc == 75 )) || { why_not "$id" >&2; rm -rf -- "$dir"; die "no cloud session was started" 1; }
   else wake; fi
   echo "$id"
 }
