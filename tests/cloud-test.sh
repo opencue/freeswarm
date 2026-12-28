@@ -54,12 +54,13 @@ echo "ok: only commits that are on GitHub"
 touch "$tmp/refuse"; run true; [[ $rc == 96 ]] && grep -q 'not signed in' "$tmp/err" || fail "refused: $rc"; rm "$tmp/refuse"
 touch "$tmp/full"; run true; [[ $rc == 75 ]] || fail "no memory for the start: $rc"; rm "$tmp/full"
 before=$SECONDS; run -t 2 'echo begun; sleep 60'; [[ $rc == 96 && $(cat "$tmp/out") == begun*"stopped after 2 s"* ]] && (( SECONDS - before < 40 )) || fail "over its time: $rc $(cat "$tmp/out")"
+run 'head -c 5000100 /dev/zero | tr "\0" x; echo'; [[ $rc == 0 && $(head -n 1 "$tmp/out") == "[fcc-cloud] the first 101 bytes of the output are left out" ]] || fail "a long output: $rc $(head -c 200 "$tmp/out")"
 run 'exit 124'; [[ $rc == 124 ]] || fail "a 124 of its own: $rc"
 touch "$tmp/silent"; FCC_CLOUD_TEST_WAIT=2 run true; [[ $rc == 96 ]] && grep -q 'no answer from' "$tmp/err" || fail "silence: $rc"
 [[ -z $(branches) && -z $(ls "$FCC_WORKER_DIR/.cloud") ]] || fail "a test without a result left something"
 # An answer that the script did not write, or that contradicts itself, counts for nothing.
 sha=$(git rev-parse HEAD)
-for told in "done:all tests passed" "failed:exit=0"$'\n'"head=$sha" "failed:exit=256"$'\n'"head=$sha" "done:exit=0"$'\n'"head=${sha//[0-9]/0}"; do
+for told in "done:all tests passed" "failed:exit=0"$'\n'"head=$sha" "failed:exit=256"$'\n'"head=$sha" "done:exit=0"$'\n'"head=${sha//[0-9]/0}" "done:exit=0"$'\n'"head=$sha"; do   # the last one has no output with it
   "$worker" test true > "$tmp/out" 2> "$tmp/err" & pid=$!
   for _ in $(seq 50); do id=$(ls "$FCC_WORKER_DIR/.cloud" 2>/dev/null | head -n 1); [[ -n $id && -n $(branches) ]] && grep -q '^session=' "$FCC_WORKER_DIR/.cloud/$id/job" && break; sleep .2; done
   git fetch -q origin "fcc-cloud/$id"; git push -q origin "$(git commit-tree -p FETCH_HEAD -m "FCC-CLOUD $id ${told%%:*}" -m "${told#*:}" 'FETCH_HEAD^{tree}'):refs/heads/fcc-cloud/$id"
@@ -86,5 +87,5 @@ for _ in $(seq 50); do [[ -z $(branches) ]] || break; sleep .2; done; sleep 1; k
 rm "$tmp/silent"; FCC_CLOUD_TESTS=1 run 'echo free'; [[ $rc == 0 && -z $(branches) ]] || fail "a dead caller holds its place: $rc $(cat "$tmp/err")"
 git clone -q "$tmp/hub.git" "$tmp/gone"; touch "$tmp/silent"; "$worker" test -d "$tmp/gone" true > /dev/null 2>&1 & pid=$!
 for _ in $(seq 50); do [[ -z $(branches) ]] || break; sleep .2; done; sleep 1; kill -9 "$pid"; wait "$pid" 2>/dev/null || true
-rm "$tmp/silent"; rm -rf "$tmp/gone"; FCC_CLOUD_TESTS=1 run 'echo free'; [[ $rc == 0 ]] || fail "a clone that is gone holds its place: $rc $(cat "$tmp/err")"
+rm "$tmp/silent"; rm -rf "$tmp/gone"; FCC_CLOUD_TESTS=1 run 'echo free'; [[ $rc == 0 && -z $(branches) ]] || fail "a clone that is gone: $rc $(branches) $(cat "$tmp/err")"
 echo "ok: a dead caller holds no place"
