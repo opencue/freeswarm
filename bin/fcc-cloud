@@ -294,9 +294,12 @@ take_test() (  # SHA SECONDS → id
   max=${FCC_CLOUD_TESTS:-6}; [[ $max =~ ^[1-9][0-9]*$ ]] || max=6
   (( $(running_jobs test) < max )) || exit 75
   id=$(printf '%s-test-%04x' "$(date +%m%d-%H%M%S)" $((RANDOM * 2 + RANDOM % 2)))
+  # Started from the main checkout: Claude knows that folder, a new worktree it would ask about. The folder only names the
+  # repository; the commit is fetched by its number.
+  tree=$(git worktree list --porcelain | sed -n '1s/^worktree //p'); [[ -d $tree && ! -e $tree/HEAD ]] || tree=$PWD
   mkdir "$ROOT/$id" || exit 96
   printf 'kind=test\nname=test\ncaller=%s\nurl=%s\nstore=%s\ntree=%s\nbase=%s\naccess=read\nmodel=%s\nconfig=%s\ntime=%s\nstarted=%s\n' "$$" "$url" \
-    "$(git rev-parse --path-format=absolute --git-common-dir)" "$PWD" "$1" "${FCC_CLOUD_TEST_MODEL:-haiku}" "${CLAUDE_CONFIG_DIR:-}" \
+    "$(git rev-parse --path-format=absolute --git-common-dir)" "$tree" "$1" "${FCC_CLOUD_TEST_MODEL:-haiku}" "${CLAUDE_CONFIG_DIR:-}" \
     "$2" "$(date +%s)" > "$ROOT/$id/job"
   echo "$id"
 ) 9>> "$ROOT/.lock"
