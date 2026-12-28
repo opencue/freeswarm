@@ -48,6 +48,7 @@ run -s nothing true; [[ $rc == 96 ]] || fail "no such commit: $rc"
 git checkout -q file; git checkout -qb side; echo four > file; git commit -qam four; old=$(git rev-parse HEAD); git commit -q --allow-empty -m five; git push -q origin side; git checkout -q main
 run -s "$old" 'cat file'; [[ $rc == 0 && $(cat "$tmp/out") == four ]] || fail "an older commit of another branch: $rc $(cat "$tmp/err")"
 run; [[ $rc == 96 ]] || fail "no command: $rc"
+run -t; [[ $rc == 96 ]] && grep -q '^fcc-cloud: usage' "$tmp/err" || fail "no value: $rc"
 git checkout -q file
 echo "ok: only commits that are on GitHub"
 
@@ -58,6 +59,9 @@ run 'head -c 5000100 /dev/zero | tr "\0" x; echo'; [[ $rc == 0 && $(head -n 1 "$
 run 'exit 124'; [[ $rc == 124 ]] || fail "a 124 of its own: $rc"
 touch "$tmp/silent"; FCC_CLOUD_TEST_WAIT=2 run true; [[ $rc == 96 ]] && grep -q 'no answer from' "$tmp/err" || fail "silence: $rc"
 [[ -z $(branches) && -z $(ls "$FCC_WORKER_DIR/.cloud") ]] || fail "a test without a result left something"
+"$worker" test true > "$tmp/out" 2> "$tmp/err" & pid=$!
+for _ in $(seq 50); do id=$(ls "$FCC_WORKER_DIR/.cloud" 2>/dev/null | head -n 1); [[ -n $id && -n $(branches) ]] && grep -q '^session=' "$FCC_WORKER_DIR/.cloud/$id/job" && break; sleep .2; done
+"$worker" clean "$id" > /dev/null 2>&1 || true; rc=0; wait "$pid" || rc=$?; [[ $rc == 96 && -z $(branches) ]] || fail "cleaned by somebody else: $rc $(cat "$tmp/err")"
 # An answer that the script did not write, or that contradicts itself, counts for nothing.
 sha=$(git rev-parse HEAD) good="done:exit=0"$'\n'"head=$(git rev-parse HEAD)" n=0
 log=$(printf '100644 blob %s\tlog\n' "$(echo said | git hash-object -w --stdin)" | git mktree)

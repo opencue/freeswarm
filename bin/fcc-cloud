@@ -335,7 +335,7 @@ cmd_test() {
   while [[ ${1:-} == -[st] && -n ${2:-} ]]; do
     if [[ $1 == -s ]]; then want=$2; else secs=$2; fi; shift 2
   done
-  [[ $# == 1 && -n $1 && $secs =~ ^[1-9][0-9]{0,5}$ ]] || die 'usage: fcc-cloud test [-s COMMIT] [-t SECONDS] "COMMAND"'
+  [[ $# == 1 && -n $1 && $1 != -[st] && $secs =~ ^[1-9][0-9]{0,5}$ ]] || die 'usage: fcc-cloud test [-s COMMIT] [-t SECONDS] "COMMAND"'
   cmd_check "$want"
   store=$(git rev-parse --path-format=absolute --git-common-dir)
   mkdir -p "$ROOT"
@@ -365,7 +365,7 @@ cmd_test() {
   fi
   SECONDS=0 WATCHED=$id
   echo "[fcc-cloud] ${sha:0:12} runs in https://claude.ai/code/$(get "$id" session)" >&2
-  while state=$(refresh "$id"); [[ $state == running ]]; do
+  while state=$(refresh "$id"); [[ $state == running && -f $dir/job ]]; do   # its record is gone: somebody cleaned it
     if [[ -z $begun && -n $(git --git-dir="$store" log -1 --no-show-signature --format=%P "refs/fcc-cloud/$id" 2>/dev/null) ]]; then
       begun=1; echo "[fcc-cloud] ${sha:0:12} has begun there" >&2
     fi
@@ -377,7 +377,7 @@ cmd_test() {
   rc=$(sed -nE 's/^exit=(0|[1-9][0-9]{0,2})$/\1/p' <<< "$told")
   if [[ $rc =~ ^[0-9]+$ && $state == $( (( rc )) && echo failed || echo done) ]] && (( rc < 256 )) && [[ $(sed -n 's/^head=//p' <<< "$told") == "$sha" ]] &&
     [[ $(git --git-dir="$store" log -1 --no-show-signature --format='%P %s' "refs/fcc-cloud/$id~1") == "$job FCC-CLOUD $id started" ]] &&
-    git --git-dir="$store" show "refs/fcc-cloud/$id:log" > "$dir/log" 2>/dev/null; then
+    git --git-dir="$store" cat-file blob "refs/fcc-cloud/$id:log" > "$dir/log" 2>/dev/null; then
     < "$dir/log" LC_ALL=C tr -d '\000-\010\013-\037\177'
     echo "[fcc-cloud] ${sha:0:12} exit=$rc ($(sed -nE 's/^seconds=([0-9]+)$/\1/p' <<< "$told") s in the cloud, $(grep -xE 'USAGE( [a-z_]+=[0-9]+)+' <<< "$told"))" >&2
   else
@@ -429,7 +429,7 @@ forget() {  # ID: what a job left on this computer
   local store; store=$(get "$1" store)
   if [[ $(get "$1" kind) == test ]]; then
     git --git-dir="$store" worktree remove --force "$store/fcc-cloud/$1" 2>/dev/null
-    git --git-dir="$store" update-ref -d "refs/heads/fcc-cloud/$1"; git --git-dir="$store" update-ref -d "refs/remotes/origin/fcc-cloud/$1"
+    git --git-dir="$store" update-ref -d "refs/heads/fcc-cloud/$1" "$(get "$1" job)" 2>/dev/null; git --git-dir="$store" update-ref -d "refs/remotes/origin/fcc-cloud/$1"
   fi
   rm -rf -- "${ROOT:?}/$1"
 }
