@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# KIND cloud: a row starts a Claude cloud session through fcc-cloud, and its pushed answer comes back.
+# Claude is a fake and GitHub a local repository: no network, no model.
+set -euo pipefail
+bin=$(realpath "$(dirname "$0")/../bin") worker=$(realpath "$(dirname "$0")/../bin/fcc-worker")
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+export PATH="$tmp:$(getconf PATH)" HOME=$tmp FCC_WORKER_DIR="$tmp/jobs" FCC_BIN_DIR="$bin" FCC_SESSION_ID=test FCC_SERVER_POLL=0
+export GIT_CONFIG_GLOBAL="$tmp/gitconfig" FCC_CLAUDE_BIN="$tmp/claude" FCC_CLOUD_ANY_REMOTE=1 FAKE=$tmp ANTHROPIC_API_KEY=must-not-reach-it
+unset TMUX TMUX_PANE FCC_CLOUD_MAX FCC_CLOUD_MODEL CODEX_THREAD_ID
+printf '[user]\n name = t\n email = t@t\n[init]\n defaultBranch = main\n' > "$tmp/gitconfig"
+fail() { echo "FAIL: $*"; exit 1; }
+
+git init -q --bare "$tmp/hub.git"
+repo=$tmp/repo; git init -q "$repo"; cd "$repo"
+echo one > file; git add -A; git commit -qm first; git remote add origin "$tmp/hub.git"; git push -q origin main
+cat > "$tmp/claude" <<'STUB'
+#!/usr/bin/env bash
+if [ "$1" = -p ]; then echo "$*" >> "$FAKE/messages"; echo '{"ok": true}'; exit; fi
+[ -t 1 ] || { echo "Error: --cloud requires an interactive terminal."; exit 1; }
+[ -z "${ANTHROPIC_API_KEY:-}" ] || { echo "a key reached the session"; exit 1; }
+[ ! -e "$FAKE/refuse" ] || { echo "Error: not signed in"; exit 1; }
+printf '%s\n' "$*" >> "$FAKE/briefs"
+echo "View: https://claude.ai/code/session_01Fake$RANDOM?from=cli"
+STUB
+chmod +x "$tmp/claude"
+answer() {  # ID STATE [FILE TEXT]: what the worker in the cloud does
+  rm -rf "$tmp/vm"; git clone -q "$tmp/hub.git" "$tmp/vm"; cd "$tmp/vm"; git checkout -qB "fcc-cloud/$1" "origin/fcc-cloud/$1" 2>/dev/null || git checkout -qB "fcc-cloud/$1" origin/main
+  if [ -n "${3:-}" ]; then echo "$4" > "$3"; git add -A; git commit -q --allow-empty -m "the work"; git push -q origin "HEAD:refs/heads/fcc-cloud/$1"; [ "$2" != half ] || { cd "$repo"; return 0; }; fi
+  git commit -q --allow-empty -m "FCC-CLOUD $1 $2" -m "report of $1; it's \"quoted\""; git push -q origin "HEAD:refs/heads/fcc-cloud/$1"; cd "$repo"
+}
+
+printf 'cloud:opus | Big Look | %s | read | what is "in" it, $HOME and `id`?\ncloud | edit | %s | write | change it\n' "$repo" "$repo" > "$tmp/tasks"
+out=$("$worker" swarm -f "$tmp/tasks" -t 1200 2>&1) || fail "start: $out"
+a=$(grep -oE '[0-9]{4}-[0-9]{6}-big-look-[0-9a-f]{4}' <<< "$out") b=$(grep -oE '[0-9]{4}-[0-9]{6}-edit-[0-9a-f]{4}' <<< "$out")
+grep -q -- '--model opus --cloud You are a headless worker' "$tmp/briefs" && grep -q -- '--model sonnet --cloud' "$tmp/briefs" || fail "models"
+grep -qF 'what is "in" it, $HOME and `id`?' "$tmp/briefs" || fail "the task did not arrive as written"
+grep -qF "git fetch origin $(git rev-parse HEAD) && git checkout -B fcc-cloud/$a" "$tmp/briefs" || fail "the start commit"
+echo "ok: rows start sessions"
+
+"$worker" _server_refresh; "$worker" status > "$tmp/out"
+grep -q "^$a .*running.*\[cloud\] Big Look" "$tmp/out" || fail "status: $(cat "$tmp/out")"
+[[ $("$worker" result "$a") == *"running in the cloud"* ]] || fail "result while running"
+printf 'cloud | third | %s | read | q\n' "$repo" > "$tmp/one"
+! "$worker" swarm -f "$tmp/one" > /dev/null 2> "$tmp/err" || fail "a third open job"
+grep -q 'already 2 open' "$tmp/err" || fail "limit: $(cat "$tmp/err")"
+echo '{"session_id":"test"}' | FCC_LANG=hu NO_COLOR=1 COLUMNS=140 "$bin/claude-fcc-hud" > "$tmp/out"
+grep -q 'Opus · felhő' "$tmp/out" && grep -q 'dolgozik a felhőben' "$tmp/out" || fail "hud: $(cat "$tmp/out")"
+echo "ok: status, limit and HUD"
+
+answer "$a" done
+answer "$b" half file two
+out=$("$worker" result "$a")
+[[ $out == *"report of $a; it's \"quoted\""* && $out == *"session_01Fake"* && $out == *"cloud job: done"* && $out != *patch:* ]] || fail "result: $out"
+[[ $("$worker" result "$b") == *"running in the cloud"* ]] || fail "a push without the last commit is not an answer"
+answer "$b" done file two
+out=$("$worker" result "$b")
+patch=$(sed -n 's/^patch:  //p' <<< "$out"); [[ -s $patch ]] || fail "patch: $out"
+git apply --3way "$patch" && [[ $(cat file) == two ]] || fail "the patch does not apply"
+[[ $(git status --porcelain) == "M  file" ]] || fail "state after the patch"
+echo "ok: answer and patch come back, nothing is applied by itself"
+
+! "$worker" swarm -f "$tmp/one" > /dev/null 2> "$tmp/err" || fail "uncommitted code"
+grep -q 'commit first' "$tmp/err" || fail "uncommitted: $(cat "$tmp/err")"
+git commit -qm local
+! "$worker" swarm -f "$tmp/one" > /dev/null 2> "$tmp/err" || fail "code that is not on GitHub"
+grep -q 'push first' "$tmp/err" || fail "unpushed: $(cat "$tmp/err")"
+git push -q origin main
+touch "$tmp/refuse"
+! "$worker" swarm -f "$tmp/one" > /dev/null 2> "$tmp/err" || fail "a refused start"
+grep -q 'not signed in' "$tmp/err" && [[ $(ls "$FCC_WORKER_DIR/.cloud" | wc -l) == 2 ]] || fail "refused: $(cat "$tmp/err")"
+rm "$tmp/refuse"
+printf 'cloud | a | %s | read | q\n' "$repo" "$repo" "$repo" > "$tmp/three"
+! "$worker" swarm -f "$tmp/three" > /dev/null 2>&1 || fail "three rows"
+! "$worker" swarm -F off -f "$tmp/one" > /dev/null 2>&1 || fail "-F off must refuse paid rows"
+! "$worker" swarm --lean -f "$tmp/one" > /dev/null 2>&1 || fail "--lean must refuse paid rows"
+echo "ok: refusals"
+
+c=$("$worker" swarm -f "$tmp/one" | grep -oE '[0-9]{4}-[0-9]{6}-third-[0-9a-f]{4}')
+"$worker" stop "$c" | grep -q "stop → $c (cloud)" || fail "stop"
+grep -q 'Stop now.*--cloud session_01Fake' "$tmp/messages" || fail "the message"
+"$worker" clean --days 0 > /dev/null
+[[ $("$worker" status) == "no workers" && -z $(git ls-remote origin 'refs/heads/fcc-cloud/*') && -z $(git for-each-ref refs/fcc-cloud) ]] || fail "clean left something"
+[[ -n $(git ls-remote origin refs/heads/main) ]] || fail "clean went too far"
+echo "ok: stop and clean"
+
+d=$("$worker" swarm -t 60 -f "$tmp/one" | grep -oE '[0-9]{4}-[0-9]{6}-third-[0-9a-f]{4}')
+sed -i 's/^started=.*/started=1000/' "$FCC_WORKER_DIR/.cloud/$d/job"
+"$worker" _server_refresh; "$worker" status | grep -q "^$d .*lost" || fail "a job that never answered"
+answer "$d" done
+[[ $("$worker" result "$d") == *"report of $d"* ]] || fail "an answer that came late"
+echo "ok: silence ends as lost, a late answer is still found"
+
+# One repository is gone: the other jobs are still seen, and the dead one ends too.
+"$worker" clean --days 0 > /dev/null
+printf 'cloud | dead | %s | read | q\ncloud | alive | %s | read | q\n' "$repo" "$repo" > "$tmp/two"
+out=$("$worker" swarm -f "$tmp/two"); x=$(grep -oE '[0-9-]+-dead-[0-9a-f]{4}' <<< "$out") y=$(grep -oE '[0-9-]+-alive-[0-9a-f]{4}' <<< "$out")
+sed -i "s#^url=.*#url=$tmp/nowhere.git#" "$FCC_WORKER_DIR/.cloud/$x/job"
+answer "$y" failed
+"$worker" _server_refresh; "$worker" status > "$tmp/out"
+grep -q "^$y .*failed" "$tmp/out" && grep -q "^$x .*running" "$tmp/out" || fail "one dead repository: $(cat "$tmp/out")"
+sed -i 's/^started=.*/started=1000/' "$FCC_WORKER_DIR/.cloud/$x/job"
+"$worker" _server_refresh; "$worker" status | grep -q "^$x .*lost" || fail "the dead job never ends"
+"$worker" clean --days 0 > /dev/null 2>&1; "$worker" status > "$tmp/out"
+grep -q "^$x " "$tmp/out" && ! grep -q "^$y " "$tmp/out" || fail "clean must keep what it could not delete: $(cat "$tmp/out")"
+echo "ok: one unreachable repository does not hide the others"

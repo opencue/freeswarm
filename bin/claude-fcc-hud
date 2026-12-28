@@ -743,6 +743,7 @@ def server_rows():
         if not is_open and now - since >= DONE_SHOWN:
             continue
         stale |= is_open
+        cloud = info.get("script", "").endswith("/fcc-cloud")
         part = ""
         if state == "queued":
             ahead = info.get("ahead", "")
@@ -750,11 +751,11 @@ def server_rows():
         elif state == "checking":
             act, part = L("a módosítás ellenőrzése", "checking the change"), part_label("check", False)
         else:
-            act = L("dolgozik a szerveren", "working on the server")
+            act = L("dolgozik a felhőben", "working in the cloud") if cloud else L("dolgozik a szerveren", "working on the server")
         seen = info.get("seen", "")
         if is_open and seen.isdigit() and now - int(seen) >= 300:
             act += L(f" · {timer(now - int(seen))} óta nincs válasz", f" · no answer for {timer(now - int(seen))}")
-        model = "Claude " + clean(info.get("model", "") or "sonnet", 20).capitalize() + L(" · szerver", " · server")
+        model = "Claude " + clean(info.get("model", "") or "sonnet", 20).capitalize() + (L(" · felhő", " · cloud") if cloud else L(" · szerver", " · server"))
         yield (clean(info.get("name", "") or record.name), model, "claude", [act], part, 0.0, now - since if is_open else 0, "", "", "", "", "", "",
                {"done": None if is_open else "0" if state == "done" else clean(state, 12), "claude": "", "short": "", "stuck": False,
                 "server": True, "waits": state == "queued", "ago": 0 if is_open else now - since})
