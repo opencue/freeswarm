@@ -8,7 +8,7 @@
 # (about 4 cores, 16 GB) and its own clone, so its tests run there. It only sees what is on GitHub.
 # There is no documented way to read a session's answer from a script, so the worker pushes it: branch fcc-cloud/ID, whose
 # newest commit says `FCC-CLOUD ID done|failed` and holds the report. Nothing of it is applied or merged here.
-#   FCC_CLOUD_MAX    open cloud jobs at a time (default 2)
+#   FCC_CLOUD_MAX    cloud jobs that run at a time (default 2); the rest wait as `queued`, in the order they came
 #   FCC_CLAUDE_BIN   the claude program (default ~/.local/bin/claude, never a wrapper that rebuilds its login)
 set -uo pipefail
 ROOT=${FCC_WORKER_DIR:-${FCC_HOME:-$HOME/.fcc}/workers}/.cloud
@@ -17,7 +17,15 @@ ID='^[0-9]{4}-[0-9]{6}-[a-z0-9][a-z0-9-]{0,30}-[0-9a-f]{4}$'
 die() { echo "fcc-cloud: $*" >&2; exit "${2:-2}"; }
 get() { sed -n "s/^$2=//p" "$ROOT/$1/job" 2>/dev/null | tail -n 1; }
 known() { [[ ${1:-} =~ $ID && -f $ROOT/$1/job ]] || die "unknown job: ${1:-}"; }
-claude_env=(env -u ANTHROPIC_BASE_URL -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u CLAUDECODE)
+# Sets `as`, the start of a claude command on the account the job was queued with. The window that wakes the line may be on
+# another account: its folder is never used instead.
+account_of() {  # ID
+  local config; config=$(get "$1" config)
+  as=(env -u ANTHROPIC_BASE_URL -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u CLAUDECODE -u CLAUDE_CONFIG_DIR)
+  [[ -n $config ]] || return 0
+  [[ -d $config ]] || { echo "the account folder of this job is gone: $config"; return 1; }
+  as+=("CLAUDE_CONFIG_DIR=$config")
+}
 export GIT_TERMINAL_PROMPT=0
 umask 077   # an address of a repository can hold a token
 
@@ -26,13 +34,17 @@ pull() {  # ID
   local head store; store=$(get "$1" store)
   head=$(timeout 30 git ls-remote "$(get "$1" url)" "refs/heads/fcc-cloud/$1" 2>/dev/null) || return 96
   [[ -z $head ]] ||
-    timeout 60 git --git-dir="$store" fetch -q --no-tags --no-write-fetch-head "$(get "$1" url)" "+refs/heads/fcc-cloud/$1:refs/fcc-cloud/$1" 2>/dev/null || return 96
+    timeout 60 git --git-dir="$store" -c gc.auto=0 -c maintenance.auto=false fetch -q --no-tags --no-write-fetch-head "$(get "$1" url)" "+refs/heads/fcc-cloud/$1:refs/fcc-cloud/$1" 2>/dev/null || return 96
 }
 
 # The state of a job, from its branch. A finished one stays as it is.
 refresh() {  # ID → state; 96: no answer
   local id=$1 dir=$ROOT/$1 state="" rc=0
   [[ ! -s $dir/state ]] || { cat "$dir/state"; return 0; }
+  if [[ -e $dir/queued ]]; then
+    if (( $(date +%s) - $(sed -n 's/^started=//p' "$dir/job" | head -n 1) > 43200 )); then rm -f "$dir/queued"; echo lost | tee "$dir/state"; else echo queued; fi
+    return 0
+  fi
   pull "$id" || rc=96
   state=$(git --git-dir="$(get "$id" store)" log -1 --no-show-signature --format=%s "refs/fcc-cloud/$id" 2>/dev/null |
     sed -nE "s/^FCC-CLOUD $id (done|failed)\$/\1/p")
@@ -52,16 +64,83 @@ cmd_status() {
     rc=0; [[ -s $d/state ]] && answered=$((answered - 1))
     state=$(refresh "$id") || rc=$?
     (( rc )) || answered=$((answered + 1))
-    out+=$(printf '%s\t%s\t%s\t-\t%s' "$id" "$state" "$(($(date +%s) - $(get "$id" started)))" "$(get "$id" name)")$'\n'
+    out+=$(printf '%s\t%s\t%s\tcloud\t%s' "$id" "$state" "$(($(date +%s) - $(get "$id" started)))" "$(get "$id" name)")$'\n'
   done
+  wake
   (( ! asked || answered )) || return 96
   printf '%s' "$out"
 }
 
-open_jobs() {
+running_jobs() {
   local d n=0
-  for d in "$ROOT"/*/; do [[ ! -f $d/job || -s $d/state ]] || n=$((n + 1)); done
+  for d in "$ROOT"/*/; do [[ ! -f $d/job || -s $d/state || -e $d/queued ]] || n=$((n + 1)); done
   echo "$n"
+}
+next_job() {  # the one that has waited longest
+  local d
+  for d in "$ROOT"/*/; do [[ ! -e $d/queued || ! -f $d/job ]] || { basename "$d"; return 0; }; done
+  return 1
+}
+
+# Take a free place for a job, one caller at a time. Only the first of those that wait gets one.
+take() (  # ID
+  flock 9
+  max=${FCC_CLOUD_MAX:-2}; [[ $max =~ ^[1-9][0-9]*$ ]] || max=2
+  [[ $(next_job) == "$1" ]] && (( $(running_jobs) < max )) || exit 1
+  echo "started=$(date +%s)" >> "$ROOT/$1/job"; rm -f "$ROOT/$1/queued"
+) 9>> "$ROOT/.lock"
+
+# Start the session of a job that has a place. `claude --cloud` wants a terminal: script gives it one. The brief goes
+# through a file, not through the command line of a shell.
+# 75 from the claude program: this computer has no memory for one more just now. The job goes back into the line.
+launch() {  # ID → 0 started, 75 later, 1 refused
+  local dir=$ROOT/$1 session rc=1 pid as
+  printf '%s\n' 'exec "$1" --model "$2" --cloud "$(cat "$3")"' > "$dir/start.sh"
+  if cd -- "$(get "$1" tree)" 2> "$dir/start.log" && account_of "$1" > "$dir/start.log"; then
+    # One plain command, so that $! is timeout itself and a kill reaches everything under it.
+    "${as[@]}" TERM=xterm-256color timeout -k 5 "${FCC_CLOUD_START:-90}" script -qec \
+      "$(printf '%q ' bash "$dir/start.sh" "$CLAUDE" "$(get "$1" model)" "$dir/brief")" /dev/null < /dev/null > "$dir/start.log" 2>&1 &
+    pid=$!
+    # A folder this account has never opened: claude asks whether to trust it. That is for its owner to answer.
+    while kill -0 "$pid" 2>/dev/null; do
+      if grep -aqE 'trust.{1,12}this.{1,12}folder' "$dir/start.log"; then
+        kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+        echo "claude does not trust this folder yet: open claude once in $PWD, say yes, then start the row again" > "$dir/start.log"
+        return 1
+      fi
+      sleep .5
+    done
+    wait "$pid"; rc=$?
+  fi
+  session=$(grep -aoE 'claude\.ai/code/session_[A-Za-z0-9]+' "$dir/start.log" | head -n 1); session=${session##*/}
+  if [[ -z $session ]]; then
+    [[ $rc == 75 ]] || return 1
+    touch "$dir/queued"; return 75
+  fi
+  echo "session=$session" >> "$dir/job"
+}
+why_not() { sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g' "$ROOT/$1/start.log" | LC_ALL=C tr -d '\000-\010\013-\037\177' | grep -v '^[[:space:]]*$' | tail -n 5; }
+
+# Waiting jobs are started by one background loop, which ends with the last of them. Every start and every `status` wakes it.
+wake() {
+  next_job > /dev/null || return 0
+  setsid -f bash "$0" _pump > /dev/null 2>&1 < /dev/null || true
+}
+cmd__pump() {
+  local id d rc
+  exec 8>> "$ROOT/.pump"; flock -n 8 || return 0
+  while id=$(next_job); do
+    for d in "$ROOT"/*/; do [[ ! -f $d/job || -s $d/state || -e $d/queued ]] || refresh "$(basename "$d")" > /dev/null 8>&-; done
+    rc=75
+    if take "$id"; then rc=0; ( launch "$id" ) 8>&- || rc=$?; fi
+    case $rc in
+      0) ;;
+      75) sleep "${FCC_CLOUD_PUMP:-30}" 8>&-; refresh "$id" > /dev/null 8>&- ;;
+      *) echo failed > "$ROOT/$id/state" ;;
+    esac
+  done
+  # A job that came after the last look could not start a loop of its own while this one held the lock.
+  exec 8>&-; wake
 }
 
 # Is this commit on GitHub? The session clones from there. The refs of this clone may be old, so GitHub itself is asked.
@@ -96,7 +175,8 @@ RULES. They go before the rules that stand in the task, which were written for a
 END, always, also when you could not do the task:
   git commit --allow-empty with a message whose first line is exactly
   FCC-CLOUD $1 done
-  (or: FCC-CLOUD $1 failed), then an empty line, then your report: the answer, the files you changed, every check you ran with its exit code, and what you did not check.
+  (or: FCC-CLOUD $1 failed), then an empty line, then your report: the answer, the files you changed, every check you ran with its exit code, what you did not check, and as its last line what this command prints:
+  python3 -c 'import glob,json,os;u={};[u.__setitem__(m["id"],m["usage"]) for f in glob.glob((os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"))+"/projects/**/*.jsonl",recursive=True) for l in open(f) for m in [json.loads(l).get("message")] if isinstance(m,dict) and m.get("usage") and m.get("id")];s=lambda k:sum(x.get(k) or 0 for x in u.values());print("USAGE messages=%d output=%d input=%d cache_write=%d cache_read=%d"%(len(u),s("output_tokens"),s("input_tokens"),s("cache_creation_input_tokens"),s("cache_read_input_tokens")))'
   Then: git push origin HEAD:refs/heads/fcc-cloud/$1
   This commit is the only thing that is read. Without the push the work is lost. If hooks refuse it, say why in the report and use --no-verify for this last, empty commit only.
 
@@ -117,40 +197,29 @@ cmd_check() {
 
 cmd_swarm() {
   [[ ${1:-} == -f && -f ${2:-} ]] || die "usage: fcc-cloud swarm -f FILE"
-  local name opts task model access secs url sha id dir log session max=${FCC_CLOUD_MAX:-2}
+  local name opts task model access secs url sha id dir rc
   IFS='|' read -r name opts task < "$2"
   name=${name//[[:space:]]/} opts=${opts//[[:space:]]/} task=${task//[[:space:]]/}
   access=${opts%%,*}
   model=$(sed -nE 's/.*,model=([^,]+).*/\1/p' <<< "$opts") secs=$(sed -nE 's/.*,time=([0-9]+).*/\1/p' <<< "$opts")
   task=$(dirname "$2")/${task#@}
   [[ -f $task && $access =~ ^(read|write)$ ]] || die "bad row in $2"
-  [[ $max =~ ^[0-9]+$ ]] || max=2
   cmd_check
   mkdir -p "$ROOT"
-  # The place is taken before the slow start, so that two swarms cannot take the same one.
-  exec 9>> "$ROOT/.lock"; flock 9
-  (( $(open_jobs) < max )) || cmd_status > /dev/null
-  (( $(open_jobs) < max )) || die "already $max open cloud jobs (FCC_CLOUD_MAX)" 75
   id=$(printf '%s-%s-%04x' "$(date +%m%d-%H%M%S)" "$name" $((RANDOM * 2 + RANDOM % 2)))
   [[ $id =~ $ID ]] || die "bad name: $name"
   dir=$ROOT/$id; mkdir "$dir" || exit 1
-  printf 'name=%s\nurl=%s\nstore=%s\nbase=%s\naccess=%s\ntime=%s\nstarted=%s\n' "$name" "$url" \
-    "$(git rev-parse --path-format=absolute --git-common-dir)" "$sha" "$access" "${secs:-1800}" "$(date +%s)" > "$dir/job"
-  exec 9>&-
   brief "$id" "$sha" "$access" "${secs:-1800}" < "$task" > "$dir/brief"
-  # `claude --cloud` starts a session only from a terminal: script gives it one. The brief goes through a file, not through
-  # the command line of a shell.
-  printf '%s\n' 'exec "$1" --model "$2" --cloud "$(cat "$3")"' > "$dir/start.sh"
-  log=$dir/start.log
-  TERM=xterm-256color timeout -k 5 "${FCC_CLOUD_START:-90}" "${claude_env[@]}" script -qec \
-    "$(printf '%q ' bash "$dir/start.sh" "$CLAUDE" "${model:-sonnet}" "$dir/brief")" /dev/null < /dev/null > "$log" 2>&1
-  session=$(grep -aoE 'claude\.ai/code/session_[A-Za-z0-9]+' "$log" | head -n 1); session=${session##*/}
-  if [[ -z $session ]]; then
-    sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g' "$log" | tr -d '\r' | grep -v '^[[:space:]]*$' | tail -n 5 >&2
-    rm -rf -- "$dir"
-    die "no cloud session was started" 1
-  fi
-  echo "session=$session" >> "$dir/job"
+  printf 'name=%s\nurl=%s\nstore=%s\ntree=%s\nbase=%s\naccess=%s\nmodel=%s\nconfig=%s\ntime=%s\nstarted=%s\n' "$name" "$url" \
+    "$(git rev-parse --path-format=absolute --git-common-dir)" "$PWD" "$sha" "$access" "${model:-sonnet}" "${CLAUDE_CONFIG_DIR:-}" \
+    "${secs:-1800}" "$(date +%s)" > "$dir/job.new"
+  touch "$dir/queued"; mv "$dir/job.new" "$dir/job"   # only whole jobs are seen by the loop
+  # With a free place it starts at once, so that a refusal (not signed in, no access) is seen here.
+  if take "$id"; then
+    launch "$id"; rc=$?
+    (( rc != 75 )) || { echo "fcc-cloud: $id waits, this computer has no memory for the start just now" >&2; wake; }
+    (( rc == 0 || rc == 75 )) || { why_not "$id" >&2; rm -rf -- "$dir"; die "no cloud session was started" 1; }
+  else wake; fi
   echo "$id"
 }
 
@@ -160,8 +229,8 @@ cmd_result() {
   local store; store=$(get "$1" store)
   case $(cat "$ROOT/$1/state" 2>/dev/null) in lost|stopped) pull "$1" ;; esac   # it may have answered after all
   git --git-dir="$store" log -1 --no-show-signature --format=%b "refs/fcc-cloud/$1" 2>/dev/null | LC_ALL=C tr -d '\000-\010\013-\037\177'
-  (( ! PIPESTATUS[0] )) || echo "(no answer came back)"
-  echo "session: https://claude.ai/code/$(get "$1" session)"
+  (( ! PIPESTATUS[0] )) || { echo "(no answer came back)"; [[ -n $(get "$1" session) || ! -f $ROOT/$1/start.log ]] || why_not "$1"; }
+  [[ -z $(get "$1" session) ]] || echo "session: https://claude.ai/code/$(get "$1" session)"
 }
 
 cmd_fetch() {
@@ -180,9 +249,12 @@ cmd_fetch() {
 # A script cannot end a session: it gets a message, which it reads after the command it is running.
 cmd_stop() {
   known "$1"
-  refresh "$1" > /dev/null
-  [[ ! -s $ROOT/$1/state ]] || return 0
-  timeout 60 "${claude_env[@]}" "$CLAUDE" -p "Stop now: start nothing more, push nothing more." --cloud "$(get "$1" session)" \
+  if ( flock 9; [[ -e $ROOT/$1/queued ]] && echo stopped > "$ROOT/$1/state" && rm -f "$ROOT/$1/queued" ) 9>> "$ROOT/.lock"; then return 0; fi
+  # `lost` only means that nothing is expected any more: the session may still be at work.
+  case $(refresh "$1") in done|failed|stopped) return 0 ;; esac
+  [[ -n $(get "$1" session) ]] || die "$1 is just starting, try again in a minute" 1
+  local as; account_of "$1" >&2 || die "stop it at https://claude.ai/code/$(get "$1" session)" 1
+  "${as[@]}" timeout 60 "$CLAUDE" -p "Stop now: start nothing more, push nothing more." --cloud "$(get "$1" session)" \
     --output-format json < /dev/null > "$ROOT/$1/stop.json" 2>&1 && grep -q '"ok": *true' "$ROOT/$1/stop.json" ||
     die "the message did not arrive; stop it at https://claude.ai/code/$(get "$1" session)" 1
   echo stopped > "$ROOT/$1/state"
@@ -204,7 +276,7 @@ cmd_clean() {
 }
 
 case ${1:-} in
-  swarm|result|fetch|stop|clean) c=$1; shift; "cmd_$c" "$@" ;;
+  swarm|result|fetch|stop|clean|_pump) c=$1; shift; "cmd_$c" "$@" ;;
   check) cmd_check ;;
   status) cmd_status ;;
   *) sed -n '2,13p' "$0"; exit 2 ;;
