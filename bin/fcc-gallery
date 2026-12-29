@@ -1,0 +1,1989 @@
+#!/usr/bin/env python3
+"""fcc-gallery: pictures from cloud workers and browser screenshots, on one live local page.
+
+  fcc-gallery add [--session S] [--source cloud|browser|local] [--group NAME] [--title T]
+                  [--url U] [--before-url U] [--after-url U] [--variant HASH] [--consume]
+                  [--task T] [--result R] [--note N] [--label before|after] [--again] [--no-show] [FILE...]
+  fcc-gallery note [--session S] [--source S] [--group G | --job ID] [--task T] [--result R]
+                   [--state working|done|failed] [--again]     what a job was asked and what became of it
+  fcc-gallery note ... --picture TITLE_OR_ID [--note N] [--label before|after]     words on a picture
+  fcc-gallery list [--session S]       jobs and pictures with their ids and words
+  fcc-gallery cloud ID [--no-show]     pictures and words of a cloud job
+  fcc-gallery show                     open the live page in ego-browser (one space, one tab)
+  fcc-gallery page                     start the live page's server and print its address
+  fcc-gallery serve                    the server itself (127.0.0.1, port from PORT)
+  fcc-gallery status                   new and seen pictures by session
+
+Store: FCC_GALLERY_DIR (default ~/.fcc/gallery). FCC_GALLERY=off never opens the page by itself.
+Needs ImageMagick (convert).
+"""
+import argparse, contextlib, datetime, fcntl, hashlib, hmac, html, http.client, http.server, json, os, re, secrets, shutil
+import signal, socket, stat, struct, subprocess, sys, tempfile, threading, time, unicodedata, urllib.parse
+
+MAX_FILE = 20 << 20
+MAX_CALL = 60
+MAX_PIXELS = 50_000_000          # a small file can unpack to gigabytes
+MAX_STORE = int(os.environ.get("FCC_GALLERY_MAX_BYTES") or 1 << 30)
+SEEN_DAYS, UNSEEN_DAYS = 7, 30
+MAX_UNSEEN_PER_KEY = 20
+PRUNE_EVERY = 600
+PAGE_JOBS = 60
+# Pictures with all of these equal are takes of one thing: one card on the page.
+KEY = ("source", "session", "job", "group", "title", "url", "before_url", "after_url", "variant")
+SOURCES = ("cloud", "browser", "local")
+# The words of a job and of a picture, with their longest lengths.
+JOB_WORDS = {"task": 200, "result": 400}
+NOTE_MAX = 300
+STATES = ("working", "done", "failed")
+LABELS = ("before", "after")
+# Own limits, so a hostile picture cannot eat the machine even where policy.xml allows it.
+CONVERT = ["convert", "-limit", "memory", "256MiB", "-limit", "map", "512MiB",
+           "-limit", "disk", "512MiB", "-limit", "time", "60"]
+
+
+# ---- language: FCC_LANG, else the file `lang` in the store, else Claude Code's "language" setting; English by default ----
+def ui_lang():
+    v = os.environ.get("FCC_LANG", "")
+    if not v:
+        home = os.environ.get("FCC_HOME") or os.path.expanduser("~/.fcc")
+        with contextlib.suppress(OSError, UnicodeError):
+            with open(os.path.join(os.environ.get("FCC_GALLERY_DIR") or os.path.join(home, "gallery"), "lang"), encoding="utf-8") as f:
+                v = f.read(20).strip()
+    if not v:
+        for d in (os.environ.get("CLAUDE_CONFIG_DIR", ""), os.path.expanduser("~/.claude")):
+            try:
+                v = json.load(open(os.path.join(d, "settings.json"))).get("language", "") if d else ""
+            except (OSError, ValueError, AttributeError):
+                v = ""
+            if v:
+                break
+    return "hu" if str(v).lower().startswith(("hu", "magyar")) else "en"
+
+
+LANG = ui_lang()
+
+
+def L(hu, en):
+    return hu if LANG == "hu" else en
+
+
+def say(text):
+    print(f"fcc-gallery: {text}", file=sys.stderr)
+
+
+def clean(text, limit=120):
+    """Names and titles come from other machines and web pages: no control or bidi characters."""
+    text = "".join(" " if unicodedata.category(c).startswith("C") else c for c in str(text or "")[:2000])
+    return " ".join(text.split())[:limit]
+
+
+# ---- store ----------------------------------------------------------------------------
+def store():
+    root = os.path.abspath(os.environ.get("FCC_GALLERY_DIR") or
+                           os.path.join(os.environ.get("FCC_HOME") or os.path.expanduser("~/.fcc"), "gallery"))
+    for d in (root, *(os.path.join(root, name) for name in ("items", "cloud", "jobs"))):
+        os.makedirs(d, mode=0o700, exist_ok=True)
+    os.chmod(root, 0o700)
+    return root
+
+
+@contextlib.contextmanager
+def locked(root):
+    fd = os.open(os.path.join(root, ".lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def write_file(path, data):
+    tmp = f"{path}.tmp{os.getpid()}"
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as f:
+        f.write(data)
+    os.replace(tmp, path)
+
+
+def save(root, item):
+    write_file(os.path.join(root, "items", item["id"] + ".json"), json.dumps(item).encode())
+
+
+def load(root, name):
+    """The item of one JSON file name, or None."""
+    try:
+        with open(os.path.join(root, "items", name), encoding="utf-8") as f:
+            item = json.load(f)
+        # An empty file name is a card that only holds links.
+        if re.fullmatch(r"([0-9a-f-]+\.(png|jpg|webp|gif))?", item["file"]) and item["id"] == name[:-5]:
+            return item
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
+def names(root, folder="items"):
+    return [name for name in os.listdir(os.path.join(root, folder)) if name.endswith(".json")]
+
+
+def items(root):
+    found = (load(root, name) for name in names(root))
+    return sorted((item for item in found if item), key=lambda i: i["id"])
+
+
+# ---- words of jobs: one small file a job; "id" is the file's name --------------------------
+def job_of(item):
+    return item.get("job") or item["group"]
+
+
+def words_id(session, source, key):
+    return hashlib.sha256(json.dumps([session, source, key]).encode()).hexdigest()[:16]
+
+
+def load_words(root, name):
+    try:
+        with open(os.path.join(root, "jobs", name), encoding="utf-8") as f:
+            words = json.load(f)
+        if words["id"] == name[:-5] and all(isinstance(words[k], str) for k in ("session", "source", "key")):
+            return words
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
+def all_words(root):
+    found = (load_words(root, name) for name in names(root, "jobs"))
+    return [words for words in found if words]
+
+
+def belongs(item, words):
+    """A source of "" was written before the first picture: it fits any."""
+    return (item["session"] == words["session"] and job_of(item) == words["key"]
+            and words["source"] in ("", item["source"]))
+
+
+def reseen(root, item):
+    """A seen picture is news again, with its full time to be seen."""
+    if item.get("seen"):
+        item["seen"], item["added"] = None, time.time()
+        save(root, item)
+
+
+def newest_takes(found):
+    return list({key_of(item): item for item in found}.values())
+
+
+def write_words(root, session, source, key, given, again=False):
+    """Only what is given changes (call under the lock)."""
+    ident = words_id(session, source, key)
+    old = load_words(root, ident + ".json")
+    if not old and source:
+        # What was written before the first picture moves to the source that turned out.
+        early = words_id(session, "", key)
+        old = load_words(root, early + ".json")
+        if old:
+            os.unlink(os.path.join(root, "jobs", early + ".json"))
+    words = dict(old or dict.fromkeys((*JOB_WORDS, "state"), ""), id=ident, session=session, source=source,
+                 key=key, changed=time.time())
+    for field, limit in JOB_WORDS.items():
+        if given.get(field) is not None:
+            words[field] = clean(given[field], limit)
+    if given.get("state") is not None:
+        words["state"] = given["state"] if given["state"] in STATES else ""
+    write_file(os.path.join(root, "jobs", ident + ".json"), json.dumps(words).encode())
+    if again and words["result"] and words["result"] != (old or {}).get("result"):
+        for item in newest_takes(i for i in items(root) if belongs(i, words)):
+            reseen(root, item)
+
+
+def write_note(root, item, given, again=False):
+    """"note" and "label" of one picture (call under the lock)."""
+    new = {}
+    if given.get("note") is not None:
+        new["note"] = clean(given["note"], NOTE_MAX)
+    if given.get("label") is not None:
+        new["label"] = given["label"] if given["label"] in LABELS else ""
+    if all(item.get(k) == v for k, v in new.items()):
+        return
+    news = new.get("note") and new["note"] != item.get("note")
+    item.update(new)
+    save(root, item)
+    if again and news:
+        reseen(root, item)
+
+
+def key_of(item):
+    return tuple(item.get(k) or "" for k in KEY)
+
+
+def key_hash(meta):
+    return hashlib.sha256(json.dumps(key_of(meta)).encode()).hexdigest()[:16]
+
+
+def new_id(meta, sha):
+    """Time, key and content are in the name, so that `add` finds its twins without opening every file."""
+    return f"{time.time_ns():020d}-{key_hash(meta)}-{(sha or '0' * 16)[:16]}"
+
+
+def twins(root, meta):
+    wanted = key_hash(meta)
+    return sorted(name for name in names(root) if name.split("-")[1:2] == [wanted])
+
+
+def remove(root, item):
+    for name in (item["file"], item["id"] + ".json"):
+        with contextlib.suppress(OSError):
+            os.unlink(os.path.join(root, "items", name))
+
+
+def stored_bytes(root):
+    """The size counter; counted from the files when it is missing."""
+    try:
+        with open(os.path.join(root, ".size"), encoding="ascii") as f:
+            return int(f.read())
+    except (OSError, ValueError):
+        with os.scandir(os.path.join(root, "items")) as entries:
+            return sum(e.stat().st_size for e in entries if not e.name.endswith(".json"))
+
+
+def count_bytes(root, total):
+    write_file(os.path.join(root, ".size"), str(max(0, total)).encode())
+
+
+def prune(root, room=0):
+    """Seen pictures go after a week. An unseen one never goes before 30 days, also not for space."""
+    now, kept = time.time(), []
+    for item in items(root):
+        old = (now - item["seen"] > SEEN_DAYS * 86400) if item.get("seen") else (now - item["added"] > UNSEEN_DAYS * 86400)
+        if old:
+            remove(root, item)
+        else:
+            kept.append(item)
+    total = sum(i["size"] for i in kept) + room
+    gone = set()
+    for item in sorted((i for i in kept if i.get("seen")), key=lambda i: i["seen"]):
+        if total <= MAX_STORE:
+            break
+        remove(root, item)
+        gone.add(item["id"])
+        total -= item["size"]
+    # Words go with the job's last picture, but words may also come before the first one.
+    for words in all_words(root):
+        if now - words.get("changed", 0) > (86400 if words["source"] else UNSEEN_DAYS * 86400) and not any(
+                belongs(i, words) for i in kept if i["id"] not in gone):
+            with contextlib.suppress(OSError):
+                os.unlink(os.path.join(root, "jobs", words["id"] + ".json"))
+    # A picture or half-written file that a killed run left behind has no card.
+    known = {i["file"] for i in kept}
+    with os.scandir(os.path.join(root, "items")) as entries:
+        for entry in entries:
+            if entry.name not in known and not entry.name.endswith(".json"):
+                with contextlib.suppress(OSError):
+                    if now - entry.stat().st_mtime > 3600:
+                        os.unlink(entry.path)
+    count_bytes(root, total - room)
+    write_file(os.path.join(root, ".pruned"), b"")
+    return total <= MAX_STORE
+
+
+def make_room(root, length):
+    """Pruning opens every item, so it runs now and then, or when the counter says full."""
+    with contextlib.suppress(OSError):
+        if time.time() - os.path.getmtime(os.path.join(root, ".pruned")) < PRUNE_EVERY \
+                and stored_bytes(root) + length <= MAX_STORE:
+            return True
+    return prune(root, length)
+
+
+# The pictures a full store turned away, so that the page can say so.
+def left_out(root):
+    try:
+        with open(os.path.join(root, "full"), encoding="ascii") as f:
+            return f.read().split()
+    except (OSError, ValueError):
+        return []
+
+
+def leave_out(root, sha):
+    shas = left_out(root)
+    if sha not in shas:
+        write_file(os.path.join(root, "full"), "\n".join(shas + [sha]).encode())
+
+
+def room_again(root):
+    with contextlib.suppress(OSError):
+        os.unlink(os.path.join(root, "full"))
+
+
+# ---- pictures ---------------------------------------------------------------------------
+def sniff(data):
+    """(extension, width, height) by magic bytes, or None. SVG and everything else is refused."""
+    try:
+        if data[:8] == b"\x89PNG\r\n\x1a\n" and data[12:16] == b"IHDR":
+            return ("png", *struct.unpack(">II", data[16:24]))
+        if data[:6] in (b"GIF87a", b"GIF89a"):
+            return ("gif", *struct.unpack("<HH", data[6:10]))
+        if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+            kind = data[12:16]
+            if kind == b"VP8X":
+                return "webp", 1 + int.from_bytes(data[24:27], "little"), 1 + int.from_bytes(data[27:30], "little")
+            if kind == b"VP8L" and data[20:21] == b"\x2f":
+                bits = int.from_bytes(data[21:25], "little")
+                return "webp", 1 + (bits & 0x3FFF), 1 + ((bits >> 14) & 0x3FFF)
+            if kind == b"VP8 ":
+                w, h = struct.unpack("<HH", data[26:30])
+                return "webp", w & 0x3FFF, h & 0x3FFF
+        if data[:3] == b"\xff\xd8\xff":
+            at = 2
+            while at + 9 < len(data):
+                if data[at] != 0xFF:
+                    return None
+                marker = data[at + 1]
+                if marker == 0xFF:
+                    at += 1
+                    continue
+                if marker in (0x01, 0xD8) or 0xD0 <= marker <= 0xD7:
+                    at += 2
+                    continue
+                if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+                    h, w = struct.unpack(">HH", data[at + 5:at + 9])
+                    return "jpg", w, h
+                at += 2 + struct.unpack(">H", data[at + 2:at + 4])[0]
+    except struct.error:
+        pass
+    return None
+
+
+def read_picture(path):
+    """Bytes of a regular file. O_NOFOLLOW refuses a symlink, O_NONBLOCK a pipe that would hang."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as f:
+        info = os.fstat(f.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError("not a regular file")
+        if info.st_size > MAX_FILE:
+            raise OSError("larger than 20 MB")
+        return f.read(MAX_FILE + 1)
+
+
+def put(root, data, meta, again=False):
+    """Store one picture (call under the lock). Returns the new item, "known", "full" or None (refused)."""
+    found = sniff(data)
+    if not found or len(data) > MAX_FILE:
+        say(L("nem kép vagy túl nagy, kihagyva: ", "not a picture or too large, skipped: ") + meta["title"])
+        return None
+    ext, w, h = found
+    if not (0 < w <= 30000 and 0 < h <= 30000 and w * h <= MAX_PIXELS):
+        say(L("túl nagy felbontás, kihagyva: ", "too many pixels, skipped: ") + meta["title"])
+        return None
+    sha = hashlib.sha256(data).hexdigest()
+    same = twins(root, meta)
+    # Only the newest take counts: a page that went back to an earlier look is news again.
+    if same and same[-1].endswith(f"-{sha[:16]}.json"):
+        old = load(root, same[-1])
+        if old:
+            write_note(root, old, meta, again)
+        return "known"
+    if not make_room(root, len(data)):
+        leave_out(root, sha)
+        say(L("a tár megtelt csupa meg nem nézett képpel: nyisd meg a képoldalt",
+              "the store is full of unseen pictures: open the picture page"))
+        return "full"
+    total = stored_bytes(root)
+    if meta.get("label") is None and same:
+        # Before or after belongs to the page, a note to the one picture it was written on.
+        meta = dict(meta, label=(load(root, same[-1]) or {}).get("label"))
+    ident = new_id(meta, sha)
+    item = dict(meta, id=ident, file=f"{ident}.{ext}", sha=sha, size=len(data), w=w, h=h, added=time.time(), seen=None)
+    path = os.path.join(root, "items", item["file"])
+    write_file(path, data)
+    # A broken picture would be an empty card on the page, so it is decoded once here.
+    if subprocess.run(CONVERT + [f"{ext}:{item['file']}[0]", "null:"], cwd=os.path.dirname(path),
+                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+        os.unlink(path)
+        say(L("sérült kép, kihagyva: ", "broken picture, skipped: ") + meta["title"])
+        return None
+    save(root, item)
+    room_again(root)
+    total += len(data)
+    # One page shot over and over must not pile up: the takes in the middle go, never the first or the newest.
+    if len(same) >= MAX_UNSEEN_PER_KEY:
+        unseen = [i for i in (load(root, name) for name in same) if i and not i.get("seen")] + [item]
+        while len(unseen) > MAX_UNSEEN_PER_KEY:
+            old = unseen.pop(len(unseen) // 2)
+            remove(root, old)
+            total -= old["size"]
+    count_bytes(root, total)
+    return item
+
+
+def put_links(root, meta, again=False):
+    """A job with nothing to picture: a card with its addresses (call under the lock)."""
+    for name in twins(root, meta):
+        item = load(root, name)
+        if item and not item["file"] and not item.get("seen"):
+            write_note(root, item, meta, again)
+            return False
+    ident = new_id(meta, "")
+    save(root, dict(meta, id=ident, file="", sha="", size=0, w=0, h=0, added=time.time(), seen=None))
+    return True
+
+
+def shots_dir():
+    """Where ego-browser leaves its copies; only files in here may be deleted after storing."""
+    return os.path.join(tempfile.gettempdir(), f"fcc-shots-{os.getuid()}")
+
+
+def handed_over(path):
+    try:
+        folder = os.lstat(shots_dir())
+        return (stat.S_ISDIR(folder.st_mode) and folder.st_uid == os.getuid()
+                and os.path.dirname(os.path.abspath(path)) == os.path.abspath(shots_dir()))
+    except OSError:
+        return False
+
+
+def env_session():
+    for name in ("FCC_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"):
+        if os.environ.get(name):
+            return clean(os.environ[name], 200)
+    return ""
+
+
+def cmd_add(args):
+    root = store()
+    session = clean(args.session or env_session(), 200)
+    links = {}
+    for key in ("url", "before_url", "after_url"):
+        given = getattr(args, key)
+        links[key] = web_url(given)
+        if given and not links[key]:
+            say(L("csak http(s) cím adható meg: ", "only an http(s) address: ") + clean(given, 200))
+    if not args.files and not any(links.values()):
+        say(L("se kép, se cím", "neither a picture nor an address"))
+        return 2
+    if len(args.files) > MAX_CALL:
+        say(L(f"egyszerre legfeljebb {MAX_CALL} kép", f"at most {MAX_CALL} pictures a call"))
+    common = dict(links, source=args.source, session=session, job="", model="",
+                  variant=clean(args.variant, 64), group=clean(args.group or L("képek", "pictures"), 80))
+    if args.label:
+        # Before and after may share a title: they are two things, not two takes of one.
+        common.update(label=args.label, variant=f"{common['variant']}:{args.label}")
+    if args.note is not None:
+        common["note"] = clean(args.note, NOTE_MAX)
+    if args.task is not None or args.result is not None:
+        with locked(root):
+            write_words(root, session, args.source, common["group"],
+                        {"task": args.task, "result": args.result}, args.again)
+    if not args.files:
+        with locked(root):
+            new = put_links(root, dict(common, title=clean(args.title or args.group or L("oldal", "page")), name=""),
+                            args.again)
+        if new and not args.no_show:
+            auto_show()
+        return 0
+    added, failed = set(), 0
+    for path in args.files[:MAX_CALL]:
+        title = clean(args.title or os.path.splitext(os.path.basename(path))[0])
+        meta = dict(common, title=title, name=clean(os.path.basename(path)))
+        if args.consume and not handed_over(path):
+            say(L("a --consume csak az átadó mappából vesz át: ", "--consume only takes from the hand-over folder: ")
+                + clean(path, 300))
+            failed += 1
+            continue
+        try:
+            data = read_picture(path)
+            with locked(root):
+                result = put(root, data, meta, args.again)
+            if result in (None, "full"):
+                failed += 1
+            elif result != "known":
+                added.add(result["id"])
+        except OSError as error:
+            say(f"{clean(path, 300)}: {clean(error, 200)}")
+            failed += 1
+        if args.consume:
+            with contextlib.suppress(OSError):
+                os.unlink(path)
+    if added and not args.no_show:
+        auto_show()
+    return 1 if failed or len(args.files) > MAX_CALL else 0
+
+
+# ---- cloud jobs -------------------------------------------------------------------------
+def record(path):
+    out = {}
+    with contextlib.suppress(OSError), open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            key, sep, value = line.rstrip("\n").partition("=")
+            if sep:
+                out.setdefault(key, value)
+    return out
+
+
+def first_sentence(path):
+    """What a job was asked, from its task file: the first sentence of the first paragraph after the rules."""
+    text, rules = [], False
+    with contextlib.suppress(OSError), open(path, encoding="utf-8", errors="replace") as f:
+        for line in f.read(4000).splitlines():
+            if not text and re.fullmatch(r"\[[a-z ]+ rules\]", line):
+                rules = True
+            if rules:
+                rules = bool(line)   # a block of rules ends at its empty line
+                continue
+            bare = line.strip().lstrip("#").strip()
+            if bare:
+                text.append(bare)
+            if text and (not bare or line.lstrip().startswith("#")):
+                break
+    return re.split(r"(?<=[.!?])\s", " ".join(text), maxsplit=1)[0]
+
+
+def report_words(message):
+    """({"task", "result"}, [(path: note) lines]) of a report. A model wrote it: it is only ever text."""
+    words, pictures = {}, []
+    for line in message.splitlines():
+        head, sep, rest = line.partition(" ")
+        if head in ("TASK:", "RESULT:") and rest.strip():
+            words.setdefault(head[:-1].lower(), rest)
+        elif head == "PICTURE" and sep:
+            pictures.append(rest)
+    return words, pictures
+
+
+def cmd_cloud(args):
+    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]*", args.id):
+        say("invalid job ID")
+        return 2
+    workers = workers_root()
+    job = record(os.path.join(workers, ".cloud", args.id, "job"))
+    where, base = job.get("store", ""), job.get("base", "")
+    if not os.path.isdir(where) or not re.fullmatch(r"[0-9a-f]{40}([0-9a-f]{24})?", base):
+        say(L("nincs ilyen felhős feladat: ", "no such cloud job: ") + args.id)
+        return 1
+
+    def git(*cmd):
+        env = dict(os.environ, GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1")
+        return subprocess.run(["git", f"--git-dir={where}", *cmd], env=env, check=True, capture_output=True).stdout
+
+    ref = f"refs/fcc-cloud/{args.id}"
+    try:
+        commit = git("rev-parse", "--verify", "-q", ref + "^{commit}").decode().strip()
+    except subprocess.CalledProcessError:
+        commit = None   # nothing came back yet
+    root = store()
+    marker = os.path.join(root, "cloud", args.id)
+    session = clean(record(os.path.join(workers, ".server", args.id)).get("session") or env_session(), 200)
+    def recall():
+        try:
+            with open(marker, encoding="utf-8") as f:
+                state = json.load(f)
+        except (OSError, ValueError):
+            state = {}
+        return {"commit": state.get("commit"), "blobs": state.get("blobs", []), "refused": state.get("refused", []),
+                "words": state.get("words", {})}
+
+    report = git("log", "-1", "--no-show-signature", "--format=%B", commit).decode("utf-8", "replace") if commit else ""
+    words, pictured = report_words(report)
+    words.setdefault("task", first_sentence(os.path.join(workers, ".cloud", args.id, "task")) or None)
+    words["state"] = {"done": "done", "failed": "failed", "lost": "failed", "stopped": "failed",
+                      "queued": "working", "running": "working"}.get(job_state(workers, args.id))
+    words = {k: v for k, v in words.items() if v}
+
+    def tell(found):
+        """The words of the report; only what the job says anew, so that a later `note` stays."""
+        with locked(root):
+            state = recall()
+            told = state["words"]
+            cards = newest_takes(i for i in items(root) if i["source"] == "cloud" and i.get("job") == args.id)
+            owner = cards[0]["session"] if cards else session   # words stay with the pictures
+            ident = words_id(owner, "cloud", args.id)
+            there = load_words(root, ident + ".json")
+            new = {k: v for k, v in words.items() if not there or told.get(k) != v}
+            if new:
+                write_words(root, owner, "cloud", args.id, new)
+            notes = told.get("notes", {})
+            for line in pictured:
+                path = next((p for p, _ in found if line.startswith(p + ": ")), None)
+                if path is None:
+                    continue
+                note = clean(line[len(path) + 2:], NOTE_MAX)
+                for item in cards:
+                    if item["name"] == clean(path, 300) and ("note" not in item or notes.get(path) != note):
+                        write_note(root, item, {"note": note})
+                        notes[path] = note
+            state["words"] = dict(words, notes=notes)
+            if words or notes:
+                write_file(marker, json.dumps(state).encode())
+
+    def pictures():
+        raw = git("diff", "--raw", "-z", "--no-renames", "--no-abbrev", "--diff-filter=AM", base, commit, "--")
+        fields = raw.decode("utf-8", "replace").split("\0")
+        found = []
+        for info, path in zip(fields[::2], fields[1::2]):
+            _, mode, _, blob, _ = info.split()
+            if mode in ("100644", "100755") and re.search(r"(?i)\.(png|jpe?g|webp|gif)$", path):
+                found.append((path, blob))
+        return found
+
+    if not commit or recall()["commit"] == commit:
+        tell(pictures() if pictured else [])
+        return 0
+    found = pictures()
+    stems = [os.path.splitext(os.path.basename(p))[0] for p, _ in found]
+    state = recall()
+    todo = [(path, blob, stem) for (path, blob), stem in zip(found, stems)
+            if f"{blob} {path}" not in state["blobs"] and blob not in state["refused"]]
+    added, complete = set(), True
+    # In batches, so that a job with many pictures does not hold the lock and every one gets its turn.
+    for start in range(0, max(len(todo), 1), MAX_CALL):
+        with locked(root):
+            state = recall()
+            for path, blob, stem in todo[start:start + MAX_CALL]:
+                if f"{blob} {path}" in state["blobs"] or blob in state["refused"]:
+                    continue
+                # Two folders may hold the same file name; the folder then belongs to the title.
+                title = stem if stems.count(stem) == 1 else f"{os.path.basename(os.path.dirname(path))}/{stem}"
+                which = hashlib.sha256(path.encode()).hexdigest()[:12]   # a/shots/home.png and b/shots/home.png are two things
+                meta = dict(source="cloud", session=session, job=args.id, model=clean(job.get("model"), 40),
+                            group=clean(job.get("name") or args.id, 80), title=clean(title), name=clean(path, 300),
+                            url="", before_url="", after_url="", variant=which)
+                if int(git("cat-file", "-s", blob)) > MAX_FILE:
+                    say(L("20 MB-nál nagyobb, kihagyva: ", "larger than 20 MB, skipped: ") + meta["title"])
+                    result = None
+                else:
+                    result = put(root, git("cat-file", "blob", blob), meta)
+                if result == "full":
+                    complete = False   # tried again on the next call
+                elif result is None:
+                    state["refused"].append(blob)
+                else:
+                    state["blobs"].append(f"{blob} {path}")
+                    if result != "known":
+                        added.add(result["id"])
+            state["commit"] = commit if complete and start + MAX_CALL >= len(todo) else None
+            write_file(marker, json.dumps(state).encode())
+    tell(found)
+    if added:
+        print(f"{len(added)} " + L("új kép", "new pictures"))
+        if not args.no_show:
+            auto_show()
+    return 0
+
+
+def auto_show():
+    if os.environ.get("FCC_GALLERY", "").lower() != "off":
+        open_page(store())
+
+
+# ---- words ------------------------------------------------------------------------------
+def job_session(job, given):
+    record_of = record(os.path.join(workers_root(), ".server", job)) if job else {}
+    return clean(given or record_of.get("session") or env_session(), 200)
+
+
+def label_of(item):
+    """"before", "after" or "": as written, else from the file's name (elotte, utana)."""
+    if item.get("label") in LABELS:
+        return item["label"]
+    phase = shot_key(item)[2]
+    return "" if phase == 0.5 else LABELS[phase]
+
+
+def cmd_note(args):
+    root = store()
+    if args.job and not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]*", args.job):
+        say("invalid job ID")
+        return 2
+    given = {"task": args.task, "result": args.result, "state": args.state}
+    on_job = any(v is not None for v in given.values())
+    on_picture = args.note is not None or args.label is not None
+    if (args.picture is None) == on_picture or not (on_job or on_picture):
+        say(L("mit írjak? --task/--result/--state, vagy --picture a --note/--label mellé",
+              "write what? --task/--result/--state, or --picture with --note/--label"))
+        return 2
+    session = job_session(args.job, args.session)
+    group = clean(args.group, 80)
+    with locked(root):
+        found = items(root)
+        if args.job and not args.session:
+            session = next((i["session"] for i in found if i.get("job") == args.job), session)
+
+        def within(item):
+            return (item["session"] == session and (not args.source or item["source"] == args.source)
+                    and (not args.job or item.get("job") == args.job) and (not group or item["group"] == group))
+
+        if args.picture is not None:
+            takes = {}
+            for item in found:
+                takes.setdefault(key_of(item), []).append(item)
+            wanted = clean(args.picture)
+            hits = [card for card in takes.values() if any(i["id"] == args.picture for i in card)]
+            scope = [card for card in takes.values() if within(card[-1])]
+            for match in (str.__eq__, str.__contains__):
+                hits = hits or [card for card in scope if wanted
+                                and match(card[-1]["title"].casefold(), wanted.casefold())]
+            if len(hits) != 1:
+                say((L("több kép is lehet, add meg az azonosítót:", "more than one picture fits, give the id:") if hits
+                     else L("nincs ilyen kép: ", "no such picture: ") + wanted))
+                for card in hits:
+                    print(f"  {card[-1]['id']}  {card[-1]['group']} · {card[-1]['title']}", file=sys.stderr)
+                return 2
+            item = hits[0][-1]
+            write_note(root, item, {"note": args.note, "label": args.label}, args.again)
+            where = [(item["session"], item["source"], job_of(item))]
+        elif args.job:
+            where = [(session, "cloud", args.job)]
+        else:
+            group = group or L("képek", "pictures")
+            where = {(session, i["source"], job_of(i)) for i in found if within(i)}
+            where |= {(session, w["source"], w["key"]) for w in all_words(root) if w["source"]
+                      and w["session"] == session and w["key"] == group and args.source in (None, w["source"])}
+            if len(where) > 1:
+                say(L("több feladat is lehet, add meg: --job vagy --source", "more than one job fits, give --job or --source"))
+                for _, source, key in sorted(where):
+                    print(f"  --source {source}  {key}", file=sys.stderr)
+                return 2
+            where = list(where) or [(session, args.source or "", group)]
+        if on_job:
+            write_words(root, *where[0], given, args.again)
+    return 0
+
+
+def cmd_list(args):
+    root = store()
+    wanted = clean(args.session, 200) if args.session else None
+    written = {(w["session"], w["source"], w["key"]): w for w in all_words(root)}
+
+    def head(session, source, key, group, words):
+        which = f"--job {key}" if key != group else f"--group {json.dumps(group, ensure_ascii=False)}"
+        state = f"  [{words['state']}]" if words.get("state") else ""
+        print(f"{session or '-'}  {source or '-'}  {which}{state}")
+        for field in JOB_WORDS:
+            if words.get(field):
+                print(f"  {field}: {words[field]}")
+
+    for session, source, found in jobs_of(items(root)):
+        key = job_of(found[0])
+        words = written.pop((session, source, key), None) or written.pop((session, "", key), {})
+        if wanted not in (None, session):
+            continue
+        head(session, source, key, found[0]["group"], words)
+        for item in newest_takes(found):
+            label, note = label_of(item), item.get("note")
+            print(f"  {item['id']}  {item['title']}" + (f"  [{label}]" if label else "") + (f"  {note}" if note else ""))
+    for (session, source, key), words in written.items():
+        if wanted in (None, session) and any(words.get(k) for k in (*JOB_WORDS, "state")):
+            head(session, source, key, key, words)
+    return 0
+
+
+# ---- grouping ------------------------------------------------------------------
+WORDS = {"before": 0, "elotte": 0, "előtte": 0, "after": 1, "utana": 1, "utána": 1}
+PHONE_NAME = re.compile(r"(?i)(?<![0-9])(3[2-9][0-9]|4[0-3][0-9])(?![0-9])|mobile?|phone|telefon")
+
+
+def is_phone(item):
+    """By its width; a sharp screen gives two or three times that, then the name has to say so too."""
+    return item["w"] <= 600 or (item["w"] <= 1300 and item["h"] > item["w"] * 1.3
+                                and bool(PHONE_NAME.search(item.get("name") or item["title"])))
+
+
+DEVICES = {"mobile": 0, "mobil": 0, "phone": 0, "telefon": 0, "desktop": 1, "asztali": 1}
+
+
+def shot_key(item):
+    """(subject, width class, before/after): what puts the shots of one page side by side."""
+    words = [w for w in re.split(r"[\s_·./\-]+", item["title"].lower()) if w]
+    subject, width, phase = [], None, 0.5
+    for word in words:
+        number = re.fullmatch(r"(\d{3,4})(px)?", word)
+        if word in WORDS:
+            phase = WORDS[word]
+        elif word in DEVICES:
+            width = DEVICES[word]
+        elif number:
+            width = 0 if int(number[1]) <= 600 else 1
+        else:
+            subject.append(word)
+    if width is None:
+        width = 0 if is_phone(item) else 1
+    if item.get("label") in LABELS:
+        phase = LABELS.index(item["label"])
+    return " ".join(subject), width, phase
+
+
+def ordered(found):
+    """Grouped by job, the shots of one page together, phone before desktop, before before after."""
+    first_group, first_subject = {}, {}
+    for item in found:
+        first_group.setdefault(item["group"], item["id"])
+        first_subject.setdefault((item["group"], shot_key(item)[0]), item["id"])
+    return sorted(found, key=lambda i: (first_group[i["group"]], first_subject[(i["group"], shot_key(i)[0])],
+                                        shot_key(i)[1:], i["id"]))
+
+
+# ---- the live page: one server a machine --------------------------------------------------------
+STYLE = """
+:root{color-scheme:dark;--bg:#0d1013;--panel:#161b20;--line:#262d35;--ink:#eef1f3;--soft:#c3cbd2;--mute:#929da7;
+--accent:#2dd4bf;--on-accent:#04201c;--work:#f0b44c;--fail:#ff8a8a;--note:#dcf3ee;--note-ink:#0c2a26;--bar:68px}
+*{box-sizing:border-box}
+html{scroll-padding-top:calc(var(--bar) + 16px)}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+overflow-wrap:anywhere;-webkit-text-size-adjust:100%}
+[hidden]{display:none!important}
+.sr{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+button,.live,.dead{font:inherit;font-size:14px;min-height:44px;min-width:44px;display:inline-flex;align-items:center;justify-content:center;gap:8px}
+button,.live{padding:0 16px;border-radius:10px;border:1px solid var(--line);background:var(--panel);color:var(--ink);cursor:pointer;text-decoration:none}
+button:hover,.live:hover{border-color:#44505c}
+:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
+.top{position:sticky;top:0;z-index:20;display:flex;flex-wrap:wrap;gap:10px;align-items:center;min-height:var(--bar);
+padding:10px clamp(14px,3vw,40px);background:var(--bg);border-bottom:1px solid var(--line)}
+.top h1{margin:0 auto 0 0;white-space:nowrap;font-size:22px;font-weight:800;letter-spacing:-.02em}
+.filter{display:flex;padding:3px;gap:3px;border-radius:13px;background:var(--panel)}
+.filter button{border:0;background:none;min-height:44px;color:var(--soft)}
+.filter button[aria-pressed=true]{background:var(--accent);color:var(--on-accent);font-weight:700}
+.page{max-width:1480px;margin:0 auto;padding:0 clamp(14px,3vw,40px) 120px}
+.index{display:none}
+@media(min-width:1200px){
+ .page{display:grid;grid-template-columns:232px minmax(0,1fr);gap:56px}
+ .page:has(#empty:not([hidden])){display:block}.page:has(#empty:not([hidden]))>.index{display:none}
+ .index{display:block;position:sticky;top:var(--bar);align-self:start;max-height:calc(100vh - var(--bar));overflow:auto;padding:44px 4px 30px}
+}
+.index a{display:grid;grid-template-columns:10px 1fr;gap:10px;min-height:44px;padding:9px 8px;border-radius:9px;color:var(--mute);
+font-size:13.5px;line-height:1.35;text-decoration:none}
+.index a span{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.index a:hover{color:var(--ink)}
+.index a[aria-current=true]{background:var(--panel);color:var(--ink);font-weight:600}
+.index i{width:8px;height:8px;margin-top:5px;border-radius:50%;background:#4b5661}
+.index a.new i{background:var(--accent)}
+.main{min-width:0}
+/* one task: a headline, what became of it, then the pictures */
+.task{padding:52px 0 64px;border-bottom:1px solid var(--line)}
+.task:last-child{border-bottom:0}
+.story{max-width:760px;margin-bottom:30px}
+.facts{display:flex;flex-wrap:wrap;align-items:center;gap:4px 16px;margin:0 0 12px;font-size:14px;color:var(--mute)}
+.state{display:inline-flex;align-items:center;gap:7px;font-weight:700;color:var(--accent)}
+.state::before{content:"";width:9px;height:9px;border-radius:50%;background:currentColor}
+.state.working{color:var(--work)}.state.working::before{background:none;border:2px solid currentColor;animation:wait 1.6s ease-in-out infinite}
+.state.failed{color:var(--fail)}.state.failed::before{border-radius:1px;transform:rotate(45deg)}
+@keyframes wait{50%{opacity:.3}}
+.count{color:var(--ink)}
+.ask{margin:0;font-size:clamp(26px,3.6vw,40px);line-height:1.12;font-weight:800;letter-spacing:-.028em;text-wrap:balance;hyphens:auto;scroll-margin-top:100px}
+.got{margin:14px 0 0;font-size:clamp(16px,1.5vw,19px);color:var(--soft);max-width:62ch;text-wrap:pretty}
+.story .seen-task{margin-top:18px}
+.seen-task::before,#all-seen::before{content:"";width:11px;height:6px;border:solid var(--accent);border-width:0 0 2px 2px;transform:translateY(-2px) rotate(-45deg)}
+/* pictures */
+.stage{display:flex;flex-direction:column;gap:44px}
+.hero{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));column-gap:20px;row-gap:36px;align-items:start}
+.shot{margin:0;min-width:0;position:relative}
+.hero>.shot{grid-column:1/-1}
+.hero>.desk:only-child{grid-column:1/12}
+.hero:has(>.desk):has(>.phone)>.desk{grid-area:1/1/2/11}
+.hero:has(>.desk):has(>.phone)>.phone{grid-area:1/10/2/13;align-self:end;z-index:2;margin-top:104px}
+.hero:has(>.desk):has(>.phone)>.desk>figcaption,.hero:has(>.desk):has(>.phone)>.desk>.note{margin-right:12%}
+.hero>.desk+.desk{grid-column:9/13;align-self:end}
+.hero:has(>.desk+.desk)>.desk:first-child{grid-column:1/9}
+.hero>.phone:first-child:not(:only-child){grid-column:1/5;width:100%;max-width:300px}
+.hero>.phone+.phone{grid-column:5/9;width:100%;max-width:300px;margin-top:56px}
+.hero>.phone:only-child{display:grid;grid-template-columns:minmax(0,280px) minmax(0,1fr);grid-template-rows:auto 1fr;column-gap:8px}
+.hero>.phone:only-child>.frame{grid-area:1/1/3/2}
+.hero>.phone:only-child>figcaption{grid-area:3/1}
+.hero>.phone:only-child>.note{grid-area:2/2;align-self:center;margin:0 0 0 -14px}
+.hero>.phone:only-child>.note::before{left:-8px;top:18px}
+.rest{display:flex;flex-wrap:wrap;gap:34px 22px;align-items:flex-start}
+/* growth and basis follow the shapes, so what shares a line is about equally tall */
+.rest>.desk{flex:1.6 1 320px;max-width:520px}
+.rest>.phone{flex:.47 1 110px;max-width:158px}
+.rest>.desk:only-child{flex-grow:0;flex-basis:580px;max-width:100%}
+.phone>figcaption>.cap{flex-basis:100%;margin-top:4px}
+.frame{position:relative;border-radius:12px;overflow:hidden;background:var(--panel);box-shadow:0 0 0 1px #343d46,0 18px 40px -18px #000}
+.chrome{display:flex;align-items:center;gap:6px;height:30px;padding:0 12px;font-size:12px;color:var(--mute);white-space:nowrap}
+.chrome i{width:8px;height:8px;flex:none;border-radius:50%;background:#414b55}
+.chrome span{margin-left:10px;overflow:hidden;text-overflow:ellipsis}
+.open{display:block;width:100%;padding:0;border:0;border-radius:0;background:none;cursor:zoom-in;overflow:hidden}
+.open img{display:block;width:100%;height:100%;object-fit:cover;object-position:top}
+/* both layers of a slider: the width of the box, top aligned, never stretched */
+.compare img{display:block;width:100%;height:auto;min-height:100%;object-fit:contain;object-position:top;background:var(--panel)}
+.desk .open,.desk .compare{aspect-ratio:16/10}
+.phone .open,.phone .compare{aspect-ratio:390/844}
+.open img{transition:transform .25s ease}
+.open:hover img{transform:scale(1.012)}
+.open:focus-visible,.handle:focus-visible{outline-offset:-4px}
+.phone>.frame{padding:7px;border-radius:32px;background:#232a31;box-shadow:0 0 0 1px #46515c,0 22px 44px -16px #000}
+.phone .open,.phone .compare{border-radius:26px}
+.compare{position:relative;overflow:hidden;touch-action:pan-y;cursor:ew-resize;user-select:none;-webkit-user-select:none;--pos:50%}
+.compare img{position:absolute;top:0;left:0;pointer-events:none}
+.compare .before{clip-path:inset(0 calc(100% - var(--pos)) 0 0)}
+.label{position:absolute;top:12px;padding:3px 11px;border-radius:7px;background:#0d1013e6;color:var(--ink);font-size:13px;font-weight:700;pointer-events:none}
+.label.l{left:12px}.label.r{right:12px}
+.phone .label{font-size:12px;padding:2px 8px}.phone .label.l{left:8px}.phone .label.r{right:8px}
+.handle{position:absolute;top:0;bottom:0;left:var(--pos);width:44px;margin-left:-22px}
+.handle::before{content:"";position:absolute;top:0;bottom:0;left:21px;width:2px;background:var(--accent)}
+.handle::after{content:"‹ ›";position:absolute;top:50%;left:0;width:44px;height:44px;margin-top:-22px;border-radius:50%;
+background:var(--accent);color:var(--on-accent);font:800 20px/40px system-ui,sans-serif;text-align:center;white-space:pre}
+.note{position:relative;z-index:1;width:fit-content;max-width:min(36ch,calc(100% - 24px));margin:-20px 0 0 18px;padding:11px 16px 12px 46px;
+border-radius:4px 14px 14px 14px;background:var(--note);color:var(--note-ink);font-size:15px;line-height:1.4;font-weight:550;
+transform:rotate(-.8deg);box-shadow:0 10px 24px -10px #000,0 0 0 1px #0c2a2640}
+.note::before{content:"";position:absolute;left:16px;top:-8px;border:8px solid transparent;border-top:0;border-bottom-color:var(--note)}
+.phone:not(:only-child)>.note::before{left:22px}
+.note::after{content:"";position:absolute;left:15px;top:15px;width:19px;height:13px;border-radius:5px;background:#0f766e;
+clip-path:polygon(0 0,100% 0,100% 80%,45% 80%,15% 100%,20% 80%,0 80%)}
+.phone>.note{margin-left:-6px;padding-left:40px;max-width:calc(100% + 6px);font-size:14px}
+.phone>.note::after{left:13px}
+.shot figcaption{display:flex;flex-wrap:wrap;align-items:center;gap:2px 12px;margin-top:8px;min-height:44px;font-size:14px;color:var(--mute)}
+.cap{margin-right:auto;min-width:0}
+.shot.new .cap::before{content:"";display:inline-block;width:8px;height:8px;margin-right:8px;border-radius:50%;background:var(--accent)}
+.shot figcaption button,.shot figcaption .live{background:none}
+.live{color:var(--accent)!important}
+.live::after{content:"↗"}
+.dead{color:var(--mute)}
+.tag{padding:0 8px;border-radius:7px;font-size:12px;font-weight:700;background:var(--accent);color:var(--on-accent)}.tag.before{background:var(--work)}
+.links>.nopic{padding:30px 20px;color:var(--soft);font-weight:700}
+.rest>.links{flex:1 1 320px;max-width:520px}
+.sess{opacity:.75;font-size:12px}
+.full{margin:24px 0 0;padding:12px 16px;border:1px solid var(--work);border-radius:10px;color:var(--work)}
+.more{margin:28px auto 0;display:flex}
+.nopic{margin:0;max-width:760px;padding:34px 24px;border:1px dashed #3a444e;border-radius:12px;color:var(--mute);text-align:center}
+body.only-new .task.seen{display:none}
+/* nothing new */
+.empty{padding:72px 0;text-align:center}
+.art{position:relative;width:min(340px,100%);height:200px;margin:0 auto 34px}
+.art i{position:absolute;display:block;border:2px solid #38434e;background:var(--bg)}
+.art i:first-child{inset:0 40px 22px 0;border-radius:14px;border-top-width:20px}
+.art i:nth-child(2){right:4px;bottom:0;width:86px;height:160px;border-width:6px;border-radius:22px}
+.art i:nth-child(3){left:calc(50% - 66px);top:54px;width:64px;height:64px;border-radius:50%;border-color:var(--accent)}
+.art i:nth-child(4){left:calc(50% - 50px);top:74px;width:32px;height:17px;border:solid var(--accent);border-width:0 0 4px 4px;background:none;transform:rotate(-45deg)}
+.empty h2{margin:0 0 10px;font-size:clamp(28px,4vw,40px);font-weight:800;letter-spacing:-.028em;line-height:1.15}
+.empty p{max-width:44ch;margin:0 auto 22px;color:var(--soft)}
+/* enlarged */
+dialog{position:fixed;inset:0;width:100%;height:100%;height:100dvh;max-width:none;max-height:none;margin:0;padding:0;border:0;background:#07090b;color:var(--ink)}
+dialog[open]{display:grid;grid-template-columns:minmax(0,1fr) 360px;grid-template-rows:minmax(0,1fr);animation:in .16s ease}
+@keyframes in{from{opacity:0;transform:scale(.99)}}
+.big{position:relative;min-height:0;overflow:auto;display:flex;padding:24px;touch-action:pan-y pinch-zoom}
+.big>img{margin:auto;max-width:100%;max-height:100%;min-width:0;min-height:0;cursor:zoom-in}
+.big.full>img{max-height:none;cursor:zoom-out}
+.big>.compare{margin:auto;flex:none;border-radius:10px}
+.side{display:flex;flex-direction:column;gap:14px;overflow:auto;padding:20px 24px;background:var(--panel);border-left:1px solid var(--line)}
+.side h2{margin:0;font-size:22px;line-height:1.2;font-weight:800;letter-spacing:-.02em}
+.side p{margin:0}.side .outcome{color:var(--soft);font-size:15px}
+.side .which{color:var(--mute);font-size:14px}
+.side .note{margin:6px 0 0;max-width:100%;width:auto;border-radius:12px}
+.side .note::before{display:none}
+.nav,.extra{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.nav output{margin:0 4px;color:var(--mute);font-size:14px;font-variant-numeric:tabular-nums}
+.nav .close{margin-left:auto}
+@media(max-width:800px){
+ dialog[open]{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,62%) minmax(0,38%)}
+ .big{padding:10px}
+ .side{border-left:0;border-top:1px solid var(--line);padding:12px 16px}
+ .side .nav,.side .note{order:-1}
+ .side .note{flex:none}
+}
+@media(max-width:700px){
+ :root{--bar:118px}
+ .top{gap:4px 10px;padding-top:8px;padding-bottom:8px}
+ .top h1{flex:1 0 100%}
+ .top .filter{order:3}.top #all-seen{order:4;margin-left:auto}
+ .task{padding:36px 0 44px}
+ .story{margin-bottom:22px}
+ .hero{display:flex;flex-direction:column;align-items:stretch;gap:30px}
+ .hero>.shot{margin:0;width:100%}
+ .hero>.desk>figcaption,.hero>.desk>.note{margin-right:0!important}
+ .stage .hero.hero>.shot.phone{grid-area:auto;width:min(68%,270px);max-width:none;align-self:center;margin:0}
+ .hero>.phone:only-child{display:block}
+ .hero>.phone:only-child>.note{margin:-20px 0 0 -6px}
+ .hero>.phone:only-child>.note::before{left:16px;top:-8px}
+ .rest>.desk,.rest>.desk:only-child{flex:1 0 100%;max-width:none}
+ .shot>figcaption>.cap{flex-basis:100%;margin-top:4px}
+ .rest{justify-content:space-between}
+ .rest>.phone{flex:0 1 calc(50% - 11px);max-width:none}
+}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}.open:hover img{transform:none}}
+"""
+
+# The words the script itself writes, then the script.
+SCRIPT = "const T = %s;\n" % json.dumps({
+    "title": L("Képek", "Pictures"), "before": L("előtte", "before"),
+    "allSeen": L("Mindent láttál.", "You have seen everything."), "noPictures": L("Még nincs kép.", "No pictures yet."),
+    "busy": L("feladaton most is dolgozunk.", "jobs are still being worked on."),
+    "later": L("Ha új kép készül, itt jelenik meg magától.", "A new picture shows up here by itself."),
+    "divider": L("Előtte és utána elválasztó", "Divider between before and after"),
+    "earlier": L("Korábbi változat", "Earlier take"), "newest": L("Vissza a legújabbra", "Back to the newest")})
+SCRIPT += r"""
+'use strict';
+const $ = (s, el = document) => el.querySelector(s), $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const token = $('meta[name=fcc-token]').content;
+const list = $('#list'), view = $('#view'), big = $('.big', view), index = $('#index');
+const places = new Map();   // slider place by the picture's key, which a new take keeps
+let filter = 'new';
+try { filter = localStorage.getItem('fcc-filter') || 'new'; } catch (e) {}
+let drag = null, pending = null, open = null, swipe = null;
+let version = $('main').dataset.version, limit = 60, queue = Promise.resolve();
+
+const byKey = key => $$('[data-key]:not(.compare)', list).find(el => el.dataset.key === key);
+const visibleShots = () => $$('.shot:not(.links)', list).filter(f => f.offsetParent);
+
+function setPlace(key, value) {
+  value = Math.min(100, Math.max(0, value));
+  places.set(key, value);
+  for (const c of $$('.compare')) {
+    if (c.dataset.key !== key) continue;
+    c.style.setProperty('--pos', value + '%');
+    const h = $('.handle', c);
+    h.setAttribute('aria-valuenow', Math.round(value));
+    h.setAttribute('aria-valuetext', Math.round(value) + '% ' + T.before);
+  }
+}
+
+/* A picture wider than its frame would lose its sides: the frame then takes the picture's shape. */
+function shape() {
+  for (const box of $$('.open,.compare', list)) {
+    const img = $('img', box), w = +img.getAttribute('width'), h = +img.getAttribute('height');
+    if (w / h > (box.closest('.phone') ? 390 / 844 : 1.6) * 1.08) box.style.aspectRatio = w + ' / ' + h;
+  }
+}
+
+/* After every new list: put back what the reader had. */
+function decorate() {
+  document.body.classList.toggle('only-new', filter === 'new');
+  for (const b of $$('.filter [data-filter]')) b.setAttribute('aria-pressed', b.dataset.filter === filter);
+  shape();
+  for (const [key, value] of places) setPlace(key, value);
+  const tasks = $$('.task', list), fresh = $$('.task.new', list).length;
+  $('#n-new').textContent = fresh;
+  document.title = (fresh ? '(' + fresh + ') ' : '') + T.title;
+  $('#all-seen').hidden = !fresh;
+  $('#empty').hidden = !!(filter === 'all' ? tasks.length : fresh);
+  $('#empty h2').textContent = tasks.length ? T.allSeen : T.noPictures;
+  $('#empty [data-filter]').hidden = !tasks.length;
+  const busy = $$('.task .state.working', list).length;
+  $('#empty-text').textContent = (busy ? busy + ' ' + T.busy + ' ' : '') + T.later;
+  buildIndex();
+}
+
+function buildIndex() {
+  const scroll = index.scrollTop;
+  index.replaceChildren(...$$('.task', list).filter(t => t.offsetParent).map(task => {
+    const a = document.createElement('a'), dot = document.createElement('i'), text = document.createElement('span');
+    a.href = '#' + task.id;
+    a.dataset.task = task.id;
+    a.className = task.classList.contains('new') ? 'new' : 'seen';
+    text.textContent = $('.ask', task).textContent;
+    a.append(dot, text);
+    return a;
+  }));
+  index.scrollTop = scroll;
+  spy();
+}
+
+function spy() {
+  const tasks = $$('.task', list).filter(t => t.offsetParent);
+  let now = tasks[0];
+  for (const t of tasks) if (t.getBoundingClientRect().top < innerHeight * .35) now = t;
+  for (const a of index.children) {
+    const on = !!now && a.dataset.task === now.id;
+    if (on === (a.getAttribute('aria-current') === 'true')) continue;
+    if (on) a.setAttribute('aria-current', 'true'); else a.removeAttribute('aria-current');
+    if (on && index.offsetParent) {
+      const r = a.getBoundingClientRect(), box = index.getBoundingClientRect();
+      if (r.top < box.top || r.bottom > box.bottom) index.scrollTop += r.top - box.top - box.height / 2;
+    }
+  }
+}
+
+/* The server's new list. Held back while a slider is being dragged. */
+function replaceList(html) {
+  if (drag) { pending = html; return; }
+  const el = document.activeElement;
+  const inside = list.contains(el) && el.dataset.role;
+  const held = inside ? [el.closest('[data-key]:not(.compare)')?.dataset.key, el.dataset.role] : null;
+  const anchor = $$('.task', list).find(t => t.offsetParent && t.getBoundingClientRect().bottom > 80);
+  const was = anchor && [anchor.dataset.key, anchor.getBoundingClientRect().top];
+  list.innerHTML = html;
+  decorate();
+  const again = was && byKey(was[0]);
+  if (again && again.offsetParent) {
+    const moved = again.getBoundingClientRect().top - was[1];
+    if (Math.abs(moved) > 1) scrollBy({top: moved, behavior: 'instant'});
+  }
+  if (held) {
+    const box = held[0] ? byKey(held[0]) : list;
+    const target = box && $('[data-role="' + held[1] + '"]', box);
+    if (target) target.focus({preventScroll: true});
+  }
+  if (view.open) refreshView();
+}
+
+/* One request at a time, so that an older answer never overtakes a newer one. */
+function poll() {
+  queue = queue.then(async () => {
+    try {
+      const data = await (await fetch('/state?n=' + limit + '&v=' + encodeURIComponent(version))).json();
+      if (data.version !== version) { version = data.version; replaceList(data.html); }
+    } catch (e) {}
+  });
+  return queue;
+}
+
+async function markSeen(tasks) {
+  const ids = tasks.flatMap(t => $$('.shot.new', t)).flatMap(f => f.dataset.ids.split(' '));
+  const all = $$('.task', list).filter(t => t.offsetParent);
+  const marked = new Set(tasks.map(t => t.dataset.key));
+  const next = all.slice(all.indexOf(tasks[0]) + 1).find(t => !marked.has(t.dataset.key));
+  const key = next && next.dataset.key;
+  if (ids.length) {
+    const reply = await fetch('/seen', {method: 'POST', headers: {'X-Token': token}, body: JSON.stringify({ids})});
+    // A restarted server has a new token: load the page again, once.
+    if (reply.status === 403 && !sessionStorage.getItem('fcc-reloaded')) {
+      sessionStorage.setItem('fcc-reloaded', '1');
+      location.reload();
+      return;
+    }
+    if (reply.ok) sessionStorage.removeItem('fcc-reloaded');
+  }
+  await poll();
+  const to = filter === 'new' && tasks.length === 1 && key && byKey(key);
+  if (to) { const h = $('.ask', to); h.focus({preventScroll: true}); h.scrollIntoView({block: 'start'}); }
+}
+
+/* ---- enlarged view ---- */
+function takes(shot) {
+  const earlier = shot && $('.earlier', shot);
+  return earlier ? earlier.dataset.shots.split(' ') : [];
+}
+
+const seenBy = shot => shot.innerHTML + shot.closest('.task').querySelector('.story').textContent;
+
+function show(key, take = null) {
+  const shot = byKey(key);
+  if (!shot) return;
+  const task = shot.closest('.task'), old = takes(shot);
+  if (take !== null && !old[take]) take = null;
+  open = {key, take, html: seenBy(shot)};
+  big.classList.remove('full');
+  const compare = $('.compare', shot);
+  if (compare && take === null) {
+    const copy = compare.cloneNode(true);
+    copy.removeAttribute('style');
+    $('.handle', copy).removeAttribute('aria-labelledby');
+    $('.handle', copy).setAttribute('aria-label', T.divider);
+    big.replaceChildren(copy);
+    fit();
+  } else {
+    const img = new Image();
+    img.src = take === null ? $('.open img', shot).getAttribute('src') : old[take];
+    img.alt = $('.cap', shot).textContent;
+    big.replaceChildren(img);
+  }
+  $('#v-ask').textContent = $('.ask', task).textContent;
+  $('.outcome', view).textContent = $('.got', task)?.textContent || '';
+  $('.which', view).textContent = (take === null ? '' : T.earlier + ' ' + (take + 1) + '/' + old.length + ' · ') + $('.cap', shot).textContent;
+  const note = $('.note', shot), mine = $('.side .note', view);
+  mine.hidden = !note || take !== null;
+  mine.textContent = note ? note.textContent : '';
+  const links = $$('.live,.dead', shot).map(x => x.cloneNode(true));
+  for (const l of links) delete l.dataset.role;
+  if (old.length) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.dataset.take = take === null ? old.length - 1 : '';
+    b.textContent = take === null ? $('.earlier', shot).textContent : T.newest;
+    links.unshift(b);
+  }
+  $('.extra', view).replaceChildren(...links);
+  const all = visibleShots(), at = all.indexOf(shot);
+  $('output', view).textContent = take !== null ? (take + 1) + ' / ' + old.length : at < 0 ? '' : (at + 1) + ' / ' + all.length;
+  if (compare && take === null) setPlace(key, places.has(key) ? places.get(key) : 50);
+  if (!view.open) { view.showModal(); if (compare) fit(); }
+}
+
+function fit() {   // a compare has no size of its own: the largest box of the after picture's shape that fits
+  const c = $('.compare', big);
+  if (!c || !big.clientWidth) return;
+  const img = $('img.after', c), ratio = img.getAttribute('width') / img.getAttribute('height');
+  const pad = 2 * parseFloat(getComputedStyle(big).paddingLeft);
+  const room = big.clientWidth - pad, height = big.clientHeight - pad;
+  // A whole long page would become a thread: it gets a readable width and scrolls.
+  const long = ratio < .4;
+  const w = long ? Math.min(room, 420) : Math.min(room, height * ratio);
+  c.style.width = w + 'px';
+  c.style.height = w / ratio + 'px';
+}
+
+function refreshView() {
+  const shot = byKey(open.key);
+  if (!shot) return;   // gone from the list: keep what is being looked at
+  const plain = s => s.replace(/ (style|aria-valuenow|aria-valuetext)="[^"]*"/g, '');
+  if (plain(seenBy(shot)) !== plain(open.html)) {
+    const full = big.classList.contains('full'), role = view.contains(document.activeElement) && document.activeElement.closest('.handle');
+    show(open.key, open.take);
+    big.classList.toggle('full', full);
+    if (role) $('.handle', big)?.focus({preventScroll: true});
+  }
+}
+
+function step(n) {
+  if (open.take !== null) {
+    const count = takes(byKey(open.key)).length;
+    if (count) return show(open.key, (open.take + n + count) % count);
+  }
+  const all = visibleShots();
+  if (!all.length) return;
+  const at = all.findIndex(f => f.dataset.key === open.key);
+  show(all[(at + n + all.length) % all.length].dataset.key);
+}
+
+view.addEventListener('close', () => {
+  const shot = open && byKey(open.key);
+  if (shot && shot.offsetParent) {
+    const b = $('.open,.handle', shot);
+    if (b) b.focus({preventScroll: true});
+    shot.scrollIntoView({block: 'nearest'});
+  }
+  open = null;
+  big.replaceChildren();
+});
+
+/* ---- one listener for each kind of event ---- */
+document.addEventListener('click', e => {
+  const t = e.target.closest('button,a,.big>img');
+  if (!t) return;
+  if (t.dataset.filter) {
+    filter = t.dataset.filter;
+    try { localStorage.setItem('fcc-filter', filter); } catch (x) {}
+    decorate();
+    scrollTo(0, 0);
+  } else if (t.id === 'all-seen') markSeen($$('.task.new', list));
+  else if (t.classList.contains('seen-task')) markSeen([t.closest('.task')]);
+  else if (t.classList.contains('more')) { limit += 60; poll(); }
+  else if (t.classList.contains('open') || t.classList.contains('zoom')) show(t.closest('.shot').dataset.key);
+  else if (t.classList.contains('earlier')) show(t.closest('.shot').dataset.key, takes(t.closest('.shot')).length - 1);
+  else if (t.classList.contains('close')) view.close();
+  else if (t.dataset.step) step(+t.dataset.step);
+  else if (t.dataset.take !== undefined) show(open.key, t.dataset.take === '' ? null : +t.dataset.take);
+  else if (t.matches('.big>img')) big.classList.toggle('full');
+});
+
+function follow(e) {
+  const box = drag.compare.isConnected ? drag.compare.getBoundingClientRect() : null;
+  if (box && box.width) setPlace(drag.key, (e.clientX - box.left) / box.width * 100);
+}
+document.addEventListener('pointerdown', e => {
+  const c = e.target.closest('.compare');
+  if (c && e.button === 0) {
+    drag = {key: c.dataset.key, compare: c, x: e.clientX, y: e.clientY, live: e.pointerType === 'mouse' || !!e.target.closest('.handle')};
+    if (drag.live) follow(e);
+    $('.handle', c).focus({preventScroll: true});
+  } else if (e.target.closest('.big') && !big.classList.contains('full')) swipe = {x: e.clientX, y: e.clientY};
+});
+document.addEventListener('pointermove', e => {
+  if (!drag) return;
+  // A finger that goes up or down is scrolling the page, not dragging.
+  if (!drag.live) drag.live = Math.abs(e.clientX - drag.x) > 6 && Math.abs(e.clientX - drag.x) > Math.abs(e.clientY - drag.y);
+  if (drag.live) follow(e);
+});
+function release(e) {
+  if (drag && drag.live && e.type === 'pointerup') follow(e);
+  drag = null;
+  if (swipe && e.type === 'pointerup') {
+    const dx = e.clientX - swipe.x, dy = e.clientY - swipe.y;
+    if (Math.abs(dx) > 50 && Math.abs(dx) > 1.5 * Math.abs(dy)) step(dx < 0 ? 1 : -1);
+  }
+  swipe = null;
+  if (pending !== null) { const html = pending; pending = null; replaceList(html); }
+}
+document.addEventListener('pointerup', release);
+document.addEventListener('pointercancel', release);
+document.addEventListener('dragstart', e => { if (e.target.closest('.big,.compare')) e.preventDefault(); });
+
+document.addEventListener('keydown', e => {
+  const h = e.target.closest('.handle');
+  if (h) {
+    const key = h.closest('.compare').dataset.key, now = places.has(key) ? places.get(key) : 50;
+    const to = {ArrowLeft: now - 5, ArrowDown: now - 5, ArrowRight: now + 5, ArrowUp: now + 5,
+                PageDown: now - 20, PageUp: now + 20, Home: 0, End: 100}[e.key];
+    if (to !== undefined) { e.preventDefault(); setPlace(key, to); return; }
+    if (e.key === 'Enter' && !view.open) { e.preventDefault(); show(h.closest('.shot').dataset.key); return; }
+  }
+  if (view.open && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); step(e.key === 'ArrowRight' ? 1 : -1); }
+});
+addEventListener('scroll', spy, {passive: true});
+addEventListener('resize', () => { fit(); spy(); });
+
+decorate();
+setInterval(poll, 2000);
+"""
+
+
+def web_url(value):
+    """An http(s) address with a host, or "": nothing else may become a link."""
+    value = str(value or "").strip()
+    if len(value) > 500 or any(c.isspace() or unicodedata.category(c).startswith("C") for c in value):
+        return ""
+    try:
+        parts = urllib.parse.urlsplit(value)
+        parts.port   # raises on a port that is not a number
+    except ValueError:
+        return ""
+    return value if parts.scheme in ("http", "https") and parts.hostname and not parts.username else ""
+
+
+def local_host(name):
+    return name in ("localhost", "127.0.0.1") or (name or "").endswith(".localhost")
+
+
+def portless_routes():
+    """(proxy port, {name: app port}) from portless's own files, or None without them."""
+    where = os.environ.get("PORTLESS_STATE_DIR") or os.path.expanduser("~/.portless")
+    try:
+        with open(os.path.join(where, "proxy.port"), encoding="ascii") as f:
+            proxy = int(f.read())
+        with open(os.path.join(where, "routes.json"), encoding="utf-8") as f:
+            return proxy, {route["hostname"]: int(route["port"]) for route in json.load(f)}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def listens(port):
+    for address in ("127.0.0.1", "::1"):
+        try:
+            socket.create_connection((address, port), timeout=2).close()
+            return True
+        except (OSError, OverflowError):
+            pass
+    return False
+
+
+def answers(url):
+    """Does a preview on this computer still run? Only a TCP connect: a request for the photographed
+    address could repeat what that address does (a one-time link, a logout)."""
+    parts = urllib.parse.urlsplit(url)
+    host = parts.hostname
+    if not local_host(host):
+        return True
+    port = parts.port or (443 if parts.scheme == "https" else 80)
+    table = portless_routes() if host.endswith(".localhost") else None
+    if table and port == table[0]:
+        # The proxy itself always listens, so the name's own route is asked. A wildcard route serves names under it.
+        route = table[1].get(host) or next((p for n, p in table[1].items() if host.endswith("." + n)), None)
+        return route is not None and listens(route)
+    return listens(port)
+
+
+class Links:
+    """Liveness of the local addresses, asked at most every 30 s and only when a page asks for its state."""
+    def __init__(self):
+        self.known, self.lock = {}, threading.Lock()
+
+    def check(self, urls):
+        now = time.time()
+        with self.lock:
+            due = [u for u in set(urls) if local_host(urllib.parse.urlsplit(u).hostname)
+                   and now - self.known.get(u, (0, True))[0] >= 30][:50]
+            for url in due:
+                self.known[url] = (now, self.known.get(url, (0, True))[1])
+
+        def ask(url):
+            alive = answers(url)
+            with self.lock:
+                self.known[url] = (now, alive)
+
+        threads = [threading.Thread(target=ask, args=(u,), daemon=True) for u in due]
+        for thread in threads:
+            thread.start()
+        deadline = time.time() + 3
+        for thread in threads:
+            thread.join(max(0, deadline - time.time()))
+
+    def alive(self, url):
+        return self.known.get(url, (0, True))[1]
+
+
+def addresses(item):
+    return [(label, item[key]) for key, label in (
+        ("url", L("Élő oldal", "Live page")), ("before_url", L("Élő oldal · előtte", "Live page · before")),
+        ("after_url", L("Élő oldal · utána", "Live page · after"))) if web_url(item.get(key))]
+
+
+def job_state(workers, job):
+    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]*", job or ""):
+        return ""
+    where = os.path.join(workers, ".cloud", job)
+    try:
+        with open(os.path.join(where, "state"), encoding="utf-8", errors="replace") as f:
+            return clean(f.read(40), 20)
+    except OSError:
+        if not os.path.isdir(where):
+            return ""
+        return "queued" if os.path.exists(os.path.join(where, "queued")) else "running"
+
+
+def workers_root():
+    return os.environ.get("FCC_WORKER_DIR") or os.path.join(
+        os.environ.get("FCC_HOME") or os.path.expanduser("~/.fcc"), "workers")
+
+
+def jobs_of(found):
+    """[(session, source, items)], the job with the newest picture first."""
+    jobs = {}
+    for item in found:
+        jobs.setdefault((item["session"], item["source"], job_of(item)), []).append(item)
+    return [(session, source, group) for (session, source, _), group in
+            sorted(jobs.items(), key=lambda j: -max(i["added"] for i in j[1]))]
+
+
+def when(stamp):
+    """"today 14:32" as people say it."""
+    then, now = time.localtime(stamp), time.localtime()
+    days = (datetime.date(*now[:3]) - datetime.date(*then[:3])).days
+    clock = time.strftime("%H:%M", then)
+    if days == 0:
+        return f'{L("ma", "today")} {clock}'
+    if days == 1:
+        return f'{L("tegnap", "yesterday")} {clock}'
+    if 1 < days < 7:
+        weekday = L("hétfő kedd szerda csütörtök péntek szombat vasárnap",
+                    "Monday Tuesday Wednesday Thursday Friday Saturday Sunday").split()[then.tm_wday]
+        return f"{weekday} {clock}"
+    return time.strftime("%m-%d %H:%M", then)
+
+
+def pairs(cards):
+    """[(before or None, card)]: one "before" and one "after" whose names otherwise agree become one."""
+    waiting = {}
+    for card in cards:
+        subject, width, phase = shot_key(card[-1])
+        if phase == 0:
+            waiting.setdefault((subject, width), []).append(card)
+    used, partner = set(), {}
+    for card in cards:
+        subject, width, phase = shot_key(card[-1])
+        if phase == 1 and waiting.get((subject, width)):
+            partner[card[-1]["id"]] = before = waiting[(subject, width)].pop(0)
+            used.add(before[-1]["id"])
+    return [(partner.get(card[-1]["id"]), card) for card in cards if card[-1]["id"] not in used]
+
+
+def render(jobs, hidden, skipped, links, states, written):
+    """The page body: newest job first, one article a task: what was asked, what became of it, the pictures."""
+    esc = lambda value: html.escape(str(value), quote=True)
+    out = []
+    if skipped:
+        out.append(f'<p class="full">{esc(L(f"A tár megtelt, {skipped} kép kimaradt", f"The store is full, {skipped} pictures were left out"))}</p>')
+    several = len({session for session, _, _ in jobs}) > 1
+
+    def buttons(taken):
+        found = []
+        for label, url in dict.fromkeys(pair for card in taken for pair in addresses(card[-1])):
+            role = f'data-role="live{len(found)}"'
+            if not links.alive(url):
+                found.append(f'<span class="dead" title="{esc(url)}">{esc(label)}: {esc(L("már nem fut", "no longer running"))}</span>')
+            else:
+                found.append(f'<a class="live" {role} href="{esc(url)}" target="_blank" rel="noopener noreferrer">{esc(label)}</a>')
+        return "".join(found)
+
+    def is_new(taken):
+        return any(not i.get("seen") for card in taken for i in card)
+
+    def picture(item, layer=""):
+        return ("<img" + (f' class="{layer}"' if layer else "") + f' src="/items/{esc(item["file"])}" width="{int(item["w"])}" height="{int(item["h"])}" '
+                f'alt="" loading="lazy">')
+
+    def figure(before, card):
+        item = card[-1]   # the newest take is on top
+        taken = [before, card] if before else [card]
+        key, title = key_hash(item), item["title"]
+        if before:
+            bare = re.sub(r"(?i)(?<![^\W_])(before|after|elotte|előtte|utana|utána)(?![^\W_])[\s_·./\-]*", "", title)
+            title = bare.strip(" _·./-") or L("Előtte és utána", "Before and after")
+        ids = " ".join(i["id"] for c in taken for i in c)
+        kind = "links" if not item["file"] else "phone" if is_phone(item) else "desk"
+        head = (f'<figure class="shot {kind}{" ba" if before else ""} {"new" if is_new(taken) else "seen"}" '
+                f'data-id="{esc(item["id"])}" data-ids="{esc(ids)}" data-key="{key}">')
+        notes = [(c[-1].get("note"), name) for c, name in zip(taken, (L("Előtte", "Before"), L("Utána", "After")))]
+        notes = [(text, name) for text, name in notes if text]
+        note = " ".join(f"{name}: {text}" for text, name in notes) if len(notes) > 1 else notes[0][0] if notes else ""
+        note = f'<p class="note">{esc(note)}</p>' if note else ""
+        if not item["file"]:
+            return (f'{head}<p class="nopic">{esc(L("Ehhez nincs kép", "No picture for this"))}</p>{note}<figcaption><span class="cap">{esc(title)}</span> '
+                    f'{buttons(taken)}</figcaption></figure>')
+        chrome = ""
+        if kind == "desk":
+            host = next((urllib.parse.urlsplit(item[k]).hostname for k in ("url", "after_url", "before_url")
+                         if web_url(item.get(k))), "")
+            chrome = f'<div class="chrome" aria-hidden="true"><i></i><i></i><i></i><span>{esc(host)}</span></div>'
+        tag = zoom = ""
+        if before:
+            old = before[-1]
+            frame = (f'<div class="compare" data-key="{key}">{picture(item, "after")}'
+                     f'{picture(old, "before")}<span class="label l">{esc(L("Előtte", "Before"))}</span>'
+                     f'<span class="label r">{esc(L("Utána", "After"))}</span><span class="handle" role="slider" tabindex="0" '
+                     f'aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" aria-labelledby="h-{key}" data-role="handle">'
+                     f'<span class="sr" id="h-{key}">{esc(title)}: {esc(L("előtte és utána elválasztó", "before and after divider"))}'
+                     f'</span></span></div>')
+            zoom = f' <button type="button" class="zoom" data-role="zoom">{esc(L("Nagyítás", "Enlarge"))}</button>'
+        else:
+            frame = (f'<button type="button" class="open" data-role="open">{picture(item)}<span class="sr">'
+                     f'{esc(L("Nagyítás", "Enlarge"))}: {esc(title)}</span></button>')
+            label = label_of(item)
+            if label:
+                tag = (f' <span class="tag before">{esc(L("előtte", "before"))}</span>' if label == "before"
+                       else f' <span class="tag after">{esc(L("utána", "after"))}</span>')
+        older = [i for c in taken for i in c[:-1] if i["file"]]
+        earlier = ""
+        if older:
+            shots = " ".join(f'/items/{i["file"]}' for i in older)
+            earlier = (f' <button type="button" class="earlier" data-role="earlier" data-shots="{esc(shots)}">'
+                       f'+{len(older)} {esc(L("korábbi", "earlier"))}</button>')
+        return (f'{head}<div class="frame">{chrome}{frame}</div>{note}<figcaption><span class="cap">{esc(title)}</span>'
+                f'{tag}{zoom}{earlier} {buttons(taken)}</figcaption></figure>')
+
+    for session, source, found in jobs:
+        takes = {}
+        for item in found:   # in time order
+            takes.setdefault(key_of(item), []).append(item)
+        cards = {card[-1]["id"]: card for card in takes.values()}
+        shots = pairs([cards[i["id"]] for i in ordered([c[-1] for c in cards.values() if c[-1]["file"]])])
+        linked = [(None, card) for _, card in sorted(cards.items()) if not card[-1]["file"]]
+        # The stage: one desktop picture with a phone one over its corner, else two of a kind; the rest below.
+        desks = [s for s in shots if not is_phone(s[1][-1])]
+        phones = [s for s in shots if is_phone(s[1][-1])]
+        if desks and phones:
+            subject = shot_key(desks[0][1][-1])[0]
+            hero = [desks[0], next((s for s in phones if shot_key(s[1][-1])[0] == subject), phones[0])]
+        else:
+            hero = (desks or phones)[:2]
+        rest = [s for s in shots if s not in hero] + linked
+
+        fresh = sum(is_new([c for c in s if c]) for s in shots + linked)
+        job = next((i["job"] for i in found if i.get("job")), "")
+        key = job_of(found[0])
+        words = written.get((session, source, key)) or written.get((session, "", key)) or {}
+        # A written word wins, but a "working" one never over what the job's own file says by now.
+        live, state = states.get(job, ""), words.get("state", "")
+        if live and state in ("", "working"):
+            state = live
+        chip = {"working": ("working", L("dolgozik", "working")), "running": ("working", L("dolgozik", "working")),
+                "queued": ("working", L("sorban áll", "queued")), "done": ("done", L("kész", "done")),
+                "failed": ("failed", L("nem sikerült", "failed")), "lost": ("failed", L("elveszett", "lost")),
+                "stopped": ("failed", L("leállítva", "stopped"))}.get(state)
+        model = next((i["model"] for i in found if i.get("model")), "")
+        who = {"cloud": L("felhős ügynök", "cloud agent"), "browser": L("böngészős ügynök", "browser"),
+               "local": L("helyi ügynök", "local")}[source]
+        added = max(i["added"] for i in found)
+        count = len(shots)
+        many = (f'{fresh} {L("új kép", "new")}' if fresh and count else
+                f'{count} {L("kép", "pictures" if count > 1 else "picture")}' if count else "")
+        ident = words_id(session, source, key)
+        facts = ((f'<span class="state {chip[0]}">{esc(chip[1])}</span>' if chip else "")
+                 + f'<span>{esc(who + (" · " + model if model else ""))}</span>'
+                 + f'<time datetime="{time.strftime("%Y-%m-%dT%H:%M", time.localtime(added))}">{esc(when(added))}</time>'
+                 + (f'<span class="count">{esc(many)}</span>' if many else "")
+                 + (f'<span class="sess">{esc(L("munkamenet", "session"))} {esc(session[:8] or "—")}</span>' if several else ""))
+        out.append(f'<article class="task {"new" if fresh else "seen"}" id="t-{ident}" data-key="{ident}"><header class="story">'
+                   f'<p class="facts">{facts}</p>'
+                   f'<h2 class="ask" tabindex="-1" data-role="ask">{esc(words.get("task") or found[0]["group"])}</h2>'
+                   + (f'<p class="got">{esc(words["result"])}</p>' if words.get("result") else "")
+                   + (f'<button type="button" class="seen-task" data-role="seen">{esc(L("Láttam", "Seen"))}</button>' if fresh else "")
+                   + '</header><div class="stage">'
+                   + "".join(f'<div class="{name}">{"".join(figure(*s) for s in row)}</div>'
+                             for name, row in (("hero", hero), ("rest", rest)) if row)
+                   + "</div></article>")
+    if hidden:
+        out.append(f'<button type="button" class="more" data-role="more">{esc(L("mutass többet", "show more"))} ({hidden})</button>')
+    return "".join(out)
+
+
+class Items:
+    """One folder of the store in memory: a file is read again only after the folder changed and the file with it."""
+    def __init__(self, root, folder="items", read=load):
+        self.root, self.folder, self.read = root, folder, read
+        self.known, self.mtime, self.generation, self.found = {}, None, 0, []
+
+    def load(self):
+        where = os.path.join(self.root, self.folder)
+        mtime = os.stat(where).st_mtime_ns
+        if mtime == self.mtime:
+            return
+        fresh = {}
+        with os.scandir(where) as entries:
+            for entry in entries:
+                if entry.name.endswith(".json"):
+                    with contextlib.suppress(OSError):
+                        info = entry.stat()
+                        stamp = (info.st_ino, info.st_mtime_ns)
+                        old = self.known.get(entry.name)
+                        fresh[entry.name] = old if old and old[0] == stamp else (stamp, self.read(self.root, entry.name))
+        if {n: v[0] for n, v in fresh.items()} != {n: v[0] for n, v in self.known.items()}:
+            self.generation += 1
+            self.found = sorted((v[1] for v in fresh.values() if v[1]), key=lambda i: i["id"])
+        self.known = fresh
+        # The folder's clock is coarse: a change right after this look may carry the same time.
+        self.mtime = mtime if time.time_ns() - mtime > 1_000_000_000 else None
+
+
+class Page:
+    """Renders only when something on the page changed."""
+    def __init__(self, root):
+        self.root, self.items, self.links = root, Items(root), Links()
+        self.words = Items(root, "jobs", load_words)
+        self.lock, self.last = threading.Lock(), (None, "", "")
+
+    def state(self, limit=PAGE_JOBS):
+        with self.lock:
+            self.items.load()
+            self.words.load()
+            jobs = jobs_of(self.items.found)
+            shown, hidden = jobs[:limit], max(0, len(jobs) - limit)
+            urls = sorted({url for _, _, found in shown for item in found for _, url in addresses(item)})
+            self.links.check(urls)
+            workers = workers_root()
+            states = {job: job_state(workers, job) for job in
+                      sorted({i["job"] for _, _, found in shown for i in found if i.get("job")})}
+            skipped = len(left_out(self.root))
+            signature = (self.items.generation, self.words.generation, limit, skipped, tuple(states.items()),
+                         tuple(self.links.alive(url) for url in urls),
+                         time.strftime("%F"))   # "today" turns into "yesterday"
+            if signature != self.last[0]:
+                written = {(w["session"], w["source"], w["key"]): w for w in self.words.found}
+                body = render(shown, hidden, skipped, self.links, states, written)
+                self.last = (signature, hashlib.sha256(body.encode("utf-8", "replace")).hexdigest()[:16], body)
+            return self.last[1], self.last[2]
+
+
+def shell(token, version, body):
+    t = {name: html.escape(L(hu, en)) for name, hu, en in (
+        ("title", "Képek", "Pictures"), ("filter", "Szűrő", "Filter"), ("new", "Új", "New"), ("every", "Összes", "All"),
+        ("done", "Láttam mindet", "All seen"), ("jobs", "Feladatok", "Jobs"), ("older", "Korábbiak megnézése", "Look at the older ones"),
+        ("prev", "Előző kép", "Previous picture"), ("next", "Következő kép", "Next picture"), ("close", "Bezárás", "Close"))}
+    return (f'<!DOCTYPE html><html lang="{LANG}"><head><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width,initial-scale=1">'
+            f'<meta name="fcc-token" content="{token}"><title>{t["title"]}</title>'
+            '<link rel="stylesheet" href="/app.css"></head><body class="only-new">'
+            f'<header class="top"><h1>{t["title"]}</h1><div class="filter" role="group" aria-label="{t["filter"]}">'
+            f'<button type="button" data-filter="new" aria-pressed="true">{t["new"]} <span id="n-new"></span></button>'
+            f'<button type="button" data-filter="all" aria-pressed="false">{t["every"]}</button></div>'
+            f'<button type="button" id="all-seen" hidden>{t["done"]}</button></header>'
+            f'<div class="page"><nav class="index" id="index" aria-label="{t["jobs"]}"></nav>'
+            f'<main class="main" data-version="{version}"><div id="list">{body}</div>'
+            '<div class="empty" id="empty" hidden><div class="art" aria-hidden="true"><i></i><i></i><i></i><i></i></div>'
+            f'<h2></h2><p id="empty-text"></p><button type="button" data-filter="all">{t["older"]}</button></div></main></div>'
+            '<dialog id="view" aria-labelledby="v-ask"><div class="big"></div><aside class="side"><div class="nav">'
+            f'<button type="button" data-step="-1" aria-label="{t["prev"]}">‹</button><output></output>'
+            f'<button type="button" data-step="1" aria-label="{t["next"]}">›</button>'
+            f'<button type="button" class="close" autofocus>{t["close"]}</button></div><h2 id="v-ask"></h2><p class="outcome"></p>'
+            '<p class="which"></p><p class="note" hidden></p><div class="extra"></div></aside></dialog>'
+            '<script src="/app.js"></script></body></html>')
+
+
+def mark(root, ids):
+    """Only what the page named: a picture that arrived meanwhile stays new."""
+    with locked(root):
+        marked = False
+        for item in items(root):
+            if item["id"] in ids and not item.get("seen"):
+                item["seen"], marked = time.time(), True
+                save(root, item)
+        if marked:
+            room_again(root)   # a seen picture may now go for a new one
+        prune(root)
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    server_version, sys_version, timeout = "fcc-gallery", "", 10
+
+    def log_message(self, *args):
+        pass
+
+    def reply(self, code, kind="text/plain; charset=utf-8", data=b"", cache="no-store"):
+        self.send_response(code)
+        for name, value in (
+                ("Content-Type", kind), ("Content-Length", str(len(data))), ("Cache-Control", cache),
+                ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "no-referrer"),
+                ("Cross-Origin-Resource-Policy", "same-origin"),
+                ("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; "
+                 "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")):
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def known_host(self):
+        """A page elsewhere that points its own name at 127.0.0.1 (DNS rebinding) sends that name here."""
+        if self.headers.get("Host", "") in self.server.hosts:
+            return True
+        self.reply(403)
+        return False
+
+    def do_GET(self):
+        if not self.known_host():
+            return
+        server, path = self.server, urllib.parse.urlsplit(self.path)
+        if path.path == "/ping":
+            viewer = None if server.viewed is None else time.time() - server.viewed
+            return self.reply(200, "application/json", json.dumps({"app": "fcc-gallery", "viewer": viewer}).encode())
+        if path.path in ("/", "/state"):
+            server.viewed = time.time()
+            query = urllib.parse.parse_qs(path.query)
+            try:
+                limit = min(max(int(query.get("n", [""])[0]), PAGE_JOBS), 1_000_000)
+            except ValueError:
+                limit = PAGE_JOBS
+            version, body = server.page.state(limit)
+            if path.path == "/":
+                return self.reply(200, "text/html; charset=utf-8",
+                                  shell(server.token, version, body).encode("utf-8", "replace"))
+            data = {"version": version}
+            if query.get("v") != [version]:
+                data["html"] = body
+            return self.reply(200, "application/json", json.dumps(data).encode())
+        if path.path == "/app.js":
+            return self.reply(200, "text/javascript; charset=utf-8", SCRIPT.encode())
+        if path.path == "/app.css":
+            return self.reply(200, "text/css; charset=utf-8", STYLE.encode())
+        found = re.fullmatch(r"/items/([0-9a-f-]+\.(png|jpg|webp|gif))", path.path)
+        if found:
+            try:
+                data = read_picture(os.path.join(server.root, "items", found[1]))
+                # A name is never used twice, so a redrawn page need not load its pictures again.
+                return self.reply(200, "image/" + {"jpg": "jpeg"}.get(found[2], found[2]), data, "private, max-age=86400")
+            except OSError:
+                pass
+        self.reply(404)
+
+    def do_POST(self):
+        if not self.known_host():
+            return
+        given = self.headers.get("X-Token", "").encode("utf-8", "replace")
+        if not hmac.compare_digest(given, self.server.token.encode()):
+            return self.reply(403)
+        try:
+            length = int(self.headers.get("Content-Length", ""))
+            if self.path != "/seen" or not 0 < length <= 1 << 20:
+                return self.reply(404)
+            ids = json.loads(self.rfile.read(length))["ids"]
+            mark(self.server.root, {i for i in ids if isinstance(i, str)})
+        except (ValueError, KeyError, TypeError):
+            return self.reply(400)
+        self.reply(204)
+
+
+def cmd_serve(_args):
+    root = store()
+    lock = os.open(os.path.join(root, "server.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        say(L("már fut", "already running"))
+        return 0
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", int(os.environ.get("PORT") or 0)), Handler)
+    port = server.server_address[1]
+    url = os.environ.get("PORTLESS_URL") or f"http://127.0.0.1:{port}"
+    netloc = urllib.parse.urlsplit(url).netloc
+    server.root, server.page, server.token = root, Page(root), secrets.token_urlsafe(32)
+    server.hosts = {f"127.0.0.1:{port}", f"localhost:{port}", netloc, f"{netloc}:80"}
+    server.viewed, server.timeout = None, 1
+    info = os.path.join(root, "server.json")
+    write_file(info, json.dumps({"url": url, "port": port}).encode())
+    print(url, flush=True)
+    idle, started = float(os.environ.get("FCC_GALLERY_IDLE") or 1800), time.time()
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    try:
+        while time.time() - (server.viewed or started) < idle:
+            server.handle_request()
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(info)
+        server.server_close()
+    return 0
+
+
+def running_server(root):
+    """(address, seconds since a page last asked) of a server that answers, else None."""
+    try:
+        with open(os.path.join(root, "server.json"), encoding="utf-8") as f:
+            info = json.load(f)
+        conn = http.client.HTTPConnection("127.0.0.1", int(info["port"]), timeout=2)
+        try:
+            conn.request("GET", "/ping")
+            answer = json.loads(conn.getresponse().read(1000))
+        finally:
+            conn.close()
+        return (info["url"], answer["viewer"]) if answer["app"] == "fcc-gallery" else None
+    except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
+        return None
+
+
+def ensure_server(root):
+    """Start the server detached when none answers: named through portless, else on a free port."""
+    fd = os.open(os.path.join(root, ".start.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        found = running_server(root)
+        if found:
+            return found
+        serve = [sys.executable, os.path.realpath(__file__), "serve"]
+        portless = None if os.environ.get("PORTLESS") == "0" else shutil.which("portless")
+        # A worktree label must not rename the page, hence --no-worktree.
+        ways = ([[portless, "run", "--no-worktree", "--name", "kepek", *serve]] if portless else []) + [serve]
+        for command in ways:
+            env = dict(os.environ, FCC_GALLERY_DIR=root, FCC_LANG=LANG)
+            env.pop("PORT", None)   # the caller's own dev server port is not ours
+            env.pop("PORTLESS_URL", None)
+            child = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+            for _ in range(80):
+                time.sleep(0.1)
+                found = running_server(root)
+                if found:
+                    return found
+                if child.poll() is not None:
+                    break
+        return None
+    finally:
+        os.close(fd)
+
+
+# One space, one tab. A handed-off space is the owner's: it is never idle-closed, and no window is raised.
+# Only the space and tab this script made (remembered by id) are used: a space the owner happens to
+# call the same, or a tab they opened in ours, is left alone.
+EGO_SCRIPT = """
+{
+const url = %s, saved = %s;
+const mine = (await listTaskSpaces()).find((s) => s.id === saved.space && s.name === saved.name);
+let name = mine?.name, task;
+if (mine) task = await claimTaskSpace(mine.id);
+else {
+  try { task = await createTaskSpace((name = "Képek")); }
+  catch { task = await createTaskSpace((name = "Képek (fcc)")); }
+}
+let page = mine && (await task.pages()).find((p) => p.targetId === saved.tab);
+// Our tab at another address: the owner went on in it, so it is theirs now.
+if (page && !String(await page.url()).startsWith(url)) page = null;
+if (!page) {
+  page = await task.newPage();
+  await page.goto(url);
+}
+console.log("FCC_GALLERY " + JSON.stringify({ space: task.spaceId, name, tab: page.targetId }));
+await task.handOff();
+}
+"""
+
+
+def remember_tab(root, output):
+    for line in str(output or "").splitlines():
+        if line.startswith("FCC_GALLERY "):
+            with contextlib.suppress(ValueError):
+                write_file(os.path.join(root, ".ego.json"), json.dumps(json.loads(line[12:])).encode())
+
+
+def open_page(root):
+    """Show the page unless it is open already. Prints the address when ego-browser cannot."""
+    found = ensure_server(root)
+    if not found:
+        say(L("a képoldal nem indult el", "the picture page did not start"))
+        return 1
+    url, viewer = found
+    # A hidden tab may be slowed to one request a minute, hence the margin.
+    if viewer is not None and viewer < 90:
+        return 0
+    stamp = os.path.join(root, ".opened")
+    with locked(root):
+        with contextlib.suppress(OSError):
+            # Longer than the time ego-browser gets below, so that two calls never open two tabs.
+            if time.time() - os.path.getmtime(stamp) < 90:
+                return 0
+        write_file(stamp, b"")
+    ego = shutil.which("ego-browser")
+    if ego:
+        # An agent's private browser settings would open the page where nobody sees it.
+        env = {k: v for k, v in os.environ.items() if not k.startswith("EGO_")}
+        env["EGO_BROWSER_SESSION_ID"] = "fcc-gallery"
+        try:
+            with open(os.path.join(root, ".ego.json"), encoding="utf-8") as f:
+                saved = json.load(f)
+            saved = {k: saved.get(k) for k in ("space", "name", "tab")}
+        except (OSError, ValueError, AttributeError):
+            saved = {}
+        script = EGO_SCRIPT % (json.dumps(url.rstrip("/") + "/"), json.dumps(saved))
+        try:
+            done = subprocess.run([ego, "nodejs"], input=script, env=env, text=True, errors="replace", timeout=60,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            remember_tab(root, done.stdout)
+            if done.returncode == 0:
+                return 0
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    print(f"{L('Képek', 'Pictures')}: {url}")
+    return 0
+
+
+def cmd_status(_args):
+    counts = {}
+    for item in items(store()):
+        pair = counts.setdefault(item["session"] or "-", [0, 0])
+        pair[bool(item.get("seen"))] += 1
+    if not counts:
+        print(L("Nincs kép.", "No pictures."))
+    for session, (new, seen) in sorted(counts.items()):
+        print(f"{session}  {new} {L('új', 'new')}, {seen} {L('látott', 'seen')}")
+    return 0
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(prog="fcc-gallery", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    subs = parser.add_subparsers(dest="command", required=True)
+    add = subs.add_parser("add")
+    add.add_argument("--session")
+    add.add_argument("--pane", help=argparse.SUPPRESS)   # passed by ego-browser; the page needs no pane
+    add.add_argument("--source", choices=SOURCES, default="local")
+    add.add_argument("--group")
+    add.add_argument("--title")
+    add.add_argument("--url")
+    add.add_argument("--before-url")
+    add.add_argument("--after-url")
+    add.add_argument("--variant", help="keeps pictures apart whose address differs only in what is not stored")
+    add.add_argument("--consume", action="store_true", help="delete the file after storing (hand-over folder only)")
+    add.add_argument("--no-show", action="store_true")
+    add.add_argument("files", nargs="*")
+    note = subs.add_parser("note")
+    note.add_argument("--session")
+    note.add_argument("--source", choices=SOURCES)
+    one = note.add_mutually_exclusive_group()
+    one.add_argument("--group")
+    one.add_argument("--job")
+    note.add_argument("--state", choices=("", *STATES))
+    note.add_argument("--picture")
+    for sub in (add, note):
+        sub.add_argument("--task")
+        sub.add_argument("--result")
+        sub.add_argument("--note")
+        sub.add_argument("--again", action="store_true", help="a changed result or note makes what was seen new")
+    add.add_argument("--label", choices=LABELS)
+    note.add_argument("--label", choices=("", *LABELS))
+    subs.add_parser("list").add_argument("--session")
+    cloud = subs.add_parser("cloud")
+    cloud.add_argument("id")
+    cloud.add_argument("--no-show", action="store_true")
+    for name in ("show", "page", "serve", "status"):
+        subs.add_parser(name)
+    args = parser.parse_args(argv)
+    commands = {"add": cmd_add, "note": cmd_note, "list": cmd_list, "cloud": cmd_cloud, "status": cmd_status, "serve": cmd_serve}
+    if args.command in commands:
+        return commands[args.command](args)
+    if args.command == "show":
+        return open_page(store())
+    found = ensure_server(store())
+    if not found:
+        say(L("a képoldal nem indult el", "the picture page did not start"))
+        return 1
+    print(found[0])
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except (OSError, subprocess.CalledProcessError) as error:
+        say(clean(error, 300))
+        sys.exit(1)

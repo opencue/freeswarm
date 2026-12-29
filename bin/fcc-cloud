@@ -182,6 +182,11 @@ next_round() (  # ID TIP → queued | failed | nothing (another caller has done 
   requeue "$1" "$2" && : > "$dir/more-$2" && touch "$dir/queued" && echo queued
 ) 9>> "$ROOT/$1/.more"
 
+to_page() {  # ID: its pictures go to the picture page, each once; in the background and without the locks of this process
+  [[ $(get "$1" kind) == test ]] || ! git --git-dir="$(get "$1" store)" rev-parse -q --verify "refs/fcc-cloud/$1" > /dev/null 2>&1 ||
+    setsid -f "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/fcc-gallery" cloud "$1" > /dev/null 2>&1 < /dev/null 7>&- 8>&- 9>&-
+}
+
 # The state of a job, from its branch. A finished one stays as it is.
 refresh() {  # ID → state; 96: no answer
   local id=$1 dir=$ROOT/$1 state="" rc=0 told tip since
@@ -207,7 +212,10 @@ refresh() {  # ID → state; 96: no answer
   # A quarter of an hour after its time without an answer nothing more is expected, also when GitHub cannot be asked:
   # a job of a repository that is gone must not hold its place for ever. `result` still looks once more.
   if [[ -z $state ]] && (( $(date +%s) - $(get "$id" started) > $(get "$id" time) + 900 )); then state=lost; fi
-  [[ -z $state ]] || { ! detached "$id" || seen_result "$id"; echo "$state" | tee "$dir/state"; return 0; }
+  if [[ -n $state ]]; then
+    ! detached "$id" || seen_result "$id"
+    echo "$state" | tee "$dir/state"; to_page "$id"; return 0
+  fi
   echo running; return "$rc"
 }
 
@@ -461,6 +469,11 @@ RULES. They go before the rules that stand in the task, which were written for a
 - Tests, typecheck and builds run here, on this machine. A ban on running them on the owner's computer does not apply. If the repository has scripts/remote-check.sh, run them through it. Run what the task needs, not whole suites.
 - Never ask for anything: no question, no permission, no change of the environment or its network access. Such a request waits for a click that nobody makes, and the work stops. If a site is blocked, go on without it and name its domain in the report on a line of its own: BLOCKED: example.com
 - Never write a secret into a file, a commit or the report.
+
+PICTURES, only when the task changed something that can be seen: before the end commit pictures of it into the folder fcc-shots of the repository, before and after, 390 and 1440 wide, as PNG, with names like fcc-shots/page-before-390.png. The owner sees them on a page of their own; they are left out of your patch. Put these lines into your report, in the language the task is written in, for a reader who is no programmer:
+  TASK: what was asked, one sentence
+  RESULT: what became of it, one or two sentences
+  PICTURE <path>: what to look at in it (one line for each picture)
 
 END, always, also when you could not do the task:
   git commit --allow-empty with a message whose first line is exactly
@@ -1148,6 +1161,7 @@ cmd_result() {
   (( ! PIPESTATUS[0] )) || { echo "(no answer came back)"; [[ -n $(get "$1" session) || ! -f $ROOT/$1/start.log ]] || why_not "$1"; }
   ! detached "$1" || git --git-dir="$store" cat-file blob "refs/fcc-cloud/$1:log" 2>/dev/null | LC_ALL=C tr -d '\000-\010\013-\037\177'   # its output
   [[ -z $(get "$1" session) ]] || echo "session: https://claude.ai/code/$(get "$1" session)"
+  to_page "$1"   # again: a late answer, or a store that was full
 }
 
 cmd_fetch() {
@@ -1157,10 +1171,10 @@ cmd_fetch() {
   store=$(get "$1" store) base=$(get "$1" base)
   git --git-dir="$store" rev-parse -q --verify "$ref" > /dev/null || { echo "nothing was pushed"; return 1; }
   cmd_result "$1" > "$dir/answer.md"; echo "answer: $dir/answer.md"
-  git --git-dir="$store" diff --binary --no-color --no-ext-diff --no-textconv "$base" "$ref" > "$dir/patch"
+  git --git-dir="$store" diff --binary --no-color --no-ext-diff --no-textconv "$base" "$ref" -- ':(exclude)fcc-shots' > "$dir/patch"   # pictures are for the page
   [[ -s $dir/patch ]] || { rm -f "$dir/patch"; return 0; }
   [[ $(get "$1" access) == write ]] || echo "warning: a read task changed files"
-  git --git-dir="$store" diff --stat --no-color --no-ext-diff --no-textconv "$base" "$ref" | tail -n 20
+  git --git-dir="$store" diff --stat --no-color --no-ext-diff --no-textconv "$base" "$ref" -- ':(exclude)fcc-shots' | tail -n 20
   printf 'patch:  %s\napply:  git apply --3way %q\nbranch: fcc-cloud/%s\n' "$dir/patch" "$dir/patch" "$1"
 }
 
@@ -1222,6 +1236,7 @@ cmd_clean() {
   fi
   drop_start "$1" || die "$1 stays: its start branch could not be deleted" 1
   forget "$1"
+  rm -f -- "$(dirname "$ROOT")/.server/$1"   # else the HUD would ask for it again and call it lost
 }
 
 case ${1:-} in
