@@ -42,7 +42,7 @@ answer() {  # ID STATE [FILE TEXT]: what the worker in the cloud does
 # Opus writes only with a reason; without one nothing starts.
 (  # its own repository, hub and jobs: what follows counts them
 export FCC_WORKER_DIR="$tmp/opus-jobs"; git init -q --bare "$tmp/opus-hub.git"; git clone -q "$repo" "$tmp/opus-repo"
-repo=$tmp/opus-repo; cd "$repo"; git remote set-url origin "$tmp/opus-hub.git"; git push -q origin main
+repo=$tmp/opus-repo; cd "$repo"; git remote set-url origin "$tmp/opus-hub.git"; git push -q origin main; trust
 mkdir -p "$FCC_WORKER_DIR/.cloud"; echo 5 > "$FCC_WORKER_DIR/.cloud/.max"
 printf 'cloud | ok | %s | read | q\ncloud:opus | hard | %s | write | fix it\n' "$repo" "$repo" > "$tmp/opus"
 for task in 'fix it' 'fix it. MODEL: opus, because . Then test' 'MODEL: opus, because <reason>' '@~/skeleton'; do
@@ -63,7 +63,7 @@ grep -qF '(opus: a race[31m in v1.2 of the lock)' "$tmp/seen" && grep -qF '(opus
 "$worker" result "$inline" > "$tmp/out"; grep -qx 'model: opus, because money is moved' "$tmp/out" || fail "result: $(cat "$tmp/out")"
 for id in "$opus" "$why" "$inline"; do "$worker" stop "$id" > /dev/null 2>&1 || true; done
 )
-rm -f "$tmp/briefs" "$tmp/accounts" "$tmp/trees" "$tmp/messages"
+rm -f "$tmp/briefs" "$tmp/accounts" "$tmp/trees" "$tmp/messages"; trust
 echo "ok: opus writes only with a reason"
 
 printf 'cloud:opus | Big Look | %s | read | what is "in" it, $HOME and `id`?\ncloud | edit | %s | write | change it\n' "$repo" "$repo" > "$tmp/tasks"
