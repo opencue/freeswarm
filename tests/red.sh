@@ -31,7 +31,8 @@ none() {
 }
 
 printf '\033[31m FAIL \033[0m test/shop.test.ts > cart > adds one 12ms\nAssertionError: expected 1 to be 2\nTests  1 failed\n' > "$tmp/log"
-red; said "1 test(s) red for the first time"; none
+red; [[ ! -s $tmp/err ]] || fail "red on main already: $(cat "$tmp/err")"
+commit; red; said "1 test(s) red for the first time"; none
 red; said "first time"; none
 echo "ok: the first time, and the same commit again, start nothing"
 
@@ -62,16 +63,28 @@ for i in 1 2 3 4; do "$worker" red 1 HEAD "$tmp/both" pytest 2> "$tmp/err.$i" & 
 none 2; [[ $(cat "$tmp"/err.[1-4] | grep -c 'repairs it now') == 1 ]] || fail "not one start: $(cat "$tmp"/err.[1-4])"
 echo "ok: runs that end at the same moment start one worker"
 
+git checkout -qb places; mkdir -p a b; printf 'FAILED t.py::same\n' > "$tmp/same"
+(cd a && "$worker" red 1 HEAD "$tmp/same" pytest) 2> "$tmp/err"; said "first time"; commit
+(cd b && "$worker" red 1 HEAD "$tmp/same" pytest) 2> "$tmp/err"; said "first time"; none 2
+git checkout -qb side; commit; side=$(git rev-parse HEAD); git checkout -q places
+"$worker" red 1 "$side" "$tmp/same" pytest 2> "$tmp/err"; [[ ! -s $tmp/err ]] || fail "a commit of another branch counts"
+same() { "$worker" red "$1" HEAD "$tmp/same" "$2" 2> "$tmp/err"; }
+same 1 pytest; said "first time"
+same 0 "pytest other_t.py"; same 0 "pytest --ignore t.py"; same 0 "pytest t.py::other"; same 0 "pytest t.py -k other"
+commit; same 1 pytest; said "red again: t.py::same"; none 3
+echo "ok: packages, other branches, and passes of something else are kept apart"
+
 git checkout -qb names
 printf '%b\n' 'FAILED tests/test_a.py::test_one - assert 0' 'FAILED tests/test_a.py::test_p[a b] - x' 'FAILED tests/test_a.py::test_p[a c]' 'ERROR tests/test_a.py::fixture' \
   '--- FAIL: TestGo (0.01s)' 'FAIL\tpkg/b [build failed]' 'FAIL\tpkg/c\t0.1s' 'not ok 3 - counts' 'not ok 4 - later # TODO' '✖ node says no (1.5ms)' 'FAIL: a script' 'ERROR: test_x (mod.Case)' \
   ' FAIL  |web| src/a.test.tsx > b' ' FAIL  test/c.test.ts [ test/c.test.ts ]' 'a FAIL in a sentence' 'ok 5 - fine' \
-  'FAIL src/d.test.js (5.2 s)' '  ● cart › adds' '  ● Console' 'FAIL web src/e.test.js' '  ● Test suite failed to run' > "$tmp/log"
-red; said "14 test(s) red for the first time"
-printf 'FAIL src/d.test.js\n  ● cart › removes\n' > "$tmp/log"; commit; red; said "1 test(s) red for the first time"; none 2
+  'FAIL src/d.test.js (5.2 s)' '  ● cart › adds' '  ● Console' '  ● Validation Warning:' 'FAIL web src/e.test.js' '  ● Test suite failed to run' \
+  'FAILED tests/test_a.py::test_m[a - b] - x' 'FAILED tests/test_a.py::test_m[a - c] - x' 'packages/api test: FAILED tests/test_z.py::z - x' 'web:test: --- FAIL: TestTurbo' > "$tmp/log"
+commit; red; said "18 test(s) red for the first time"
+printf 'FAIL src/d.test.js\n  ● cart › removes\n' > "$tmp/log"; commit; red; said "1 test(s) red for the first time"; none 3
 printf 'FAILED t.py::a\033]0;owned\a\033[31mb\001\n' > "$tmp/log"; commit; red; commit; red; said "red again: t.py::ab"
-! LC_ALL=C grep -q $'[\001-\010\033]' "$tmp/err" || fail "control characters"; none 3
-seq -f 'FAILED many.py::t%g' 30 > "$tmp/log"; commit; red; commit; red; said "and 19 more"; none 4; commit; red; said "and 9 more"; none 5
+! LC_ALL=C grep -q $'[\001-\010\033]' "$tmp/err" || fail "control characters"; none 4
+seq -f 'FAILED many.py::t%g' 30 > "$tmp/log"; commit; red; commit; red; said "and 19 more"; none 5; commit; red; said "and 9 more"; none 6
 echo "nothing that names a test" > "$tmp/log"; commit; red; [[ ! -s $tmp/err ]] || fail "said: $(cat "$tmp/err")"
 echo 'FAILED t.py::x' > "$tmp/log"
 for rc in 75 96 124 137 143; do red; [[ ! -s $tmp/err ]] || fail "exit $rc counted"; done; rc=1
@@ -82,9 +95,9 @@ git checkout -q main; red; [[ ! -s $tmp/err ]] || fail "main counted"
 echo "ok: names of tests, no result, off and main"
 
 # A worker that cannot start leaves the test free for the next try.
-git checkout -q names; echo more >> file; git commit -qam "not on GitHub"; red; said "repairs it now"; none 5
+git checkout -q names; echo more >> file; git commit -qam "not on GitHub"; red; said "repairs it now"; none 6
 grep -q "push first" "$tmp/jobs/.red/failed.log" || fail "why it did not start"
-git push -q origin HEAD; red; said "repairs it now"; none 6
+git push -q origin HEAD; red; said "repairs it now"; none 7
 echo "ok: a start that failed is tried again"
 
 # The window hears once that the worker is done.

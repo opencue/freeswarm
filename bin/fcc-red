@@ -7,7 +7,7 @@
 
 The first time, the window that changed the code repairs it: it knows what it did. Of 220 workers that started at the first red
 test, half found that the window had a newer commit already, and few of the finished repairs were ever taken over. So a worker
-starts when a test is still red at another commit of the branch, once per test in twelve hours, on whatever branch: what is broken
+starts when a test is still red at another commit that the branch has made, once per test in twelve hours, on whatever branch: what is broken
 on main is red everywhere. It never starts beside a window that has changed something since.
 
 Counting is done before this returns; the start goes on in the background, and its caller never waits for it.
@@ -40,7 +40,7 @@ def plain(text):
 
 JS = re.compile(r"\bFAIL[ \t]+(?:\|[^|]*\|[ \t]+|[\w@/-]+[ \t]+)?(\S+\.[cm]?[jt]sx?)(?:[ \t]+(>.*|\[.*\]|\([\d.]+ ?m?s\)))?[ \t]*$")
 ONE_LINE = [re.compile(p) for p in (
-    r"^(?:FAILED|ERROR) (\S+\.py(?:::.*?)?)(?: - .*)?$",             # pytest
+    r"^(?:FAILED|ERROR) (\S+\.py(?:::[^\[]*?(?:\[.*?\](?= - |$))?)?)(?: - .*)?$",   # pytest
     r"^\s*--- FAIL: (\S+)",                                          # go
     r"^FAIL\t(\S+ \[(?:build|setup) failed\])",
     r"^\s*not ok \d+ -? ?(?!.*#\s*(?:TODO|SKIP))(.+?)(?: # .*)?$",   # TAP, node --test
@@ -49,10 +49,15 @@ ONE_LINE = [re.compile(p) for p in (
 )]
 
 
+# What pnpm and turbo put before each line of a package: "packages/web test: ", "web:test: ".
+PACKAGE = re.compile(r"^(?!FAIL|ERROR|not )(?:[\w@./-]+ [\w:-]+|[\w@./-]+:[\w.-]+): ?")
+NO_TEST = re.compile(r"Console$|(?:Validation|Deprecation) Warning|Cannot log after tests are done")
+
+
 def red_tests(text):
     names, files, file = [], {}, None
     for line in text.split("\n"):
-        line = line.rstrip()
+        line = PACKAGE.sub("", line.rstrip())
         hit = JS.search(line)
         if hit:   # vitest names the test in the line; jest only the file, and the tests below it
             file, rest = hit[1], hit[2] or ""
@@ -63,7 +68,7 @@ def red_tests(text):
             continue
         hit = re.match(r"^\s*● (.+)$", line)
         if hit:
-            if file and hit[1] != "Console":
+            if file and not NO_TEST.match(hit[1]):
                 names.append(f"{file} › {hit[1]}"); files[file] = True
             continue
         names += [hit[1] for hit in (p.search(line) for p in ONE_LINE) if hit][:1]
@@ -72,9 +77,21 @@ def red_tests(text):
 
 
 def covers(command, name, was):
-    """Was this test part of a run of `command`? The same command, a wider one, or one that names its file."""
-    file = re.split(r" |::", name)[0].rsplit("/", 1)[-1]
-    return was == command or was.startswith((command + " ", command + "\\ ")) or "." in file and file in command
+    """Was this test part of a run of `command`? The same command, a wider one, or one that names its file and picks nothing in it."""
+    if was == command or was.startswith((command + " ", command + "\\ ")):
+        return True
+    words = re.split(r"[\s\\'\"]+", command)
+    if {"-t", "-k", "--testNamePattern", "--grep", "--deselect"} & set(words):
+        return False
+    file = re.split(r" |::", name)[0]
+    for before, word in zip(["", *words], words):
+        path, picked, test = word.partition("::")
+        if re.fullmatch(r"--?(?:exclude|ignore|testPathIgnorePatterns)", before) or "." not in path:
+            continue
+        if ("/" + file).endswith("/" + path.removeprefix("./")) or ("/" + path).endswith("/" + file):
+            if not picked or name.partition("::")[2].startswith(test):
+                return True
+    return False
 
 
 def job_open(worker):
@@ -110,8 +127,12 @@ def key(*parts):
     return "\n".join(parts)
 
 
-def brief(branch, sha, command, tests, text):
-    base = git("symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD") or "origin/main"
+def default_branch():
+    return git("symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD") or "origin/main"
+
+
+def brief(branch, sha, command, inside, tests, text):
+    base = default_branch()
     lines, shown = text.split("\n"), []
     for name in tests:
         # The last word of a jest name is in its own line below the file.
@@ -124,7 +145,7 @@ repair them and did not succeed. Find the cause and repair it with the smallest 
 Red tests:
 {chr(10).join("- " + name for name in tests)}
 
-They were red with this command:
+They were red with this command{f", in the folder {inside}" if inside else ""}:
   {command}
 
 - Read the test, the code that it tests, and what changed there: `git log -5 -p -- FILE`, `git diff {base}...HEAD -- FILE`.
@@ -150,7 +171,7 @@ def start(folder):
     ok = done.returncode == 0 and found
     with Book() as book:
         for name in task["tests"]:
-            k = key(task["repo"], name)
+            k = key(task["place"], name)
             if ok:
                 book.workers[k] = {"id": found[-1], "branch": task["branch"], "time": time.time()}
             else:
@@ -184,15 +205,21 @@ def main(args):
     sha, branch = git("rev-parse", "-q", "--verify", args[1] + "^{commit}"), git("symbolic-ref", "-q", "--short", "HEAD")
     if not (top and repo and sha and branch) or branch in ("main", "master"):
         return 0
+    # Two packages of one repository may have a test of the same name.
+    inside = git("rev-parse", "--show-prefix") or ""
+    place = key(repo, inside)
+    # Only commits that this branch has made: not one of another branch, and not what was red on main already.
+    if git("merge-base", "--is-ancestor", sha, "HEAD") is None or git("merge-base", "--is-ancestor", sha, default_branch()) is not None:
+        return 0
     if code == 0:
         with Book() as book:
             for k, was in list(book.red.items()):
-                if not k.startswith(key(repo, branch, "")) or not covers(command, was["name"], was["command"]):
+                if not k.startswith(key(place, branch, "")) or not covers(command, was["name"], was["command"]):
                     continue
                 del book.red[k]
-                worker = book.workers.get(key(repo, was["name"]))
+                worker = book.workers.get(key(place, was["name"]))
                 if worker and worker["branch"] == branch and not job_open(worker):
-                    del book.workers[key(repo, was["name"])]
+                    del book.workers[key(place, was["name"])]
         return 0
 
     text = plain(Path(args[2]).read_text(errors="replace"))
@@ -202,9 +229,9 @@ def main(args):
     moved = git("rev-parse", "HEAD") != sha or git("status", "--porcelain", "--untracked-files=no") != ""
     with Book() as book:
         for name in tests:
-            row = book.red.setdefault(key(repo, branch, name), {"name": name, "command": command, "at": [], "time": 0})
+            row = book.red.setdefault(key(place, branch, name), {"name": name, "command": command, "at": [], "time": 0})
             row["at"] = sorted({*row["at"], sha}); row["time"] = time.time()
-            worker = book.workers.get(key(repo, name))
+            worker = book.workers.get(key(place, name))
             if len(row["at"]) < 2:
                 first += 1
             elif worker and (worker["id"] or job_open(worker)):
@@ -215,7 +242,7 @@ def main(args):
         if not moved:
             del todo[MOST:]
             for name in todo:
-                book.workers[key(repo, name)] = {"id": "", "branch": branch, "time": time.time()}
+                book.workers[key(place, name)] = {"id": "", "branch": branch, "time": time.time()}
     if first:
         say(f"{first} test(s) red for the first time on {branch}: repair them here. Red again at your next commit: a cloud worker takes them.")
     if not todo:
@@ -224,9 +251,9 @@ def main(args):
         say(f"red again: {todo[0]}, but this folder has changed since {sha[:12]}: no worker starts beside you"); return 0
     slug = "fix-" + (re.sub(r"[^a-z0-9]+", "-", branch.lower()).strip("-")[:20].strip("-") or "branch")
     folder = Path(tempfile.mkdtemp(prefix="start-", dir=STATE))
-    (folder / "brief.md").write_text(brief(branch, sha, command, todo, text))
+    (folder / "brief.md").write_text(brief(branch, sha, command, inside, todo, text))
     (folder / "row").write_text(f"{os.getenv('FCC_RED_KIND') or 'cloud:sonnet'} | {slug} | {top} | write | @{folder}/brief.md\n")
-    (folder / "task.json").write_text(json.dumps({"repo": repo, "branch": branch, "top": top, "tests": todo}))
+    (folder / "task.json").write_text(json.dumps({"place": place, "branch": branch, "top": top, "tests": todo}))
     subprocess.Popen([sys.executable, "-I", __file__, "--start", str(folder)], cwd=top, start_new_session=True, close_fds=True,
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     say(f"red again: {todo[0]}" + (f" and {len(todo) - 1} more" if len(todo) > 1 else ""))

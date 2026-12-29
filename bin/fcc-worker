@@ -1509,7 +1509,7 @@ End with a short report: files changed, commands run, what is verified, what is 
     # --bare removes Write, Glob and Grep even when --allowedTools names them.
     # Keep the actual tools for writers and lean workers without loading user
     # skills, project memory, MCP or provider credentials.
-    lane_env=(env -i HOME="$HOME" PATH="$PATH" LANG=C.UTF-8 FCC_HOME="$FCC_HOME"
+    lane_env=(env -i HOME="$HOME" PATH="$PATH" LANG=C.UTF-8 FCC_HOME="$FCC_HOME" FCC_RED=0
               FCC_DIAG_CACHE="$FCC_DIAG_CACHE" CLAUDE_CONFIG_DIR="$w/claude-home")
     if [[ -n $lean_prompt || ,$allow, == *,Write[,\(]* ]]; then
       lane_args+=(--safe-mode --restricted --disable-slash-commands --no-session-persistence
@@ -1571,7 +1571,7 @@ $( [ "$sb" = read-only ] && echo "This is a read-only task: you may run commands
 End with a short report: files changed, commands run, what is verified, what is not."
     rm -f "$w/last.md"
     [ -z "$lean_prompt" ] || preamble="$lean_prompt Sandbox: $sb."
-    setsid env -i HOME="$HOME" PATH="$cx_path" LANG=C.UTF-8 FCC_HOME="$FCC_HOME" \
+    setsid env -i HOME="$HOME" PATH="$cx_path" LANG=C.UTF-8 FCC_HOME="$FCC_HOME" FCC_RED=0 \
       CODEX_HOME="$home" FCC_CODEX_HOME="$home" \
       CODEX_HUD_LABEL="$(meta_get "$w" name)" "$cli" "${cx[@]}" - <<< "$preamble
 
