@@ -79,6 +79,7 @@ wait_for() {
 }
 tmux set-option -p -t "$pane" @fcc_outcome "$wave:1"
 wait_for 'failed'
+wait_for 'q close'
 sleep 2
 [[ $(tmux display-message -pt "$pane" '#{pane_height}') == 2 ]]
 tmux send-keys -t "$pane" c
@@ -124,6 +125,24 @@ for _ in {1..70}; do
   sleep .1
 done
 [[ $(tmux list-panes | wc -l) == 1 ]]
+
+# A failed batch times out too, but not while reading its details.
+echo 1 > "$w/exit"
+pane=$(FCC_HUD_WAVE="$wave" FCC_HUD_FAILURE_SECONDS=3 bin/codex-free-swarm hud)
+tmux set-option -p -t "$pane" @fcc_outcome "$wave:1"
+wait_for 'q close'
+tmux send-keys -t "$pane" 1
+wait_for 'Overview'
+sleep 4
+wait_for 'Overview'
+tmux send-keys -t "$pane" q
+wait_for 'q close'
+for _ in {1..70}; do
+  [[ $(tmux list-panes | wc -l) == 1 ]] && break
+  sleep .1
+done
+[[ $(tmux list-panes | wc -l) == 1 ]]
+echo 0 > "$w/exit"
 
 # The real control handler must target one verified worker, then create a
 # separate free retry without recursively opening a monitor.

@@ -61,7 +61,9 @@ free | test | /path/to/test-copy | write | Create only tests/retry.sh with Write
    uses the paid KIND `design` in a swarm, never `free` or `codex`: leave it out
    of this batch and hand it back to the coordinator. Purely mechanical edits in
    UI files (renames, bulk text replacement) stay on `free`. The batch HUD closes
-   ten seconds after success and stays open on failure. Click a worker or press
+   ten seconds after success or thirty seconds after failure. Press q on a
+   finished summary to close it early. The timer restarts when returning from
+   details or reports. Click a worker or press
    its row number (1–9) to see its overview. Click a tab or press o for overview,
    l for log and d for recorded edits. q returns
    to the summary. s stops, r relaunches an exited worker (confirm with y).

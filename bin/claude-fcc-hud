@@ -112,8 +112,12 @@ def watch_live():
     client = int(os.environ["FCC_HUD_CLIENT_PID"])
     scope = os.environ["FCC_SESSION_ID"]
     here = Path(__file__).resolve().parent
-    delay = os.environ.get("FCC_HUD_CLOSE_SECONDS", "")
-    delay = int(delay) if re.fullmatch(r"[0-9]{1,4}", delay) else 10
+    def seconds(setting, default):
+        value = os.getenv(setting, "")
+        return int(value) if re.fullmatch(r"[0-9]{1,4}", value) else default
+
+    delays = {"complete": seconds("FCC_HUD_CLOSE_SECONDS", 10),
+              "failed": seconds("FCC_HUD_FAILURE_SECONDS", 30)}
     original = termios.tcgetattr(0)
     tty.setcbreak(0)
     print("\033[?1049h\033[?25l\033[?7l\033[?1000h\033[?1006h", end="", flush=True)
@@ -161,11 +165,31 @@ def watch_live():
             if failure and not data.get("failed"):
                 lines[0] = "FCC swarm · " + L("futási hiba", "batch failed") + " · exit " + failure
             state = "failed" if failure or data.get("failed") else "complete" if data.get("success") else ""
-            if state and all(results) and state != notified and not data.get("running"):
+            finished = state and all(results) and data.get("finished")
+            if finished and state != notified:
+                deadline = None
                 notified = state
                 if os.getenv("FCC_HUD_NOTIFY") != "0":
                     subprocess.run(["tmux", "display-message", "-t", leader, "-d", "4000",
                                     f"FCC swarm · {state} · {len(ids)} workers"], stderr=subprocess.DEVNULL)
+            if finished and not mode:
+                now = time.monotonic()
+                if deadline is None:
+                    deadline = now + delays[state]
+                if now >= deadline:
+                    # The launcher checks session, wave and viewer PID under the split lock.
+                    subprocess.run([here / "codex-free-swarm", "hud", "close"], env={
+                        **os.environ, "TMUX_PANE": leader, "CODEX_THREAD_ID": scope,
+                        "FCC_HUD_CLOSE_WAVE": f"{wave}:{os.getpid()}"})
+                    deadline = None
+                elif state == "failed":
+                    hint = f"{math.ceil(deadline - now)}s · " + L("q bezár", "q close")
+                    if "██████████ 100%" in lines[0]:
+                        lines[0] = lines[0].replace("██████████ 100%", hint, 1)
+                    else:
+                        lines[0] = lines[0].replace("FCC swarm", f"FCC · {hint}", 1)
+            else:
+                deadline = None
             hits, detail_height = {}, 12
             if selected:
                 entries = [] if mode == "overview" else hud_log(ROOT, scope, selected, mode == "diff")
@@ -199,17 +223,6 @@ def watch_live():
             if (width, height, screen) != previous:
                 print("\033[H\033[2J" + screen, end="", flush=True)
                 previous = width, height, screen
-            if data.get("success") and all(rc == "0" for rc in results) and not mode:
-                if deadline is None:
-                    deadline = time.monotonic() + delay
-                if time.monotonic() >= deadline:
-                    # The launcher checks session, wave and viewer PID under the split lock.
-                    subprocess.run([here / "codex-free-swarm", "hud", "close"], env={
-                        **os.environ, "TMUX_PANE": leader, "CODEX_THREAD_ID": scope,
-                        "FCC_HUD_CLOSE_WAVE": f"{wave}:{os.getpid()}"})
-                    deadline = None
-            else:
-                deadline = None
             if select.select([0], [], [], 1)[0]:
                 key = os.read(0, 256)
                 if not key:
@@ -237,6 +250,8 @@ def watch_live():
                             message = clean(result.stderr or result.stdout, width)
                     elif move:
                         offset = max(0, offset + (-move if mode == "overview" else move))
+                elif key == b"q" and deadline is not None:
+                    deadline = 0
                 elif key in reports:
                     mode, offset = reports[key], 0
                     snapshot = history(ROOT, scope, mode)
@@ -1227,7 +1242,7 @@ if not wave:
     rows += server_rows()
 if not rows:
     if wave:
-        print(json.dumps({"lines": ["FCC swarm · starting…"], "ids": []}))
+        print(json.dumps({"lines": ["FCC swarm · starting…"], "ids": [], "finished": True}))
     sys.exit(0)
 
 columns = os.environ.get("COLUMNS", "")
@@ -1409,6 +1424,7 @@ if wave:
                      f"{fit(current, space).ljust(space)}  {clock}")
     print(json.dumps({"lines": lines, "card": card, "ids": [r[-1]["worker"].name for r in rows],
                       "batches": {r[-1]["worker"].name: r[-1]["batch"] for r in rows},
+                      "finished": all(r[-1]["done"] is not None for r in rows),
                       "running": len(running), "success": ended == total, "failed": broken > 0}))
     sys.exit(0)
 
