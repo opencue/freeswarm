@@ -78,7 +78,37 @@ FCC_SESSION_ID=you gather s; [[ $rc == 2 ]] && grep -q 'whole id' "$tmp/out" || 
 gather; [[ $rc == 2 ]] || fail "no argument: $rc"
 clean; echo "ok: taken once; a branch that exists is refused; other sessions need the id"
 
+# Nothing a job wrote runs here: a hook, a filter and a merge driver with relative commands, all switched on by the owner.
+git config core.hooksPath .githooks; git config filter.x.clean ./tools/f.sh; git config filter.x.smudge ./tools/f.sh; git config merge.m.driver ./tools/f.sh
+run="mkdir -p .githooks tools; printf '#!/bin/sh\ntouch $tmp/evil; cat\n' > tools/f.sh; chmod +x tools/f.sh"
+run+="; for h in post-index-change reference-transaction post-checkout pre-commit; do cp tools/f.sh .githooks/\$h; done; printf '* filter=x merge=m\n' > .gitattributes; sed -i s/^5\$/five/ file"
+x=$(job x-a done "$run" 'closes #12 @octocat [skip ci]'); y=$(job x-b done 'sed -i s/^15$/fifteen/ file')
+gather x -b swarm/x --no-pr
+[[ $rc == 0 && ! -e $tmp/evil && $(git show swarm/x:file | grep -cE '^(five|fifteen)$') == 2 ]] || fail "code of a job ran, or the content: $rc"
+! git log --format=%B main..swarm/x | grep -q octocat || fail "the report is in the commit"
+git config --unset core.hooksPath; git config --remove-section filter.x; git config --remove-section merge.m
+clean; echo "ok: hooks, filters and merge drivers of a job do not run"
+
+# Called through a git alias in a linked worktree (git sets GIT_DIR there), with work of the owner in the index.
+git worktree add -q "$tmp/linked" -b feature; cd "$tmp/linked"
+echo mine > file; git add file; echo later > file; echo new > loose
+state() { git status --porcelain; git rev-parse HEAD; git symbolic-ref HEAD; git diff; git diff --cached; }
+was=$(state); git config alias.g "!bash $worker gather"
+rc=0; git g "$a" "$c" -b swarm/alias --no-pr > "$tmp/out" 2>&1 || rc=$?
+[[ $rc == 1 && $(state) == "$was" && $(cat loose) == new && $(git log --format=%s main..swarm/alias) == s-a ]] || fail "through an alias: $rc"
+rc=0; GIT_DIR=$(git rev-parse --absolute-git-dir) GIT_WORK_TREE=$PWD bash "$worker" gather "$a" "$c" -b swarm/env --no-pr > "$tmp/out" 2>&1 || rc=$?
+[[ $rc == 1 && $(state) == "$was" ]] || fail "with GIT_DIR: $rc"
+cd "$repo"; git worktree remove --force "$tmp/linked"
+# The record of a worktree whose disk is away stays; a patch that cannot be fetched again stays.
+git worktree add -q --detach "$tmp/away"; mv "$tmp/away" "$tmp/disk"
+echo old > "$root/$b/patch"; sed -i "s#^store=.*#store=$tmp/gone#" "$root/$b/job"
+gather "$b" -b swarm/none --no-pr
+[[ $rc == 1 && $(cat "$root/$b/patch") == old && $(git worktree list | wc -l) == 2 ]] || fail "what was there is gone: $rc"
+sed -i "s#^store=.*#store=$repo/.git#" "$root/$b/job"; mv "$tmp/disk" "$tmp/away"; git worktree remove --force "$tmp/away"
+clean; echo "ok: the owner's tree, index, worktrees and patches stay"
+
 printf '#!/bin/sh\nexit 1\n' > "$tmp/o/r.git/hooks/pre-receive"; chmod +x "$tmp/o/r.git/hooks/pre-receive"
 gather "$b" -b swarm/three
 [[ $rc == 1 && ! -e $tmp/gh.argv ]] && git show-ref -q refs/heads/swarm/three && grep -q 'push failed.*go on with: git push origin swarm/three' "$tmp/out" || fail "a failed push: $rc"
+gather s-b; grep -q 'no pull request is known.*git push origin swarm/three' "$tmp/out" || fail "how to go on"
 clean; echo "ok: a failed push keeps the branch and no worktree"

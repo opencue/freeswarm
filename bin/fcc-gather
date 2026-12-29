@@ -5,8 +5,10 @@
 #     ID a whole id; WORD the jobs of this session called WORD or WORD-... (a whole NAME is such a word too)
 #     --partial   go on while some of them still run or are queued
 #     --no-pr     push nothing, leave the branch here
-# A job is taken once (.cloud/ID/gathered); its whole id takes it again. The hooks of the repository do not run for the
-# commits: a relative core.hooksPath would run what a job has just changed.
+# A job is taken once (.cloud/ID/gathered); its whole id takes it again.
+# The commits are made in a repository of their own (TMP/git: the objects of yours, none of your settings) and in its
+# index alone. A patch never becomes files, so no hook, filter or merge driver can run what a job has written, and
+# nothing here can touch your working tree, index or branches; at the end the new branch is fetched into yours.
 # Exit: 0 all taken, 1 some left out or nothing to take (also: the push or the pull request failed), 2 wrong use,
 #   75 some still run or are queued.
 set -uo pipefail
@@ -42,9 +44,13 @@ while (( $# )); do
 done
 (( ${#targets[@]} )) || die "$usage"
 top=$(git rev-parse --show-toplevel 2>/dev/null) || die "run it in a clone or worktree of the repository"
+# A git alias or hook sets GIT_DIR and the like: every git below would work there instead of where it is told to.
+for var in $(git rev-parse --local-env-vars); do [[ $var == GIT_CONFIG_* ]] || unset "$var"; done
+cd "$top" && [[ $(git rev-parse --show-toplevel 2>/dev/null) == "$top" ]] || die "run it in a clone or worktree of the repository"
 url=$(git remote get-url origin 2>/dev/null) || die "no origin in $PWD"
 repo=$(repo_of "$url")
-mkdir -p "$ROOT" && exec 9>> "$ROOT/.gather.lock" && flock 9 || die "no lock in $ROOT" 1  # two at once take no job twice
+mkdir -p "$ROOT" && exec 9>> "$ROOT/.gather.lock" || die "no lock in $ROOT" 1
+flock -w 120 9 || die "another gather is still at work, try again" 75  # two at once take no job twice
 
 # The same rule as `msg --swarm WORD`, for jobs that need not run any more.
 scope=${FCC_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-${CODEX_THREAD_ID:-}}}
@@ -85,7 +91,9 @@ for id in "${ids[@]}"; do
   elif [[ $state != done ]]; then leave "$id" "$(clean <<< "$state")"
   elif [[ $(get "$id" access) != write ]]; then leave "$id" "read only"
   elif [[ -z ${whole[$id]:-} && -f $ROOT/$id/gathered ]]; then
-    leave "$id" "already gathered into $(sed -n 's/^branch=//p' "$ROOT/$id/gathered") $(sed -n 's/^link=//p' "$ROOT/$id/gathered")"
+    link=$(sed -n 's/^link=//p' "$ROOT/$id/gathered") next=$(sed -n 's/^next=//p' "$ROOT/$id/gathered")
+    leave "$id" "already gathered into $(sed -n 's/^branch=//p' "$ROOT/$id/gathered") $link"
+    [[ -z $next ]] || echo "  no pull request is known for it; go on with: $next"
   else take+=("$id"); fi
 done
 if (( busy && ! partial )); then
@@ -104,28 +112,34 @@ free() {  # on origin
 ! git show-ref --verify -q "refs/heads/$branch" || die "the branch exists here: $branch"
 free
 def=$(git ls-remote --symref origin HEAD | sed -n 's#^ref: refs/heads/\(.*\)\tHEAD$#\1#p')
-[[ -n $def ]] && git fetch -q --no-tags origin "refs/heads/$def" && base=$(git rev-parse FETCH_HEAD) || die "the default branch of origin could not be fetched" 1
+[[ -n $def ]] && git fetch -q --no-tags origin "refs/heads/$def" 9>&- && base=$(git rev-parse FETCH_HEAD) || die "the default branch of origin could not be fetched" 1
 
-tmp="" keep=0
-cleanup() {
-  [[ -n $tmp ]] || return 0
-  cd "$top" 2>/dev/null
-  git worktree remove --force "$tmp/tree" 2>/dev/null
-  rm -rf -- "$tmp"; git worktree prune
-  (( keep )) || git branch -q -D "$branch" 2>/dev/null
-  tmp=""
-}
-trap cleanup EXIT
+tmp=""
+trap '[[ -z $tmp ]] || rm -rf -- "$tmp"' EXIT
 trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
 tmp=$(mktemp -d) || die "no temporary folder" 1
-git worktree add -q -b "$branch" "$tmp/tree" "$base" > /dev/null || { keep=1; die "no worktree for $branch" 1; }
+who_am_i=$(git var GIT_AUTHOR_IDENT 2>/dev/null) || die "git does not know your name: git config user.name and user.email" 1
+me=${who_am_i%% <*} mail=${who_am_i#*<}; mail=${mail%%>*}
+own() {  # git in the repository of its own
+  env -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 \
+    GIT_AUTHOR_NAME="$me" GIT_AUTHOR_EMAIL="$mail" GIT_COMMITTER_NAME="$me" GIT_COMMITTER_EMAIL="$mail" \
+    git -C "$tmp/git" -c core.hooksPath=/dev/null -c core.attributesFile=/dev/null "$@" 9>&-
+}
+common=$(cd "$(git rev-parse --git-common-dir)" && pwd -P) || die "the repository was not found" 1
+mkdir "$tmp/git" && own init -q --template= --object-format="$(git rev-parse --show-object-format)" . || die "no temporary repository" 1
+mkdir -p "$tmp/git/.git/objects/info" && printf '%s\n' "$common/objects" > "$tmp/git/.git/objects/info/alternates"
+[[ ! -f $common/shallow ]] || cp -- "$common/shallow" "$tmp/git/.git/shallow"
+tip=$base
+own read-tree "$tip" || die "the default branch could not be read" 1
 
 # Fetch every patch first: the files that several jobs changed are named before any is applied.
 declare -A who=() several=()
 got=()
 for id in "${take[@]}"; do
-  rm -f "$ROOT/$id/patch"
-  if ! bash "$here/fcc-cloud" fetch "$id" > "$tmp/fetch" 2>&1 < /dev/null; then
+  patch=$ROOT/$id/patch; rm -f "$tmp/before"
+  [[ ! -f $patch ]] || mv -f -- "$patch" "$tmp/before"
+  if ! bash "$here/fcc-cloud" fetch "$id" > "$tmp/fetch" 2>&1 < /dev/null 9>&-; then
+    [[ ! -f $tmp/before ]] || mv -f -- "$tmp/before" "$patch"  # it may be the only copy
     leave "$id" "could not be fetched: $(tail -n 1 "$tmp/fetch" | clean)"
   elif [[ ! -s $ROOT/$id/patch ]]; then leave "$id" "changed nothing"
   else
@@ -140,49 +154,62 @@ for id in "${take[@]}"; do
 done
 shared=()
 for file in "${!several[@]}"; do
+  (( ${#shared[@]} < 50 )) || { shared+=("and $(( ${#several[@]} - 50 )) more"); break; }
   shared+=("\`$(tr '`' "'" <<< "$file" | clean)\`: ${who[$file]}")
   echo "changed by several jobs: $(clean <<< "$file") (${who[$file]})"
 done
 
-cd "$tmp/tree" || die "no worktree for $branch" 1
 taken=() lines=()
-undo() { git reset -q --hard HEAD && git clean -q -ffd || die "the temporary worktree could not be cleaned" 1; }
+undo() { own read-tree --reset "$tip" || die "the temporary index could not be reset" 1; }
 for id in "${got[@]}"; do
   name=$(get "$id" name | clean) report=$(clean < "$ROOT/$id/answer.md")
-  if ! git apply --3way --index --whitespace=nowarn "$ROOT/$id/patch" > "$tmp/apply" 2>&1; then
-    files=$(git apply --numstat -z "$ROOT/$id/patch" 2>/dev/null | tr '\n\0' ' \n' | cut -f3- | paste -sd' ' | clean)
-    undo; leave "$id" "the patch does not apply: ${files//\`/\'}"; continue
+  if ! own apply --3way --cached --whitespace=nowarn "$ROOT/$id/patch" > "$tmp/apply" 2>&1; then
+    files=$(git apply --numstat -z "$ROOT/$id/patch" 2>/dev/null | tr '\n\0' ' \n' | cut -f3- | paste -sd' ' | clean | tr '`' "'")
+    undo; leave "$id" "the patch does not apply: \`$files\`"; continue
   fi
-  if git diff --cached --quiet; then undo; leave "$id" "changed nothing that is not there yet"; continue; fi
-  printf '%s\n\nJob: %s\n%s\n' "$name" "$id" "$report" > "$tmp/msg"
-  git -c core.hooksPath=/dev/null commit -q --cleanup=verbatim -F "$tmp/msg" || { undo; leave "$id" "git refused the commit"; continue; }
+  tree=$(own write-tree) || { undo; leave "$id" "git refused the commit"; continue; }
+  if [[ $tree == "$(own rev-parse "$tip^{tree}")" ]]; then leave "$id" "changed nothing that is not there yet"; continue; fi
+  # Without the report: "closes #1", @name or [skip ci] in a commit message would be obeyed.
+  printf '%s\n\nJob: %s\n' "$name" "$id" > "$tmp/msg"
+  commit=$(own commit-tree -p "$tip" -F "$tmp/msg" "$tree") || { undo; leave "$id" "git refused the commit"; continue; }
+  tip=$commit
   taken+=("$id")
   # As code in the pull request: a name after @ calls nobody there, and "closes #1" closes nothing.
   lines+=("\`$name\` (\`$id\`): \`$(tr '`' "'" <<< "${report:-no report}")\`")
   echo "taken: $name ($id)"
 done
-cd "$top" || exit 1
 (( ${#taken[@]} )) || die "nothing to take" 1
 
-mark() { local id; for id in "${taken[@]}"; do printf 'branch=%s\nlink=%s\n' "$branch" "$1" > "$ROOT/$id/gathered"; done; }  # LINK
+# The new branch, here: only now, and only if there is none of that name yet.
+branch_here() {
+  own update-ref refs/heads/gathered "$tip" &&
+    git -c gc.auto=0 -c maintenance.auto=false fetch -q --no-tags --no-write-fetch-head "$tmp/git" refs/heads/gathered 9>&- &&
+    git update-ref "refs/heads/$branch" "$tip" "" || die "the branch $branch could not be made" 1
+}
+mark() { local id; for id in "${taken[@]}"; do printf 'branch=%s\nlink=%s\nnext=%s\n' "$branch" "$1" "${2:-}" > "$ROOT/$id/gathered"; done; }  # LINK [COMMAND]
 rc=0; (( ! ${#left[@]} )) || rc=1
 if (( ! pr )); then
-  keep=1; mark ""; echo "branch: $branch (not pushed)"; exit "$rc"
+  branch_here; mark ""; echo "branch: $branch (not pushed)"; exit "$rc"
 fi
 [[ -n $title ]] || title="swarm $word: ${#taken[@]} job(s)"
 body=$ROOT/${taken[0]}/pr-body.md
 { printf '## Jobs\n\n'; printf -- '- %s\n' "${lines[@]}"
   (( ! ${#shared[@]} )) || { printf '\n## Changed by several jobs\n\n'; printf -- '- %s\n' "${shared[@]}"; }
   (( ! ${#left[@]} )) || { printf '\n## Left out\n\n'; printf -- '- %s\n' "${left[@]}"; }
-} > "$body"
+} > "$tmp/body"
+# GitHub takes 65536 characters.
+if (( $(wc -c < "$tmp/body") > 60000 )); then { head -c 60000 "$tmp/body" | iconv -c -f UTF-8 -t UTF-8 | sed '$d'; printf '\n(cut: too long)\n'; } > "$body"
+else cp -- "$tmp/body" "$body"; fi
 create=(gh --repo "$repo" pr create --head "$branch" --base "$def" --title "$title" --body-file "$body")
 free   # again: it may have appeared meanwhile
-keep=1; mark ""
 again=$(printf '%q ' "${create[@]}")
+push="git push origin $(printf '%q' "$branch")"
+branch_here; mark "" "$push && $again"
 # From the user's own folder: a pre-push hook is then theirs, not one a job has changed.
-git push -q origin "refs/heads/$branch:refs/heads/$branch" ||
-  die "the push failed. The branch $branch stays here; go on with: git push origin $(printf '%q' "$branch") && $again" 1
-link=$("${create[@]}") || die "the branch $branch is pushed, but no pull request was opened; go on with: $again" 1
+git push -q origin "refs/heads/$branch:refs/heads/$branch" 9>&- ||
+  die "the push failed. The branch $branch stays here; go on with: $push && $again" 1
+mark "" "$again"
+link=$("${create[@]}" 9>&-) || die "the branch $branch is pushed, but no pull request was opened; go on with: $again" 1
 link=$(grep -Eo 'https://[^[:space:]]+' <<< "$link" | tail -n 1)
 mark "$link"
 echo "branch: $branch"
