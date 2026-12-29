@@ -102,7 +102,7 @@ def verified_note(answer):
     if not line.isprintable() or len(line) > 522:
         return ""
     match = re.fullmatch(r"VERIFIED: ([^:]+):([1-9][0-9]{0,7}) (\S.*)", line)
-    if not match or any(part in ("", ".", "..") for part in match[1].split("/")):
+    if not match or any(part.strip() in ("", ".", "..") for part in match[1].split("/")):
         return ""
     note = clean_note(line[10:])
     return "" if needs_review(note) or re.search(r"\b(BLOCKED|REPAIR)\b", note) else note

@@ -9,7 +9,7 @@ from fcc_quality import clean_note, context, identity, repair_prompt, review_pro
 
 for path in ("app/[id]/page.tsx", "app/(admin)/my page.tsx"):
     assert verified_note(f"VERIFIED: {path}:12 checked") == f"{path}:12 checked"
-for path in (".", "..", "src/..", "../outside", "/absolute"):
+for path in (".", "..", "src/..", "../outside", "/absolute", " ", "src/ /file"):
     assert not verified_note(f"VERIFIED: {path}:1 checked")
 
 check = TestCase()

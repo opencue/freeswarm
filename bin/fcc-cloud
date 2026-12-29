@@ -255,7 +255,7 @@ BRIEF
 }
 
 cloud_origin() {
-  local github='^((https?|ssh|git)://([a-zA-Z0-9._-]+@)?github\.com(:[0-9]+)?/|git@github\.com:)[a-zA-Z0-9_-]+/[a-zA-Z0-9._-]+/?$'
+  local github='^((https?|ssh|git)://([a-zA-Z0-9._-]+@)?github\.com(:[0-9]+)?/|ssh://git@ssh\.github\.com:443/|git@github\.com:)[a-zA-Z0-9_-]+/[a-zA-Z0-9._-]+/?$'
   [[ -n $1 && ( $1 =~ $github || -n ${FCC_CLOUD_ANY_REMOTE:-} ) ]]
 }
 

@@ -154,9 +154,10 @@ with tempfile.TemporaryDirectory() as temp:
     assert (root/"calls").read_text().splitlines()[-2:] == ["read a/one", "read b/two"]
     assert json.loads((root/".flows/reject/state.json").read_text())["jobs"]["y"]["status"] == "blocked"
     (root/"once").unlink()
-    manifest(dict(name="x", task="redesign landing page", access="write", route="free"))
-    run("start", "visual", "--supervise", rc=2)
-    assert not (root/".flows/visual").exists()
+    for mode, route in (("economy", "free"), ("balanced", "auto"), ("turbo", "claude")):
+        manifest(dict(name="x", task="redesign landing page", access="write", route=route))
+        run("start", "visual", "--supervise", "--mode", mode, rc=2)
+        assert not (root/".flows/visual").exists()
     manifest(dict(name="x", task="fix typo", access="write"))
     run("start", "terminal", "--supervise", rc=1)
     assert (root/"calls").read_text().splitlines()[-2:] == ["write a/one", "read b/two"]

@@ -41,8 +41,10 @@ for foreign in 'https://notgithub.com/org/repo' 'https://example.org?@github.com
   git remote set-url origin "$foreign"
   if FCC_CLOUD_ANY_REMOTE= "$bin/codex-free-swarm" doctor > "$tmp/doctor"; then fail 'false github origin'; fi
 done
-git remote set-url origin git@github.com:org/repo.git
-FCC_CLOUD_ANY_REMOTE= "$bin/codex-free-swarm" doctor > "$tmp/doctor" || fail 'ssh github origin'
+for remote in git@github.com:org/repo.git ssh://git@ssh.github.com:443/org/repo.git; do
+  git remote set-url origin "$remote"
+  FCC_CLOUD_ANY_REMOTE= "$bin/codex-free-swarm" doctor > "$tmp/doctor" || fail 'ssh github origin'
+done
 git remote set-url origin "$tmp/hub.git"
 if grep -q private-id "$tmp/doctor"; then fail 'doctor exposed account'; fi
 rm "$HOME/.claude.json"
