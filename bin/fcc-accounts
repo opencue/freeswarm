@@ -6,6 +6,7 @@
   fcc-accounts pick KIND       "ok KIND USED%" (auto resolved), "full KIND RESET_EPOCH",
                                "login KIND" (login expired), "plan KIND" (subscription ended) or "unknown KIND"
   fcc-accounts home KIND       the config directory a worker on that account uses
+  fcc-accounts overflow        alternate subscription providers for planned overflow only
 
 KIND is an authmux Claude profile (`authmux parallel --list`: claude2, work, …), `claude-auto`,
 `codex:NAME` (`authmux list`; a unique part of the name is enough) or `codex:auto`.
@@ -15,7 +16,7 @@ figures are not used, they can be months old. Logins are never printed. The acti
 never switched: a Codex worker gets its own CODEX_HOME whose auth.json links to the saved login, so a
 refreshed token is kept for every user of it.
 """
-import base64, hashlib, json, os, re, subprocess, sys, tempfile, time
+import base64, fcntl, hashlib, json, os, re, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -295,6 +296,20 @@ def pick(kind):
     return f"full {kind} {min(full)}" if full else f"{'login' if any(s == 'login' for _, s in states) else 'unknown'} {kind}"
 
 
+def overflow():
+    # Serialize only the turn, never account probes or worker lifetimes.
+    with (ROOT / ".overflow-turn").open("a+") as turn:
+        fcntl.flock(turn, fcntl.LOCK_EX)
+        turn.seek(0)
+        first, second = "codex:auto", "claude-auto"
+        if turn.read() == second:
+            first, second = second, first
+        turn.truncate(0)
+        turn.write(second)
+    result = pick(first)
+    return result if result.startswith("ok ") else pick(second)
+
+
 def show(as_json):
     accounts = every()
     states = ask_all(accounts)
@@ -323,6 +338,8 @@ def main(argv):
             resolve(arg)
     elif cmd == "pick" and arg:
         print(pick(arg))
+    elif cmd == "overflow":
+        print(overflow())
     elif cmd == "home" and arg:
         kind, login = resolve(arg, exact=True)
         print(codex_home(kind, login) if kind.startswith("codex:") else login.parent)
