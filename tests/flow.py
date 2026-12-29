@@ -83,7 +83,7 @@ if prompt.startswith("fix typo"):
         {"message": {"content": [{"type":"tool_result","tool_use_id":"edit","is_error":False}]}}
     ])
 (w/"out.json").write_text(events + json.dumps(dict(type="result", result=result)))
-if prompt.startswith("Find existing regression coverage") and "partial failure" in prompt:
+if "both jobs fail" in prompt or (prompt.startswith("Find existing regression coverage") and "partial failure" in prompt):
     (w/"exit").write_text("126")
 elif prompt == "repeat" and model != "a/one":
     (w/"exit").write_text("125")
@@ -333,3 +333,9 @@ else:
                              capture_output=True, timeout=25)
     assert partial.returncode == 1, partial
     assert "README.md:2 changed" in partial.stdout and "README.md changed" not in partial.stdout
+    failed = subprocess.run([cli, "both jobs fail"], cwd=base/"work", env=env, text=True,
+                            capture_output=True, timeout=25)
+    assert failed.returncode == 1 and "Untrusted dependency evidence" not in failed.stdout
+    failed_id = json.loads(failed.stdout.splitlines()[0])["id"]
+    jobs = json.loads((root/".flows"/failed_id/"state.json").read_text())["jobs"]
+    assert set(jobs) == {"trace", "checks"} and all(j["status"] == "failed" for j in jobs.values())

@@ -37,7 +37,7 @@ def tokens(job):
             continue
 
 
-def history(root, task, models, endpoint, project_dir=None):
+def history(root, task, models, endpoint, project_dir=None, *, startup_only=False):
     # IDs start MMDD-HHMMSS. Bound file reads even with thousands of old jobs;
     # sort by day offset rather than lexical month across New Year.
     days = {(date.today() - timedelta(days=i)).strftime("%m%d"): -i for i in range(7)}
@@ -72,7 +72,10 @@ def history(root, task, models, endpoint, project_dir=None):
             timeout = 0
             if latency is None and info.get("reason") == "stalled" and limit.isascii() and limit.isdigit() and len(limit) == 2:
                 timeout = int(limit)
-            samples[model].append((status == 0, edit_error, duration, tokens(job), latency, timeout))
+            if startup_only and latency is None and not timeout:
+                continue
+            usage = None if startup_only else tokens(job)
+            samples[model].append((status == 0, edit_error, duration, usage, latency, timeout))
         except (OSError, ValueError):
             continue
 
@@ -80,7 +83,7 @@ def history(root, task, models, endpoint, project_dir=None):
 
 
 def startup(root, task, model, endpoint, project_dir):
-    rows = history(root, task, [model], endpoint, project_dir).get(model, [])
+    rows = history(root, task, [model], endpoint, project_dir, startup_only=True).get(model, [])
     # Keep the percentile window short enough that a sustained slowdown
     # replaces backoff before the timeout leaves the five latest attempts.
     timings = sorted(r[4] for r in rows[:20] if r[4] is not None)
