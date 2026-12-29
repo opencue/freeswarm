@@ -96,7 +96,7 @@ git config diff.noprefix true; git config diff.context 0; git config push.follow
 gather z -b swarm/z --no-pr
 [[ $rc == 0 && $(git show --name-only --format= swarm/z) == $'pkg/file\nsrc/new' ]] || fail "diff.noprefix: $rc"
 git config --unset diff.noprefix; git config --unset diff.context; git config --unset push.followTags
-git config remote.origin.promisor true; gather z; [[ $rc == 2 ]] && grep -q 'partial clone' "$tmp/out" || fail "a partial clone: $rc"
+git config remote.origin.promisor true; gather "$z"; [[ $rc == 2 ]] && grep -q 'partial clone' "$tmp/out" || fail "a partial clone: $rc"
 git config --unset remote.origin.promisor; base=$before
 clean; echo "ok: diff settings, partial clone"
 
@@ -120,6 +120,6 @@ clean; echo "ok: the owner's tree, index, worktrees and patches stay"
 
 printf '#!/bin/sh\nexit 1\n' > "$tmp/o/r.git/hooks/pre-receive"; chmod +x "$tmp/o/r.git/hooks/pre-receive"
 gather "$b" -b swarm/three
-[[ $rc == 1 && ! -e $tmp/gh.argv ]] && git show-ref -q refs/heads/swarm/three && grep -q 'push failed.*go on with: git push origin swarm/three' "$tmp/out" || fail "a failed push: $rc"
-gather s-b; grep -q 'no pull request is known.*git push origin swarm/three' "$tmp/out" || fail "how to go on"
+[[ $rc == 1 && ! -e $tmp/gh.argv ]] && git show-ref -q refs/heads/swarm/three && grep -q 'push failed.*go on with: git push --no-follow-tags --recurse-submodules=no origin swarm/three' "$tmp/out" || fail "a failed push: $rc"
+gather s-b; grep -q 'no pull request is known.*git push --no-follow-tags --recurse-submodules=no origin swarm/three' "$tmp/out" || fail "how to go on"
 clean; echo "ok: a failed push keeps the branch and no worktree"

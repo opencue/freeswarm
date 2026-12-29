@@ -1269,7 +1269,7 @@ cmd_fetch() {
   cmd_result "$1" > "$dir/answer.md"; echo "answer: $dir/answer.md"
   # Whatever the owner's diff settings are: without a/ and b/ a patch would change another file. An older patch stays
   # until the new one is whole. The pictures are for the page.
-  git --git-dir="$store" diff --binary --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ --unified=3 \
+  env -u GIT_DIFF_OPTS git --git-dir="$store" diff --binary --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ --unified=3 \
     --submodule=short --ignore-submodules=none "$base" "$ref" -- ':(exclude)fcc-shots' > "$dir/patch.new" ||
     { rm -f "$dir/patch.new"; echo "its changes could not be read from $store"; return 1; }
   mv -f "$dir/patch.new" "$dir/patch"

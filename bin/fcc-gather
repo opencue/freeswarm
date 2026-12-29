@@ -12,6 +12,7 @@
 # Exit: 0 all taken, 1 some left out or nothing to take (also: the push or the pull request failed), 2 wrong use,
 #   75 some still run or are queued.
 set -uo pipefail
+unset CDPATH
 here=$(dirname "$(readlink -f "$0")")
 W=${FCC_WORKER_DIR:-${FCC_HOME:-$HOME/.fcc}/workers}
 ROOT=$W/.cloud
@@ -203,10 +204,10 @@ else cp -- "$tmp/body" "$body"; fi
 create=(gh --repo "$repo" pr create --head "$branch" --base "$def" --title "$title" --body-file "$body")
 free   # again: it may have appeared meanwhile
 again=$(printf '%q ' "${create[@]}")
-push="git push origin $(printf '%q' "$branch")"
+push="git push --no-follow-tags --recurse-submodules=no origin $(printf '%q' "$branch")"
 branch_here; mark "" "$push && $again"
 # From the user's own folder: a pre-push hook is then theirs, not one a job has changed.
-git push -q --no-follow-tags origin "refs/heads/$branch:refs/heads/$branch" 9>&- ||
+git push -q --no-follow-tags --recurse-submodules=no origin "refs/heads/$branch:refs/heads/$branch" 9>&- ||
   die "the push failed. The branch $branch stays here; go on with: $push && $again" 1
 mark "" "$again"
 link=$("${create[@]}" 9>&-) || die "the branch $branch is pushed, but no pull request was opened; go on with: $again" 1
