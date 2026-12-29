@@ -91,10 +91,7 @@ pull() {  # ID
 }
 
 # The state of a job, from its branch. A finished one stays as it is.
-detached() {
-  [[ -f $ROOT/$1/detach ]] &&
-    grep -aqE '^session=session_[A-Za-z0-9]+$|claude\.ai/code/session_[A-Za-z0-9]+' "$ROOT/$1/job" "$ROOT/$1/start.log" 2>/dev/null
-}
+detached() { [[ -f $ROOT/$1/detach ]]; }
 
 refresh() {  # ID → state; 96: no answer
   local id=$1 dir=$ROOT/$1 state="" rc=0
@@ -197,7 +194,8 @@ launch() {  # ID → 0 started, 75 later, 1 refused
   session=$(grep -aoE 'claude\.ai/code/session_[A-Za-z0-9]+' "$dir/start.log" | head -n 1); session=${session##*/}
   if [[ -z $session ]]; then
     [[ $rc == 75 ]] || return 1
-    touch "$dir/queued"; return 75
+    [[ $(get "$1" kind) == test ]] || touch "$dir/queued"
+    return 75
   fi
   echo "session=$session" >> "$dir/job"
 }
@@ -460,7 +458,7 @@ sweep_tests() {
           (( $(date +%s) - last >= 30 )) || exit 0
           date +%s > "$d/.polled"
           refresh "$id" >/dev/null
-        ) 8>>"$d/.refresh"
+        ) 8>>"$d/.refresh" || :
         continue
       fi
     fi
@@ -534,17 +532,25 @@ cmd_test() {
       die "the job could not be pushed to GitHub"; }
   test_brief "$id" > "$dir/brief"
   if (( detach )); then
-    # Intent alone owns nothing. launch records acceptance in start.log/job;
-    # an interrupted launch is reconciled by the next sweep, never cancelled.
-    touch "$dir/detach" || { ( cmd_clean "$id" ) >/dev/null; die "cannot retain $id"; }
     trap 'exit 143' INT TERM HUP
   fi
   # About three starts at a time: each needs 170 MB of this computer for some seconds. What claude leaves running must not
   # hold the place (7>&-).
-  rc=0; ( flock 7; launch "$id" 7>&- ) 7>> "$ROOT/.start$((RANDOM % 3))" || rc=$?
+  rc=0; (
+    flock 7 || exit 1
+    if (( detach )); then
+      # Reserve only after taking the launch lock, before any remote side
+      # effect. A signal during launch leaves a bounded reservation.
+      alive "$id" && touch "$dir/detach" || exit 1
+    fi
+    launch "$id" 7>&-
+  ) 7>> "$ROOT/.start$((RANDOM % 3))" || rc=$?
   if (( rc )); then
     if (( detach )) && detached "$id"; then
-      die "session accepted but receipt uncertain; inspect $id before resubmitting"
+      if (( rc >= 128 )) || grep -aq 'claude.ai/code/session_' "$dir/start.log"; then
+        die "launch uncertain; inspect $id before resubmitting"
+      fi
+      rm -f "$dir/detach"
     fi
     why_not "$id" >&2; rm -f "$dir/queued"; ( cmd_clean "$id" ) > /dev/null 2>&1
     (( rc == 75 )) && return 75; die "no cloud session was started"

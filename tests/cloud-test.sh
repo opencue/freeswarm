@@ -179,6 +179,9 @@ FCC_CLOUD_TESTS=1 run 'echo free'; [[ $rc == 0 ]] && ! bash "$bin/fcc-cloud" cle
 echo "started=1" >> "$early/job"; FCC_CLOUD_TESTS=1 run 'echo free'; [[ $rc == 0 ]] && soon '[[ ! -d $early ]]' || fail "an old start stays: $rc"
 echo "ok: a dead caller holds no place"
 
+touch "$tmp/full"; run --detach true
+[[ $rc == 75 && ! -s $tmp/out && -z $(branches) ]] || fail 'detached rejection left a job'
+rm "$tmp/full"
 touch "$tmp/silent"
 run --detach -s "$(git rev-parse HEAD)" 'echo detached'
 read -r mode id head url < "$tmp/out"
