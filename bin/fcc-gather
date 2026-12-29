@@ -112,12 +112,15 @@ free() {  # on origin
 ! git show-ref --verify -q "refs/heads/$branch" || die "the branch exists here: $branch"
 free
 def=$(git ls-remote --symref origin HEAD | sed -n 's#^ref: refs/heads/\(.*\)\tHEAD$#\1#p')
-[[ -n $def ]] && git fetch -q --no-tags origin "refs/heads/$def" 9>&- && base=$(git rev-parse FETCH_HEAD) || die "the default branch of origin could not be fetched" 1
+[[ -n $def ]] && git fetch -q --no-tags --recurse-submodules=no origin "refs/heads/$def" 9>&- && base=$(git rev-parse FETCH_HEAD) || die "the default branch of origin could not be fetched" 1
+
+# Objects that only origin has cannot be fetched from the temporary repository.
+! git config --get-regexp '^remote\..*\.promisor$' > /dev/null || die "this is a partial clone (--filter): run it in a full clone"
 
 tmp=""
 trap '[[ -z $tmp ]] || rm -rf -- "$tmp"' EXIT
 trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
-tmp=$(mktemp -d) || die "no temporary folder" 1
+tmp=$(mktemp -d) && tmp=$(cd "$tmp" && pwd -P) || die "no temporary folder" 1
 who_am_i=$(git var GIT_AUTHOR_IDENT 2>/dev/null) || die "git does not know your name: git config user.name and user.email" 1
 me=${who_am_i%% <*} mail=${who_am_i#*<}; mail=${mail%%>*}
 own() {  # git in the repository of its own
@@ -136,10 +139,7 @@ own read-tree "$tip" || die "the default branch could not be read" 1
 declare -A who=() several=()
 got=()
 for id in "${take[@]}"; do
-  patch=$ROOT/$id/patch; rm -f "$tmp/before"
-  [[ ! -f $patch ]] || mv -f -- "$patch" "$tmp/before"
   if ! bash "$here/fcc-cloud" fetch "$id" > "$tmp/fetch" 2>&1 < /dev/null 9>&-; then
-    [[ ! -f $tmp/before ]] || mv -f -- "$tmp/before" "$patch"  # it may be the only copy
     leave "$id" "could not be fetched: $(tail -n 1 "$tmp/fetch" | clean)"
   elif [[ ! -s $ROOT/$id/patch ]]; then leave "$id" "changed nothing"
   else
@@ -183,7 +183,7 @@ done
 # The new branch, here: only now, and only if there is none of that name yet.
 branch_here() {
   own update-ref refs/heads/gathered "$tip" &&
-    git -c gc.auto=0 -c maintenance.auto=false fetch -q --no-tags --no-write-fetch-head "$tmp/git" refs/heads/gathered 9>&- &&
+    git -c gc.auto=0 -c maintenance.auto=false fetch -q --no-tags --recurse-submodules=no --no-write-fetch-head "$tmp/git" refs/heads/gathered 9>&- &&
     git update-ref "refs/heads/$branch" "$tip" "" || die "the branch $branch could not be made" 1
 }
 mark() { local id; for id in "${taken[@]}"; do printf 'branch=%s\nlink=%s\nnext=%s\n' "$branch" "$1" "${2:-}" > "$ROOT/$id/gathered"; done; }  # LINK [COMMAND]
@@ -206,7 +206,7 @@ again=$(printf '%q ' "${create[@]}")
 push="git push origin $(printf '%q' "$branch")"
 branch_here; mark "" "$push && $again"
 # From the user's own folder: a pre-push hook is then theirs, not one a job has changed.
-git push -q origin "refs/heads/$branch:refs/heads/$branch" 9>&- ||
+git push -q --no-follow-tags origin "refs/heads/$branch:refs/heads/$branch" 9>&- ||
   die "the push failed. The branch $branch stays here; go on with: $push && $again" 1
 mark "" "$again"
 link=$("${create[@]}" 9>&-) || die "the branch $branch is pushed, but no pull request was opened; go on with: $again" 1

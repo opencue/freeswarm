@@ -89,6 +89,17 @@ gather x -b swarm/x --no-pr
 git config --unset core.hooksPath; git config --remove-section filter.x; git config --remove-section merge.m
 clean; echo "ok: hooks, filters and merge drivers of a job do not run"
 
+# The owner's diff settings do not change what a patch says.
+before=$base; mkdir pkg; cp file pkg/file; git add pkg; git commit -qm pkg -- pkg; git push -q origin main; base=$(git rev-parse HEAD)
+z=$(job z done 'sed -i s/^9$/nine/ pkg/file; mkdir -p src; echo n > src/new')
+git config diff.noprefix true; git config diff.context 0; git config push.followTags true
+gather z -b swarm/z --no-pr
+[[ $rc == 0 && $(git show --name-only --format= swarm/z) == $'pkg/file\nsrc/new' ]] || fail "diff.noprefix: $rc"
+git config --unset diff.noprefix; git config --unset diff.context; git config --unset push.followTags
+git config remote.origin.promisor true; gather z; [[ $rc == 2 ]] && grep -q 'partial clone' "$tmp/out" || fail "a partial clone: $rc"
+git config --unset remote.origin.promisor; base=$before
+clean; echo "ok: diff settings, partial clone"
+
 # Called through a git alias in a linked worktree (git sets GIT_DIR there), with work of the owner in the index.
 git worktree add -q "$tmp/linked" -b feature; cd "$tmp/linked"
 echo mine > file; git add file; echo later > file; echo new > loose

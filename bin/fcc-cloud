@@ -1267,8 +1267,12 @@ cmd_fetch() {
   store=$(get "$1" store) base=$(get "$1" base)
   git --git-dir="$store" rev-parse -q --verify "$ref" > /dev/null || { echo "nothing was pushed"; return 1; }
   cmd_result "$1" > "$dir/answer.md"; echo "answer: $dir/answer.md"
-  git --git-dir="$store" diff --binary --no-color --no-ext-diff --no-textconv "$base" "$ref" -- ':(exclude)fcc-shots' > "$dir/patch" ||   # pictures are for the page
-    { rm -f "$dir/patch"; echo "its changes could not be read from $store"; return 1; }
+  # Whatever the owner's diff settings are: without a/ and b/ a patch would change another file. An older patch stays
+  # until the new one is whole. The pictures are for the page.
+  git --git-dir="$store" diff --binary --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ --unified=3 \
+    --submodule=short --ignore-submodules=none "$base" "$ref" -- ':(exclude)fcc-shots' > "$dir/patch.new" ||
+    { rm -f "$dir/patch.new"; echo "its changes could not be read from $store"; return 1; }
+  mv -f "$dir/patch.new" "$dir/patch"
   [[ -s $dir/patch ]] || { rm -f "$dir/patch"; return 0; }
   [[ $(get "$1" access) == write ]] || echo "warning: a read task changed files"
   git --git-dir="$store" diff --stat --no-color --no-ext-diff --no-textconv "$base" "$ref" -- ':(exclude)fcc-shots' | tail -n 20
