@@ -344,6 +344,12 @@ Only path-like tokens count (they contain a `/` or a `.`); write directories wit
 The list ends at the first other word, so `OWNS: a.ts Add retry tests` on an inline row owns only `a.ts`.
 Overlap inside one worker's own list is fine.
 
+The rows are also compared with the write workers of every window and earlier swarm that are still at work or queued,
+local and `server`/`cloud` ones, in any worktree or clone of the same repository (same origin URL, else same git
+directory). An overlap there is only a warning, as they work on separate branches, and the swarm starts
+(five lines at most, then `and N more`); with `--strict-owns` it is an error (exit 2) and nothing starts.
+Only workers started by `swarm` with an `OWNS:` line are known; paths outside the row's repository are not compared.
+
 **Brief skeleton** — `fcc-worker brief [NAME]` prints a ready-to-fill template:
 ```
 # NAME
