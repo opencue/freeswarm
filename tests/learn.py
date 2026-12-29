@@ -59,3 +59,30 @@ with tempfile.TemporaryDirectory() as tmp:
         job("b", duration=1, extra="project=alpha")
     assert project_pick("alpha") == "b"
     assert project_pick("beta") == ""
+    startup = prefer.__globals__["startup"]
+    for model, first in (("fast", 3), ("mid", 12), ("slow", 24)):
+        for i in range(3):
+            job(model, duration=35, extra=f"project=alpha\nfirst_progress={first}")
+    assert [startup(root, "write", m, "local", "alpha") for m in ("fast", "mid", "slow")] == [15, 20, 30]
+    assert startup(root, "write", "slow", "local", "beta") == 25
+    assert startup(root, "write", "fast", "remote", "alpha") == 25
+    assert startup(root, "read", "fast", "local", "alpha") == 25
+    for i in range(3):
+        job("failed", code=1, extra="project=alpha\nfirst_progress=3")
+    assert startup(root, "write", "failed", "local", "alpha") == 25
+    job("fast", code=1, extra="project=alpha\nreason=stalled\nstartup_limit=15")
+    assert startup(root, "write", "fast", "local", "alpha") == 25
+    for i in range(5):
+        job("fast", extra="project=alpha\nfirst_progress=3").rename(root/f"{prefix}-recent-{i}")
+        assert startup(root, "write", "fast", "local", "alpha") == (25 if i < 4 else 15)
+    for i in range(90):
+        job("burst", extra="project=alpha\nfirst_progress=3")
+    assert startup(root, "write", "burst", "local", "alpha") == 15
+    job("burst", code=1, extra="project=alpha\nreason=stalled\nstartup_limit=15").rename(root/f"{prefix}-zz-stall")
+    assert startup(root, "write", "burst", "local", "alpha") == 25
+    for i in range(6):
+        job("burst", extra="project=alpha").rename(root/f"{prefix}-zz-unmeasured-{i}")
+    assert startup(root, "write", "burst", "local", "alpha") == 25
+    for i in range(6):
+        job("burst", duration=20, extra="project=alpha\nfirst_progress=18").rename(root/f"{prefix}-zzz-{i}")
+        assert startup(root, "write", "burst", "local", "alpha") > 18

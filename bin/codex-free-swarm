@@ -2,6 +2,7 @@
 # One persistent HUD per Codex pane and thread. Batch lifetime is independent.
 set -euo pipefail
 usage() {
+  echo '       codex-free-swarm [--lean|--turbo-max] auto [--preview] "goal" (read-only)' >&2
   echo 'usage: codex-free-swarm [--plan|--lean] [-c CMD] TASKS_FILE | [--turbo-max] flow start|resume ID FILE [--jobs N] | doctor | planner status | hud [open|status|close|history|stats|usage]' >&2
   exit 2
 }
@@ -18,7 +19,7 @@ if [[ ${1:-} == hud ]]; then
   case $action in open|status|close|history|stats|usage) ;; *) usage ;; esac
 else
   case ${1:-} in
-    --turbo-max) [[ ${2:-} == flow && $# -ge 5 ]] || usage; policy=$1; shift ;;
+    --turbo-max) [[ ${2:-} == auto || ( ${2:-} == flow && $# -ge 5 ) ]] || usage; policy=$1; shift ;;
     --plan|--lean) policy=$1; shift ;;
     *)
       # Only the owner's opt-in outside the checkout can change the default.
@@ -39,7 +40,19 @@ else
     echo 'free / codex: FCC only · account availability checked at launch'
     exit 0
   fi
-  if [[ ${1:-} == flow && $# -gt 1 ]]; then
+  if [[ ${1:-} == auto && ( $# -gt 1 || $policy == --turbo-max ) ]]; then
+    (( $# >= 2 )) || usage
+    shift
+    mode=economy
+    [[ $policy != --turbo-max ]] || mode=turbo-max
+    if [[ $1 == --preview ]]; then extra=(--preview); shift; fi
+    [[ $# == 1 && -n $1 ]] || usage
+    batch=(flow --mode "$mode" "${extra[@]}" -- auto "$1")
+    if (( ${#extra[@]} )); then
+      script=$(realpath -e -- "$0")
+      exec "${script%/*}/fcc-worker" "${batch[@]}"
+    fi
+  elif [[ ${1:-} == flow && $# -gt 1 ]]; then
     [[ $# == 4 || ( $# == 6 && $5 == --jobs && $6 =~ ^[1-9][0-9]*$ ) ]] || usage
     [[ $2 =~ ^(start|resume)$ && $3 =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ && -f $4 ]] || usage
     mode=economy

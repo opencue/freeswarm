@@ -1324,6 +1324,16 @@ PY
 # FCC_STALL seconds (default 150) — a stuck free model is handed to Claude instead of waiting.
 # Silence while the provider is backing off from 429s is not the model's fault: a free attempt
 # then gets up to FCC_BACKOFF_MAX extra seconds (default 300) before it counts as stalled.
+startup_deadline() {
+  local w=$1 model=$2 limit
+  limit=$(FCC_PROJECT_DIR="$(meta_get "$w" project)" timeout -k 1 2 python3 -I "${worker_path%/*}/fcc-learn" \
+    --startup "$(meta_get "$w" task_class)" "$model" 2>/dev/null) || limit=25
+  [[ $limit =~ ^(1[5-9]|2[0-9]|30)$ ]] || limit=25
+  meta_set "$w" first_progress ""
+  meta_set "$w" startup_limit "$limit"
+  printf '%s' "$limit"
+}
+
 run_attempt() {
   local w=$1 lane=$2 timeout=$3 model=$4 allow=$5 adddir=$6
   local stall=${FCC_STALL:-150} preamble lean_prompt=""
@@ -1453,9 +1463,10 @@ $task" > "$w/out.json" 2>> "$w/stderr.log" &
   echo "$child" > "$w/child"
   start=$(date +%s)
   local think_stall=${FCC_THINK_STALL:-180} progress=$start off=0 size hit think think_at=0
-  local fast=0
+  local fast=0 deadline=25
   if [[ ${FCC_FAST_START:-} == 1 && $kind == planned && $lane == fcc && $allow =~ ^(Read|Glob|Grep)(,(Read|Glob|Grep))*$ ]]; then
     fast=1
+    deadline=$(startup_deadline "$w" "$model")
   fi
   local watch_edits=0 hinted=0 failures=0 scanned=0 writes=""
   if [[ -n $lean_prompt && $codex == 0 ]] && can_edit "$allow"; then
@@ -1512,13 +1523,16 @@ if not hit:
             re.search(rb"\"text\"\s*:\s*\"[^\"]", line) for line in b.splitlines())
 think=re.search(rb"\"thinking_delta\"|\"type\":\"thinking\"", b)
 print(o+i, 1 if hit else 0, 1 if think else 0)' "$w/out.json" "$off" "$fast" 2>/dev/null || echo "$off 0 0")
-        if [ "$hit" = 1 ]; then progress=$now; think_at=0; fast=0; elif [ "$think" = 1 ]; then think_at=$now; fi
+        if [ "$hit" = 1 ]; then
+          if (( fast )); then meta_set "$w" first_progress "$((now - start))"; fi
+          progress=$now; think_at=0; fast=0
+        elif [ "$think" = 1 ]; then think_at=$now; fi
       fi
       # Reasoning seen since the last progress and still arriving (last 30 s): a reasoning loop.
       # Other events (system, hooks, rate limits) and silent tool runs never count.
       (( think_stall > 0 && think_at > 0 && now - think_at < 30 && now - progress >= think_stall )) && ATTEMPT_REASON=thinking
       # Start the clock only after spawning; queue and memory waits don't count.
-      if (( fast && now - start >= 25 )); then ATTEMPT_REASON=stalled; fi
+      if (( fast && now - start >= deadline )); then ATTEMPT_REASON=stalled; fi
     fi
     if (( watch_edits )) && [[ -z $ATTEMPT_REASON && $fd7 == open ]]; then
       size=$(stat -c %s "$w/out.json" 2>/dev/null || echo 0)

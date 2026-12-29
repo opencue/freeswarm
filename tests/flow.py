@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -11,6 +12,8 @@ FAKE = r'''#!/usr/bin/env python3
 import json, os, sys
 from pathlib import Path
 a = sys.argv
+if a[1] == "flow":
+    os.execv(sys.executable, [sys.executable, "-I", str(Path(a[0]).with_name("fcc-flow")), *a[2:]])
 if a[1] == "_flow_task":
     print("translation" if "translate" in sys.stdin.read() else a[2])
     sys.exit()
@@ -46,6 +49,10 @@ if prompt.startswith("probe"):
     result = "NEEDS_REVIEW: check the adjacent entry"
 if prompt.startswith("Read-only evidence check"):
     result = "VERIFIED: README.md:2 changed" if "reject" not in prompt else "PASS"
+    if "one disputed" in prompt and "Find existing regression coverage" in prompt:
+        result = "PASS"
+if os.getenv("EXACT_GOAL") and not prompt.startswith("Read-only"):
+    assert json.dumps(os.environ["EXACT_GOAL"], ensure_ascii=False) in prompt
 if prompt.startswith("consumer"):
     assert "README.md:2 changed" in prompt and "check the adjacent entry" not in prompt
 if prompt.startswith("after-write"):
@@ -81,7 +88,9 @@ if prompt.startswith("fix typo"):
         {"message": {"content": [{"type":"tool_result","tool_use_id":"edit","is_error":False}]}}
     ])
 (w/"out.json").write_text(events + json.dumps(dict(type="result", result=result)))
-if prompt == "repeat" and model != "a/one":
+if "both jobs fail" in prompt or (prompt.startswith("Find existing regression coverage") and "partial failure" in prompt):
+    (w/"exit").write_text("126")
+elif prompt == "repeat" and model != "a/one":
     (w/"exit").write_text("125")
 elif prompt in ("silent", "denial", "stop", "repeat") and model == "a/one":
     assert os.getenv("FCC_FAST_START") == "1" and os.getenv("FCC_FREE_RETRIES") == "0"
@@ -103,11 +112,23 @@ with tempfile.TemporaryDirectory() as temp:
     base = Path(temp)
     root = base/"workers"
     (base/"work").mkdir()
-    for name in ("fcc-flow", "fcc_graph.py", "fcc_quality.py"):
+    for name in ("fcc", "codex-free-swarm", "fcc-flow", "fcc_graph.py", "fcc_quality.py"):
         shutil.copy(Path(__file__).resolve().parents[1]/"bin"/name, base/name)
     worker = base/"fcc-worker"
     worker.write_text(FAKE)
     worker.chmod(0o700)
+    auto_plan = runpy.run_path(str(base/"fcc-flow"))["auto_plan"]
+    for focus, goals in [
+        ("Trace the hot path and identify a measurable bottleneck.", ("Slow checkout", "Lassú a webshop")),
+        ("Trace the failure path and identify a falsifiable root cause.", ("Checkout error", "Nem működik a kosár")),
+        ("Trace the relevant implementation and its callers.", ("Map debug logging", "Kosár áttekintése")),
+    ]:
+        for goal in goals:
+            trace, checks = auto_plan(goal)["jobs"]
+            assert trace["name"] == "trace" and trace["task"].startswith(focus)
+            assert checks["name"] == "checks" and checks["task"].startswith(
+                "Find existing regression coverage and one missing test case.")
+            assert all(j["task"].endswith(json.dumps(goal, ensure_ascii=False)) for j in (trace, checks))
     plan = base/"plan.json"
 
     def run(action, key, *opts, rc=0, paid=""):
@@ -287,3 +308,77 @@ else:
     original = (base/"work/README.md").read_text()
     run("resume", "ordered", "--retry-reads")
     assert (base/"work/README.md").read_text() == original
+    env = {**os.environ, "FCC_WORKER_DIR": str(root), "FCC_ROUTE_ID": "local", "FLOW_TEST_PAID": ""}
+    before = (root/"calls").read_text()
+    goal = "Miért lassú a webshop?"
+    cli = base/"fcc"
+    env.update(TMUX="", TMUX_PANE="")
+    env.pop("FCC_AUTO_PROMPT_BUDGET", None)
+    flows = set((root/".flows").iterdir())
+    def no_dispatch():
+        assert (root/"calls").read_text() == before
+        assert set((root/".flows").iterdir()) == flows
+
+    remote = subprocess.run([cli, "turbo", goal], cwd=base/"work", env={**env, "FCC_ROUTE_ID": "remote"},
+                            capture_output=True, timeout=5)
+    assert remote.returncode == 2 and b"subscription flows require local FCC" in remote.stderr
+    no_dispatch()
+    estimate = json.loads(subprocess.check_output([cli, "--preview", goal], cwd=base/"work", env=env,
+                                                   timeout=5))["estimated_prompt_tokens"]
+    for budget in (str(estimate - 1), "-1", "invalid", "", "1"*13, "١٢٣"):
+        preview = subprocess.check_output([cli, "--preview", goal], cwd=base/"work",
+                                          env={**env, "FCC_AUTO_PROMPT_BUDGET": budget}, timeout=5)
+        assert json.loads(preview)["estimated_prompt_tokens"] == estimate
+        limited = subprocess.run([cli, goal], cwd=base/"work", env={**env, "FCC_AUTO_PROMPT_BUDGET": budget},
+                                 capture_output=True, timeout=5)
+        assert limited.returncode == 2 and b"FCC_AUTO_PROMPT_BUDGET" in limited.stderr
+        no_dispatch()
+    for bad in ["   ", "a"*1601, "password=example"]:
+        rejected = subprocess.run([cli, bad], cwd=base/"work", env=env, capture_output=True, timeout=5)
+        assert rejected.returncode and b"non-sensitive goal" in rejected.stderr
+        no_dispatch()
+    subprocess.check_call([cli, "--preview", "a"*1600], cwd=base/"work", env=env, timeout=5)
+    for flags, mode in [([], "economy"), (["turbo"], "turbo-max")]:
+        preview = subprocess.check_output([cli, *flags, "--preview", goal], cwd=base/"work", env=env, text=True)
+        info = json.loads(preview)
+        assert info["mode"] == mode and info["access"] == "read" and info["reviews"] == 2
+        assert info["estimated_prompt_tokens"] > 0
+    assert (root/"calls").read_text() == before
+    assert set((root/".flows").iterdir()) == flows
+    result = subprocess.check_output([cli, goal], cwd=base/"work",
+                                     env={**env, "FCC_AUTO_PROMPT_BUDGET": str(estimate)}, text=True, timeout=25)
+    assert "README.md:2 changed" in result and "README.md changed" not in result
+    assert sorted((root/"calls").read_text()[len(before):].splitlines()) == ["read a/one"]*2 + ["read b/two"]*2
+    partial = subprocess.run([cli, "partial failure"], cwd=base/"work", env=env, text=True,
+                             capture_output=True, timeout=25)
+    assert partial.returncode == 1, partial
+    assert "README.md:2 changed" in partial.stdout and "README.md changed" not in partial.stdout
+    failed = subprocess.run([cli, "both jobs fail"], cwd=base/"work", env=env, text=True,
+                            capture_output=True, timeout=25)
+    assert failed.returncode == 1 and "Untrusted dependency evidence" not in failed.stdout
+    failed_id = json.loads(failed.stdout.splitlines()[0])["id"]
+    jobs = json.loads((root/".flows"/failed_id/"state.json").read_text())["jobs"]
+    assert set(jobs) == {"trace", "checks"} and all(j["status"] == "failed" for j in jobs.values())
+    for opts in (["--help"], ["turbo", "--help"]):
+        assert b"usage:" in subprocess.check_output([cli, *opts], cwd=base/"work", env=env, timeout=5)
+    start = len((root/"calls").read_text())
+    special = """What's "slow"?
+$(touch injected); `touch injected` | &"""
+    for task in auto_plan(special)["jobs"]:
+        assert task["task"].endswith(json.dumps(special, ensure_ascii=False))
+    subprocess.check_output([cli, special], cwd=base/"work", env={**env, "EXACT_GOAL": special}, timeout=25)
+    assert not (base/"work/injected").exists()
+    assert sorted((root/"calls").read_text()[start:].splitlines()) == ["read a/one"]*2 + ["read b/two"]*2
+    disputed = subprocess.run([cli, "one disputed"], cwd=base/"work", env=env, capture_output=True, text=True, timeout=25)
+    assert disputed.returncode == 1 and disputed.stdout.count("README.md:2 changed") == 1
+    assert '["trace",' in disputed.stdout and '["checks",' not in disputed.stdout
+    start = len((root/"calls").read_text())
+    paid = subprocess.check_output([cli, "turbo", goal], cwd=base/"work", env={**env, "FLOW_TEST_PAID": "yes"},
+                                   text=True, timeout=25)
+    assert json.loads(paid.splitlines()[0])["mode"] == "turbo-max"
+    assert sorted((root/"calls").read_text()[start:].splitlines()) == ["read a/one"]*2 + ["read codex:team"]*2
+    assert paid.count("README.md:2 changed") == 2 and "README.md changed" not in paid
+    manifest(dict(name="x", task="map"))
+    for action in ("start", "resume"):
+        subprocess.check_call([sys.executable, "-I", base/"fcc-flow", action, "options", "--jobs", "1", plan],
+                              env=env, timeout=15)

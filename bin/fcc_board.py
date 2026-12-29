@@ -131,8 +131,10 @@ def flows(root):
             recent = done - data.get("initial_done", 0)
             if recent > 0 and counts["running"] and isinstance(started, (float, int)) and 0 < started < time.time():
                 eta = round((time.time() - started) * (counts["pending"] + counts["running"]) / recent)
-            rescues = sum(j.get("rescue") is True and j.get("status") == "done" for j in data["jobs"].values())
-            yield dict(id=label(folder.name), mode=label(data["mode"]), counts=dict(counts), rescued=rescues,
+            rescues = Counter(j.get("status") for j in data["jobs"].values()
+                              if j.get("rescue") is True and j.get("status") in STATES)
+            yield dict(id=label(folder.name), mode=label(data["mode"]), counts=dict(counts), rescued=rescues["done"],
+                       rescue_counts=dict(rescues),
                        progress_pct=100 * done // max(total, 1), eta_seconds=eta)
         except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
             continue
@@ -215,7 +217,9 @@ def render(data):
             print(f"flow {flow['id']} · {flow['error']}")
             continue
         eta = f" ETA ~{flow['eta_seconds']}s" if flow['eta_seconds'] is not None else ""
-        print(f"flow {flow['id']} ({flow['mode']}) {flow['progress_pct']}% {counts(flow['counts'])}{eta} rescued:{flow['rescued']}")
+        active = {k: v for k, v in flow["rescue_counts"].items() if k != "done"}
+        detail = f" rescue[{counts(active)}]" if active else ""
+        print(f"flow {flow['id']} ({flow['mode']}) {flow['progress_pct']}% {counts(flow['counts'])}{eta} rescued:{flow['rescued']}{detail}")
     for group in data["groups"]:
         print(f"{group['project']} #{group['session']}  {counts(group['counts'])}")
     print("class / model | success | avg | edits/errors | retries | tokens* | checks pass/fail")

@@ -1,6 +1,6 @@
 ---
 name: free-swarm
-description: Run an agent swarm with free FCC workers or manage its per-Codex HUD. Use when asked to swarm, use FreeSwarm, Free Swarm or FCC, including “indíts swarmot”, “swarmmal csináld”, “ingyenes workerek” and clear typos — and start one unasked for mechanical bulk work that needs neither deep reasoning nor real code writing (same text edit across many files, frontmatter or lint fixes, renames, lookups). Not for Docker Swarm, mentions, explanations or requests to avoid swarms.
+description: Use proactively for complex code investigations with independent implementation and coverage lookups, even without a swarm keyword, or for mechanical bulk work. Also use for FreeSwarm, Free Swarm, FCC, swarm and HUD requests including “indíts swarmot”, “swarmmal csináld”, “ingyenes workerek” and clear typos. Not for Docker Swarm, mentions, explanations or requests to avoid swarms.
 ---
 
 # FreeSwarm for Codex
@@ -50,6 +50,16 @@ If cloud checks cannot start, run `codex-free-swarm doctor` in the target repo;
 never complete onboarding or approve trust on behalf of the owner.
 
 ## Start one without being asked
+
+For complex investigations such as “Miért lassú a webshop?”, when tracing the
+implementation and checking regression coverage are both useful and independent,
+the interactive coordinator runs `codex-free-swarm --lean auto "short sanitized goal"`
+from the approved project directory. No keyword, manifest or user command required.
+Use a safely quoted argument, never interpolate raw user input into shell code.
+Skip for simple lookups, workers, opt-outs, restricted projects or sensitive data.
+This path stays free even with the planner enabled. Do not retry with paid workers
+on failure. Check the returned references yourself before acting; only the
+coordinator may decide on edits, tests or release under the project's rules.
 
 Owner rule (2026-12-18): when a task needs **neither deep reasoning nor real
 code writing** — the same well-defined text edit across many files,
