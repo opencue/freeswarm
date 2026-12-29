@@ -8,6 +8,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 accounts = runpy.run_path(str(Path(__file__).resolve().parents[1] / "bin/fcc-accounts"))
+forecast = accounts["forecast"]
+assert forecast("ok 40 4000", "ok 50 4000", 300, 1000) == 1500
+for bad in ("ok 50 4100", "ok 30 4000", "ok 41 4000", "unknown", "ok 40 4000"):
+    assert forecast("ok 40 4000", bad, 300, 1000) is None
 overflow = accounts["overflow"]
 with tempfile.TemporaryDirectory() as tmp:
     answers = {"codex:auto": "ok codex:fake 1", "claude-auto": "ok work 2"}
@@ -54,6 +58,13 @@ with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, FCC_CLAUDE_MAX
     quota.__globals__.update(ROOT=root, every=every, own_account=lambda: "own", ask_codex=no_probe, ask_claude=no_probe)
     cache("own", "ok 0")
     assert quota() == {"codex": None, "claude": None}
+    old = cache("a", f"ok 20 {late}")
+    os.utime(old, (now - 600, now - 600))
+    with patch.dict(quota.__globals__, ask_claude=lambda _: f"ok 30 {late}"):
+        accounts["usage"]("a", root/"a")
+    assert 4190 <= quota(True)["eta_seconds"]["claude"] <= 4210
+    cache("a", f"ok 31 {late}")
+    assert not quota(True)["eta_seconds"]
     for prefix, route in [("", "claude-auto"), ("codex:", "codex:auto")]:
         cache(prefix + "a", f"ok 31 {late}")
         cache(prefix + "b", f"ok 35 {near}")

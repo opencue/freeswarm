@@ -26,6 +26,10 @@ paid = os.getenv("FLOW_TEST_PAID")
 assert opt("-F") == ("on" if paid else "off")
 assert opt("-k") == ("planned" if paid else "lean")
 root = Path(os.environ["FCC_WORKER_DIR"])
+if opt("-n").startswith("orphan-"):
+    with (root/"orphan-launches").open("a") as out:
+        print("started", file=out)
+    sys.exit()
 w = root / ("0101-000000-" + opt("-n") + "-1")
 w.mkdir()
 if opt("-a") == "write":
@@ -77,7 +81,15 @@ if prompt.startswith("fix typo"):
         {"message": {"content": [{"type":"tool_result","tool_use_id":"edit","is_error":False}]}}
     ])
 (w/"out.json").write_text(events + json.dumps(dict(type="result", result=result)))
-if prompt == "hold":
+if prompt == "repeat" and model != "a/one":
+    (w/"exit").write_text("125")
+elif prompt in ("silent", "denial", "stop", "repeat") and model == "a/one":
+    assert os.getenv("FCC_FAST_START") == "1" and os.getenv("FCC_FREE_RETRIES") == "0"
+    (w/"meta").write_text("model=a/one\nreason=stalled\n")
+    (w/"exit").write_text("126" if prompt == "denial" else "125")
+    if prompt == "stop":
+        (w/"ctl.stop").touch()
+elif prompt == "hold":
     (root/"holding").write_text(str(w))
 else:
     (w/"exit").write_text("75" if prompt == "retry" and model == "a/one" else "0")
@@ -139,7 +151,7 @@ with tempfile.TemporaryDirectory() as temp:
     run("start", "forbidden", rc=2)
     assert not (root/".flows/forbidden").exists()
     accounts = base/"fcc-accounts"
-    accounts.write_text('print("full")')
+    accounts.write_text('print("reserved overflow")')
     manifest(dict(name="x", task="fix", access="write"))
     run("start", "turbo", "--mode", "turbo", "--capacity-wait", "0", rc=1, paid="yes")
     accounts.write_text('''import sys
@@ -151,9 +163,64 @@ print("ok claude7 30" if provider == "claude" or task == "translation" else "ok 
     manifest(dict(name="x", task="translate labels"))
     run("start", "translate", "--mode", "turbo", paid="yes")
     assert (root/"calls").read_text().splitlines()[-1] == "read claude7"
+    manifest(dict(name="x", task="silent"))
+    run("start", "max", "--mode", "turbo-max", paid="yes")
+    recovered = json.loads((root/".flows/max/state.json").read_text())["jobs"]["x"]
+    assert recovered["rescue"] and len(recovered["attempts"]) == 2
+    assert (root/"calls").read_text().splitlines()[-2:] == ["read a/one", "read codex:team"]
+    selector = accounts.read_text()
+    accounts.write_text('print("reserved overflow")')
+    run("start", "pause", "--mode", "turbo-max", "--capacity-wait", "0", paid="yes", rc=1)
+    accounts.write_text(selector)
+    run("resume", "pause", "--mode", "turbo-max", paid="yes")
+    assert len(json.loads((root/".flows/pause/state.json").read_text())["jobs"]["x"]["attempts"]) == 2
+    assert (root/"calls").read_text().splitlines()[-2:] == ["read a/one", "read codex:team"]
+    manifest(dict(name="x", task="repeat"))
+    run("start", "repeat", "--mode", "turbo-max", paid="yes", rc=1)
+    assert len(json.loads((root/".flows/repeat/state.json").read_text())["jobs"]["x"]["attempts"]) == 2
+    for rejected in ("denial", "stop"):
+        manifest(dict(name="x", task=rejected))
+        run("start", rejected, "--mode", "turbo-max", paid="yes", rc=1)
+        assert len(json.loads((root/(".flows/"+rejected+"/state.json")).read_text())["jobs"]["x"]["attempts"]) == 1
+    manifest(dict(name="x", task="map", route="free"))
+    run("start", "max-free", "--mode", "turbo-max")
+    manifest(dict(name="x", task="fix", access="write"))
+    run("start", "max-write", "--mode", "turbo-max", paid="yes")
+    assert (root/"calls").read_text().splitlines()[-2:] == ["write codex:team", "read claude7"]
     manifest(dict(name="recover", task="lost"), dict(name="next", task="map"))
     run("start", "lost", "--jobs", "1")
     assert len(json.loads((root/".flows/lost/state.json").read_text())["jobs"]["recover"]["attempts"]) == 1
+    manifest(dict(name="orphan", task="lost"), dict(name="second", task="map"))
+    for action in ("start", "resume"):
+        run(action, "missing", "--jobs", "1", rc=1)
+        jobs = json.loads((root/".flows/missing/state.json").read_text())["jobs"]
+        assert jobs["orphan"]["status"] == "uncertain" and not jobs["second"]["attempts"]
+        assert (root/"orphan-launches").read_text() == "started\n"
+    manifest(dict(name="x", task="map"))
+    accounts.write_text('''from pathlib import Path
+marker = Path(__file__).with_name("retry")
+print("ok codex:team 42" if marker.exists() else "reserved overflow")
+marker.touch()
+''')
+    run("start", "recovered", "--mode", "turbo", "--capacity-wait", "5", paid="yes")
+    assert (root/"calls").read_text().splitlines()[-1] == "read codex:team"
+    accounts.write_text('''from pathlib import Path
+marker = Path(__file__).with_name("selector")
+if not marker.exists():
+    marker.touch()
+    raise SystemExit(75)
+print("ok codex:team 42")
+''')
+    run("start", "temporary", "--mode", "turbo", "--capacity-wait", "5", paid="yes")
+    accounts.write_text('''from pathlib import Path
+with Path(__file__).with_name("invalid-count").open("a") as out:
+    print("probe", file=out)
+print("ok codex:team invalid")
+''')
+    run("start", "invalid", "--mode", "turbo", paid="yes", rc=1)
+    invalid = json.loads((root/".flows/invalid/state.json").read_text())["jobs"]["x"]
+    assert invalid["reason"] == "invalid subscription routing" and not invalid["attempts"]
+    assert (base/"invalid-count").read_text() == "probe\n"
     manifest(dict(name="x", task="map"))
     run("start", "balanced", "--mode", "balanced", paid="yes")
     assert (root/"calls").read_text().splitlines()[-1] == "read a/one"
@@ -199,7 +266,7 @@ if hold.exists():
     if count == 4:
         (Path(hold.read_text())/"exit").write_text("0")
         hold.unlink()
-    print("full")
+    print("unknown overflow")
 else:
     print("ok codex:team 42")
 ''')

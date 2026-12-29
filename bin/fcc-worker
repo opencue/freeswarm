@@ -1453,6 +1453,10 @@ $task" > "$w/out.json" 2>> "$w/stderr.log" &
   echo "$child" > "$w/child"
   start=$(date +%s)
   local think_stall=${FCC_THINK_STALL:-180} progress=$start off=0 size hit think think_at=0
+  local fast=0
+  if [[ ${FCC_FAST_START:-} == 1 && $kind == planned && $lane == fcc && $allow =~ ^(Read|Glob|Grep)(,(Read|Glob|Grep))*$ ]]; then
+    fast=1
+  fi
   local watch_edits=0 hinted=0 failures=0 scanned=0 writes=""
   if [[ -n $lean_prompt && $codex == 0 ]] && can_edit "$allow"; then
     watch_edits=1
@@ -1486,21 +1490,35 @@ $task" > "$w/out.json" 2>> "$w/stderr.log" &
       (( now - backoff_at < stall )) || ATTEMPT_REASON=stalled
     elif (( now - last >= stall )); then ATTEMPT_REASON=stalled
     fi
-    if [[ -z $ATTEMPT_REASON && $think_stall -gt 0 ]]; then
+    if [[ -z $ATTEMPT_REASON ]] && (( think_stall > 0 || fast )); then
       # Progress = anything but reasoning: answer text, a tool call or its result, the final result.
       # Only whole new lines are scanned (no overlap, no half-written event).
       size=$(stat -c %s "$w/out.json" 2>/dev/null || echo 0)
       if [ "$size" -gt "$off" ]; then
-        read -r off hit think < <(python3 -I -c 'import re,sys
+        read -r off hit think < <(python3 -I -c 'import json,re,sys
 f=open(sys.argv[1],"rb"); o=int(sys.argv[2]); f.seek(o); b=f.read(); i=b.rfind(b"\n")+1; b=b[:i]
-hit=re.search(rb"\"(text_delta|input_json_delta|tool_use|tool_result)\"|\"type\":\"(user|result)\"", b)
+if sys.argv[3] == "1":
+    # A CLI may echo the task before the first model response.
+    def output(line):
+        try:
+            event=json.loads(line)
+            return isinstance(event,dict) and event.get("type") in ("assistant","stream_event","result")
+        except (ValueError,RecursionError):
+            return False
+    b=b"\n".join(line for line in b.splitlines() if output(line))
+hit=re.search(rb"\"type\"\s*:\s*\"(input_json_delta|tool_use|tool_result|user|result)\"", b)
+if not hit:
+    hit=any(re.search(rb"\"type\"\s*:\s*\"text(?:_delta)?\"", line) and
+            re.search(rb"\"text\"\s*:\s*\"[^\"]", line) for line in b.splitlines())
 think=re.search(rb"\"thinking_delta\"|\"type\":\"thinking\"", b)
-print(o+i, 1 if hit else 0, 1 if think else 0)' "$w/out.json" "$off" 2>/dev/null || echo "$off 0 0")
-        if [ "$hit" = 1 ]; then progress=$now; think_at=0; elif [ "$think" = 1 ]; then think_at=$now; fi
+print(o+i, 1 if hit else 0, 1 if think else 0)' "$w/out.json" "$off" "$fast" 2>/dev/null || echo "$off 0 0")
+        if [ "$hit" = 1 ]; then progress=$now; think_at=0; fast=0; elif [ "$think" = 1 ]; then think_at=$now; fi
       fi
       # Reasoning seen since the last progress and still arriving (last 30 s): a reasoning loop.
       # Other events (system, hooks, rate limits) and silent tool runs never count.
-      [ "$think_at" -gt 0 ] && [ $((now - think_at)) -lt 30 ] && [ $((now - progress)) -ge "$think_stall" ] && ATTEMPT_REASON=thinking
+      (( think_stall > 0 && think_at > 0 && now - think_at < 30 && now - progress >= think_stall )) && ATTEMPT_REASON=thinking
+      # Start the clock only after spawning; queue and memory waits don't count.
+      if (( fast && now - start >= 25 )); then ATTEMPT_REASON=stalled; fi
     fi
     if (( watch_edits )) && [[ -z $ATTEMPT_REASON && $fd7 == open ]]; then
       size=$(stat -c %s "$w/out.json" 2>/dev/null || echo 0)
@@ -1604,11 +1622,13 @@ PY
 stall_diag() {
   local w=$1 reason=$2
   local short
-  short=$(python3 -I - "$w" "$reason" "$route_home" "$(slot_model "$w")" "$(meta_get "$w" started)" \
-            "$(ls -d "$ROOT"/*/ 2>/dev/null | while read -r d; do is_running "${d%/}" && echo x; done | wc -l)" <<'PY' 2>/dev/null
-import collections, json, os, re, sys, time
+  short=$(python3 -I - "$w" "$reason" "$route_home" "$(slot_model "$w")" "$(meta_get "$w" started)" <<'PY' 2>/dev/null
+import collections, fcntl, json, os, re, sys, time
 from datetime import datetime
-w, reason, home, model, started, running = sys.argv[1:7]
+w, reason, home, model, started = sys.argv[1:6]
+active = [d.path for d in os.scandir(os.path.dirname(w)) if d.is_dir(follow_symlinks=False)
+          and os.path.exists(d.path + "/active") and not os.path.exists(d.path + "/exit")]
+running = len(active)
 now = time.time()
 t0 = max(float(started or now - 300), now - 900)
 hosts = {"integrate.api.nvidia.com": "nvidia_nim", "openrouter.ai": "open_router", "api.cerebras.ai": "cerebras"}
@@ -1656,7 +1676,7 @@ if reason == "thinking":
 elif bad and bad >= good:
     verdict = f"{prov} korlátoz/hibázik ({', '.join(f'{k}×{v}' for k, v in mine.most_common(3))})"
     cool = False  # provider-wide limits: the adaptive slot cap handles it; cooling would pile load elsewhere
-elif sum(1 for d in os.listdir(os.path.dirname(w)) if os.path.exists(os.path.join(os.path.dirname(w), d, "active")) and not os.path.exists(os.path.join(os.path.dirname(w), d, "exit")) and open(os.path.join(os.path.dirname(w), d, "meta")).read().count(f"model={prov}/")) > conc:
+elif sum(1 for d in active if os.path.isfile(d + "/meta") and f"model={prov}/" in open(d + "/meta").read()) > conc:
     verdict = f"{prov} túlterhelt (több worker, mint {conc} hely)"
     cool = False
 elif timeouts:
@@ -1669,6 +1689,8 @@ else:
     verdict = "a modell lassú/elakadt, a szolgáltató válaszolt"
     cool = reason in ("stalled", "notools", "nowrites")
 path = os.path.join(home, "cooldown.json")
+lock = os.open(home, os.O_DIRECTORY)
+fcntl.flock(lock, fcntl.LOCK_EX)
 try: d = json.load(open(path))
 except Exception: d = {}
 if cool and model:  # never cool one of the last two usable models
@@ -1995,12 +2017,35 @@ forget_mem_wait() {
   meta_set "$1" waiting_reason ""; meta_set "$1" reason ""
 }
 
+# Both callers keep their CPU deadline separate from the memory gate.
+wait_on_load() {
+  local w=$1 max=${FCC_LOAD_WAIT_MAX:-600}
+  [[ $load_wait_since != done ]] || return 1
+  if ! host_busy; then
+    if [[ -n $load_wait_since && $(meta_get "$w" waiting_reason) == host-load ]]; then
+      meta_set "$w" waiting_reason "" 2>/dev/null || true
+    fi
+    return 1
+  fi
+  load_wait_since=${load_wait_since:-$(date +%s)}
+  [[ $max =~ ^[0-9]+$ ]] || max=600
+  if (( max && $(date +%s) - load_wait_since >= max )); then
+    meta_set "$w" waiting_reason "host-load wait limit reached, starting anyway" 2>/dev/null || true
+    load_wait_since=done
+    return 1
+  fi
+  [[ -f $w/queued ]] || date +%s > "$w/queued"
+  meta_set "$w" waiting_reason host-load 2>/dev/null || true
+  sleep 3
+}
+
 # The blocking form, for starts that take no provider slot (Claude and Codex accounts, takeovers,
 # design review). 0 = start, 75 = do not start, 130 = stopped while waiting.
 mem_wait() {
-  local w=$1 rc
+  local w=$1 rc load_wait_since=""
   while :; do
     [[ ! -f $w/ctl.stop ]] || { rm -f "$w/queued"; return 130; }
+    if [[ ${FCC_FLOW_MAX:-} == 1 ]] && wait_on_load "$w"; then continue; fi
     rc=0; mem_step "$w" || rc=$?
     if (( rc == 0 )); then mem_start || rc=1; fi
     if (( rc != 1 )); then
@@ -2059,19 +2104,7 @@ claim_slot() {
     # Host load gate: only new starts wait; running workers are never touched.
     # Waits at most FCC_LOAD_WAIT_MAX seconds (default 600, 0 = no limit), so a swarm whose own
     # workers keep the load up cannot hold its later workers back for ever.
-    if [[ $load_wait_since != done ]] && host_busy; then
-      load_wait_since=${load_wait_since:-$(date +%s)}
-      local load_wait_max=${FCC_LOAD_WAIT_MAX:-600}
-      [[ $load_wait_max =~ ^[0-9]+$ ]] || load_wait_max=600
-      if (( load_wait_max == 0 || $(date +%s) - load_wait_since < load_wait_max )); then
-        [ -f "$w/queued" ] || date +%s > "$w/queued"
-        meta_set "$w" waiting_reason host-load 2>/dev/null || true
-        sleep 3
-        continue
-      fi
-      meta_set "$w" waiting_reason "host-load wait limit reached, starting anyway" 2>/dev/null || true
-      load_wait_since=done
-    fi
+    if wait_on_load "$w"; then continue; fi
     # Before the slot is taken: a worker waiting for memory must not hold one.
     local mem=0
     mem_step "$w" || mem=$?
@@ -2143,7 +2176,7 @@ claim_slot() {
       return 0
     else
       case $? in
-        75) (( plan_start )) && return 77   # distinct from memory timeout (75)
+        75) (( ${plan_start:-0} )) && return 77   # distinct from memory timeout (75)
             MEM_SINCE="" ;;   # held back by the slots now, not by memory
         76) ;;                # another waiter started first
         78) yielded=1 ;;      # bounded fairness: try again after the other session

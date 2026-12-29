@@ -47,9 +47,10 @@ dialog .choice button {font-size:14px;padding:8px 14px;margin:0}
 @media (prefers-color-scheme:dark) {
   header .brand {color:var(--ink)}
   html:root {color-scheme:dark;--ink:#ededed;--muted:#aaa;--edge:#303030;--paper:#090909}
-  html:root :where(header,.panel,button,select,.search,dialog,.tile,#report .chart) {background:#151515;border-color:var(--edge);color:var(--ink)}
+  html:root :where(header,.panel,button,select,option,.search,dialog,.tile,#report .chart) {background:#151515;border-color:var(--edge);color:var(--ink)}
   .panel .task:hover,
-  html:root :where(button:hover,select:hover,.column,.avatar,#count,.track,#progress) {background:#262626;color:var(--ink)}
+  html:root select:hover,
+  html:root :where(button:hover,.column,.avatar,#count,.track,#progress) {background:#262626;color:var(--ink)}
   :root .tabs button {background:none;border-color:transparent;color:var(--muted)}
   :root .tabs button[aria-pressed=true] {border-color:var(--ink);color:var(--ink)}
   html:root :is(.primary,#add) {background:var(--ink);color:var(--paper)}

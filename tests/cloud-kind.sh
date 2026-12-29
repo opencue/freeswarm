@@ -50,7 +50,7 @@ q=$("$worker" swarm -f "$tmp/one" | grep -oE '[0-9]{4}-[0-9]{6}-third-[0-9a-f]{4
 sleep 3; "$worker" _server_refresh; "$worker" status > "$tmp/out"
 grep -q "^$q .*queued .*third (0 before it)" "$tmp/out" && [[ $(ls "$FCC_WORKER_DIR/.cloud"/*/start.log | wc -l) == 2 ]] || fail "queue: $(cat "$tmp/out")"
 echo '{"session_id":"test"}' | FCC_LANG=hu NO_COLOR=1 COLUMNS=140 "$bin/claude-fcc-hud" > "$tmp/out"
-grep -q 'Opus · felhő' "$tmp/out" && grep -q 'dolgozik a felhőben' "$tmp/out" && grep -q '2 Claude · 1 sorban vár' "$tmp/out" && grep -q 'sorban vár a felhőre' "$tmp/out" || fail "hud: $(cat "$tmp/out")"
+grep -q 'Opus · ☁️' "$tmp/out" && grep -q 'dolgozik a felhőben' "$tmp/out" && grep -q '2 Claude · 1 sorban vár' "$tmp/out" && grep -q 'sorban vár a felhőre' "$tmp/out" || fail "hud: $(cat "$tmp/out")"
 echo "ok: status, limit and HUD"
 
 answer "$a" done

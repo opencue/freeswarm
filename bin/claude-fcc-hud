@@ -371,6 +371,7 @@ def watch_live():
                     index = int(click[2])-2 if click else int(key)-1
                     if 0 <= index < len(ids):
                         selected, mode, offset = ids[index], "overview", 0
+                        totals.pop(selected, None)  # Final tool receipts can arrive after the exit marker.
     finally:
         termios.tcsetattr(0, termios.TCSANOW, original)
         print("\033[?1006l\033[?1000l\033[?7h\033[?25h\033[?1049l", end="", flush=True)
@@ -1431,7 +1432,7 @@ def server_rows():
         seen = info.get("seen", "")
         if is_open and seen.isdigit() and now - int(seen) >= 300:
             act += L(f" · {timer(now - int(seen))} óta nincs válasz", f" · no answer for {timer(now - int(seen))}")
-        model = "Claude " + clean(info.get("model", "") or "sonnet", 20).capitalize() + (L(" · felhő", " · cloud") if cloud else L(" · szerver", " · server"))
+        model = "Claude " + clean(info.get("model", "") or "sonnet", 20).capitalize() + (" · ☁️" if cloud else L(" · szerver", " · server"))
         yield (clean(info.get("name", "") or record.name), model, "claude", [act], part, 0.0, now - since if is_open else 0, "", "", "", "", "", "",
                {"done": None if is_open else "0" if state == "done" else clean(state, 12), "claude": "", "short": "", "stuck": False,
                 "server": True, "waits": state == "queued", "cloud": cloud, "ago": 0 if is_open else now - since})
@@ -1643,7 +1644,7 @@ if wave:
                 status, style = L("▲ ELAKADT", "▲ STALLED"), "1;33"
             else:
                 status, style = L("● FUT", "● RUNNING"), "1;35"
-            meta_text = f"{clean(model or 'auto')} · {clock}"
+            meta_text = f"{clean(details.get('claude') or model or 'auto')} · {clock}"
             if tokens:
                 meta_text += f" · {tokens[0]+tokens[1]:,}{'+' if tokens[2] else ''} tok"
             fields = []

@@ -46,12 +46,13 @@ with tempfile.TemporaryDirectory() as tmp:
     flow = root / ".flows" / "sample"
     flow.mkdir(parents=True)
     (flow / "state.json").write_text(json.dumps({"mode": "graph", "jobs": {
-        "PRIVATE": {"status": "blocked"}, "other": {"status": "done", "worker": "PRIVATE"}}}))
+        "PRIVATE": {"status": "blocked"}, "other": {"status": "done", "worker": "PRIVATE", "rescue": True}}}))
 
     data = json.loads(run("--json"))
     # Both unfinished records point to this test runner, not their detached worker.
     assert data["total"] == {"done": 3, "failed": 1, "uncertain": 2}
     assert len(data["groups"]) == 2 and data["flows"][0]["counts"] == {"done": 1, "blocked": 1}
+    assert data["flows"][0]["rescued"] == 1 and "rescued:1" in run()
     ranks = {r["model"]: r for r in data["rankings"]}
     assert ranks["Codex"]["task_class"] == "debug" and ranks["mixed/retry"]["retries"] == 1
     assert ranks["free/one"]["tokens"] == 18 and ranks["free/one"]["edits"] == 1
