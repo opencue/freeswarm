@@ -317,7 +317,7 @@ def dispatch(targets: dict[str, tuple[Path, list[str]]]) -> None:
         path, allowed = targets[task]
         try:
             action = rpc("consume", task, {"nonce": request["nonce"]})
-        except subprocess.SubprocessError:
+        except (OSError, ValueError, subprocess.SubprocessError):
             continue
         ok = False
         try:
@@ -332,6 +332,7 @@ def dispatch(targets: dict[str, tuple[Path, list[str]]]) -> None:
             current = worker_status(path, False)
             if (
                 current
+                and current[0] == action.get("state")
                 and action["op"] in allowed
                 and action["op"] in controls(path, current[0], fields.get("engine", ""))
                 and started.isdigit()

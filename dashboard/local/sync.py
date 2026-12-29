@@ -151,9 +151,10 @@ def main() -> None:
         config_file.exists() and config_file.stat().st_mtime > state.get("since", 0)
     ):
         try:
-            rows = [r for r in rows if not r["id"].startswith("pr-")] + pull_requests()
+            prs = pull_requests()
+            rows = [r for r in rows if not r["id"].startswith("pr-")] + prs
             state["github"] = now + (
-                86400 if all(r["status"] == "done" for r in rows) else 180
+                86400 if all(r["status"] == "done" for r in prs) else 180
             )
         except (OSError, subprocess.SubprocessError, KeyError, TypeError, ValueError):
             print("GitHub nem elérhető, a korábbi állapot megmarad.", file=sys.stderr)
@@ -180,7 +181,15 @@ def main() -> None:
     fresh = [row for row in changed if row["id"] not in queued]
     retry = bool(rejected) and (not fresh or state.get("retry"))
     batch = [pending[rejected.pop(0)]] if retry else fresh[:40]
-    confirmed = publish(batch) if batch else []
+    try:
+        confirmed = publish(batch) if batch else []
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        # A lost response may follow a committed write. Force reconciliation
+        # even if a later scan reverts to the last acknowledged value.
+        print("Publication unconfirmed; scheduling reconciliation", file=sys.stderr)
+        for row in batch:
+            previous.pop(row["id"], None)
+        confirmed = []
     if not confirmed:
         rejected.extend(row["id"] for row in batch)
     for row in confirmed:

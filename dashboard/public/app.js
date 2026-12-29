@@ -185,7 +185,12 @@ $('logout').onclick = async function logout() {
     if ('serviceWorker' in navigator) {
       const registration=await navigator.serviceWorker.getRegistration().catch(()=>null)
       const sub=await registration?.pushManager?.getSubscription().catch(()=>null)
-      await sub?.unsubscribe().catch(()=>{})
+      if (sub && !await sub.unsubscribe().catch(()=>false)) {
+        $('error').textContent='Kiléptél, de az értesítéseket a böngésző beállításaiban kell kikapcsolnod.'
+        $('notice').hidden=false
+        $('retry').onclick=logout
+        return
+      }
       $('notify').dataset.active='0'
       $('notify').textContent='Értesítések'
     }

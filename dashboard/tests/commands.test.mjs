@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {queue,deliver,retain} from '../lib/tasks.js'
 
 function context(){
-  const worker={id:'fcc-a',owner:'bridge',status:'blocked',controls:['retry'],updatedAt:'2026-01-01T00:00:00Z'}
+  const worker={id:'fcc-a',owner:'bridge',status:'blocked',controls:['retry'],startedAt:'2025-12-31T23:59:00Z',updatedAt:'2026-01-01T00:00:00Z'}
   const tasks=[worker]
   const send=()=>queue(tasks,{op:'retry',id:worker.id,updatedAt:worker.updatedAt}).result
   assert.equal(send(),200)
@@ -14,7 +14,10 @@ function context(){
 test('one claim, one receipt and no duplicate retry while executing',()=>{
   const {tasks,send,consume}=context()
   assert.equal(send(),409)
-  assert.equal(deliver(tasks,consume).result.status,200)
+  const claim=JSON.parse(JSON.stringify(deliver(tasks,consume).result))
+  assert.equal(claim.status,200)
+  assert.equal(claim.data.start,tasks[0].startedAt)
+  assert.equal(claim.data.state,'blocked')
   assert.equal(deliver(tasks,consume).result.status,409)
   assert.equal(send(),409)
   assert.equal(deliver(tasks,{...consume,action:'receipt',ok:true}).result.status,200)

@@ -21,6 +21,7 @@ export function valid(r) {
 }
 
 function transition(old,row) {
+  if (row.startedAt && old?.startedAt!==row.startedAt) old=undefined
   const updatedAt=new Date().toISOString()
   const history=old?.history||[{at:old?.updatedAt||row.startedAt||updatedAt,status:old?.status||(row.startedAt&&['done','blocked'].includes(row.status)?'running':row.status)}]
   if (history.at(-1)?.status!==row.status) history.push({at:updatedAt,status:row.status})
@@ -39,7 +40,7 @@ export function publish(rows,owner) {
       if (old?.status!==row.status && ['done','blocked'].includes(row.status)) events.push(row.status)
       if (row.approval && row.approval!==old?.approval) events.push('approval')
       const next=transition(old,{...row,owner})
-      if (old?.approval && old.approval===row.approval) next.decision=old.decision
+      if (old?.approval && old.approval===row.approval && old.startedAt===next.startedAt) next.decision=old.decision
       if (old?.command && old.command.until>Date.now() && old.status===row.status &&
           old.startedAt===next.startedAt && row.controls?.includes(old.command.op)) next.command=old.command
       if (old?.receipt && old.startedAt===next.startedAt) next.receipt=old.receipt
