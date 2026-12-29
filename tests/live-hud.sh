@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+export HOME="$tmp" FCC_WORKER_DIR="$tmp/workers" FCC_LANG=en NO_COLOR=1 COLUMNS=110
+export FCC_HUD_INPUT_USD_PER_M=2 FCC_HUD_OUTPUT_USD_PER_M=4 CODEX_THREAD_ID=s
+unset FCC_SESSION_ID FCC_HOME FCC_HUD_ALL FCC_HUD_FORCE_ALIVE TMUX TMUX_PANE
+epoch=$(date +%s)
+wave=777-$epoch
+w=$FCC_WORKER_DIR/abc
+mkdir -p "$w" "$FCC_WORKER_DIR/other"
+printf 'session=s\nname=abc\nkind=lean\nmodel=gpt-oss\nstarted=%s\nhud_wave=%s\n' "$epoch" "$wave" > "$w/meta"
+sed 's/session=s/session=different/' "$w/meta" > "$FCC_WORKER_DIR/other/meta"
+echo 0 > "$w/exit"
+printf '%s\n' '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":5}}' \
+  '{"type":"result","result":"finished","usage":{"input_tokens":700,"cache_read_input_tokens":200,"cache_creation_input_tokens":100,"output_tokens":2000}}' > "$w/out.json"
+frame() { bin/claude-fcc-hud --frame "$wave" <<< '{"session_id":"s"}'; }
+frame | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+assert d["success"] and d["ids"] == ["abc"], d
+assert all(s in d["lines"][0] for s in ("1/1", "100%", "3,000 tok", "$0.010 saved")), d
+assert "gpt-oss" in d["lines"][1], d'
+mkdir "$FCC_WORKER_DIR/lost"
+sed "s/$wave/778-$epoch/" "$w/meta" > "$FCC_WORKER_DIR/lost/meta"
+echo 2147483647 > "$FCC_WORKER_DIR/lost/pid"
+bin/claude-fcc-hud --frame "$wave+778-$epoch" <<< '{"session_id":"s"}' | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+assert d["failed"] and not d["success"] and sorted(d["ids"]) == ["abc", "lost"], d'
+echo 1 > "$w/exit"
+frame | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+assert not d["success"] and d["failed"] and "failed" in d["lines"][0], d'
+
+command -v tmux >/dev/null || exit 0
+socket=$tmp/tmux.sock
+trap 'tmux -S "$socket" kill-server 2>/dev/null || :; rm -rf -- "$tmp"' EXIT
+TMUX_PANE=$(tmux -S "$socket" -f /dev/null new-session -dP -x 110 -y 35 -F '#{pane_id}' 'sleep 40')
+export TMUX_PANE TMUX="$socket,1,0"
+pane=$(FCC_HUD_WAVE="$wave" FCC_HUD_CLOSE_SECONDS=1 bin/codex-free-swarm hud)
+wait_for() {
+  for _ in {1..70}; do
+    [[ $(tmux capture-pane -pt "$pane") == *"$1"* ]] && return 0
+    sleep .1
+  done
+  return 1
+}
+tmux set-option -p -t "$pane" @fcc_outcome "$wave:1"
+wait_for 'failed'
+sleep 2
+[[ $(tmux display-message -pt "$pane" '#{pane_height}') == 2 ]]
+tmux send-keys -t "$pane" -l $'\033[<0;4;2M'
+wait_for 'result: finished'
+tmux send-keys -t "$pane" q
+echo 0 > "$w/exit"
+tmux set-option -p -t "$pane" @fcc_outcome "$wave:0"
+for _ in {1..70}; do
+  [[ $(tmux list-panes | wc -l) == 1 ]] && break
+  sleep .1
+done
+[[ $(tmux list-panes | wc -l) == 1 ]]
+
+# Exercise the real launcher without starting any provider.
+cp bin/codex-free-swarm "$tmp/"
+cat > "$tmp/fcc-worker" <<'STUB'
+#!/usr/bin/env bash
+if [[ $1 == hud ]]; then exec sleep 30; fi
+read -r input || exit 99
+if [[ $input == hold ]]; then
+  trap 'exit 143' TERM
+  echo "$FCC_HUD_WAVE" > "$HOME/ready"
+  while :; do sleep .1; done
+fi
+exit "$input"
+STUB
+chmod +x "$tmp/fcc-worker"
+touch "$tmp/tasks"
+"$tmp/codex-free-swarm" "$tmp/tasks" <<< hold &
+launcher=$!
+for _ in {1..50}; do [[ -s $tmp/ready ]] && break; sleep .1; done
+active=$(cat "$tmp/ready")
+pane=$("$tmp/codex-free-swarm" hud status)
+rc=0
+"$tmp/codex-free-swarm" "$tmp/tasks" <<< 7 || rc=$?
+[[ $rc == 7 && $(tmux display-message -pt "$pane" '#{@fcc_wave}') == "$active+"* ]]
+kill -TERM "$launcher"
+wait "$launcher" || rc=$?
+[[ $rc == 143 && $(tmux display-message -pt "$pane" '#{@fcc_outcome}') == *":7,$active:143" ]]

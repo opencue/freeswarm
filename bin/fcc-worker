@@ -765,6 +765,7 @@ if d.get("endpoint","local")==os.environ["FCC_ROUTE_ID"]:
   printf 'dir=%s\nallow=%s\ntimeout=%s\nstarted=%s\nsession=%s\nname=%s\nmodel=%s\n' "$dir" "$allow" "$timeout" \
     "$(date +%s)" "$scope" "$name" "$model" > "$w/meta"
   [ -n "$model_override" ] && echo "pinned=1" >> "$w/meta"
+  if [[ ${FCC_HUD_WAVE:-} =~ ^[0-9]+-[0-9]+$ ]]; then printf 'hud_wave=%s\n' "$FCC_HUD_WAVE" >> "$w/meta"; fi
   meta_set "$w" endpoint "$FCC_ROUTE_ID"
   printf 'takeover=%s\nkind=%s\nadddir=%s\nengine=%s\n' "$takeover" "$kind" "$adddir" "$engine" >> "$w/meta"
   [ -n "$role" ] && meta_set "$w" role "$role"
@@ -2632,6 +2633,9 @@ cmd_hud() {
     *) die "usage: fcc-worker hud [--watch|--open]" ;;
   esac
   payload=$(python3 -I -c 'import json,sys; print(json.dumps({"session_id":sys.argv[1]}))' "$scope")
+  if [[ ${1:-} == --watch && -n ${FCC_HUD_LEADER:-} && -n ${FCC_HUD_AUTO:-} && -t 0 ]]; then
+    exec "$renderer" --live
+  fi
   while :; do
     if [[ -n ${FCC_HUD_CLIENT_PID:-} && ${1:-} == --watch ]]; then
       kill -0 "$FCC_HUD_CLIENT_PID" 2>/dev/null || return 0
