@@ -1,0 +1,8 @@
+[Unit]
+Description=Rajnapló állapotfrissítés
+[Timer]
+OnStartupSec=10s
+OnUnitInactiveSec=8s
+AccuracySec=1s
+[Install]
+WantedBy=timers.target

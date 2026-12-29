@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Explicit first-time provisioning, outside the regular FreeSwarm installer.
+set -euo pipefail
+umask 077
+cd "$(dirname "$(readlink -f "$0")")/.."
+project=${1:-}
+[[ $project =~ ^[a-z0-9][a-z0-9-]{2,44}$ ]] || { echo 'Usage: free-swarm dashboard setup UNIQUE-VERCEL-NAME'; exit 2; }
+config="$HOME/.config/swarm-board"
+mkdir -p "$config" "$HOME/.local/bin" "$HOME/.config/systemd/user"
+for p in "$config/key" "$config/url" .vercel/project.json "$HOME/.local/bin/swarm-board" "$HOME/.local/bin/free-swarm" "$HOME/.config/systemd/user/swarm-board."{service,timer}; do
+  [[ ! -e $p && ! -L $p ]] || { echo "Existing configuration: $p. Stop."; exit 1; }
+done
+vercel whoami
+read -r -p "Create project $project, production deployment and private Blob on this Vercel team? May incur charges. Type the project name: " answer
+[[ $answer == "$project" ]] || exit 1
+vercel project add "$project"
+vercel link --yes --project "$project"
+vercel blob create-store "$project-data" --access private --region fra1 --environment production --yes
+openssl rand -hex 32 > "$config/key"
+vercel env add BOARD_SECRET production --sensitive --yes < "$config/key"
+node local/push-keys.mjs
+vercel deploy --prod --yes
+url=$(vercel api "/v9/projects/$project/domains" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{let d=JSON.parse(s).domains.find(o=>o.name.endsWith('.vercel.app'));if(!d)process.exit(1);console.log('https://'+d.name)})")
+printf '%s\n' "$url" > "$config/url"
+ln -s "$PWD/local/swarm-board" "$HOME/.local/bin/swarm-board"
+ln -s "$PWD/../bin/free-swarm" "$HOME/.local/bin/free-swarm"
+ln -s "$PWD"/local/swarm-board.{service,timer} "$HOME/.config/systemd/user/"
+systemctl --user daemon-reload
+systemctl --user enable --now swarm-board.timer
+echo "$url"

@@ -1,0 +1,190 @@
+#!/usr/bin/python3
+"""Rajnapló: signed local client. Never pass a credential on the command line."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import hmac
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import time
+from urllib.error import HTTPError, URLError
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+CONFIG = Path.home() / ".config/swarm-board"
+KEY = CONFIG / "key"
+SITE = (CONFIG / "url").read_text().strip()
+if not re.fullmatch(r"https://[a-z0-9.-]+", SITE):
+    raise SystemExit("Invalid board origin")
+
+
+def request(owner: str, data: dict | None = None) -> dict:
+    if KEY.stat().st_mode & 0o077:
+        raise SystemExit("A kulcs csak a tulajdonosnak legyen olvasható.")
+    stamp = str(int(time.time()))
+    mac = hmac.new(
+        KEY.read_bytes().strip(), f"{owner}:{stamp}".encode(), hashlib.sha256
+    )
+    req = Request(
+        SITE + "/api/board",
+        data=json.dumps(data).encode() if data else None,
+        headers={"Content-Type": "application/json"},
+    )
+    req.add_unredirected_header(
+        "Authorization", f"Bearer {owner}.{stamp}.{mac.hexdigest()}"
+    )
+    try:
+        with build_opener(HTTPRedirectHandler).open(req, timeout=16) as response:
+            return json.load(response)
+    except HTTPError as exc:
+        raise SystemExit(f"Rajnapló HTTP {exc.code}") from None
+    except (URLError, TimeoutError, ValueError):
+        raise SystemExit("A Rajnapló nem érhető el.") from None
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=SITE)
+    sub = parser.add_subparsers(dest="action", required=True)
+    sub.add_parser("url")
+    sub.add_parser("list")
+    sub.add_parser("publish", help="Helyi szinkronizáló: JSON-lista stdin-ről")
+    sub.add_parser("sync")
+    sub.add_parser("pair", help="One-use read-only QR code, expires in 180 seconds")
+    approve = sub.add_parser("approve")
+    approve.add_argument("code")
+    approve.add_argument(
+        "--control",
+        action="store_true",
+        help="Trust this browser for control for eight hours",
+    )
+    sub.add_parser("take").add_argument("id")
+    finish = sub.add_parser("finish")
+    finish.add_argument("id")
+    finish.add_argument("status", choices=["done", "blocked"])
+    finish.add_argument("--note", default="")
+    sub.add_parser(
+        "allow", help="Allow remote control for this exact local FCC worker"
+    ).add_argument("worker")
+    sub.add_parser("revoke").add_argument("worker")
+    sub.add_parser("commands")
+    sub.add_parser("consume").add_argument("id")
+    sub.add_parser("receipt").add_argument("id")
+    update = sub.add_parser("set", help="Saját feladat létrehozása vagy frissítése")
+    update.add_argument("id", help="Rövid azonosító, például checkout")
+    update.add_argument(
+        "status", choices=["queued", "running", "blocked", "review", "done"]
+    )
+    update.add_argument("--title", required=True)
+    update.add_argument("--run", required=True)
+    update.add_argument("--agent", required=True)
+    update.add_argument("--note", default="")
+    update.add_argument(
+        "--approval",
+        help="Question awaiting an explicit decision; consult list for the decision",
+    )
+    update.add_argument("--project")
+    update.add_argument("--file", action="append", default=[])
+    args = parser.parse_args()
+    if args.action == "sync":
+        os.execv(
+            sys.executable,
+            [sys.executable, str(Path(__file__).resolve().with_name("sync.py"))],
+        )
+    if args.action in ("allow", "revoke"):
+        if not re.fullmatch(r"[a-zA-Z0-9_.-]{4,150}", args.worker):
+            parser.error("Use a full worker ID")
+        target = CONFIG / "controls" / args.worker
+        if args.action == "allow":
+            policy = Path.home() / ".fcc/workers/.checks" / (args.worker + ".policy")
+            if policy.is_symlink() or not policy.is_file():
+                parser.error("No local policy for this worker")
+            target.parent.mkdir(mode=0o700, exist_ok=True)
+            target.write_text(hashlib.sha256(policy.read_bytes()).hexdigest())
+        else:
+            target.unlink(missing_ok=True)
+        return
+    if args.action == "pair":
+        print(request("bridge", {"action": "qr"})["qr"])
+        return
+    if args.action in ("take", "consume", "receipt"):
+        payload = {"action": args.action, "id": args.id}
+        if args.action != "take":
+            payload.update(json.load(sys.stdin))
+        print(json.dumps(request("bridge", payload), ensure_ascii=False))
+        return
+    if args.action == "finish":
+        request(
+            "bridge",
+            {
+                "action": "finish",
+                "id": args.id,
+                "status": args.status,
+                "note": args.note,
+            },
+        )
+        return
+    if args.action == "commands":
+        print(
+            json.dumps(
+                [
+                    {"id": r["id"], "nonce": r["nonce"]}
+                    for r in request("bridge")["tasks"]
+                    if r.get("nonce")
+                ]
+            )
+        )
+        return
+    if args.action == "url":
+        print(SITE)
+        return
+    if args.action == "approve":
+        if not re.fullmatch("[0-9a-f]{64}", args.code):
+            parser.error("Érvénytelen párosítási kód.")
+        request(
+            "bridge", {"action": "approve", "code": args.code, "control": args.control}
+        )
+        print("Párosítás engedélyezve három percre.")
+    elif args.action == "list":
+        print(json.dumps(request("bridge")["tasks"], ensure_ascii=False, indent=2))
+    elif args.action == "publish":
+        request("bridge", {"action": "publish", "rows": json.load(sys.stdin)})
+    else:
+        if not re.fullmatch("[a-z0-9_-]{1,54}", args.id):
+            parser.error("Azonosító: 1–54 kisbetű, szám, _ vagy -.")
+        session = next(
+            (
+                os.environ[k]
+                for k in (
+                    "SWARM_BOARD_SESSION",
+                    "CODEX_THREAD_ID",
+                    "CLAUDE_CODE_SESSION_ID",
+                    "FCC_WORKER_ID",
+                    "TMUX_PANE",
+                )
+                if os.getenv(k)
+            ),
+            "local",
+        )
+        identity = json.dumps([session, args.run, args.agent]).encode()
+        owner = hashlib.sha256(identity).hexdigest()[:24]
+        row = dict(
+            id=owner + "-" + args.id,
+            status=args.status,
+            run=args.run,
+            agent=args.agent,
+            title=args.title,
+            note=args.note,
+            approval=args.approval,
+            project=args.project,
+            files=args.file,
+        )
+        request(owner, {"action": "publish", "rows": [row]})
+        print(SITE)
+
+
+if __name__ == "__main__":
+    main()

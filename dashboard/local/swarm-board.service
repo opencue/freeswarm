@@ -1,0 +1,8 @@
+[Unit]
+Description=Rajnapló — FreeSwarm állapot
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/swarm-board sync
+UMask=0077
+NoNewPrivileges=yes
+TimeoutStartSec=50
