@@ -35,7 +35,7 @@ account_of() {  # ID
 # him; another profile of the same account in which he has said yes to it already is taken then. Without one it still asks him.
 profile() {
   local now=${CLAUDE_CONFIG_DIR:-} store found
-  [[ -z $now ]] || now=$(realpath -ms -- "$now")   # the session is started in another folder
+  [[ -z $now ]] || now=$(realpath -ms -- "$now" || echo "$now")   # the session is started in another folder
   store=$(git rev-parse --path-format=absolute --git-common-dir)
   found=$(python3 -I - "${store%/.git}" "$now" "${FCC_CLAUDE_PROFILES:-$HOME/.config/cue/runtime/*/claude}" 2>/dev/null <<'PY'
 import glob, json, os, sys
@@ -372,12 +372,12 @@ sweep_tests() {
 
 # A test does not stand in the line of the jobs: its caller waits elsewhere too, or comes back.
 take_test() (  # SHA SECONDS → id
-  flock 9
+  flock 9 || exit 96
   max=${FCC_CLOUD_TESTS:-25}; [[ $max =~ ^[1-9][0-9]*$ ]] || max=25
   (( $(running_jobs test) < max )) || { echo "[fcc-cloud] no place now: $max tests run already" >&2; exit 75; }
   # Each start costs the plan about 31,000 tokens, so a day has an end: something that starts tests again and again stops here.
   # Counted before the start and never given back, also when the start fails: the limit cannot be passed.
-  day=${FCC_CLOUD_TESTS_DAY:-300} book=$ROOT/.tests-$(date +%F); [[ $day =~ ^[0-9]+$ ]] || day=300
+  day=${FCC_CLOUD_TESTS_DAY:-300} book=$ROOT/.tests-$(date +%F); [[ $day =~ ^[0-9]+$ ]] && day=$((10#$day)) || day=300
   n=$(touch "$book" && wc -l < "$book") || { echo "[fcc-cloud] cannot count the tests of today in $book" >&2; exit 96; }
   (( n < day )) || { echo "[fcc-cloud] no more tests today: all $day are used up (FCC_CLOUD_TESTS_DAY)" >&2; exit 75; }
   id=$(printf '%s-test-%04x' "$(date +%m%d-%H%M%S)" $((RANDOM * 2 + RANDOM % 2)))
