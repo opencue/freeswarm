@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert/strict';
-import { analyze } from '../public/insights.js';
+import { analyze, summarizeRuns } from '../public/insights.js';
 
 const MIN = 60_000;
 const NOW = 1700000000000;
@@ -154,4 +154,18 @@ test('combined scenario: stalled, conflicts, agents, tokens, cost and savings', 
   assert.strictEqual(result.outputTokens, 185);
   assert.strictEqual(result.costUsd, null);
   assert.strictEqual(result.savingsUsd, 1.25);
+});
+
+test('runs are counted, marked active and listed with the latest first', () => {
+  const runs = summarizeRuns([
+    task({ run: 'old', status: 'done', updatedAt: iso(NOW - 9 * MIN) }),
+    task({ run: 'new', status: 'done', updatedAt: iso(NOW - 5 * MIN) }),
+    task({ run: 'new', status: 'running', updatedAt: iso(NOW - 1 * MIN) }),
+  ]);
+  assert.deepStrictEqual(runs, [
+    { run: 'new', at: NOW - 1 * MIN, done: 1, total: 2, active: true },
+    { run: 'old', at: NOW - 9 * MIN, done: 1, total: 1, active: false },
+  ]);
+  const active = (status) => summarizeRuns([task({ run: 'r', status })])[0].active;
+  assert.deepStrictEqual(['queued', 'running', 'review', 'paused', 'blocked', 'done'].filter(active), ['queued', 'running', 'review', 'paused']);
 });
