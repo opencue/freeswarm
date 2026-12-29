@@ -54,9 +54,26 @@ cat > "$FCC_CLAUDE_BIN" <<'FAKE'
 set -euo pipefail
 IFS= read -r task
 [[ -z ${FCC_TEST_SECRET:-}${NVIDIA_API_KEY:-}${GH_TOKEN:-}${OPENAI_API_KEY:-}${ANTHROPIC_CUSTOM_HEADERS:-} ]]
-[[ $ANTHROPIC_API_KEY == fcc-local && $* != *--bare* && $* == *"--max-turns 8"* ]]
+[[ $ANTHROPIC_API_KEY == fcc-local && $* != *--bare* ]]
+if [[ ${PWD##*/} == maxturns ]]; then [[ $* == *"--max-turns 24"* ]]; else [[ $* == *"--max-turns 8"* ]]; fi
 [[ $* == *"--system-prompt "* && $* == *"--permission-mode dontAsk"* ]]
+# A good result, or one at the turn limit, with the tools that were refused.
+result() {  # SUBTYPE IS_ERROR TOOL...
+  python3 -I -c 'import json,sys; print(json.dumps({"type":"result","subtype":sys.argv[1],"is_error":sys.argv[2]=="1","result":"answer",
+    "permission_denials":[{"tool_name":t} for t in sys.argv[3:]]}, separators=(",", ":")))' "$@"
+}
+used='{"type":"assistant","message":{"content":[{"type":"tool_use","id":"read","name":"Read"}]}}'
+worked='{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"read","content":"text"}]}}'
 case ${PWD##*/} in
+  outside) [[ $* == *"The file tools see only this folder."* ]]; echo "$used"; echo "$worked"; result success 0 Read Glob Grep; exit ;;
+  all-refused) echo "$used"; echo "${worked/\"content\":\"text\"/\"content\":\"refused\",\"is_error\":true}"; result success 0 Read; exit ;;
+  no-answer) echo "$used"; echo "$worked"; result success 0 Read | sed -E 's/"result":"[^"]*"/"result":""/'; exit ;;
+  no-edit) echo "$used"; result success 0 Read Edit; exit ;;
+  no-write) echo "$used"; result success 0 Write; exit ;;
+  no-bash) echo "$used"; result success 0 Grep Bash; exit ;;
+  no-other) echo "$used"; result success 0 WebFetch; exit ;;
+  maxturns) echo "$used"; result error_max_turns 1 Read; exit 1 ;;
+  silent|asked|quoted) result success 0; exit ;;
   stallchanged)
     head -1 "$HOME/missing.jsonl"
     sleep 30 ;;
@@ -437,6 +454,28 @@ for d in "$FCC_WORKER_DIR"/*-*/; do
     [[ $(grep '^model=' "$d/meta" | sort -u | wc -l) == 2 ]]
   fi
 done
+# Only a refused Read, Glob or Grep leaves a good result good; the turn limit and `TOOLS: none` have their own word.
+mkdir "$tmp"/{outside,all-refused,no-answer,quoted,no-edit,no-write,no-bash,no-other,maxturns,silent,asked}
+printf 'Say what you know.\nTOOLS: none\n' > "$tmp/no-tools.txt"
+printf 'Say what you know. An example:\nTOOLS: none\nis a line of a task.\n' > "$tmp/quoted.txt"
+{ for job in outside all-refused no-answer no-edit no-write no-bash no-other; do echo "free | $job | $tmp/$job | read | Inspect"; done
+  echo "free | silent | $tmp/silent | write | Say what you know; use no tools"
+  echo "free | quoted | $tmp/quoted | write | @$tmp/quoted.txt"
+  echo "free | asked | $tmp/asked | write | @$tmp/no-tools.txt"
+} > "$tmp/own"
+if FCC_FREE_RETRIES=0 bin/fcc-worker swarm --lean -f "$tmp/own" > "$tmp/summary"; then exit 1; fi
+terminal outside 0 1
+grep -qx 'denied_calls=3' "$FCC_WORKER_DIR"/*-outside-*/meta
+for job in all-refused no-answer no-edit no-write no-bash no-other; do terminal "$job" 126 1; done
+terminal silent 1 1; terminal quoted 1 1
+grep -qx 'reason=notools' "$FCC_WORKER_DIR"/*-silent-*/meta
+terminal asked 0 1
+echo "free | maxturns | $tmp/maxturns | read | Inspect" > "$tmp/own"
+if (unset FCC_LEAN_MAX_TURNS; bin/fcc-worker swarm --lean -f "$tmp/own" > "$tmp/summary"); then exit 1; fi
+terminal maxturns 1 1
+grep -qx 'reason=max-turns' "$FCC_WORKER_DIR"/*-maxturns-*/meta
+grep -q 'maxturns-.*reason=max-turns' "$tmp/summary"
+! grep -q '^stall_diag=' "$FCC_WORKER_DIR"/*-maxturns-*/meta || exit 1
 ln -sfn /bin/false "$tmp/systemctl"
 ln -s /bin/false "$tmp/curl"
 if bin/fcc-worker swarm --lean -f "$HOME/tasks" > "$tmp/summary" 2>/dev/null; then exit 1; fi

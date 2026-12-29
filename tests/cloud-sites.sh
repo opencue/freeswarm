@@ -17,6 +17,7 @@ copy=$tmp/.fcc/cloud-sites.txt sites=$bin/fcc-sites
 git init -q --bare "$tmp/hub.git"
 repo=$tmp/repo; git init -q "$repo"; cd "$repo"
 echo one > file; git add -A; git commit -qm first; git remote add origin "$tmp/hub.git"; git push -q origin main
+printf '{"hasCompletedOnboarding":true,"oauthAccount":{"accountUuid":"a"},"projects":{"%s":{"hasTrustDialogAccepted":true}}}' "$repo" > "$tmp/.claude.json"
 cat > "$tmp/bin/claude" <<'STUB'
 #!/usr/bin/env bash
 [ -t 1 ] || exit 1

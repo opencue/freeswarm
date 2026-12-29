@@ -17,6 +17,9 @@ seen() { "$worker" status > "$tmp/seen"; grep -q "$1" "$tmp/seen"; }
 git init -q --bare "$tmp/hub.git"
 repo=$tmp/repo; git init -q "$repo"; cd "$repo"
 echo one > file; git add -A; git commit -qm first; git remote add origin "$tmp/hub.git"; git push -q origin main
+# Claude knows and trusts the folder: an explicit cloud row is refused otherwise.
+trust() { printf '{"hasCompletedOnboarding":true,"oauthAccount":{"accountUuid":"a"},"projects":{"%s":{"hasTrustDialogAccepted":true}}}' "$repo" > "${1:-$tmp}/.claude.json"; }
+trust
 cat > "$tmp/claude" <<'STUB'
 #!/usr/bin/env bash
 if [ "$1" = -p ]; then echo "$*" >> "$FAKE/messages"; echo '{"ok": true}'; exit; fi
@@ -39,7 +42,7 @@ answer() {  # ID STATE [FILE TEXT]: what the worker in the cloud does
 # Opus writes only with a reason; without one nothing starts.
 (  # its own repository, hub and jobs: what follows counts them
 export FCC_WORKER_DIR="$tmp/opus-jobs"; git init -q --bare "$tmp/opus-hub.git"; git clone -q "$repo" "$tmp/opus-repo"
-repo=$tmp/opus-repo; cd "$repo"; git remote set-url origin "$tmp/opus-hub.git"; git push -q origin main
+repo=$tmp/opus-repo; cd "$repo"; git remote set-url origin "$tmp/opus-hub.git"; git push -q origin main; trust
 mkdir -p "$FCC_WORKER_DIR/.cloud"; echo 5 > "$FCC_WORKER_DIR/.cloud/.max"
 printf 'cloud | ok | %s | read | q\ncloud:opus | hard | %s | write | fix it\n' "$repo" "$repo" > "$tmp/opus"
 for task in 'fix it' 'fix it. MODEL: opus, because . Then test' 'MODEL: opus, because <reason>' '@~/skeleton'; do
@@ -60,7 +63,7 @@ grep -qF '(opus: a race[31m in v1.2 of the lock)' "$tmp/seen" && grep -qF '(opus
 "$worker" result "$inline" > "$tmp/out"; grep -qx 'model: opus, because money is moved' "$tmp/out" || fail "result: $(cat "$tmp/out")"
 for id in "$opus" "$why" "$inline"; do "$worker" stop "$id" > /dev/null 2>&1 || true; done
 )
-rm -f "$tmp/briefs" "$tmp/accounts" "$tmp/trees" "$tmp/messages"
+rm -f "$tmp/briefs" "$tmp/accounts" "$tmp/trees" "$tmp/messages"; trust
 echo "ok: opus writes only with a reason"
 
 printf 'cloud:opus | Big Look | %s | read | what is "in" it, $HOME and `id`?\ncloud | edit | %s | write | change it\n' "$repo" "$repo" > "$tmp/tasks"
@@ -128,6 +131,13 @@ touch "$tmp/asks"; before=$SECONDS
 grep -q "open claude once in $repo" "$tmp/err" && (( SECONDS - before < 10 )) || fail "trust: $(cat "$tmp/err")"
 sleep 1; ! pgrep -f "$FCC_WORKER_DIR/.cloud/.*/start.sh" > /dev/null || fail "the refused start still runs"
 rm "$tmp/asks"
+rm "$tmp/.claude.json"; started=$(wc -l < "$tmp/briefs"); printf 'free | ok | %s | read | q\ncloud | third | %s | read | q\n' "$repo" "$repo" > "$tmp/untrusted"
+jobs=$(ls "$FCC_WORKER_DIR/.cloud" | wc -l)
+! "$worker" swarm -f "$tmp/untrusted" > /dev/null 2> "$tmp/err" || fail "a cloud row in a folder Claude does not trust"
+grep -q 'line 2: .*cannot go to the cloud: .*repository trust not confirmed' "$tmp/err" || fail "doctor: $(cat "$tmp/err")"
+[[ $(wc -l < "$tmp/briefs") == "$started" && $(ls "$FCC_WORKER_DIR/.cloud" | wc -l) == "$jobs" && ! -e $tmp/.claude.json ]] &&
+  ! compgen -G "$FCC_WORKER_DIR/*-ok-*" > /dev/null || fail "something started, or the folder was marked as trusted"
+trust
 ! "$worker" swarm -F off -f "$tmp/one" > /dev/null 2>&1 || fail "-F off must refuse paid rows"
 ! "$worker" swarm --lean -f "$tmp/one" > /dev/null 2>&1 || fail "--lean must refuse paid rows"
 echo "ok: refusals"
@@ -187,7 +197,7 @@ echo "ok: a full computer only delays the start"
 
 # A waiting job starts on the account it was queued with, whoever wakes the line. An account that is gone is refused.
 "$worker" clean --days 0 > /dev/null 2>&1 || true
-mkdir "$tmp/acc-a" "$tmp/acc-b"; : > "$tmp/accounts"; touch "$tmp/full"
+mkdir "$tmp/acc-a" "$tmp/acc-b"; trust "$tmp/acc-a"; trust "$tmp/acc-b"; : > "$tmp/accounts"; touch "$tmp/full"
 (unset CLAUDE_CONFIG_DIR; "$worker" swarm -f "$tmp/one") > "$tmp/o1" 2>/dev/null
 sleep 1.1; CLAUDE_CONFIG_DIR=$tmp/acc-a "$worker" swarm -f "$tmp/one" > "$tmp/o2" 2>/dev/null
 pkill -f "$bin/fcc-cloud _pump" || true; rm "$tmp/full"; sleep 1.2
@@ -316,6 +326,7 @@ case $1 in status) ;; swarm) echo 1224-190001-any-00a1 ;; esac
 STUB
 export FCC_SERVER_WORKER="$tmp/launcher/server-worker.sh"
 printf 'any | any | %s | read | q\n' "$repo" > "$tmp/any"
+rm "$tmp/.claude.json"
 "$worker" swarm -f "$tmp/any" > "$tmp/out"; ! grep -q '^cloud ' "$tmp/out" || fail "any in a folder that is not trusted"
 printf '{"hasCompletedOnboarding":true,"oauthAccount":{"accountUuid":"a"},"projects":{"%s":{"hasTrustDialogAccepted":true}}}' "$repo" > "$tmp/.claude.json"
 echo "MemAvailable: 90000000 kB" > "$tmp/meminfo"
@@ -327,3 +338,15 @@ git commit -q --allow-empty -m "not on GitHub"; echo "MemAvailable: 1000 kB" > "
 "$worker" swarm -f "$tmp/any" > "$tmp/out"; grep -q '^server ' "$tmp/out" || fail "any with a commit that is only here: $(cat "$tmp/out")"
 git reset -q --hard HEAD~1; echo "MemAvailable: 90000000 kB" > "$tmp/meminfo"
 echo "ok: any takes the cloud first"
+
+"$worker" stop all > /dev/null 2>&1 || true; "$worker" clean --days 0 > /dev/null 2>&1 || true; "$worker" cloud-max 9 > /dev/null; trust
+p=$("$worker" swarm -t 60 -f "$tmp/one" | grep -oE '[0-9]{4}-[0-9]{6}-third-[0-9a-f]{4}')
+e=$("$worker" swarm -t 60 -f "$tmp/one" | grep -oE '[0-9]{4}-[0-9]{6}-third-[0-9a-f]{4}')
+answer "$p" half file partly
+sed -i 's/^started=.*/started=1000/' "$FCC_WORKER_DIR/.cloud/$p/job" "$FCC_WORKER_DIR/.cloud/$e/job"
+"$worker" _server_refresh; "$worker" status > "$tmp/out"
+grep -q "^$p .*lost .*partial work is on the branch: git fetch origin fcc-cloud/$p" "$tmp/out" || fail "lost with work: $(cat "$tmp/out")"
+grep "^$e .*lost" "$tmp/out" | grep -vq partial || fail "lost without work: $(cat "$tmp/out")"
+[[ $("$worker" result "$p") == *"partial work is on the branch fcc-cloud/$p; fetch it with: git fetch origin fcc-cloud/$p"* ]] || fail "result of a lost job with work"
+[[ $("$worker" result "$e") != *"partial work"* ]] || fail "partial work where there is none"
+echo "ok: a lost job says that work is on its branch"
