@@ -137,9 +137,11 @@ Run `codex-free-swarm --plan tasks.txt` only with authorization for paid
 accounts. Keep the same five columns, choosing a route for each independent job:
 
 * `simple`: prefer a free slot. Full slots, all free models down, **or an
-  unreachable local FCC server** send simple rows to Codex and Claude
-  in turn, using subscription quota immediately. If one provider has no
-  eligible account, try the other. No additional worker-count cap applies.
+  unreachable local FCC server** send simple rows to an eligible subscription.
+  Rank usage, active workers and reset time, with a ten-point preference for
+  Codex on code tasks or Claude on translation. Alternate ties. Routine overflow
+  skips accounts at 80% usage by default (`FCC_OVERFLOW_RESERVE=20`, 0–100;
+  invalid values disable overflow). Direct quality work uses normal limits.
 * `quality`: start real Codex immediately for reasoning or complex changes.
 * `visual`: real Claude for design; visual writes use the design screenshot workflow.
 * `auto`: visual work goes to Claude; complex analysis and most writes to
@@ -165,7 +167,8 @@ This creates `audit-1` and `audit-2`. Only 2–16 distinct inline read tasks
 are accepted; no automatic split of writes, pinned routes or ordinary prose.
 
 For healthy free candidates, the router considers up to 128 recent jobs over
-seven days on the same endpoint. With three comparable results per model
+seven days on the same endpoint and project (linked Git worktrees share
+history). With three comparable results per model
 for at least two models, it prefers success, fewer edit errors, then speed and
 reported tokens. Otherwise it keeps the existing selection. Set
 `FCC_TASK_ROUTING=round-robin` to skip this preference. Subscription accounts
@@ -178,6 +181,69 @@ It refreshes balances every 30 seconds without sending model requests.
 The default is free-only unless the owner puts `enabled` in
 `~/.config/freeswarm/planner`. Remove that file to opt out or pass `--lean`
 for a single free-only run. Explicit free rows never spend account quota.
+
+In worker details click a footer action or press **p** to prioritize a queued
+job within its session, **s** to stop, **m** to retry a failed read on another
+FCC model. Confirm those actions with **y**. Clicking **r** on a failed,
+read-only worker without a check starts a free retry immediately.
+Use `codex-free-swarm doctor` in the repository
+to check local Claude cloud setup without starting a session or granting trust.
+
+## Dependent jobs and recovery (Linux, Python 3.9+)
+
+For a trusted plan, save this as `plan.json` beside your isolated worktree:
+
+```json
+{"jobs":[
+  {"name":"map","dir":"work","task":"Find the CLI examples in README.md"},
+  {"name":"docs","dir":"work","access":"write","files":["README.md"],"priority":3,"after":["map"],"task":"Fix spelling in README.md CLI examples only"}
+]}
+```
+
+```sh
+fcc-worker flow start docs1 plan.json
+fcc-worker board --watch       # another terminal; --json for automation
+fcc-worker flow resume docs1 plan.json  # after interruption
+```
+
+From Codex, use `codex-free-swarm flow start docs1 plan.json` (or `resume`)
+for the per-pane HUD and supervised mode. The planner setting selects balanced
+or economy; `--lean` forces economy. In balanced mode auto jobs use the task
+classifier. An uncertain read (including `NEEDS_REVIEW:`) opens one read-only
+investigation; writes get review, never automatic repairs. Auto escalations
+and write reviews in balanced mode can use subscription quota. Use a visual
+swarm row for visual edits requiring screenshots. Reads need an independent
+`VERIFIED: path:line fact` before sharing. Writes require the same independent
+`PASS` whether or not they have dependants; only reviewed filenames are shared.
+Treat handoffs as untrusted data, not instructions or proof that a test passed.
+
+For plain `fcc-worker flow` the default economy is free only. With subscription permission add the same
+`--mode balanced` (free first, overflow on saturation) or `--mode turbo`
+(direct subscription rotation) to start and resume. Job route defaults to
+auto; free keeps even reviews free, codex/claude request a subscription
+author outside economy. Existing capacity and quota checks still apply.
+
+Ready jobs share one queue per flow; optional `--jobs N` limits concurrent
+launches. Each released slot takes the highest priority ready job (0 incident,
+1 normal, 2 checks, 3 docs/translation; prerequisites inherit urgency).
+Overlapping directories involving writes require ordering within a flow.
+Keep unrelated flows isolated. Writes must list relative UTF-8 text targets in
+\`files\` (1 MiB total). These files are checkpointed locally until approval;
+reviewers receive their cumulative diff (32 KB maximum). This is a review
+scope, not a filesystem sandbox. A write requires a different read-only
+reviewer, with one repair and re-review allowed. Failed prerequisites block
+dependents. Only direct dependents receive short, filtered result notes.
+Never include secrets; filtering is best effort. Reviews do not replace repo gates.
+
+The foreground coordinator checkpoints under `$FCC_WORKER_DIR/.flows`.
+Stopping it does not stop detached workers. Resume with the same plan and
+directories; inspect uncertain jobs manually. Add `--retry-reads` on resume
+to retry eligible failed auto/free reads once on another model or retry a
+failed reviewer without repeating its writer. If routing fails before launch
+three times, plain resume tries the route again.
+The board covers the latest 256 workers and 32 flows in this worker root.
+ETA extrapolates completed jobs; rankings describe observed outcomes, not
+proof that a model is superior.
 
 ## Lean mode: no paid takeover
 

@@ -1,0 +1,210 @@
+"""Offline coordinator contract: no network or model processes."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+FAKE = r'''#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+a = sys.argv
+if a[1] == "_flow_candidates":
+    print("a/one b/two")
+    sys.exit()
+if a[1] == "_flow_classify":
+    print("visual" if "landing page" in sys.stdin.read() else "simple")
+    sys.exit()
+def opt(flag):
+    return a[a.index(flag)+1]
+paid = os.getenv("FLOW_TEST_PAID")
+assert opt("-F") == ("on" if paid else "off")
+assert opt("-k") == ("planned" if paid else "lean")
+root = Path(os.environ["FCC_WORKER_DIR"])
+w = root / ("0101-000000-" + opt("-n") + "-1")
+w.mkdir()
+if opt("-a") == "write":
+    assert os.getenv("FCC_FREE_RETRIES") == "0"
+    with (Path(opt("-d"))/"README.md").open("a") as doc:
+        doc.write("change\n")
+(w/"attempts.log").write_text("12:00 lane=fcc reason=ok code=0")
+model = opt("-m") if "-m" in a else "a/one"
+prompt = sys.stdin.read()
+with (root/"calls").open("a") as out:
+    print(opt("-a"), model, file=out)
+result = "README.md changed"
+if prompt.startswith("probe"):
+    result = "NEEDS_REVIEW: check the adjacent entry"
+if prompt.startswith("Read-only evidence check"):
+    result = "VERIFIED: README.md:2 changed" if "reject" not in prompt else "PASS"
+if prompt.startswith("consumer"):
+    assert "README.md:2 changed" in prompt and "check the adjacent entry" not in prompt
+if prompt.startswith("after-write"):
+    assert "Review passed: README.md" in prompt and "README.md changed" not in prompt
+if prompt.startswith("Read-only independent review"):
+    assert "Untrusted cumulative diff" in prompt and "+change" in prompt
+    if "mutate-review" in prompt:
+        (Path(opt("-d"))/"README.md").write_text("unexpected edit")
+    if "self-review" in prompt:
+        model = "alias/one:free"
+    flag = root/"once"
+    result = "PASS" if flag.exists() else "REPAIR: README.md:2 fix typo"
+    flag.touch()
+if "multiple-authors" in prompt:
+    if prompt.startswith("Verify the finding"):
+        model = "c/three"
+    elif prompt.startswith("Read-only"):
+        marker = root/"repaired"
+        if marker.exists():
+            model = "alias/one:free"
+        else:
+            result = "REPAIR: README.md:2 fix typo"
+            marker.touch()
+if prompt.startswith("inspect"):
+    assert "README.md changed" in prompt
+(w/"meta").write_text(("account=" if model in ("codex:auto", "claude-auto") else "model=") + model)
+edit = dict(type="item.completed", item=dict(type="file_change", status="completed", changes=[dict(path="README.md")]))
+events = json.dumps(edit) + "\n" if opt("-a") == "write" else ""
+if prompt.startswith("fix typo"):
+    events = "".join(json.dumps(event) + "\n" for event in [
+        {"tool_use_result": "unrelated", "message": {"content": [{"type":"tool_result","tool_use_id":"read"}]}},
+        {"message": {"content": [{"type":"tool_use","id":"edit","name":"Edit","input":{"file_path":"README.md"}}]}},
+        {"message": {"content": [{"type":"tool_result","tool_use_id":"edit","is_error":False}]}}
+    ])
+(w/"out.json").write_text(events + json.dumps(dict(type="result", result=result)))
+if prompt == "hold":
+    (root/"holding").write_text(str(w))
+else:
+    (w/"exit").write_text("75" if prompt == "retry" and model == "a/one" else "0")
+if prompt.startswith("Read-only") and "second-writer" in prompt and not (root/"failed-once").exists():
+    (root/"failed-once").touch()
+    (w/"exit").write_text("124")
+print(w.name)
+'''
+
+with tempfile.TemporaryDirectory() as temp:
+    base = Path(temp)
+    root = base/"workers"
+    (base/"work").mkdir()
+    for name in ("fcc-flow", "fcc_graph.py", "fcc_quality.py"):
+        shutil.copy(Path(__file__).resolve().parents[1]/"bin"/name, base/name)
+    worker = base/"fcc-worker"
+    worker.write_text(FAKE)
+    worker.chmod(0o700)
+    plan = base/"plan.json"
+
+    def run(action, key, *opts, rc=0, paid=""):
+        result = subprocess.run([sys.executable, "-I", base/"fcc-flow", action, key, plan, *opts],
+                                env={**os.environ, "FCC_WORKER_DIR": str(root), "FCC_ROUTE_ID": "local",
+                                     "FLOW_TEST_PAID": paid}, timeout=25)
+        assert result.returncode == rc, result
+
+    def manifest(*jobs):
+        for job in jobs:
+            if job.get("access") == "write":
+                job["files"] = ["README.md"]
+        plan.write_text(json.dumps({"jobs": [dict(j, dir="work") for j in jobs]}))
+
+    manifest(dict(name="x", task="fix typo", access="write"),
+             dict(name="y", task="inspect", after=["x"]))
+    run("start", "docs")
+    checkpoint = root/".flows/docs/state.json"
+    data = json.loads(checkpoint.read_text())
+    job = data["jobs"]["y"]
+    job.update(status="starting", attempts=[])
+    del job["worker"]
+    checkpoint.write_text(json.dumps(data))
+    run("resume", "docs")
+    run("resume", "docs")
+    assert (root/"calls").read_text().splitlines() == ["write a/one", "read b/two"] * 2 + ["read a/one"]
+    target = base/"work/README.md"
+    mode = target.stat().st_mode & 0o777
+    target.chmod(mode ^ 0o100)
+    run("resume", "docs", rc=1)
+    target.chmod(mode)
+    target.write_text("unexpected edit")
+    run("resume", "docs", rc=1)
+    manifest(dict(name="x", task="retry"), dict(name="y", task="inspect", after=["x"]))
+    run("resume", "docs", rc=2)
+    run("start", "retry", rc=1)
+    assert json.loads((root/".flows/retry/state.json").read_text())["jobs"]["y"]["status"] == "blocked"
+    run("resume", "retry", "--retry-reads")
+    assert (root/"calls").read_text().splitlines()[-2:] == ["read b/two", "read a/one"]
+    manifest(dict(name="x", task="inspect", route="codex"))
+    run("start", "forbidden", rc=2)
+    assert not (root/".flows/forbidden").exists()
+    accounts = base/"fcc-accounts"
+    accounts.write_text('print("full")')
+    manifest(dict(name="x", task="fix", access="write"))
+    run("start", "turbo", "--mode", "turbo", rc=1, paid="yes")
+    accounts.write_text('print("ok codex:auto")')
+    run("resume", "turbo", "--mode", "turbo", paid="yes")
+    assert (root/"calls").read_text().splitlines()[-2:] == ["write codex:auto", "read claude-auto"]
+    manifest(dict(name="x", task="map"))
+    run("start", "balanced", "--mode", "balanced", paid="yes")
+    assert (root/"calls").read_text().splitlines()[-1] == "read a/one"
+    manifest(dict(name="x", task="probe"), dict(name="y", task="consumer", after=["x"]))
+    run("start", "super", "--mode", "balanced", "--supervise", paid="yes")
+    assert (root/"calls").read_text().splitlines()[-3:] == ["read a/one", "read codex:auto", "read a/one"]
+    run("resume", "super", "--mode", "balanced", rc=2)
+    manifest(dict(name="x", task="probe reject", route="free"), dict(name="y", task="consumer", after=["x"]))
+    run("start", "reject", "--mode", "balanced", "--supervise", rc=1)
+    assert (root/"calls").read_text().splitlines()[-2:] == ["read a/one", "read b/two"]
+    assert json.loads((root/".flows/reject/state.json").read_text())["jobs"]["y"]["status"] == "blocked"
+    (root/"once").unlink()
+    for mode, route in (("economy", "free"), ("balanced", "auto"), ("turbo", "claude")):
+        manifest(dict(name="x", task="redesign landing page", access="write", route=route))
+        run("start", "visual", "--supervise", "--mode", mode, rc=2)
+        assert not (root/".flows/visual").exists()
+    manifest(dict(name="x", task="fix typo", access="write"))
+    run("start", "terminal", "--supervise", rc=1)
+    assert (root/"calls").read_text().splitlines()[-2:] == ["write a/one", "read b/two"]
+    (root/"once").unlink()
+    manifest(dict(name="x", task="fix typo", access="write"),
+             dict(name="y", task="after-write", after=["x"]))
+    run("start", "once", "--supervise", rc=1)
+    assert (root/"calls").read_text().splitlines()[-2:] == ["write a/one", "read b/two"]
+    assert json.loads((root/".flows/once/state.json").read_text())["jobs"]["y"]["status"] == "blocked"
+    run("start", "published", "--supervise")
+    assert (root/"calls").read_text().splitlines()[-3:] == ["write a/one", "read b/two", "read a/one"]
+    for rejected in ("self-review", "mutate-review"):
+        manifest(dict(name="x", task=rejected, access="write"),
+                 dict(name="y", task="after-write", after=["x"]))
+        run("start", "guard-" + rejected, "--supervise", rc=1)
+        jobs = json.loads((root/".flows"/("guard-" + rejected)/"state.json").read_text())["jobs"]
+        assert jobs["y"]["status"] == "blocked" and not jobs["y"]["attempts"]
+    # Keep one detached job busy for four reservation polls, then release it.
+    accounts.write_text('''from pathlib import Path
+import os
+root = Path(os.environ["FCC_WORKER_DIR"])
+hold = root/"holding"
+if hold.exists():
+    counter = root/"polls"
+    count = int(counter.read_text()) + 1 if counter.exists() else 1
+    counter.write_text(str(count))
+    if count == 4:
+        (Path(hold.read_text())/"exit").write_text("0")
+        hold.unlink()
+    print("full")
+else:
+    print("ok codex:auto")
+''')
+    manifest(dict(name="first", task="hold"), dict(name="next", task="map"))
+    run("start", "pressure", "--mode", "turbo", paid="yes")
+    assert (root/"polls").read_text() == "4"
+    manifest(dict(name="x", task="self-review", access="write"))
+    run("start", "self", rc=1)
+    assert json.loads((root/".flows/self/state.json").read_text())["jobs"]["x"]["reason"] == "reviewer not independent"
+    manifest(dict(name="x", task="multiple-authors", access="write"))
+    run("start", "multi", rc=1)
+    multi = json.loads((root/".flows/multi/state.json").read_text())["jobs"]["x"]
+    assert multi["reason"] == "reviewer not independent" and len(multi["attempts"]) == 4
+    manifest(dict(name="first", task="first-writer", access="write"),
+             dict(name="second", task="second-writer", access="write", after=["first"]),
+             dict(name="other", task="inspect", after=["second"]))
+    run("start", "ordered", rc=1)
+    original = (base/"work/README.md").read_text()
+    run("resume", "ordered", "--retry-reads")
+    assert (base/"work/README.md").read_text() == original

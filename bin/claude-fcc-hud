@@ -67,6 +67,21 @@ def wrap_cells(text, width):
             break
 
 
+def worker_actions(card):
+    if not card.get("controls"):
+        return {}
+    if card.get("done"):
+        actions = {b"r": ("retry", L("r újra", "r retry"))}
+        if card.get("failed") and card.get("read_only"):
+            actions[b"m"] = ("retry-next", L("m másik FCC", "m next FCC"))
+    else:
+        actions = {b"s": ("stop", L("s leállítás", "s stop"))}
+        if card.get("queued"):
+            actions[b"p"] = (("normal", L("p normál", "p normal")) if card.get("priority")
+                             else ("priority", L("p előre", "p priority")))
+    return actions
+
+
 def worker_view(card, mode, entries, width, height, offset, message):
     tabs = {"o": L("Áttekintés", "Overview"), "l": L("Napló", "Log"), "d": "Diff"}
     bar, hits = "", {}
@@ -77,8 +92,11 @@ def worker_view(card, mode, entries, width, height, offset, message):
         bar += paint(tab, "1;30;46" if key == mode[0] else "2;37")
     head = card.get("head", "FCC · —")
     footer = L(" q vissza", " q back")
-    if card.get("controls"):
-        footer += L("    r újra", "    r retry") if card.get("done") else L("    s leállítás", "    s stop")
+    for shortcut, (_, label) in worker_actions(card).items():
+        footer += "    " + label
+        if not message and len(footer) <= width:
+            for col in range(len(footer)-len(label)+1, len(footer)+1):
+                hits[-col] = shortcut
     body = []
     if mode == "overview":
         for label, value in card.get("fields", []):
@@ -315,13 +333,11 @@ def watch_live():
                 confirm, pending, message = pending, "", ""
                 if mode:
                     # The action is only clickable when the footer was actually drawn.
-                    retry = L("r újra", "r retry")
-                    start = len(L(" q vissza    ", " q back    ")) + 1
-                    if (selected and click and data.get("card", {}).get("failed") and data["card"].get("controls") and
-                            int(click[2]) == len(lines) and retry in lines[-1] and
-                            start <= int(click[1]) < start + len(retry)):
-                        click, key = None, b"r"
-                        if data["card"].get("read_only"):
+                    card = data.get("card", {})
+                    actions = worker_actions(card)
+                    if selected and click and int(click[2]) == len(lines) <= height and -int(click[1]) in hits:
+                        click, key = None, hits[-int(click[1])]
+                        if key == b"r" and card.get("failed") and card.get("read_only"):
                             confirm, key = "retry-read", b"y"
                     tab = hits.get(int(click[1])) if click and int(click[2]) == 2 else None
                     if selected and (tab or key in (b"o", b"l", b"d")):
@@ -329,9 +345,8 @@ def watch_live():
                         offset = 0
                     elif click or key in (b"q", b"\x1b"):
                         selected, mode = None, ""
-                    elif (selected and data.get("card", {}).get("controls") and
-                          key == (b"r" if data["card"]["done"] else b"s")):
-                        pending = "stop" if key == b"s" else "retry"
+                    elif selected and key in actions:
+                        pending = actions[key][0]
                         name = clean(selected)
                         message = f"Confirm {pending} {name}? y / any key cancels"
                     elif confirm and key == b"y" and selected in ids:
@@ -1327,6 +1342,8 @@ for worker, info, done, _ in found_workers:
     if wave:
         if route == "Unavailable":
             route_note = L("Nincs szabad előfizetéses hely", "No subscription capacity")
+            if info.get("capacity_reason") == "reserve":
+                route_note = L("Fenntartott keret", "Quota reserved for priority work")
         elif route in ("Codex", "Claude"):
             model = who or route
             if why:
@@ -1375,6 +1392,7 @@ for worker, info, done, _ in found_workers:
                  {"done": done and done[0], "claude": who if claude else "", "short": short, "task": task_line(worker), "ago": time.time() - done[1] if done else 0,
                   "worker": worker, "started": started, "batch": info.get("hud_wave"), "route": route_note, "provider": route,
                   "file": focus.get("file"), "part": part, "queued": (worker / "queued").exists(),
+                  "priority": (worker / "ctl.priority").is_file(),
                   "read_only": bool(re.fullmatch(r"(Read|Glob|Grep)(,(Read|Glob|Grep))*", allow))
                                and info.get("check") != "1" and bool(done and re.fullmatch(r"[1-9]\d*", done[0])),
                   "controls": info.get("kind") in ("lean", "planned", "planned-design")
@@ -1650,9 +1668,12 @@ if wave:
                 fields.insert(0, (L("Modell", "Model"), meta_text))
             card = {"head": head, "fields": fields, "done": code is not None,
                     "controls": details["controls"], "read_only": details["read_only"],
+                    "queued": details["queued"], "priority": details["priority"],
                     "failed": code not in (None, "0") and not details["blocked"]}
         mark = state_mark(phase == 'claude', False, details)
         if details["done"] is None and not details["stuck"]:
+            if details["queued"] and details["priority"]:
+                current = "↑ " + current
             glyphs = "◴◷◶◵" if details["queued"] else "◐◓◑◒" if act[-1] == "gondolkodik" else "⠋⠙⠹⠸⠼⠴⠦⠧"
             mark = paint(glyphs[int(time.time()) % len(glyphs)], "33" if details["queued"] else "35")
         meter = phase_meter(details) + " " if width >= 64 else ""

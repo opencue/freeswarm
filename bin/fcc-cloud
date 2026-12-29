@@ -2,7 +2,7 @@
 # fcc-cloud — launcher of the `cloud` rows of fcc-worker: tests share cloud sessions.
 # It speaks the language of a project's scripts/server-worker.sh, so fcc-worker treats both alike:
 #   fcc-cloud swarm -f FILE   one row `NAME | ACCESS,model=M,time=S | @task.md`, started from the repository in the current folder
-#   fcc-cloud check | status | result ID | fetch ID | stop ID | clean ID
+#   fcc-cloud doctor | check | status | result ID | fetch ID | stop ID | clean ID
 #   fcc-cloud test [-s COMMIT] [-t SECONDS] "COMMAND"   run one command there and wait: its output, its exit code
 #   fcc-cloud test --day [N]   how many tests have started today and how many may; with N this many from now on
 #
@@ -164,9 +164,18 @@ launch() {  # ID → 0 started, 75 later, 1 refused
     pid=$!
     # A folder this account has never opened: claude asks whether to trust it. That is for its owner to answer.
     while kill -0 "$pid" 2>/dev/null; do
+      if grep -aiqE 'choose.{0,50}(theme|text style)|ctrl\+t to disable highlighting' "$dir/start.log"; then
+        kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+        echo "Claude onboarding required: open Claude interactively and finish theme setup, then retry" > "$dir/start.log"
+        return 1
+      fi
       if grep -aqE 'trust.{1,12}this.{1,12}(folder|repository)' "$dir/start.log"; then
         kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
-        echo "claude does not trust this folder yet: open claude once in $PWD, say yes, then start the row again" > "$dir/start.log"
+        if [[ $(get "$1" kind) == test ]]; then
+          echo "Claude repository trust required: inspect the original repository in Claude, then run codex-free-swarm doctor before retrying" > "$dir/start.log"
+        else
+          echo "claude does not trust this folder yet: open claude once in $PWD and inspect the folder before deciding" > "$dir/start.log"
+        fi
         return 1
       fi
       sleep .5
@@ -247,11 +256,50 @@ BRIEF
   cat
 }
 
+cloud_origin() {
+  local github='^((https?|ssh|git)://([a-zA-Z0-9._-]+@)?github\.com(:[0-9]+)?/|ssh://git@ssh\.github\.com:443/|git@github\.com:)[a-zA-Z0-9_-]+/[a-zA-Z0-9._-]+/?$'
+  [[ -n $1 && ( $1 =~ $github || -n ${FCC_CLOUD_ANY_REMOTE:-} ) ]]
+}
+
+# Local preflight only. Never open Claude, accept trust or print account data.
+cmd_doctor() {
+  local store config url rc=0
+  store=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || die "run doctor in a Git repository"
+  command -v script >/dev/null || { echo "missing script (util-linux)"; rc=1; }
+  command -v "$CLAUDE" >/dev/null || { echo "Claude CLI missing"; rc=1; }
+  url=$(git remote get-url origin 2>/dev/null)
+  cloud_origin "$url" || { echo "GitHub origin required"; rc=1; }
+  git rev-parse --verify HEAD >/dev/null 2>&1 && git diff-index --quiet HEAD -- ||
+    { echo "commit tracked changes first"; rc=1; }
+  config=$(profile 2>/dev/null)
+  python3 -I - "${store%/.git}" "$config" <<'PY' || rc=1
+import json, pathlib, sys
+repo, config = sys.argv[1:]
+home = pathlib.Path.home()
+try:
+    data = json.loads(((pathlib.Path(config) if config else home) / ".claude.json").read_text())
+    onboarded = data.get("hasCompletedOnboarding") is True
+    trusted = ((data.get("projects") or {}).get(repo) or {}).get("hasTrustDialogAccepted") is True
+    signed = bool((data.get("oauthAccount") or {}).get("accountUuid"))
+except (OSError, ValueError, AttributeError):
+    onboarded = trusted = signed = False
+if not onboarded:
+    print("Claude onboarding not confirmed: open Claude interactively and finish theme setup")
+if not signed:
+    print("Claude account not confirmed: check sign-in in the selected profile")
+if not trusted:
+    print("repository trust not confirmed: inspect the folder in Claude before approving")
+sys.exit(0 if onboarded and trusted and signed else 1)
+PY
+  (( rc )) || echo "cloud: local prerequisites found (remote access and quota not probed)"
+  return "$rc"
+}
+
 # Can the commit in the current folder, or the one that is named, go to the cloud? Sets url and sha.
 cmd_check() {  # [COMMIT]
   command -v script > /dev/null || die "needs the program script (package util-linux)"
   url=$(git remote get-url origin 2>/dev/null) || die "no origin in $PWD"
-  [[ $url =~ github\.com[:/] || -n ${FCC_CLOUD_ANY_REMOTE:-} ]] || die "a cloud session needs a repository on GitHub"
+  cloud_origin "$url" || die "a cloud session needs a repository on GitHub"
   [[ -n ${1:-} || -z $(git status --porcelain --untracked-files=no) ]] || die "commit first: a cloud session only sees what is on GitHub"
   sha=$(git rev-parse -q --verify "${1:-HEAD}^{commit}") || die "no such commit: ${1:-HEAD}"
   on_github "$url" "$sha" || die "push first: ${sha:0:12} is not on GitHub"
@@ -799,6 +847,7 @@ cmd_clean() {
 case ${1:-} in
   swarm|test|result|fetch|stop|clean|_pump) c=$1; shift; "cmd_$c" "$@" ;;
   check) cmd_check ;;
+  doctor) cmd_doctor ;;
   status) cmd_status ;;
   *) sed -n '2,17p' "$0"; exit 2 ;;
 esac

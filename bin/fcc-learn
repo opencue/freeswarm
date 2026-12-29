@@ -37,7 +37,7 @@ def tokens(job):
             continue
 
 
-def prefer(root, task, models, endpoint):
+def prefer(root, task, models, endpoint, project_dir=None):
     # IDs start MMDD-HHMMSS. Bound file reads even with thousands of old jobs;
     # sort by day offset rather than lexical month across New Year.
     days = {(date.today() - timedelta(days=i)).strftime("%m%d"): -i for i in range(7)}
@@ -53,6 +53,8 @@ def prefer(root, task, models, endpoint):
                 continue
             lines = tail(job / "meta", 16384).decode().splitlines()
             info = dict(line.split("=", 1) for line in lines if "=" in line)
+            if project_dir and info.get("project", info.get("dir")) != str(project_dir):
+                continue
             model = info.get("model") or info.get("reserved_model")
             if (model not in samples or info.get("task_class") != task or info.get("endpoint", "local") != endpoint
                     or info.get("kind") not in ("lean", "planned") or info.get("phase") == "claude"
@@ -86,4 +88,5 @@ def prefer(root, task, models, endpoint):
 
 if __name__ == "__main__":
     root = Path(os.environ["FCC_WORKER_DIR"])
-    print(prefer(root, sys.argv[1], sys.argv[2:], os.getenv("FCC_ROUTE_ID", "local")))
+    print(prefer(root, sys.argv[1], sys.argv[2:], os.getenv("FCC_ROUTE_ID", "local"),
+                 os.getenv("FCC_PROJECT_DIR")))

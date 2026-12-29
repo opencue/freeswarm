@@ -51,6 +51,8 @@ echo one > file; git add -A; git commit -qm first; git remote add origin "$tmp/h
 cat > "$tmp/claude" <<'STUB'
 #!/usr/bin/env bash
 [ ! -e "$FAKE/refuse" ] || { echo "Error: not signed in"; exit 1; }
+[ ! -e "$FAKE/theme" ] || { echo "Choose the text style"; sleep 15; exit 1; }
+[ ! -e "$FAKE/trust" ] || { echo "trust this folder"; sleep 15; exit 1; }
 [ ! -e "$FAKE/full" ] || exit 75
 printf '%s %s %s %s\n' "$1" "$2" "$3" "$(basename "$(git branch --show-current)")" >> "$FAKE/briefs"; echo "${CLAUDE_CONFIG_DIR:-none}" > "$FAKE/profile"
 line=$(grep -m1 '^  bash run.sh$' <<< "$*")
@@ -62,6 +64,21 @@ fi
 echo "View: https://claude.ai/code/session_01Fake$RANDOM?from=cli"
 STUB
 chmod +x "$tmp/claude"
+if "$bin/codex-free-swarm" doctor > "$tmp/doctor"; then fail 'doctor accepted missing setup'; fi
+grep -q onboarding "$tmp/doctor" && [[ ! -e $tmp/briefs && ! -e $HOME/.claude.json ]] || fail 'doctor side effects'
+printf '{"hasCompletedOnboarding":true,"oauthAccount":{"accountUuid":"private-id"},"projects":{"%s":{"hasTrustDialogAccepted":true}}}' "$repo" > "$HOME/.claude.json"
+"$bin/codex-free-swarm" doctor > "$tmp/doctor" || fail 'local preflight'
+for foreign in 'https://notgithub.com/org/repo' 'https://example.org?@github.com/org/repo' 'https://example.org#@github.com/org/repo'; do
+  git remote set-url origin "$foreign"
+  if FCC_CLOUD_ANY_REMOTE= "$bin/codex-free-swarm" doctor > "$tmp/doctor"; then fail 'false github origin'; fi
+done
+for remote in git@github.com:org/repo.git ssh://git@ssh.github.com:443/org/repo.git; do
+  git remote set-url origin "$remote"
+  FCC_CLOUD_ANY_REMOTE= "$bin/codex-free-swarm" doctor > "$tmp/doctor" || fail 'ssh github origin'
+done
+git remote set-url origin "$tmp/hub.git"
+if grep -q private-id "$tmp/doctor"; then fail 'doctor exposed account'; fi
+rm "$HOME/.claude.json"
 
 run -d "$repo" 'cat file; echo "it'\''s \"quoted\" $CLAUDE_CODE_REMOTE"; printf "\033[31mred\n"; git status --porcelain'
 [[ $rc == 0 && $(cat "$tmp/out") == $'one\nit\'s "quoted" true\n[31mred' ]] || fail "a pass: $rc $(cat "$tmp/out" "$tmp/err")"
@@ -110,6 +127,8 @@ echo "ok: only commits that are on GitHub"
 
 close_hosts
 touch "$tmp/refuse"; run true; [[ $rc == 96 ]] && grep -q 'not signed in' "$tmp/err" || fail "refused: $rc"; rm "$tmp/refuse"
+touch "$tmp/theme"; run true; [[ $rc == 96 ]] && grep -q onboarding "$tmp/err" || fail "theme: $rc"; rm "$tmp/theme"
+touch "$tmp/trust"; run true; [[ $rc == 96 ]] && grep -q 'original repository' "$tmp/err" || fail "trust: $rc"; rm "$tmp/trust"
 touch "$tmp/full"; run true; [[ $rc == 75 ]] || fail "no memory for the start: $rc"; rm "$tmp/full"
 book=$(ls "$FCC_WORKER_DIR"/.cloud/.tests-20*); mv "$book" "$tmp/book"; mkdir "$book"; run --day; [[ $rc == 96 && ! -s $tmp/out ]] || fail "a count that cannot be read: $rc $(cat "$tmp/out")"
 run true; rmdir "$book"; mv "$tmp/book" "$book"

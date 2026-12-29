@@ -309,6 +309,28 @@ rm -r "$conflict"
 for _ in {1..100}; do [[ -s $FCC_WORKER_DIR/$again/exit ]] && break; sleep .1; done
 grep -qx 0 "$FCC_WORKER_DIR/$again/exit"
 grep -qx takeover=off "$FCC_WORKER_DIR/$again/meta"
+# Simulate a failed read after its supervisor has exited. No remaining
+# candidate must fail closed; an explicit switch must stay free and pinned.
+echo 1 > "$FCC_WORKER_DIR/$reader/exit"
+printf '{"ts":%s,"states":{"b/two":{"state":"ok"}}}\n' "$(date +%s)" > "$FCC_DIAG_CACHE"
+if bin/fcc-worker _hud_control retry-next "$reader"; then exit 1; fi
+printf '{"ts":%s,"states":{"a/coder":{"state":"ok","seconds":2},"b/two":{"state":"ok","seconds":0.2}}}\n' "$(date +%s)" > "$FCC_DIAG_CACHE"
+mkdir "$tmp/validate"
+export REAL_PYTHON=$(command -v python3)
+cat > "$tmp/validate/python3" <<'PY'
+#!/usr/bin/env bash
+if [[ ${1:-} == -I && ${2:-} == - && ${3:-} == http://127.0.0.1:8082 && ${4:-} == a/coder ]]; then
+  echo yes
+else
+  exec "$REAL_PYTHON" "$@"
+fi
+PY
+chmod +x "$tmp/validate/python3"
+next=$(PATH="$tmp/validate:$PATH" bin/fcc-worker _hud_control retry-next "$reader")
+for _ in {1..100}; do [[ -s $FCC_WORKER_DIR/$next/exit ]] && break; sleep .1; done
+grep -qx 0 "$FCC_WORKER_DIR/$next/exit"
+for field in takeover=off kind=lean pinned=1 model=a/coder; do grep -qx "$field" "$FCC_WORKER_DIR/$next/meta"; done
+echo 0 > "$FCC_WORKER_DIR/$reader/exit"
 unset FCC_HUD_WAVE
 [[ ! -e "$tmp/read/marker" && ! -e "$tmp/write/from-check" && ! -e "$tmp/write/unexpected-import" ]]
 id=${lines[1]%% *}
