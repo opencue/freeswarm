@@ -1,0 +1,295 @@
+#!/usr/bin/env python3
+"""Foreground DAG dispatcher. Detached fcc-worker processes own individual attempts."""
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import fcc_graph as graph
+import fcc_quality as quality
+
+WORKER = HERE / "fcc-worker"
+ROOT = Path(os.environ.get("FCC_WORKER_DIR", Path.home() / ".fcc/workers"))
+WORKER_ID = re.compile(r"[0-9]{4}-[0-9]{6}-[a-zA-Z0-9_.-]+-[0-9]+")
+BOOT = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+
+
+def save(path, state):
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as out:
+        json.dump(state, out)
+        out.flush()
+        os.fsync(out.fileno())
+    os.replace(out.name, path)
+    fd = os.open(path.parent, os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def metadata(folder):
+    return dict(line.split("=", 1) for line in (folder / "meta").read_text().splitlines() if "=" in line)
+
+
+def answer(folder):
+    with (folder / "out.json").open("rb") as stream:
+        stream.seek(max(0, os.fstat(stream.fileno()).st_size - 65536))
+        lines = stream.read().rstrip().splitlines()
+    event = json.loads(lines[-1]) if lines else None
+    if not isinstance(event, dict) or event.get("type") != "result" or event.get("is_error"):
+        raise ValueError("missing final result")
+    text = event.get("result")
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("empty result")
+    return text
+
+
+def route(spec, job, mode):
+    requested = spec["route"]
+    if job["step"] == "review" or job.get("replace"):
+        candidates = subprocess.check_output([WORKER, "_flow_candidates"], text=True).split()
+        policy = "economy" if requested == "free" else mode
+        return quality.reviewer(policy, job["author"], candidates)
+    if requested != "auto":
+        return requested
+    if mode == "economy":
+        return "free"
+    if mode == "balanced":
+        return "auto"  # existing atomic free-first reservation, then overflow
+    # Turbo starts directly on available subscriptions. Keep the existing
+    # per-account usage checks, memory gates and provider rotation.
+    picked = subprocess.check_output([sys.executable, "-I", HERE / "fcc-accounts", "overflow"], text=True).split()
+    if len(picked) < 2 or picked[0] != "ok":
+        raise ValueError("no subscription capacity")
+    return "codex" if picked[1].startswith("codex:") else "claude"
+
+
+def launch_args(provider, mode):
+    if provider == "free" or provider.startswith("free:"):
+        return ["-k", "lean", "-F", "off"] + (["-m", provider[5:]] if provider != "free" else [])
+    if mode == "economy":
+        raise ValueError("economy forbids subscriptions")
+    paid = {"codex": ["-m", "codex:auto"], "claude": ["-m", "claude-auto"], "auto": []}
+    return ["-k", "planned", "-F", "on", *paid[provider]]
+
+
+def launch(path, state, spec):
+    jobs = state["jobs"]
+    name = spec["name"]
+    job = jobs[name]
+    step = job["step"]
+    access = "read" if step == "review" else spec["access"]
+    prompt = spec["task"]
+    if step == "review":
+        prompt = quality.review_prompt(prompt) + quality.context({"author": job["note"]})
+    else:
+        if step == "repair":
+            prompt = quality.repair_prompt(prompt, job["feedback"])
+        prompt += quality.context({dep: jobs[dep]["note"] for dep in spec["after"]})
+    args = launch_args(route(spec, job, state["mode"]), state["mode"])
+    label = name + "-" + secrets.token_hex(6)
+    # A crash between fork and the ID receipt must never authorize a second launch.
+    job.update(status="starting", label=label, started=time.time(), boot=BOOT)
+    job.pop("worker", None)
+    save(path, state)
+    result = subprocess.run([WORKER, "run", *args, "-n", label, "-d", spec["dir"], "-a", access, "-P", "-"],
+                            input=prompt, text=True, stdout=subprocess.PIPE,
+                            env={**os.environ, "FCC_EXPECT_DIR_ID": spec["identity"]})
+    worker = result.stdout.strip()
+    if result.returncode or not matches(worker, label):
+        job.update(status="uncertain", reason="launch not confirmed")
+    else:
+        job.update(status="running", worker=worker)
+        job["attempts"].append(worker)
+
+
+def matches(worker, label):
+    return WORKER_ID.fullmatch(worker) and worker[12:].rsplit("-", 1)[0] == label
+
+
+def observe(spec, job):
+    if job["status"] == "starting":
+        # A detached worker can outlive the dispatcher. Recover only a unique receipt.
+        found = [p.name for p in ROOT.iterdir() if matches(p.name, job["label"])]
+        if len(found) != 1:
+            job.update(status="uncertain", reason="missing or ambiguous launch receipt")
+            return
+        job.update(worker=found[0], status="running")
+        job["attempts"].append(found[0])
+    if not matches(job["worker"], job["label"]):
+        raise ValueError("invalid worker receipt")
+    folder = ROOT / job["worker"]
+    if folder.is_symlink() or not folder.is_dir():
+        raise ValueError("lost worker directory")
+    exit_file = folder / "exit"
+    if not exit_file.exists() or not exit_file.stat().st_size:
+        if job["boot"] != BOOT:
+            job.update(status="uncertain", reason="rebooted during worker")
+        elif time.time() - job["started"] > 60:
+            try:
+                pid = int((folder / "pid").read_text())
+                if pid <= 1:
+                    raise ValueError("bad worker PID")
+                os.kill(pid, 0)
+            except (OSError, ValueError):
+                job.update(status="uncertain", reason="lost worker; inspect before restarting")
+        return
+    code = exit_file.read_text().strip()
+    if code != "0":
+        job.update(status="failed", reason="worker exit " + str(int(code)))
+        return
+    text = answer(folder)
+    if job["step"] == "review":
+        verdict = quality.verdict(text)
+        if verdict == "pass":
+            job.update(status="done")
+        elif verdict == "repair" and not job.get("feedback"):
+            job.update(status="pending", step="repair", feedback=quality.clean_note(text))
+        else:
+            job.update(status="failed", reason="review blocked or repair budget exhausted")
+        return
+    job["note"] = quality.clean_note(text)
+    if spec["access"] == "write":
+        meta = metadata(folder)
+        job.update(status="pending", step="review", author=author_info(meta))
+    else:
+        job.update(status="done")
+
+
+def author_info(meta):
+    # Keep provider identity, not login names, in the shared checkpoint.
+    info = {k: meta[k] for k in ("model", "reserved_model", "planned_route", "phase") if k in meta}
+    if meta.get("account"):
+        info["account"] = "codex:auto" if meta["account"].startswith("codex:") else "claude-auto"
+    return info
+
+
+def retry_reads(specs, jobs):
+    # Explicit recovery only. Never replay a writer, a denied/stopped job,
+    # or a lost process whose child may still be alive on this boot.
+    for name, job in jobs.items():
+        spec = specs[name]
+        if spec["access"] != "read" or spec["route"] not in ("auto", "free") or job.get("replace"):
+            continue
+        if job["status"] not in ("failed", "uncertain", "running") or not job.get("worker"):
+            continue
+        if not matches(job["worker"], job["label"]):
+            raise ValueError("invalid worker receipt")
+        folder = ROOT / job["worker"]
+        if not folder.is_dir() or folder.is_symlink() or (folder / "ctl.stop").exists():
+            continue
+        exit_file = folder / "exit"
+        if exit_file.exists():
+            if exit_file.read_text().strip() not in ("1", "75", "124", "125"):
+                continue
+        elif job["boot"] == BOOT:
+            continue
+        job.update(status="pending", replace=True, author=author_info(metadata(folder)))
+        job.pop("reason", None)
+    for job in jobs.values():
+        if job["status"] == "blocked":
+            job["status"] = "pending"
+            job.pop("reason", None)
+
+
+def dispatch(path, specs, state, slots):
+    jobs = state["jobs"]
+    while True:
+        for name, job in jobs.items():
+            if job["status"] not in ("starting", "running"):
+                continue
+            try:
+                observe(specs[name], job)
+            except (ValueError, OSError):
+                job.update(status="uncertain", reason="invalid or missing worker result")
+            if job["status"] != "running":
+                save(path, state)
+                print(name, job["step"], job["status"], job.get("reason", ""), flush=True)
+        for name in graph.blocked(specs, jobs):
+            jobs[name].update(status="blocked", reason="prerequisite failed")
+        active = sum(j["status"] == "running" for j in jobs.values())
+        # No static assignment. Every released slot pulls the most urgent
+        # runnable task, including prerequisites of high-priority work.
+        for name in graph.ready(specs, jobs)[:max(0, slots - active)]:
+            job = jobs[name]
+            try:
+                launch(path, state, specs[name])
+            except (ValueError, subprocess.CalledProcessError):
+                job.update(status="failed", reason="route or review unavailable")
+            save(path, state)
+            print(name, job["step"], job["status"], job.get("worker", ""), flush=True)
+        if not any(j["status"] in ("running", "pending") for j in jobs.values()):
+            save(path, state)
+            return int(any(j["status"] != "done" for j in jobs.values()))
+        time.sleep(1)
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="fcc-worker flow")
+    parser.add_argument("action", choices=["start", "resume"])
+    parser.add_argument("id")
+    parser.add_argument("file", type=Path)
+    parser.add_argument("--mode", choices=["economy", "balanced", "turbo"], default="economy")
+    parser.add_argument("--jobs", type=int)
+    parser.add_argument("--retry-reads", action="store_true", help="on resume, switch eligible failed reads to another model once")
+    args = parser.parse_args()
+    if not graph.NAME.fullmatch(args.id) or (args.jobs is not None and args.jobs < 1):
+        parser.error("invalid ID or concurrency")
+    if args.retry_reads and args.action != "resume":
+        parser.error("--retry-reads requires resume")
+    if args.mode != "economy" and os.getenv("FCC_ROUTE_ID", "local") != "local":
+        parser.error("subscription flows require local FCC")
+    specs = graph.validate(json.loads(args.file.read_text()), args.file.resolve().parent)
+    for spec in specs.values():
+        if spec["access"] == "write":
+            quality.review_prompt(spec["task"])  # reject unreviewable input before dispatch
+        if args.mode == "economy" and spec["route"] in ("codex", "claude"):
+            parser.error("economy forbids subscription routes")
+        directory = Path(spec["dir"])
+        if ROOT == directory or directory in ROOT.parents or ROOT in directory.parents:
+            parser.error("worker logs and job directories must be disjoint")
+        stat = directory.stat()
+        spec["identity"] = f"{stat.st_dev}:{stat.st_ino}"
+    fingerprint = hashlib.sha256(json.dumps([specs, os.getenv("FCC_ROUTE_ID", "local")]).encode()).hexdigest()
+    flows = ROOT / ".flows"
+    flows.mkdir(mode=0o700, exist_ok=True)
+    folder = flows / args.id
+    if flows.is_symlink() or folder.is_symlink():
+        parser.error("invalid checkpoint path")
+    if args.action == "start":
+        folder.mkdir(mode=0o700)
+    path = folder / "state.json"
+    lock = os.open(folder, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if args.action == "start":
+            state = dict(mode=args.mode, fingerprint=fingerprint, started=time.time(),
+                         jobs={n: dict(status="pending", step="work", attempts=[]) for n in specs})
+            save(path, state)
+        else:
+            state = json.loads(path.read_text())
+            if state["mode"] != args.mode or state["fingerprint"] != fingerprint or state["jobs"].keys() != specs.keys():
+                parser.error("checkpoint does not match mode, endpoint, directories or manifest")
+            if args.retry_reads:
+                retry_reads(specs, state["jobs"])
+                save(path, state)
+        return dispatch(path, specs, state, args.jobs or len(specs))
+    finally:
+        os.close(lock)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (ValueError, OSError, KeyError) as error:
+        sys.exit(f"fcc-flow: {error}")

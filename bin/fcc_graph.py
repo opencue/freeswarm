@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""Validate a flow and compute scheduling decisions without launching workers."""
+from graphlib import TopologicalSorter
+from pathlib import Path
+import re
+
+
+FIELDS = {"name", "dir", "task", "access", "after", "priority", "route"}
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,31}")
+
+
+def _order(specs):
+    return tuple(TopologicalSorter({name: job["after"] for name, job in specs.items()}).static_order())
+
+
+def default_priority(task):
+    if re.search(r"\b(production (?:incident|outage)|hotfix|éles hiba|üzemzavar)\b", task, re.I):
+        return 0
+    if re.match(r"\s*(tests?|verify|review|teszt|ellenőrizd)\b", task, re.I):
+        return 2
+    if re.match(r"\s*(translate|document|fordítsd?|dokumentáld)\b", task, re.I):
+        return 3
+    return 1
+
+
+def validate(manifest: dict, base: Path) -> dict:
+    if not isinstance(manifest, dict) or manifest.keys() != {"jobs"}:
+        raise ValueError("manifest must contain only jobs")
+    if not isinstance(manifest["jobs"], list) or not manifest["jobs"]:
+        raise ValueError("jobs must be a non-empty list")
+    specs = {}
+    paths = {}
+    for index, row in enumerate(manifest["jobs"], 1):
+        if not isinstance(row, dict) or row.keys() - FIELDS:
+            raise ValueError(f"job {index}: expected job object with supported fields")
+        name = row.get("name")
+        if not isinstance(name, str) or not NAME.fullmatch(name) or name in specs:
+            raise ValueError(f"job {index}: invalid or duplicate name")
+        task = row.get("task")
+        if not isinstance(task, str) or not task.strip() or re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ud800-\udfff]", task):
+            raise ValueError(f"{name}: invalid task")
+        directory = row.get("dir", ".")
+        if not isinstance(directory, str) or not directory.strip() or re.search(r"[\x00-\x1f\x7f\ud800-\udfff]", directory):
+            raise ValueError(f"{name}: invalid directory")
+        try:
+            path = (base / directory).resolve(strict=True)
+        except (OSError, RuntimeError) as error:
+            raise ValueError(f"{name}: cannot resolve directory") from error
+        if not path.is_dir() or re.search(r"[\x00-\x1f\x7f]", str(path)):
+            raise ValueError(f"{name}: not a valid directory")
+        access = row.get("access", "read")
+        route = row.get("route", "auto")
+        priority = row.get("priority", default_priority(task))
+        after = row.get("after", [])
+        if access not in ("read", "write") or route not in ("auto", "free", "codex", "claude"):
+            raise ValueError(f"{name}: invalid access or route")
+        if type(priority) is not int or not 0 <= priority <= 3:
+            raise ValueError(f"{name}: priority must be an integer from 0 to 3")
+        if not isinstance(after, list) or not all(isinstance(dep, str) for dep in after) or len(set(after)) != len(after):
+            raise ValueError(f"{name}: after must list distinct job names")
+        paths[name] = path
+        specs[name] = dict(name=name, dir=str(path), task=task, access=access,
+                           after=after.copy(), priority=priority, route=route)
+
+    for name, job in specs.items():
+        if set(job["after"]) - specs.keys():
+            raise ValueError(f"{name}: unknown dependency")
+    # TopologicalSorter raises CycleError (a ValueError) before we accept a flow.
+    ancestors = {}
+    for name in _order(specs):
+        job = specs[name]
+        before = set(job["after"])
+        for dep in job["after"]:
+            before.update(ancestors[dep])
+        for other in ancestors:
+            if other in before or job["access"] == specs[other]["access"] == "read":
+                continue
+            a, b = paths[name], paths[other]
+            if a == b or a in b.parents or b in a.parents:
+                raise ValueError(f"{name} and {other}: overlapping directories require an explicit dependency")
+        ancestors[name] = before
+    return specs
+
+
+def blocked(specs, jobs):
+    """Only pending dependents change state; never touch an in-flight job."""
+    stopped = {name for name in specs if jobs[name]["status"] in ("failed", "blocked", "uncertain")}
+    for name in _order(specs):
+        if any(dep in stopped for dep in specs[name]["after"]):
+            stopped.add(name)
+    return [name for name in specs if name in stopped and jobs[name]["status"] == "pending"]
+
+
+def ready(specs, jobs):
+    """Propagate urgency backwards, retaining declaration order for equal priorities."""
+    unavailable = set(blocked(specs, jobs))
+    priority = {name: job["priority"] for name, job in specs.items()
+                if jobs[name]["status"] == "pending" and name not in unavailable}
+    for name in reversed(_order(specs)):
+        if name in priority:
+            for dep in specs[name]["after"]:
+                if dep in priority:
+                    priority[dep] = min(priority[dep], priority[name])
+    candidates = [name for name in priority if all(jobs[d]["status"] == "done" for d in specs[name]["after"])]
+    return sorted(candidates, key=priority.get)
