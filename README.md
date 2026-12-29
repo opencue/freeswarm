@@ -42,7 +42,14 @@ Start a new Codex thread in your project and ask:
 
 Codex plans the split, runs one batch and verifies the evidence. In tmux,
 each Codex pane gets its **own HUD below it**, scoped to the current thread.
-It stays visible between batches, even after a failure. Repeated launches
+The live batch panel grows with the wave and shows completion, elapsed time,
+model, current action, stalls and reported tokens (+ means partial usage).
+Set both `FCC_HUD_INPUT_USD_PER_M` and `FCC_HUD_OUTPUT_USD_PER_M` to comparison
+prices per million tokens to estimate savings, not actual billing.
+Click a worker (tmux mouse forwarding) or focus the panel and press 1–9
+to see its log. Scroll with ↑/↓; click or press q to return.
+Success closes after 10 seconds (`FCC_HUD_CLOSE_SECONDS`); failures stay open.
+Manually opened monitors stay open until closed. Repeated launches
 reuse it; closing it never stops workers or another pane's HUD. Modern tmux
 can restart a failed viewer in place (with a crash-loop guard). After
 `/new` or `/resume`, the next launch reuses the pane for the new thread. On small

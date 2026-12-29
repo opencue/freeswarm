@@ -9,7 +9,10 @@ Use `codex-free-swarm`, not OMX Team, native subagents or plain `fcc-worker swar
 (which permits paid takeover). Codex owns planning, integration and verification.
 Offload the implementation and evidence gathering, not the decisions.
 
-**HUD only?** Run `codex-free-swarm hud` to open or reuse the display below this
+**FCC Swarm HUD:** Do not open a "waiting for workers" pane at Codex startup.
+Let the first FCC swarm launch open its HUD automatically below this Codex.
+
+**Explicit HUD request only?** Run `codex-free-swarm hud` to open or reuse the display below this
 Codex pane. `hud status` prints its pane ID; `hud close` closes only this one
 and only on request. Do not start a batch. Without tmux, use
 `FCC_SESSION_ID="$CODEX_THREAD_ID" fcc-worker hud` for a snapshot.
@@ -57,7 +60,9 @@ free | test | /path/to/test-copy | write | Create only tests/retry.sh with Write
    `-F on` or takeover. Visual/UI work (layout, styling, landing pages, polish)
    uses the paid KIND `design` in a swarm, never `free` or `codex`: leave it out
    of this batch and hand it back to the coordinator. Purely mechanical edits in
-   UI files (renames, bulk text replacement) stay on `free`. The HUD stays open between waves and after failures.
+   UI files (renames, bulk text replacement) stay on `free`. The batch HUD closes
+   ten seconds after success and stays open on failure. Click a worker or press
+   its row number (1–9) in the HUD for logs; q returns to the summary.
 5. Check the exit status, one-line summaries, actual diffs and tests. Fetch
    `fcc-worker result ID` only for missing evidence or a blocker. If a new
    file is missing, request Write, not Edit. Retry only an unresolved slice

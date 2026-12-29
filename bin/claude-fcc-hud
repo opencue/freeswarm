@@ -15,6 +15,7 @@ Reads the status-line JSON on stdin (session_id) and ~/.fcc/workers/<id>/
 (meta, pid, exit, out.json stream-json log) written by ~/.local/bin/fcc-worker.
 """
 import hashlib
+import math
 import json
 import os
 import re
@@ -31,8 +32,111 @@ VERBS = {"Read": "olvas", "Edit": "ír", "MultiEdit": "ír", "Write": "ír", "No
          "TodoWrite": "tervez"}
 REASONS = {"timeout": "időtúllépés", "stalled": "elakadt", "thinking": "csak gondolkodott", "failed": "hiba", "review": "review-ellenőrzés", "nofree": "nincs élő ingyenes modell", "denied": "tiltott eszköz", "notools": "nem hívott eszközt", "nowrites": "nem írt fájlt", "manual": "kézi átvétel"}
 
+def watch_live():
+    """Interactive mode runs only inside the Codex-owned tmux split."""
+    import select
+    import termios
+    import tty
+
+    pane, leader = os.environ["TMUX_PANE"], os.environ["FCC_HUD_LEADER"]
+    client = int(os.environ["FCC_HUD_CLIENT_PID"])
+    scope = os.environ["FCC_SESSION_ID"]
+    here = Path(__file__).resolve().parent
+    delay = os.environ.get("FCC_HUD_CLOSE_SECONDS", "")
+    delay = int(delay) if re.fullmatch(r"[0-9]{1,4}", delay) else 10
+    original = termios.tcgetattr(0)
+    tty.setcbreak(0)
+    print("\033[?1049h\033[?25l\033[?7l\033[?1000h\033[?1006h", end="", flush=True)
+    previous = wave = selected = deadline = None
+    offset = first = 0
+    try:
+        while True:
+            try:
+                os.kill(client, 0)
+            except ProcessLookupError:
+                return
+            geometry = subprocess.check_output([
+                "tmux", "list-panes", "-t", pane, "-F",
+                "#{pane_id} #{pane_top} #{pane_left} #{pane_width} #{pane_height} #{window_zoomed_flag} #{@fcc_wave} #{@fcc_outcome}"
+            ], text=True).splitlines()
+            panes = {line.split()[0]: line.split()[1:] for line in geometry}
+            if leader not in panes or pane not in panes:
+                return
+            top, left, width, height, zoom = map(int, panes[pane][:5])
+            y, x, cols, room = map(int, panes[leader][:4])
+            current = (panes[pane][5:] or [os.environ["FCC_HUD_AUTO"]])[0]
+            if wave != current:
+                wave, selected, deadline = current, None, None
+                first = 0
+            outcome = panes[pane][6:7]
+            frame = subprocess.run([__file__, "--frame", wave], input=json.dumps({"session_id": scope}),
+                                   capture_output=True, text=True, env={**os.environ, "COLUMNS": str(width)})
+            if frame.returncode:
+                data = {"lines": ["FCC swarm · retrying display…"], "ids": []}
+            else:
+                data = json.loads(frame.stdout)
+            lines, ids = data["lines"], data["ids"]
+            if outcome and outcome[0].startswith(wave + ":") and outcome != [wave + ":0"] and not data.get("failed"):
+                lines[0] = "FCC swarm · " + L("indítási hiba", "launch failed") + " · exit " + outcome[0].split(":")[1]
+            if selected:
+                entries = hud_log(ROOT, scope, selected) or ["—"]
+                offset = min(offset, max(0, len(entries) - height + 1))
+                end = len(entries) - offset
+                lines = ["FCC · q / click: back · ↑ ↓ " + clean(selected), *entries[max(0, end-height+1):end]]
+            target = min(12, max(2, room+height-8), 12 if selected else len(lines))
+            if not zoom and (x, cols, y+room+1) == (left, width, top) and height != target:
+                subprocess.run(["tmux", "resize-pane", "-t", leader, "-y", str(max(1, room+height-target))],
+                               stderr=subprocess.DEVNULL)
+            if not selected and len(lines) > height:
+                count = max(1, height-2)
+                first = min(first, max(0, len(ids)-count))
+                lines = [lines[0], *lines[1+first:1+first+count], f"  ↑ ↓ {first+1}–{first+count}/{len(ids)}"]
+                ids = ids[first:first+count]
+            elif not selected:
+                first = 0
+            screen = "\n".join(lines[:height])
+            if (width, height, screen) != previous:
+                print("\033[H\033[2J" + screen, end="", flush=True)
+                previous = width, height, screen
+            if data.get("success") and outcome == [wave + ":0"] and not selected:
+                if deadline is None:
+                    deadline = time.monotonic() + delay
+                if time.monotonic() >= deadline:
+                    # The launcher checks session, wave and viewer PID under the split lock.
+                    subprocess.run([here / "codex-free-swarm", "hud", "close"], env={
+                        **os.environ, "TMUX_PANE": leader, "CODEX_THREAD_ID": scope,
+                        "FCC_HUD_CLOSE_WAVE": f"{wave}:{os.getpid()}"})
+                    deadline = None
+            else:
+                deadline = None
+            if select.select([0], [], [], 1)[0]:
+                key = os.read(0, 256)
+                if not key:
+                    return
+                click = re.search(rb"\x1b\[<0;\d+;(\d{1,5})M", key)
+                if selected:
+                    if click or key in (b"q", b"\x1b"):
+                        selected = None
+                    elif key in (b"k", b"\x1b[A"):
+                        offset += 1
+                    elif key in (b"j", b"\x1b[B"):
+                        offset = max(0, offset - 1)
+                elif key in (b"k", b"[A"):
+                    first = max(0, first - 1)
+                elif key in (b"j", b"[B"):
+                    first += 1
+                elif click or re.fullmatch(rb"[1-9]", key):
+                    index = int(click[1])-2 if click else int(key)-1
+                    if 0 <= index < len(ids):
+                        selected, offset = ids[index], 0
+    finally:
+        termios.tcsetattr(0, termios.TCSANOW, original)
+        print("\033[?1006l\033[?1000l\033[?7h\033[?25h\033[?1049l", end="", flush=True)
+
+
+wave = sys.argv[2] if len(sys.argv) == 3 and sys.argv[1] == "--frame" else ""
 try:
-    session = json.load(sys.stdin).get("session_id")
+    session = os.environ.get("FCC_SESSION_ID") if sys.argv[1:] == ["--live"] else json.load(sys.stdin).get("session_id")
 except (ValueError, AttributeError):
     session = None
 if not isinstance(session, str) or not session:
@@ -568,7 +672,79 @@ def diag_label(info):
     return d
 
 
-DONE_SHOWN = 600  # a finished worker stays this long, so its result is seen
+def hud_log(root, scope, worker_id):
+    """Keep the terminal inert even when the worker emitted escape sequences."""
+    worker = root / worker_id
+    if not re.fullmatch(r"[\w.-]+", worker_id) or worker_id in (".", "..") or worker.is_symlink():
+        return []
+    try:
+        if (worker / "meta").is_symlink() or meta(worker / "meta").get("session") != scope:
+            return []
+        with open(worker / "out.json", "rb", opener=lambda path, flags: os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as handle:
+            handle.seek(max(0, os.fstat(handle.fileno()).st_size - 65536))
+            data = handle.read(65536)
+    except (OSError, UnicodeError):
+        return []
+    lines = []
+    for raw in data.decode(errors="replace").splitlines()[-100:]:
+        try:
+            event = json.loads(raw)
+            kind = event.get("type", "")
+            if kind == "assistant":
+                for block in event["message"]["content"]:
+                    if block.get("type") == "tool_use":
+                        lines.append(clean(tr_step(describe(block)), 500))
+                    elif block.get("type") == "text":
+                        lines.append(clean(block.get("text", ""), 500))
+                continue
+            if kind == "result":
+                raw = f"{kind}: {event.get('result', '')}"
+            elif kind == "stream_event":
+                continue
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+            pass
+        lines.append(clean(raw, 500))
+    return lines[-100:]
+
+
+def hud_usage(worker):
+    """Last reported usage, never the sum of repeated stream snapshots."""
+    try:
+        with (worker / "out.json").open("rb") as fh:
+            fh.seek(max(0, os.fstat(fh.fileno()).st_size - TAIL))
+            chunk = fh.read(TAIL)
+    except OSError:
+        return None
+    for raw in reversed(chunk.splitlines()):
+        if b'"usage"' not in raw:
+            continue
+        try:
+            event = json.loads(raw)
+            if event.get("type") not in ("result", "turn.completed", "assistant"):
+                continue
+            usage = event.get("usage") or event.get("turn", {}).get("usage") or event.get("message", {}).get("usage")
+            pair = usage["input_tokens"], usage["output_tokens"]
+            if all(type(n) is int and 0 <= n < 10**15 for n in pair):
+                return (*pair, event["type"] == "assistant")
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+            continue
+
+
+def hud_savings(inp, out):
+    """Estimated cost avoided at the user's comparison rates, not a bill."""
+    try:
+        rates = [float(os.environ[f"FCC_HUD_{side}_USD_PER_M"]) for side in ("INPUT", "OUTPUT")]
+    except (KeyError, ValueError):
+        return None
+    if all(math.isfinite(rate) and 0 <= rate < 1e9 for rate in rates):
+        return (inp * rates[0] + out * rates[1]) / 1_000_000
+
+
+if sys.argv[1:] == ["--live"]:
+    watch_live()
+    sys.exit(0)
+
+DONE_SHOWN = max(600, time.time() - int(wave.split("-")[1]) + 5) if re.fullmatch(r"\d+-\d{1,12}", wave) else 600
 DONE_ROWS = 3  # at most so many of them; the header counts them all
 RULES = re.compile(r"\[[a-z ]+ rules\]")  # the blocks fcc-worker puts before a swarm task
 
@@ -669,17 +845,19 @@ if ROOT.is_dir():
         names = sorted(e.name for e in found if os.environ.get("FCC_HUD_FORCE_ALIVE") or unseen(e.path + "/exit"))
     for worker in map(ROOT.joinpath, names):
         done = just_done(worker)
-        if not (done or os.environ.get("FCC_HUD_FORCE_ALIVE") or alive(worker)):
+        if not (wave or done or os.environ.get("FCC_HUD_FORCE_ALIVE") or alive(worker)):
             continue
         info = meta(worker / "meta")
         if info.get("session") != session and not os.environ.get("FCC_HUD_ALL"):
             continue
-        found_workers.append((worker, info, done, job_of(worker, info)))
+        if wave and info.get("hud_wave") != wave:
+            continue
+        found_workers.append((worker, info, done, worker if wave else job_of(worker, info)))
     # A job that was started again shows its newest worker only.
     newest = {job: worker for worker, _, _, job in found_workers}
     found_workers = [w for w in found_workers if not w[2] or newest[w[3]] == w[0]]
 # Failures first, then the latest. The others are counted only: their logs are not read at every refresh.
-unread = sorted((w for w in found_workers if w[2]), key=lambda w: (w[2][0] == "0", -w[2][1]))[DONE_ROWS:]
+unread = [] if wave else sorted((w for w in found_workers if w[2]), key=lambda w: (w[2][0] == "0", -w[2][1]))[DONE_ROWS:]
 for worker, info, done, _ in found_workers:
     if any(worker == w[0] for w in unread):
         continue
@@ -722,6 +900,7 @@ for worker, info, done, _ in found_workers:
     rows.append((shown_name(info.get("name") or worker.name, info.get("dir", "")), model, phase, act, label, quiet,
                  (done[1] if done else time.time()) - started, diag_label(info), think, text, model_raw, sent, info.get("endpoint", "local"),
                  {"done": done and done[0], "claude": who if claude else "", "short": short, "task": task_line(worker), "ago": time.time() - done[1] if done else 0,
+                  "worker": worker, "started": started,
                   "answer": answer_line(worker / "out.json") if done else "",
                   # A running command is quiet by nature; a silent model is not.
                   "stuck": not done and quiet >= QUIET_WARN and not act[-1].startswith(("végrehajtja: ", "⏳", "befejezi"))}))
@@ -772,8 +951,11 @@ def server_rows():
             pass
 
 
-rows += server_rows()
+if not wave:
+    rows += server_rows()
 if not rows:
+    if wave:
+        print(json.dumps({"lines": ["FCC swarm · starting…"], "ids": []}))
     sys.exit(0)
 
 columns = os.environ.get("COLUMNS", "")
@@ -826,7 +1008,8 @@ ended = sum(row[-1]["done"] == "0" for row in rows)
 broken = len(rows) - len(running) - waits - ended + sum(w[2][0] != "0" for w in unread)
 ended += sum(w[2][0] == "0" for w in unread)
 over = sorted((row for row in rows if row[-1]["done"] is not None), key=lambda row: (row[-1]["done"] == "0", row[-1].get("ago", 0)))
-rows = [row for row in rows if not any(row is x for x in over[DONE_ROWS:])]
+if not wave:
+    rows = [row for row in rows if not any(row is x for x in over[DONE_ROWS:])]
 compact = len(rows) > 2 and not os.environ.get("FCC_HUD_STEPS")
 models = {row[-1]["claude"] for row in rows} - {"", "Claude"}
 shared = next(iter(models)) if compact and len(models) == 1 else ""
@@ -838,11 +1021,12 @@ if shared:
 if compact:  # what needs a look comes first, what is over comes last
     rows.sort(key=lambda row: 0 if row[-1]["stuck"] or row[-1]["done"] not in (None, "0") else 1 if row[-1]["done"] is None else 2)
 logo, cells = ("🐝", 2) if "NO_COLOR" not in os.environ else ("●", 1)  # assets/FreeSwarmMark.ttf draws the FreeSwarm logo in its place
-print(paint(logo, "35") + " " + paint("FCC swarm", "1;35") + " " + paint(fit("· " + " · ".join(filter(None, [(running or waits or not (ended or broken)) and L(f"{len(running)} fut", f"{len(running)} running"), *notes])), width - cells - len(" FCC swarm ")), "2"))
+if not wave:
+    print(paint(logo, "35") + " " + paint("FCC swarm", "1;35") + " " + paint(fit("· " + " · ".join(filter(None, [(running or waits or not (ended or broken)) and L(f"{len(running)} fut", f"{len(running)} running"), *notes])), width - cells - len(" FCC swarm ")), "2"))
 # Reserve the header on each redraw. A long-lived pane may have been opened
 # for one worker and now need to show a whole wave, plus diagnostics.
 height = os.environ.get("FCC_HUD_ROWS", "")
-available = int(height) - 1 if re.fullmatch(r"[1-9][0-9]{0,4}", height) else None
+available = int(height) - 1 if not wave and re.fullmatch(r"[1-9][0-9]{0,4}", height) else None
 if available == 0:
     sys.exit(0)
 if available and len(rows) > available:
@@ -882,6 +1066,42 @@ def now_text(act, quiet, x):
     doing = doing.replace("végrehajtja: ", "")
     return f"{timer(quiet)}{L(' csend', ' silent')} · {doing}" if x["stuck"] else doing
 
+
+if wave:
+    # One physical line per job; click targets follow the same sorted rows.
+    rows.sort(key=lambda r: 0 if r[-1]["stuck"] or r[-1]["done"] not in (None, "0") else 1 if r[-1]["done"] is None else 2)
+    total, finished = len(rows), ended + broken
+    percent = 100 * finished // total
+    elapsed = max(r[-1]["started"] + r[6] for r in rows) - min(r[-1]["started"] for r in rows)
+    bar = "█" * (percent // 10) + "░" * (10 - percent // 10)
+    usage = [hud_usage(r[-1]["worker"]) for r in rows]
+    measured = [pair for pair in usage if pair is not None]
+    stats = ""
+    if measured:
+        inp, out, snapshots = map(sum, zip(*measured))
+        stats = f" · {inp+out:,}{'+' if len(measured) < total or snapshots else ''} tok"
+        savings = hud_savings(inp, out)
+        if savings is not None and not any(r[2] == "claude" for r in rows):
+            stats += f" · ≈${savings:.3f} " + L("spórolás", "saved")
+    alert = f" · {broken} " + L("hiba", "failed") if broken else ""
+    if stuck:
+        alert += f" · {stuck} " + L("elakadt", "stuck")
+    summary = f"FCC swarm · {finished}/{total} {percent}%{alert} · {timer(elapsed)}{stats}"
+    if len(summary) + 11 <= width:
+        summary = summary.replace(f"{percent}%", f"{bar} {percent}%", 1)
+    lines = [paint(fit(summary, width), "1;31" if broken else "1;33" if stuck else "1;32" if ended == total else "1;35")]
+    for row in rows:
+        name, model, phase, act, _, quiet, duration, *_, details = row
+        job = fit(clean(name), min(20, max(5, width // 5)))
+        engine = fit(clean(model or "auto"), min(22, max(5, width // 5)))
+        clock = timer(duration)
+        current = clean(now_text(act, quiet, details), width)
+        space = max(1, width - len(job) - len(engine) - len(clock) - 8)
+        lines.append(f"{state_mark(phase == 'claude', False, details)} {job}  {paint(engine, '36')}  "
+                     f"{fit(current, space).ljust(space)}  {clock}")
+    print(json.dumps({"lines": lines, "ids": [r[-1]["worker"].name for r in rows],
+                      "success": ended == total, "failed": broken > 0}))
+    sys.exit(0)
 
 # One column each for name, model, part and time. In a narrow pane the model gives way first, then the name.
 part_w = max((len(row[4]) for row in rows), default=0)

@@ -79,13 +79,23 @@ hud() (
   local monitors
   monitors=$(tmux list-panes -t "$TMUX_PANE" -F '#{pane_id} #{pane_pid} #{pane_dead} #{@fcc_codex_hud} #{@fcc_codex_owner}') || return 1
   pane=$(awk -v key="$token" -v owner="$owner" '$3==0 && $4==key ":" $2 && $5==owner {print $1; exit}' <<< "$monitors")
-  if [[ $action != close && -n $pane ]]; then printf '%s\n' "$pane"; return 0; fi
+  if [[ $action == batch && -n $pane && -z $(tmux display-message -pt "$pane" '#{@fcc_wave}') ]]; then
+    pane="" # rebind a manually opened snapshot to the live viewer below
+  fi
+  if [[ $action != close && -n $pane ]]; then
+    if [[ $action == batch ]]; then
+      tmux set-option -p -t "$pane" @fcc_wave "$FCC_HUD_WAVE" || return 1
+    fi
+    printf '%s\n' "$pane"; return 0
+  fi
   [[ $action != status ]] || return 1
   # tmux respawn preserves argv but drops split-window's -e environment.
   # Never pin a transient worktree: the viewer outlives the batch that
   # opened it. All input paths are absolute; use a stable cwd for restarts.
   launch=(/usr/bin/env "FCC_SESSION_ID=$FCC_SESSION_ID" "FCC_WORKER_DIR=$root" "FCC_HOME=$home" "FCC_LANG=${FCC_LANG:-en}"
-          "FCC_HUD_CLIENT_PID=$(client_pid "$leader_pid")" "$worker" hud --watch)
+          "FCC_HUD_CLIENT_PID=$(client_pid "$leader_pid")" "FCC_HUD_LEADER=$TMUX_PANE" "FCC_HUD_AUTO=${FCC_HUD_WAVE:-}"
+          "FCC_HUD_INPUT_USD_PER_M=${FCC_HUD_INPUT_USD_PER_M:-}" "FCC_HUD_OUTPUT_USD_PER_M=${FCC_HUD_OUTPUT_USD_PER_M:-}"
+          "FCC_HUD_CLOSE_SECONDS=${FCC_HUD_CLOSE_SECONDS:-10}" "$worker" hud --watch)
 
   # Keep the OMX strip immediately below its leader, above the swarm HUD.
   read -r strip strip_height < <(tmux list-panes -t "$TMUX_PANE" \
@@ -94,6 +104,9 @@ hud() (
       '$3==top && $4==x && $5==w && $6 && $2<=3 {print $1, $2; exit}') || :
   if [[ $action == close ]]; then
     [[ -n $pane ]] || return 0
+    if [[ -n ${FCC_HUD_CLOSE_WAVE:-} ]]; then
+      [[ $(tmux display-message -pt "$pane" '#{@fcc_wave}:#{pane_pid}') == "$FCC_HUD_CLOSE_WAVE" ]] || return 0
+    fi
     # Return our current rows to this client, not the next session. Never
     # replay a saved window layout: other Codex panes may have opened HUDs.
     read -r top h < <(tmux display-message -pt "$pane" '#{pane_top} #{pane_height}') || return 1
@@ -130,6 +143,7 @@ hud() (
     if [[ $(tmux display-message -pt "$pane" '#{pane_pid}') == "$pid" ]]; then tmux kill-pane -t "$pane"; fi
     return 1
   fi
+  tmux set-option -p -t "$pane" @fcc_wave "${FCC_HUD_WAVE:-}" || return 1
   # Older tmux versions without pane-scoped hooks can still display a HUD.
   watch_failures "$pane" "$token" 2>/dev/null || :
   printf '%s\n' "$pane"
@@ -143,5 +157,13 @@ if [[ $action != batch ]]; then
   exit 0
 fi
 # A missing, zoomed or small tmux pane must not block a batch.
-if hud >/dev/null; then export FCC_HUD_READY=1; fi
+export FCC_HUD_WAVE="$$-$(date +%s)"
+if monitor=$(hud); then
+  export FCC_HUD_READY=1
+  result=0
+  "$worker" swarm --lean -f "$file" "${extra[@]}" || result=$?
+  tmux if-shell -Ft "$monitor" "#{==:#{@fcc_wave},$FCC_HUD_WAVE}" \
+    "set-option -p -t $monitor @fcc_outcome $FCC_HUD_WAVE:$result" 2>/dev/null || :
+  exit "$result"
+fi
 exec "$worker" swarm --lean -f "$file" "${extra[@]}"
