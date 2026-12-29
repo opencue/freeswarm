@@ -99,6 +99,7 @@ def details(path: Path, meta: dict[str, str], old: dict, config: dict) -> dict:
                 relative = (root / filename).relative_to(root)
                 if (
                     len(str(relative)) <= 150
+                    and str(relative).isprintable()
                     and not any(p.startswith(".") for p in relative.parts)
                     and not re.search(
                         r"secret|credentials|token|password|\.(pem|key)$",
@@ -116,6 +117,7 @@ def details(path: Path, meta: dict[str, str], old: dict, config: dict) -> dict:
     if (
         meta.get("takeover") == "off"
         and meta.get("kind") == "lean"
+        and meta.get("model")
         and meta.get("model") != "claude"
     ):
         item["costUsd"] = 0
@@ -178,6 +180,7 @@ def execute(path: Path, op: str, message: str) -> bool:
         scope = unit(path)
         if not scope:
             return False
+        timer = "swarm-thaw-" + path.name
         if op == "pause":
             # Safety valve if the network or dashboard goes away while paused.
             subprocess.run(
@@ -186,6 +189,7 @@ def execute(path: Path, op: str, message: str) -> bool:
                     "--user",
                     "--quiet",
                     "--collect",
+                    "--unit=" + timer,
                     "--on-active=10m",
                     "/usr/bin/systemctl",
                     "--user",
@@ -195,7 +199,13 @@ def execute(path: Path, op: str, message: str) -> bool:
                 check=True,
                 timeout=5,
             )
-        cmd = ["systemctl", "--user", "freeze" if op == "pause" else "thaw", scope]
+        if op == "resume":
+            subprocess.run(
+                ["systemctl", "--user", "thaw", scope], check=True, timeout=5
+            )
+            subprocess.run(["systemctl", "--user", "stop", timer + ".timer"], timeout=5)
+            return True
+        cmd = ["systemctl", "--user", "freeze", scope]
     elif (
         op == "retry"
         and metadata(path / "exit").strip().isdigit()
@@ -237,16 +247,18 @@ def dispatch(targets: dict[str, tuple[Path, list[str]]]) -> None:
     if not targets:
         return
     pending = json.loads(subprocess.check_output([CLI, "commands"], timeout=18))
-    for request in pending:
+    for request in pending[:16]:
         task = request["id"]
         if task not in targets:
             continue
         path, allowed = targets[task]
-        action = rpc("consume", task, {"nonce": request["nonce"]})
+        try:
+            action = rpc("consume", task, {"nonce": request["nonce"]})
+        except subprocess.SubprocessError:
+            continue
         ok = False
         try:
             if action["op"] in allowed:
                 ok = execute(path, action["op"], action.get("message", ""))
         finally:
             rpc("receipt", task, {"nonce": request["nonce"], "ok": ok})
-        break

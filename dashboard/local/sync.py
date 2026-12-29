@@ -65,11 +65,7 @@ def worker_rows(previous: dict[str, Row], since: int) -> list[Row]:
     }
     rows = []
     with os.scandir(WORKERS) as entries:
-        for index, entry in enumerate(entries):
-            if index >= 30_000:
-                # Do not mistake workers outside the scan limit for lost processes.
-                rows.extend(active.values())
-                return rows
+        for entry in entries:
             if entry.name.startswith(".") or not entry.is_dir(follow_symlinks=False):
                 continue
             key = "fcc-" + hashlib.sha256(os.fsencode(entry.name)).hexdigest()[:20]
@@ -136,7 +132,7 @@ def worker_rows(previous: dict[str, Row], since: int) -> list[Row]:
             ops = controls(path, status, fields.get("engine", ""))
             if ops:
                 targets[key] = (path, ops)
-            extra = details(path, fields, old or {}, config)
+            extra = details(path, fields, previous.get(key, {}), config)
             name = fields.get("name", "")
             title = (
                 name
@@ -156,8 +152,29 @@ def worker_rows(previous: dict[str, Row], since: int) -> list[Row]:
                 )
             )
     for row in active.values():
-        rows.append(dict(row, status="blocked", note="A futás már nem érhető el."))
+        rows.append(
+            dict(row, controls=[], status="blocked", note="A futás már nem érhető el.")
+        )
     return rows
+
+
+def publish(rows: list[Row]) -> None:
+    result = subprocess.run(
+        [CLI, "publish"],
+        input=json.dumps(rows).encode(),
+        capture_output=True,
+        timeout=20,
+    )
+    if not result.returncode:
+        return
+    if b"HTTP 400" not in result.stderr:
+        raise RuntimeError("Board write failed; retrying on next tick")
+    if len(rows) == 1:
+        print("Rejected malformed task metadata", file=sys.stderr)
+        return
+    middle = len(rows) // 2
+    publish(rows[:middle])
+    publish(rows[middle:])
 
 
 def main() -> None:
@@ -184,14 +201,10 @@ def main() -> None:
     except OSError:
         print("A helyi FreeSwarm-állapot nem elérhető.", file=sys.stderr)
         rows.extend(row for key, row in previous.items() if key.startswith("fcc-"))
+    dispatch(targets)
     changed = [row for row in rows if previous.get(row["id"]) != row]
     if changed:
-        subprocess.run(
-            [CLI, "publish"],
-            input=json.dumps(changed[:40]).encode(),
-            check=True,
-            timeout=20,
-        )
+        publish(changed[:40])
     if len(changed) > 40:
         previous.update({row["id"]: row for row in changed[:40]})
         state.update(rows=previous, since=since, github=0)
@@ -202,7 +215,6 @@ def main() -> None:
     tmp = CACHE.with_suffix(".tmp")
     tmp.write_text(json.dumps(state))
     tmp.replace(CACHE)
-    dispatch(targets)
 
 
 if __name__ == "__main__":
