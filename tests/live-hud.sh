@@ -90,18 +90,24 @@ tmux send-keys -t "$pane" h
 wait_for '0/1 ok'
 tmux send-keys -t "$pane" q
 wait_for 'failed'
+echo 'retry_blocked=1' >> "$w/meta"
 cat >> "$w/out.json" <<'JSON'
+provider unavailable
+{"type":"turn.failed","error":{"message":"quota exceeded"}}
 {"type":"assistant","message":{"content":[{"type":"text","text":"Árvíztűrő tükörfúrógép → this full sentence fits across the worker panel without wrapping."}]}}
 {"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit","id":"a","input":{"file_path":"a.py","old_string":"old","new_string":"updated"}}]}}
 {"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"untracked-read"},{"type":"tool_result","tool_use_id":"a","is_error":false}]}}
 JSON
 tmux send-keys -t "$pane" -l $'\033[<0;4;2M'
 wait_for 'Overview'
+wait_for 'possible edits'
 wait_for 'finished'
 [[ $(tmux capture-pane -pt "$pane") != *'tool_result'* ]]
 tmux send-keys -t "$pane" -l $'\033[<0;17;2M'
 wait_for 'Árvíztűrő tükörfúrógép → this full sentence fits across the worker panel without wrapping.'
 wait_for 'result: finished'
+wait_for 'provider unavailable'
+wait_for 'quota exceeded'
 tmux send-keys -t "$pane" d
 wait_for '+updated'
 tmux send-keys -t "$pane" o

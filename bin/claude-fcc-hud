@@ -51,7 +51,7 @@ def wrap_cells(text, width):
             if not unicodedata.combining(char):
                 cells += 2 if unicodedata.east_asian_width(char) in ("W", "F") else 1
             if cells > width:
-                cut = space or max(1, i)
+                cut = i + 1 if char == " " else space or max(1, i)
                 yield text[:cut].rstrip()
                 text = text[cut:]
                 break
@@ -850,7 +850,12 @@ def hud_log(root, scope, worker_id, changes=False):
         with open(worker / "out.json", "rb", opener=lambda path, flags: os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as handle:
             limit = 2**20 if changes else 65536
             offset = max(0, os.fstat(handle.fileno()).st_size - limit)
-            handle.seek(offset)
+            if offset and not changes:
+                handle.seek(offset - 1)
+                if handle.read(1) != b"\n":
+                    handle.readline(limit)
+            else:
+                handle.seek(offset)
             data = handle.read(limit)
     except (OSError, UnicodeError):
         return []
@@ -874,6 +879,11 @@ def hud_log(root, scope, worker_id, changes=False):
                     lines.pop()
                 lines.append(f"result: {result}")
                 continue
+            elif kind in ("error", "turn.failed") or event.get("error"):
+                error = event.get("error") or event
+                if isinstance(error, dict):
+                    error = error.get("message") or error.get("type") or kind
+                raw = "✗ " + str(error)
             elif kind == "item.completed":
                 item = event["item"]
                 raw = item.get("text") or item.get("command") or item.get("type", "")
@@ -883,6 +893,9 @@ def hud_log(root, scope, worker_id, changes=False):
                         lines.append("✗ " + clean(block.get("content", ""), 300))
                 continue
             else:
+                continue
+        except json.JSONDecodeError:
+            if not raw.strip() or raw.lstrip().startswith(("{", "[")):
                 continue
         except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
             continue
@@ -1377,6 +1390,8 @@ if wave:
                 meta_text += f" · {tokens[0]+tokens[1]:,}{'+' if tokens[2] else ''} tok"
             fields = []
             if details["answer"]:
+                if details["blocked"] or details["retry"]:
+                    fields.append((L("Állapot", "Activity"), current))
                 fields.append((L("Eredmény", "Result"), details["answer"]))
             else:
                 fields.append((L("Állapot", "Activity"), current))
