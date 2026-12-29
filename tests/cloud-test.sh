@@ -104,6 +104,7 @@ rm "$tmp/silent"; rm -rf "$tmp/gone"; FCC_CLOUD_TESTS=1 run 'echo free'; [[ $rc 
 # Killed during the start: its branch may still arrive, so its record stays for a while, without a place.
 early=$FCC_WORKER_DIR/.cloud/0101-000000-test-0001; mkdir -p "$early"
 printf 'kind=test\ncaller=1\nsince=0\nurl=%s\nstore=%s\nstarted=%s\n' "$tmp/hub.git" "$tmp/gone" "$(date +%s)" > "$early/job"
-FCC_CLOUD_TESTS=1 run 'echo free'; [[ $rc == 0 && -d $early ]] || fail "a record of a start is gone too early, or holds a place: $rc"
+FCC_CLOUD_TESTS=1 run 'echo free'; [[ $rc == 0 ]] && ! bash "$bin/fcc-cloud" clean "${early##*/}" 2> /dev/null && ! bash "$bin/fcc-cloud" fetch "${early##*/}" 2> /dev/null &&
+  [[ -d $early ]] || fail "a record of a start is gone too early, or holds a place: $rc"
 echo "started=1" >> "$early/job"; FCC_CLOUD_TESTS=1 run 'echo free'; [[ $rc == 0 ]] && soon '[[ ! -d $early ]]' || fail "an old start stays: $rc"
 echo "ok: a dead caller holds no place"

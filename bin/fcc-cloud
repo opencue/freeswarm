@@ -64,13 +64,13 @@ refresh() {  # ID → state; 96: no answer
 
 # 96 only when no open job could be asked: one unreachable repository does not hide the others.
 cmd_status() {
-  local d id state out="" asked=0 answered=0 rc
+  local d id state out="" asked=0 answered=0 rc open
   for d in "$ROOT"/*/; do
     id=$(basename "$d"); [[ $id =~ $ID && -f $d/job ]] || continue
-    [[ -s $d/state ]] || asked=$((asked + 1))
-    rc=0; [[ -s $d/state ]] && answered=$((answered - 1))
+    rc=0 open=1; [[ ! -s $d/state && $(get "$id" kind) != test ]] || open=0   # GitHub is asked about the open jobs only
+    asked=$((asked + open))
     state=$(refresh "$id") || rc=$?
-    (( rc )) || answered=$((answered + 1))
+    (( rc )) || answered=$((answered + open))
     out+=$(printf '%s\t%s\t%s\tcloud\t%s' "$id" "$state" "$(($(date +%s) - $(get "$id" started)))" "$(get "$id" name)")$'\n'
   done
   wake
@@ -323,14 +323,16 @@ Do nothing else: look at no files, repair nothing, commit nothing, push nothing.
 BRIEF
 }
 
+# The branch of a test may still be on its way to GitHub (its push takes 60 seconds at most): deleted now, it would come
+# back. Only its own caller knows better, for it cleans after its push.
+arriving() { [[ $(get "$1" kind) == test && -z $(get "$1" session) && ${FCC_CLOUD_OWN:-} != "$1" ]] && (( $(date +%s) - $(get "$1" started) <= 90 )); }
+
 # Tests whose caller is gone, however it ended, go together with their branch.
 sweep_tests() {
   local d id
   for d in "$ROOT"/*/; do
     id=$(basename "$d"); [[ $id =~ $ID && $(get "$id" kind) == test ]] || continue
-    # Its branch may still be on its way to GitHub (a push takes 60 seconds at most): deleted too early, it would come back.
-    [[ -n $(get "$id" session) ]] || (( $(date +%s) - $(get "$id" started) > 90 )) || continue
-    alive "$id" || ( cmd_clean "$id" ) > /dev/null 2>&1 ||
+    alive "$id" || arriving "$id" || ( cmd_clean "$id" ) > /dev/null 2>&1 ||
       echo lost 2>/dev/null > "$d/state"   # GitHub or the clone does not answer: it holds no place, and is tried again next time
   done
 }
@@ -359,7 +361,7 @@ cmd_test() {
   mkdir -p "$ROOT"
   sweep_tests > /dev/null 2>&1 < /dev/null &   # beside the test: a GitHub that is slow for others does not hold it up
   id=$(take_test "$sha" "$secs") || { rc=$?; echo "[fcc-cloud] no place now: ${FCC_CLOUD_TESTS:-6} tests run already" >&2; return "$rc"; }
-  dir=$ROOT/$id
+  dir=$ROOT/$id; export FCC_CLOUD_OWN=$id
   # Stopped: the record and the branch go, which also makes the session push nothing more.
   trap 'trap "" INT TERM HUP; [[ -z $nap ]] || kill "$nap" 2>/dev/null; setsid -f bash -c '"'"'for _ in 1 2 3; do ! bash "$0" clean "$1" || break; sleep 3; done'"'"' "$0" "$id" > /dev/null 2>&1 < /dev/null; exit 143' INT TERM HUP
   # The session is cloned from the branch of the folder it is started in: a small worktree, which Claude trusts like the
@@ -419,6 +421,7 @@ cmd_result() {
 cmd_fetch() {
   known "$1"
   local store base ref=refs/fcc-cloud/$1 dir=$ROOT/$1
+  [[ $(get "$1" kind) != test ]] || die "$1 is a test: it changes nothing, its output goes to its caller"
   store=$(get "$1" store) base=$(get "$1" base)
   git --git-dir="$store" rev-parse -q --verify "$ref" > /dev/null || { echo "nothing was pushed"; return 1; }
   cmd_result "$1" > "$dir/answer.md"; echo "answer: $dir/answer.md"
@@ -457,6 +460,7 @@ cmd_clean() {
   known "$1"
   local store ref=refs/fcc-cloud/$1 sha left job
   store=$(get "$1" store)
+  ! arriving "$1" || die "$1 is just being started: clean it again in a minute" 1
   # The clone it was started from is gone: an empty one is enough to delete the branch.
   [[ -d $store ]] || { store=$ROOT/$1/store; git init -q --bare "$store" && sed -i "s|^store=.*|store=$store|" "$ROOT/$1/job"; }
   pull "$1" || die "$1 stays: GitHub did not answer, so its branch could not be deleted" 96
