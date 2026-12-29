@@ -50,7 +50,7 @@ cp "$w/out.json" "$FCC_WORKER_DIR/other/"
 [[ $(bin/codex-free-swarm hud usage) == *'Last 7 days: 3,000 tok · 1/1 reported · ≈$0.010 saved'* ]]
 paid=$FCC_WORKER_DIR/overflow
 mkdir "$paid"
-sed 's/kind=lean/kind=planned/' "$w/meta" > "$paid/meta"
+sed 's/kind=lean/kind=planned/; s/name=abc/name=overflow/' "$w/meta" > "$paid/meta"
 echo $$ > "$paid/pid"
 FCC_HUD_FOCUS=overflow frame | python3 -c '
 import json, sys
@@ -58,6 +58,7 @@ d = json.load(sys.stdin)
 assert "Routing" in d["card"]["head"] and "gpt-oss" not in d["card"]["head"], d'
 cp "$w/exit" "$w/out.json" "$paid/"
 printf 'phase=claude\nplanned_route=codex\n' >> "$paid/meta"
+[[ $(bin/claude-fcc-hud <<< '{"session_id":"s"}') == *"Codex · overflow"* ]]
 FCC_HUD_FOCUS=overflow frame | python3 -c '
 import json, sys
 d = json.load(sys.stdin)
@@ -71,6 +72,18 @@ mv "$w/exit" "$w/exit.bak"
 usage=$(bin/codex-free-swarm hud usage)
 [[ $usage == *"Claude: 3,000"* && $usage != *"saved"* ]]
 mv "$w/exit.bak" "$w/exit"
+sed -i '/^planned_route=/d' "$paid/meta"
+echo 'account=codex:work' >> "$paid/meta"
+FCC_HUD_FOCUS=overflow frame | python3 -c '
+import json, sys
+assert "Codex subscription · work" in str(json.load(sys.stdin)["card"]["fields"])'
+echo 75 > "$paid/exit"
+rm "$paid/out.json"
+for reason in no-codex-capacity no-subscription-capacity; do
+  echo "reason=$reason" >> "$paid/meta"
+  [[ $(bin/codex-free-swarm hud stats) == *"Model Unavailable"* ]]
+  [[ $(bin/codex-free-swarm hud usage) == *"Unavailable: —"* ]]
+done
 rm -r "$paid"
 mkdir "$FCC_WORKER_DIR/running"
 cp "$w/meta" "$FCC_WORKER_DIR/running/"

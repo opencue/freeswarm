@@ -1095,7 +1095,7 @@ def history(root, scope, mode):
             inp, out, partial = map(sum, zip(*measured)) if measured else (0, 0, 0)
             mark = "+" if partial or len(measured) != len(jobs) else ""
             savings, breakdown = None, []
-            for route in ("FCC", "Codex", "Claude"):
+            for route in ("FCC", "Codex", "Claude", "Unavailable"):
                 reports = [u for r, u in jobs if r == route]
                 if not reports:
                     continue
@@ -1252,8 +1252,12 @@ for worker, info, done, _ in found_workers:
     model_raw = info.get("model", "")
     model = alias(model_raw)
     phase = info.get("phase", "fcc")
+    route = worker_route(info)
+    overflow = info.get("planned_route") in ("codex", "claude")
     claude, who, why = False, "", ""
-    if phase == "claude":
+    if overflow and route != "Unavailable":
+        model = route + " · " + L("nincs FCC-hely", "overflow")
+    elif phase == "claude":
         why = info.get("takeover_reason", "")
         claude = not info.get("account", "").startswith("codex:")
         who = claude_name(worker / "out.json")
@@ -1263,20 +1267,20 @@ for worker, info, done, _ in found_workers:
                  else who if who != "Claude" else f"Claude · {os.environ.get('FCC_CLAUDE_MODEL', 'sonnet')}")
     elif info.get("engine") == "codex":
         model = f"Codex · {model}" if model else "Codex"
-    route = worker_route(info)
     route_note = ""
     if wave:
         if route == "Unavailable":
             model = L("Nincs hely", "Unavailable")
             route_note = L("Nincs szabad előfizetéses hely", "No subscription capacity")
         elif route in ("Codex", "Claude"):
-            if info.get("planned_route") in ("codex", "claude"):
-                model = route + " · " + L("nincs FCC-hely", "overflow")
+            if overflow:
                 reason = L("FCC nem elérhető", "FCC unavailable")
             else:
                 model = route
                 reason = L("Feladattípus", "Task type")
             route_note = reason + " · " + route + L("-előfizetés", " subscription")
+            if info.get("account"):
+                route_note += " · " + clean(info["account"].removeprefix("codex:"))
         elif (info.get("kind") == "planned" and not done
               and not any((worker / f).exists() for f in ("active", "start.mark", "out.json"))):
             model = L("Útvonalválasztás", "Routing")
@@ -1427,7 +1431,7 @@ shared = next(iter(models)) if compact and len(models) == 1 else ""
 in_line = {row[-1].get("cloud") for row in rows if row[-1].get("waits")}
 notes = [mix, waits and (L(f"{waits} vár a szerveren", f"{waits} waiting on the server") if in_line == {False} else L(f"{waits} sorban vár", f"{waits} waiting")), broken and L(f"{broken} hibázott", f"{broken} failed"),
          stuck and L(f"{stuck} elakadt", f"{stuck} stuck"), ended and L(f"{ended} kész", f"{ended} done"), shared.removeprefix("Claude ")]
-if shared:
+if shared and not wave:
     rows = [(row[0], "✻ " + row[-1]["short"], *row[2:]) if row[-1]["claude"] == shared else row for row in rows]
 if compact:  # what needs a look comes first, what is over comes last
     rows.sort(key=lambda row: 0 if row[-1]["stuck"] or row[-1]["done"] not in (None, "0") else 1 if row[-1]["done"] is None else 2)
