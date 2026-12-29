@@ -257,6 +257,19 @@ def cached(kind, login):
         pass
 
 
+def forecast(previous, current, elapsed, now):
+    """Linear estimate in seconds, only while the same limiting window is burning."""
+    pattern = r"ok ([0-9]{1,2}) ([0-9]{1,12})"
+    old, new = re.fullmatch(pattern, previous), re.fullmatch(pattern, current)
+    if not old or not new or old[2] != new[2] or not 60 <= elapsed <= 3600:
+        return None
+    change = int(new[1]) - int(old[1])
+    if change <= 0:
+        return None
+    seconds = round((100 - int(new[1])) * elapsed / change)
+    return seconds if now + seconds < int(new[2]) else None
+
+
 def usage(kind, login):
     text = cached(kind, login)
     if text:
@@ -266,6 +279,18 @@ def usage(kind, login):
         text = ask_codex(kind, login) if kind.startswith("codex:") else ask_claude(kind)
     except Exception:  # one odd account must not stop the others from being picked
         text = "unknown"
+    try:
+        if not cache.is_symlink() and cache.is_file() and cache.stat().st_size <= 64:
+            previous = cache.read_text().strip()
+            now = int(time.time())
+            seconds = forecast(previous, text, now - cache.stat().st_mtime, now)
+            if seconds:
+                fd, tmp = tempfile.mkstemp(prefix=".forecast.", dir=ROOT)
+                with os.fdopen(fd, "w") as f:
+                    f.write(f"{text} {now + seconds}")
+                os.replace(tmp, ROOT / f".forecast-{slug(kind)}")
+    except (OSError, ValueError):
+        pass
     try:
         ROOT.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(prefix=".quota.", dir=ROOT)
@@ -300,8 +325,9 @@ def busy(kind):
     return n
 
 
-def quota():
+def quota(with_forecast=False):
     remaining = {"codex": None, "claude": None}
+    eta = {}
     for kind, login in every():
         if kind == own_account():
             continue
@@ -310,7 +336,24 @@ def quota():
             continue
         provider = "codex" if kind.startswith("codex:") else "claude"
         left = 100 - int(report.split()[1]) if report.startswith("ok ") else 0
-        remaining[provider] = max(remaining[provider] or 0, left)
+        if remaining[provider] is not None and left <= remaining[provider]:
+            continue
+        remaining[provider] = left
+        if with_forecast:
+            eta.pop(provider, None)
+            path = ROOT / f".forecast-{slug(kind)}"
+            try:
+                if path.is_symlink() or not path.is_file() or path.stat().st_size > 64:
+                    continue
+                source, deadline = path.read_text().rsplit(" ", 1)
+                now = time.time()
+                if (source == report and 0 <= now - path.stat().st_mtime < KEEP
+                        and now < int(deadline) < int(report.split()[-1])):
+                    eta[provider] = round(int(deadline) - now)
+            except (OSError, ValueError):
+                pass
+    if with_forecast:
+        remaining["eta_seconds"] = eta
     return remaining
 
 
@@ -421,7 +464,7 @@ def main(argv):
     if cmd == "list":
         show(arg == "--json")
     elif cmd == "quota":
-        print(json.dumps(quota()))
+        print(json.dumps(quota(arg == "--forecast")))
     elif cmd == "check" and arg:
         if arg == "claude-auto" or arg == "codex:auto":
             if not every(codex=arg[:5] == "codex", claude=arg[:5] != "codex"):

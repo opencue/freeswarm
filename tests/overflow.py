@@ -8,6 +8,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 accounts = runpy.run_path(str(Path(__file__).resolve().parents[1] / "bin/fcc-accounts"))
+forecast = accounts["forecast"]
+assert forecast("ok 40 4000", "ok 50 4000", 300, 1000) == 1500
+for bad in ("ok 50 4100", "ok 30 4000", "ok 41 4000", "unknown", "ok 40 4000"):
+    assert forecast("ok 40 4000", bad, 300, 1000) is None
 overflow = accounts["overflow"]
 with tempfile.TemporaryDirectory() as tmp:
     answers = {"codex:auto": "ok codex:fake 1", "claude-auto": "ok work 2"}

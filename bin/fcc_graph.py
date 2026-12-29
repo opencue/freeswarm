@@ -45,11 +45,40 @@ def overlaps(left, right):
                for d, a in left for e, b in right)
 
 
+def split_reads(rows):
+    """Only an explicit list declares independent tasks. Fan in every downstream edge."""
+    groups = {}
+    expanded = []
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("task"), list):
+            expanded.append(row)
+            continue
+        name, tasks = row.get("name"), row["task"]
+        if (row.get("access", "read") != "read" or row.get("route", "auto") != "auto"
+                or not isinstance(name, str) or not NAME.fullmatch(name) or name in groups
+                or not 2 <= len(tasks) <= 16 or not all(isinstance(t, str) for t in tasks)
+                or len({t.strip() for t in tasks}) != len(tasks)):
+            raise ValueError("split requires 2–16 distinct automatic reads")
+        groups[name] = [f"{name}-{i+1}" for i in range(len(tasks))]
+        expanded.extend(dict(row, name=n, task=t) for n, t in zip(groups[name], tasks))
+    for row in expanded:
+        if not isinstance(row, dict):
+            raise ValueError("invalid job")
+        if isinstance(row.get("name"), str) and row["name"] in groups:
+            raise ValueError("ambiguous split name")
+        deps = row.get("after")
+        if isinstance(deps, list) and all(isinstance(d, str) for d in deps):
+            row = dict(row, after=[n for d in deps for n in groups.get(d, [d])])
+        yield row
+
+
 def validate(manifest: dict, base: Path) -> dict:
     if not isinstance(manifest, dict) or manifest.keys() != {"jobs"}:
         raise ValueError("manifest must contain only jobs")
     if not isinstance(manifest["jobs"], list) or not manifest["jobs"]:
         raise ValueError("jobs must be a non-empty list")
+    if any(isinstance(r, dict) and isinstance(r.get("task"), list) for r in manifest["jobs"]):
+        manifest = {"jobs": list(split_reads(manifest["jobs"]))}
     specs = {}
     paths = {}
     table = list(mounts())

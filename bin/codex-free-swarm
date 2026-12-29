@@ -2,7 +2,7 @@
 # One persistent HUD per Codex pane and thread. Batch lifetime is independent.
 set -euo pipefail
 usage() {
-  echo 'usage: codex-free-swarm [--plan|--lean] [-c CMD] TASKS_FILE | flow start|resume ID FILE [--jobs N] | doctor | planner status | hud [open|status|close|history|stats|usage]' >&2
+  echo 'usage: codex-free-swarm [--plan|--lean] [-c CMD] TASKS_FILE | [--turbo-max] flow start|resume ID FILE [--jobs N] | doctor | planner status | hud [open|status|close|history|stats|usage]' >&2
   exit 2
 }
 action=batch
@@ -18,6 +18,7 @@ if [[ ${1:-} == hud ]]; then
   case $action in open|status|close|history|stats|usage) ;; *) usage ;; esac
 else
   case ${1:-} in
+    --turbo-max) [[ ${2:-} == flow && $# -ge 5 ]] || usage; policy=$1; shift ;;
     --plan|--lean) policy=$1; shift ;;
     *)
       # Only the owner's opt-in outside the checkout can change the default.
@@ -43,6 +44,7 @@ else
     [[ $2 =~ ^(start|resume)$ && $3 =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ && -f $4 ]] || usage
     mode=economy
     [[ $policy != --plan ]] || mode=balanced
+    [[ $policy != --turbo-max ]] || mode=turbo-max
     batch=(flow "$2" "$3" "$(realpath -e -- "$4")" --mode "$mode" --supervise "${@:5}")
   else
     if [[ ${1:-} == -c && -n ${2:-} ]]; then extra=(-c "$2"); shift 2; fi

@@ -1453,6 +1453,10 @@ $task" > "$w/out.json" 2>> "$w/stderr.log" &
   echo "$child" > "$w/child"
   start=$(date +%s)
   local think_stall=${FCC_THINK_STALL:-180} progress=$start off=0 size hit think think_at=0
+  local fast=0
+  if [[ ${FCC_FAST_START:-} == 1 && $kind == planned && $lane == fcc && $allow =~ ^(Read|Glob|Grep)(,(Read|Glob|Grep))*$ ]]; then
+    fast=1
+  fi
   local watch_edits=0 hinted=0 failures=0 scanned=0 writes=""
   if [[ -n $lean_prompt && $codex == 0 ]] && can_edit "$allow"; then
     watch_edits=1
@@ -1486,7 +1490,7 @@ $task" > "$w/out.json" 2>> "$w/stderr.log" &
       (( now - backoff_at < stall )) || ATTEMPT_REASON=stalled
     elif (( now - last >= stall )); then ATTEMPT_REASON=stalled
     fi
-    if [[ -z $ATTEMPT_REASON && $think_stall -gt 0 ]]; then
+    if [[ -z $ATTEMPT_REASON ]] && (( think_stall > 0 || fast )); then
       # Progress = anything but reasoning: answer text, a tool call or its result, the final result.
       # Only whole new lines are scanned (no overlap, no half-written event).
       size=$(stat -c %s "$w/out.json" 2>/dev/null || echo 0)
@@ -1496,11 +1500,13 @@ f=open(sys.argv[1],"rb"); o=int(sys.argv[2]); f.seek(o); b=f.read(); i=b.rfind(b
 hit=re.search(rb"\"(text_delta|input_json_delta|tool_use|tool_result)\"|\"type\":\"(user|result)\"", b)
 think=re.search(rb"\"thinking_delta\"|\"type\":\"thinking\"", b)
 print(o+i, 1 if hit else 0, 1 if think else 0)' "$w/out.json" "$off" 2>/dev/null || echo "$off 0 0")
-        if [ "$hit" = 1 ]; then progress=$now; think_at=0; elif [ "$think" = 1 ]; then think_at=$now; fi
+        if [ "$hit" = 1 ]; then progress=$now; think_at=0; fast=0; elif [ "$think" = 1 ]; then think_at=$now; fi
       fi
       # Reasoning seen since the last progress and still arriving (last 30 s): a reasoning loop.
       # Other events (system, hooks, rate limits) and silent tool runs never count.
-      [ "$think_at" -gt 0 ] && [ $((now - think_at)) -lt 30 ] && [ $((now - progress)) -ge "$think_stall" ] && ATTEMPT_REASON=thinking
+      (( think_stall > 0 && think_at > 0 && now - think_at < 30 && now - progress >= think_stall )) && ATTEMPT_REASON=thinking
+      # Start the clock only after spawning; queue and memory waits don't count.
+      if (( fast && now - start >= 25 )); then ATTEMPT_REASON=stalled; fi
     fi
     if (( watch_edits )) && [[ -z $ATTEMPT_REASON && $fd7 == open ]]; then
       size=$(stat -c %s "$w/out.json" 2>/dev/null || echo 0)
@@ -1604,11 +1610,13 @@ PY
 stall_diag() {
   local w=$1 reason=$2
   local short
-  short=$(python3 -I - "$w" "$reason" "$route_home" "$(slot_model "$w")" "$(meta_get "$w" started)" \
-            "$(ls -d "$ROOT"/*/ 2>/dev/null | while read -r d; do is_running "${d%/}" && echo x; done | wc -l)" <<'PY' 2>/dev/null
-import collections, json, os, re, sys, time
+  short=$(python3 -I - "$w" "$reason" "$route_home" "$(slot_model "$w")" "$(meta_get "$w" started)" <<'PY' 2>/dev/null
+import collections, fcntl, json, os, re, sys, time
 from datetime import datetime
-w, reason, home, model, started, running = sys.argv[1:7]
+w, reason, home, model, started = sys.argv[1:6]
+active = [d.path for d in os.scandir(os.path.dirname(w)) if d.is_dir(follow_symlinks=False)
+          and os.path.exists(d.path + "/active") and not os.path.exists(d.path + "/exit")]
+running = len(active)
 now = time.time()
 t0 = max(float(started or now - 300), now - 900)
 hosts = {"integrate.api.nvidia.com": "nvidia_nim", "openrouter.ai": "open_router", "api.cerebras.ai": "cerebras"}
@@ -1656,7 +1664,7 @@ if reason == "thinking":
 elif bad and bad >= good:
     verdict = f"{prov} korlátoz/hibázik ({', '.join(f'{k}×{v}' for k, v in mine.most_common(3))})"
     cool = False  # provider-wide limits: the adaptive slot cap handles it; cooling would pile load elsewhere
-elif sum(1 for d in os.listdir(os.path.dirname(w)) if os.path.exists(os.path.join(os.path.dirname(w), d, "active")) and not os.path.exists(os.path.join(os.path.dirname(w), d, "exit")) and open(os.path.join(os.path.dirname(w), d, "meta")).read().count(f"model={prov}/")) > conc:
+elif sum(1 for d in active if os.path.isfile(d + "/meta") and f"model={prov}/" in open(d + "/meta").read()) > conc:
     verdict = f"{prov} túlterhelt (több worker, mint {conc} hely)"
     cool = False
 elif timeouts:
@@ -1669,6 +1677,8 @@ else:
     verdict = "a modell lassú/elakadt, a szolgáltató válaszolt"
     cool = reason in ("stalled", "notools", "nowrites")
 path = os.path.join(home, "cooldown.json")
+lock = os.open(home, os.O_DIRECTORY)
+fcntl.flock(lock, fcntl.LOCK_EX)
 try: d = json.load(open(path))
 except Exception: d = {}
 if cool and model:  # never cool one of the last two usable models
@@ -1955,12 +1965,14 @@ mem_step() {
   free=$(awk '/^MemAvailable:/ {print int($2 / 1024)}' "${FCC_PROC_MEMINFO:-/proc/meminfo}" 2>/dev/null) || free=""
   now=$(date +%s)
   [[ ! -f $stamp || ! -r $stamp ]] || last=$(<"$stamp")
-  if [[ -n $free ]] && (( free < 10#$min )); then
+  if [[ ${FCC_FLOW_MAX:-} == 1 ]] && host_busy; then
+    why="host-load"
+  elif [[ -n $free ]] && (( free < 10#$min )); then
     why="low memory: $free MiB free, needs $min"
   elif [[ $last =~ ^[0-9]+$ ]] && (( now - last < MEM_START_GAP )); then
     why="low memory: waiting workers start one at a time"
   else
-    [[ $(meta_get "$w" waiting_reason) != "low memory"* ]] || meta_set "$w" waiting_reason "" 2>/dev/null || true
+    [[ $(meta_get "$w" waiting_reason) != "low memory"* && ${FCC_FLOW_MAX:-} != 1 ]] || meta_set "$w" waiting_reason "" 2>/dev/null || true
     return 0
   fi
   MEM_WAITED=1

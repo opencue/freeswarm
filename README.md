@@ -233,6 +233,24 @@ for up to 120 seconds before pausing eligible jobs for resume. Set
 `--capacity-wait 0` to return immediately or choose up to 86400 seconds.
 Unconfirmed launches reserve a slot until their receipt can be reconciled.
 
+**Turbo Max (explicit subscription opt-in)**: `codex-free-swarm --turbo-max flow start batch1 plan.json`
+or `fcc-worker flow start batch1 plan.json --mode turbo-max --supervise`. Resume with the same options.
+Automatic reads use the global free slot pool first and overflow to available
+subscriptions. Writers use Turbo routing; reviews exclude the author. Explicit
+free routes stay free. A free automatic read with no initial progress for 25s
+is stopped. Only after confirmed exit from a stall or timeout can the dispatcher
+request one paid replacement. Original evidence stays in the first attempt;
+partial model output isn't forwarded. No automatic replay of writes, stops,
+denied exits or uncertain launches. CPU and memory gates apply across projects.
+
+To split independent automatic reads, use e.g. `{"name":"audit","task":["Find callers","List tests"]}`
+inside `jobs`. This expands into `audit-1` and `audit-2`; `"after":["audit"]` waits
+for both. Lists accept 2–16 distinct tasks, never writes or pinned routes.
+Use `fcc-worker board --watch` for provider activity and completed rescues.
+`fcc-accounts quota --forecast` estimates time to 100% on the best cached account
+per provider from two rising samples of the same window, 1–60 minutes apart.
+No estimate if reset comes first. This display does not control spending.
+
 Ready jobs share one queue per flow; optional `--jobs N` limits concurrent
 launches. Each released slot takes the highest priority ready job (0 incident,
 1 normal, 2 checks, 3 docs/translation; prerequisites inherit urgency).

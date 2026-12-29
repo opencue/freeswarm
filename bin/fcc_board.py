@@ -131,7 +131,8 @@ def flows(root):
             recent = done - data.get("initial_done", 0)
             if recent > 0 and counts["running"] and isinstance(started, (float, int)) and 0 < started < time.time():
                 eta = round((time.time() - started) * (counts["pending"] + counts["running"]) / recent)
-            yield dict(id=label(folder.name), mode=label(data["mode"]), counts=dict(counts),
+            rescues = sum(j.get("rescue") is True and j.get("status") == "done" for j in data["jobs"].values())
+            yield dict(id=label(folder.name), mode=label(data["mode"]), counts=dict(counts), rescued=rescues,
                        progress_pct=100 * done // max(total, 1), eta_seconds=eta)
         except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
             continue
@@ -145,9 +146,11 @@ def capacity():
     except (KeyError, ValueError):
         pass
     try:
-        cmd = [sys.executable, "-I", Path(__file__).resolve().with_name("fcc-accounts"), "quota"]
+        cmd = [sys.executable, "-I", Path(__file__).resolve().with_name("fcc-accounts"), "quota", "--forecast"]
         quota = json.loads(subprocess.check_output(cmd, timeout=2, stderr=subprocess.DEVNULL))
         stats["quota"] = {k: quota[k] for k in ("codex", "claude") if type(quota.get(k)) is int and 0 <= quota[k] <= 100}
+        stats["eta_seconds"] = {k: v for k, v in quota.get("eta_seconds", {}).items()
+                                if k in stats["quota"] and type(v) is int and v > 0}
     except (ValueError, OSError, subprocess.SubprocessError, AttributeError):
         pass
     return stats
@@ -155,6 +158,7 @@ def capacity():
 
 def snapshot(root):
     groups, results, total = defaultdict(Counter), defaultdict(Counter), Counter()
+    lanes = defaultdict(Counter)
     for job in latest(root, 256):
         meta = dict(line.split("=", 1) for line in read(job / "meta").splitlines() if "=" in line)
         if not meta:
@@ -164,6 +168,12 @@ def snapshot(root):
         project = label(Path(directory).name)
         session += "-" + hashlib.sha256(directory.encode()).hexdigest()[:8]
         state = status(job)
+        if state in ("running", "queued"):
+            try:
+                provider, _ = identity(meta)
+            except ValueError:
+                provider = "unknown"
+            lanes[provider][state] += 1
         groups[project, session][state] += 1
         total[state] += 1
         if state not in ("done", "failed") or not (job / "start.mark").is_file():
@@ -185,7 +195,7 @@ def snapshot(root):
         row["mean_seconds"] = round(row.pop("seconds") / row["jobs"], 1)
         rankings.append(dict(task_class=task, model=name, **row))
     rankings.sort(key=lambda r: (r["task_class"], -r["success_pct"], r["mean_seconds"]))
-    return dict(capacity=capacity(), total=total, flows=list(flows(root)), rankings=rankings,
+    return dict(capacity=capacity(), total=total, lanes=lanes, flows=list(flows(root)), rankings=rankings,
                 groups=[dict(project=p, session=s, counts=c) for (p, s), c in groups.items()])
 
 
@@ -195,13 +205,17 @@ def render(data):
     cap = data["capacity"]
     quota = " ".join(f"{k} {cap['quota'][k]}%" if k in cap["quota"] else f"{k} —" for k in ("codex", "claude"))
     print(f"FCC · latest 256 | {counts(data['total'])}")
+    for lane, values in data["lanes"].items():
+        print(f"  {lane}: {counts(values)}")
+    for lane, seconds in cap.get("eta_seconds", {}).items():
+        print(f"  {lane} best cached account: estimated exhaustion ~{(seconds+59)//60} min at current rate")
     print(f"load {cap['load_1m']}/{cap['cpus']} CPUs | RAM free {cap.get('available_mb','—')}/{cap.get('total_mb','—')} MiB | cached left: {quota}")
     for flow in data["flows"]:
         if "error" in flow:
             print(f"flow {flow['id']} · {flow['error']}")
             continue
         eta = f" ETA ~{flow['eta_seconds']}s" if flow['eta_seconds'] is not None else ""
-        print(f"flow {flow['id']} ({flow['mode']}) {flow['progress_pct']}% {counts(flow['counts'])}{eta}")
+        print(f"flow {flow['id']} ({flow['mode']}) {flow['progress_pct']}% {counts(flow['counts'])}{eta} rescued:{flow['rescued']}")
     for group in data["groups"]:
         print(f"{group['project']} #{group['session']}  {counts(group['counts'])}")
     print("class / model | success | avg | edits/errors | retries | tokens* | checks pass/fail")
