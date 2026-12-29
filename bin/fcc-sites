@@ -170,10 +170,12 @@ try {
   const missing = add.filter((n) => !have.has(n))
   if (missing.length) {
     const next = old.trimEnd() + '\n' + missing.join('\n')
+    // The field is in the part "Network access"; the dialog opens on another one, where it is hidden and takes no text.
+    if (!await until(() => press('Network access'), 5)) throw new Error('no part "Network access", nothing was saved')
     await page.locator(FIELD).fill(next)
     if (await page.locator(FIELD).inputValue() !== next) throw new Error('the field did not take the names, nothing was saved')
-    if (!await press('Done')) throw new Error('no button Done, nothing was saved')
-    await pause(1500)
+    // Some versions of the dialog confirm the part first.
+    if (await press('Done')) await pause(1500)
     if (!await until(() => press('Save changes'), 5)) throw new Error('no button Save changes, nothing was saved')
     await pause(5000)
     const now = await open(session)
