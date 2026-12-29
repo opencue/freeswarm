@@ -20,3 +20,6 @@ with tempfile.TemporaryDirectory() as tmp:
     answers["claude-auto"] = "unknown claude-auto"
     answers["codex:auto"] = "ok codex:fake 1"
     assert overflow() == overflow() == "ok codex:fake 1"
+    answers["codex:auto"] = "unknown codex:auto"
+    answers["claude-auto"] = "login claude-auto"
+    assert overflow() == overflow() == "login claude-auto"
