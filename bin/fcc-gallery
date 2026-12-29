@@ -17,7 +17,7 @@
 Store: FCC_GALLERY_DIR (default ~/.fcc/gallery). FCC_GALLERY=off never opens the page by itself.
 Needs ImageMagick (convert).
 """
-import argparse, contextlib, fcntl, hashlib, hmac, html, http.client, http.server, itertools, json, os, re, secrets, shutil
+import argparse, contextlib, datetime, fcntl, hashlib, hmac, html, http.client, http.server, json, os, re, secrets, shutil
 import signal, socket, stat, struct, subprocess, sys, tempfile, threading, time, unicodedata, urllib.parse
 
 MAX_FILE = 20 << 20
@@ -41,9 +41,14 @@ CONVERT = ["convert", "-limit", "memory", "256MiB", "-limit", "map", "512MiB",
            "-limit", "disk", "512MiB", "-limit", "time", "60"]
 
 
-# ---- language: FCC_LANG, else Claude Code's "language" setting; English by default ----
+# ---- language: FCC_LANG, else the file `lang` in the store, else Claude Code's "language" setting; English by default ----
 def ui_lang():
     v = os.environ.get("FCC_LANG", "")
+    if not v:
+        home = os.environ.get("FCC_HOME") or os.path.expanduser("~/.fcc")
+        with contextlib.suppress(OSError, UnicodeError):
+            with open(os.path.join(os.environ.get("FCC_GALLERY_DIR") or os.path.join(home, "gallery"), "lang"), encoding="utf-8") as f:
+                v = f.read(20).strip()
     if not v:
         for d in (os.environ.get("CLAUDE_CONFIG_DIR", ""), os.path.expanduser("~/.claude")):
             try:
@@ -766,12 +771,21 @@ def cmd_list(args):
 
 # ---- grouping ------------------------------------------------------------------
 WORDS = {"before": 0, "elotte": 0, "előtte": 0, "after": 1, "utana": 1, "utána": 1}
+PHONE_NAME = re.compile(r"(?i)(?<![0-9])(3[2-9][0-9]|4[0-3][0-9])(?![0-9])|mobile?|phone|telefon")
+
+
+def is_phone(item):
+    """By its width; a sharp screen gives two or three times that, then the name has to say so too."""
+    return item["w"] <= 600 or (item["w"] <= 1300 and item["h"] > item["w"] * 1.3
+                                and bool(PHONE_NAME.search(item.get("name") or item["title"])))
+
+
 DEVICES = {"mobile": 0, "mobil": 0, "phone": 0, "telefon": 0, "desktop": 1, "asztali": 1}
 
 
 def shot_key(item):
     """(subject, width class, before/after): what puts the shots of one page side by side."""
-    words = [w for w in re.split(r"[\s_·.\-]+", item["title"].lower()) if w]
+    words = [w for w in re.split(r"[\s_·./\-]+", item["title"].lower()) if w]
     subject, width, phase = [], None, 0.5
     for word in words:
         number = re.fullmatch(r"(\d{3,4})(px)?", word)
@@ -784,7 +798,7 @@ def shot_key(item):
         else:
             subject.append(word)
     if width is None:
-        width = 0 if item["w"] <= 600 else 1
+        width = 0 if is_phone(item) else 1
     if item.get("label") in LABELS:
         phase = LABELS.index(item["label"])
     return " ".join(subject), width, phase
@@ -802,62 +816,313 @@ def ordered(found):
 
 # ---- the live page: one server a machine --------------------------------------------------------
 STYLE = """
-:root{color-scheme:dark}*{box-sizing:border-box}
-body{margin:0;background:#0b0f14;color:#e6edf3;font:14px/1.5 Inter,system-ui,sans-serif}
-header{position:sticky;top:0;z-index:2;display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 20px;
-background:#0b0f14f2;border-bottom:1px solid #243040}
-h1{font-size:18px;margin:0 auto 0 0}h2{font-size:12px;font-weight:600;color:#8b9bb0;margin:28px 0 0;text-transform:uppercase;letter-spacing:.06em}
-h3{font-size:15px;margin:0 auto 0 0}main{padding:0 20px 40px}
-section{margin-top:14px;padding:12px;border:1px solid #1c2632;border-radius:14px}
-.head{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;margin-bottom:10px}
-.meta{color:#8b9bb0;font-size:12px}.state{padding:1px 8px;border-radius:8px;background:#1f2b38;font-size:12px}
-.state.done{background:#0f766e}.state.failed,.state.lost{background:#9f1239}
-button,.btn{font:inherit;min-height:36px;padding:6px 14px;border-radius:9px;border:1px solid #2b3a4b;background:#141b24;
-color:#e6edf3;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center}
-button[aria-pressed=true]{background:#0f766e;border-color:#0f766e}.btn{color:#7dd3fc}
-.btn.off{color:#66768a;cursor:default;border-style:dashed}
-.row{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-start;margin-bottom:12px}
-figure{margin:0;padding:8px;background:#141b24;border:1px solid #243040;border-radius:12px;flex:1 1 360px;max-width:680px}
-figure.phone{flex:0 1 230px}figure.links{flex:0 1 420px}
-.pair{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-start}.pair.phones{flex:0 1 440px}.pair.phones figure{flex:1 1 0}
-.pair.wide{flex:1 1 640px}.pair.wide figure{flex:1 1 300px;max-width:none}
-figure img{display:block;width:100%;max-height:66vh;object-fit:cover;object-position:top;border-radius:8px;cursor:zoom-in}
-figcaption{padding:8px 2px 0;overflow-wrap:anywhere;display:flex;flex-wrap:wrap;gap:6px;align-items:center}
-figcaption .name{margin-right:auto}.new .name:before{content:"";display:inline-block;width:8px;height:8px;margin-right:6px;
-border-radius:4px;background:#2dd4bf}
-.tag{padding:0 8px;border-radius:7px;font-size:11px;background:#0f766e}.tag.before{background:#b45309}
-.full{margin:14px 0 0;padding:10px 14px;border:1px solid #b45309;border-radius:10px;color:#fbbf24}
-figcaption .earlier{padding:2px 10px;font-size:12px}.more{margin:16px auto 0;display:flex}
-body.only-new .seen,body.only-new .no-new,body.only-new .pair:not(:has(.new)),body.only-new .row:not(:has(.new)){display:none}
-#big{position:fixed;inset:0;z-index:3;overflow:auto;background:#05080bf7;padding:52px 16px 16px;text-align:center}
-#big[hidden]{display:none}#big img{max-width:100%;height:auto;cursor:zoom-out}
-#big p{position:fixed;top:10px;left:0;right:0;margin:0;color:#c9d4df}
-.empty{color:#8b9bb0;padding:40px 0;text-align:center}
-@media(max-width:600px){header{padding:8px 12px}main{padding:0 10px 30px}section{padding:8px}
-figure,figure.links{flex:1 1 100%;max-width:none}figure.phone{flex:1 1 40%}.pair{flex:1 1 100%!important}button,.btn{min-height:44px}}
+:root{color-scheme:dark;--bg:#0d1013;--panel:#161b20;--line:#262d35;--ink:#eef1f3;--soft:#c3cbd2;--mute:#929da7;
+--accent:#2dd4bf;--on-accent:#04201c;--work:#f0b44c;--fail:#ff8a8a;--note:#dcf3ee;--note-ink:#0c2a26;--bar:68px}
+*{box-sizing:border-box}
+html{scroll-padding-top:calc(var(--bar) + 16px)}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+overflow-wrap:anywhere;-webkit-text-size-adjust:100%}
+[hidden]{display:none!important}
+.sr{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+button,.live,.dead{font:inherit;font-size:14px;min-height:44px;min-width:44px;display:inline-flex;align-items:center;justify-content:center;gap:8px}
+button,.live{padding:0 16px;border-radius:10px;border:1px solid var(--line);background:var(--panel);color:var(--ink);cursor:pointer;text-decoration:none}
+button:hover,.live:hover{border-color:#44505c}
+:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
+.top{position:sticky;top:0;z-index:20;display:flex;flex-wrap:wrap;gap:10px;align-items:center;min-height:var(--bar);
+padding:10px clamp(14px,3vw,40px);background:var(--bg);border-bottom:1px solid var(--line)}
+.top h1{margin:0 auto 0 0;white-space:nowrap;font-size:22px;font-weight:800;letter-spacing:-.02em}
+.filter{display:flex;padding:3px;gap:3px;border-radius:13px;background:var(--panel)}
+.filter button{border:0;background:none;min-height:44px;color:var(--soft)}
+.filter button[aria-pressed=true]{background:var(--accent);color:var(--on-accent);font-weight:700}
+.page{max-width:1480px;margin:0 auto;padding:0 clamp(14px,3vw,40px) 120px}
+.index{display:none}
+@media(min-width:1200px){
+ .page{display:grid;grid-template-columns:232px minmax(0,1fr);gap:56px}
+ .page:has(#empty:not([hidden])){display:block}.page:has(#empty:not([hidden]))>.index{display:none}
+ .index{display:block;position:sticky;top:var(--bar);align-self:start;max-height:calc(100vh - var(--bar));overflow:auto;padding:44px 4px 30px}
+}
+.index a{display:grid;grid-template-columns:10px 1fr;gap:10px;min-height:44px;padding:9px 8px;border-radius:9px;color:var(--mute);
+font-size:13.5px;line-height:1.35;text-decoration:none}
+.index a span{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.index a:hover{color:var(--ink)}
+.index a[aria-current=true]{background:var(--panel);color:var(--ink);font-weight:600}
+.index i{width:8px;height:8px;margin-top:5px;border-radius:50%;background:#4b5661}
+.index a.new i{background:var(--accent)}
+.main{min-width:0}
+/* one task: a headline, what became of it, then the pictures */
+.task{padding:52px 0 64px;border-bottom:1px solid var(--line)}
+.task:last-child{border-bottom:0}
+.story{max-width:760px;margin-bottom:30px}
+.facts{display:flex;flex-wrap:wrap;align-items:center;gap:4px 16px;margin:0 0 12px;font-size:14px;color:var(--mute)}
+.state{display:inline-flex;align-items:center;gap:7px;font-weight:700;color:var(--accent)}
+.state::before{content:"";width:9px;height:9px;border-radius:50%;background:currentColor}
+.state.working{color:var(--work)}.state.working::before{background:none;border:2px solid currentColor;animation:wait 1.6s ease-in-out infinite}
+.state.failed{color:var(--fail)}.state.failed::before{border-radius:1px;transform:rotate(45deg)}
+@keyframes wait{50%{opacity:.3}}
+.count{color:var(--ink)}
+.ask{margin:0;font-size:clamp(26px,3.6vw,40px);line-height:1.12;font-weight:800;letter-spacing:-.028em;text-wrap:balance;hyphens:auto;scroll-margin-top:100px}
+.got{margin:14px 0 0;font-size:clamp(16px,1.5vw,19px);color:var(--soft);max-width:62ch;text-wrap:pretty}
+.story .seen-task{margin-top:18px}
+.seen-task::before,#all-seen::before{content:"";width:11px;height:6px;border:solid var(--accent);border-width:0 0 2px 2px;transform:translateY(-2px) rotate(-45deg)}
+/* pictures */
+.stage{display:flex;flex-direction:column;gap:44px}
+.hero{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));column-gap:20px;row-gap:36px;align-items:start}
+.shot{margin:0;min-width:0;position:relative}
+.hero>.shot{grid-column:1/-1}
+.hero>.desk:only-child{grid-column:1/12}
+.hero:has(>.desk):has(>.phone)>.desk{grid-area:1/1/2/11}
+.hero:has(>.desk):has(>.phone)>.phone{grid-area:1/10/2/13;align-self:end;z-index:2;margin-top:104px}
+.hero:has(>.desk):has(>.phone)>.desk>figcaption,.hero:has(>.desk):has(>.phone)>.desk>.note{margin-right:12%}
+.hero>.desk+.desk{grid-column:9/13;align-self:end}
+.hero:has(>.desk+.desk)>.desk:first-child{grid-column:1/9}
+.hero>.phone:first-child:not(:only-child){grid-column:1/5;width:100%;max-width:300px}
+.hero>.phone+.phone{grid-column:5/9;width:100%;max-width:300px;margin-top:56px}
+.hero>.phone:only-child{display:grid;grid-template-columns:minmax(0,280px) minmax(0,1fr);grid-template-rows:auto 1fr;column-gap:8px}
+.hero>.phone:only-child>.frame{grid-area:1/1/3/2}
+.hero>.phone:only-child>figcaption{grid-area:3/1}
+.hero>.phone:only-child>.note{grid-area:2/2;align-self:center;margin:0 0 0 -14px}
+.hero>.phone:only-child>.note::before{left:-8px;top:18px}
+.rest{display:flex;flex-wrap:wrap;gap:34px 22px;align-items:flex-start}
+/* growth and basis follow the shapes, so what shares a line is about equally tall */
+.rest>.desk{flex:1.6 1 320px;max-width:520px}
+.rest>.phone{flex:.47 1 110px;max-width:158px}
+.rest>.desk:only-child{flex-grow:0;flex-basis:580px;max-width:100%}
+.phone>figcaption>.cap{flex-basis:100%;margin-top:4px}
+.frame{position:relative;border-radius:12px;overflow:hidden;background:var(--panel);box-shadow:0 0 0 1px #343d46,0 18px 40px -18px #000}
+.chrome{display:flex;align-items:center;gap:6px;height:30px;padding:0 12px;font-size:12px;color:var(--mute);white-space:nowrap}
+.chrome i{width:8px;height:8px;flex:none;border-radius:50%;background:#414b55}
+.chrome span{margin-left:10px;overflow:hidden;text-overflow:ellipsis}
+.open{display:block;width:100%;padding:0;border:0;border-radius:0;background:none;cursor:zoom-in;overflow:hidden}
+.open img{display:block;width:100%;height:100%;object-fit:cover;object-position:top}
+/* both layers of a slider: the width of the box, top aligned, never stretched */
+.compare img{display:block;width:100%;height:auto;min-height:100%;object-fit:contain;object-position:top;background:var(--panel)}
+.desk .open,.desk .compare{aspect-ratio:16/10}
+.phone .open,.phone .compare{aspect-ratio:390/844}
+.open img{transition:transform .25s ease}
+.open:hover img{transform:scale(1.012)}
+.open:focus-visible,.handle:focus-visible{outline-offset:-4px}
+.phone>.frame{padding:7px;border-radius:32px;background:#232a31;box-shadow:0 0 0 1px #46515c,0 22px 44px -16px #000}
+.phone .open,.phone .compare{border-radius:26px}
+.compare{position:relative;overflow:hidden;touch-action:pan-y;cursor:ew-resize;user-select:none;-webkit-user-select:none;--pos:50%}
+.compare img{position:absolute;top:0;left:0;pointer-events:none}
+.compare .before{clip-path:inset(0 calc(100% - var(--pos)) 0 0)}
+.label{position:absolute;top:12px;padding:3px 11px;border-radius:7px;background:#0d1013e6;color:var(--ink);font-size:13px;font-weight:700;pointer-events:none}
+.label.l{left:12px}.label.r{right:12px}
+.phone .label{font-size:12px;padding:2px 8px}.phone .label.l{left:8px}.phone .label.r{right:8px}
+.handle{position:absolute;top:0;bottom:0;left:var(--pos);width:44px;margin-left:-22px}
+.handle::before{content:"";position:absolute;top:0;bottom:0;left:21px;width:2px;background:var(--accent)}
+.handle::after{content:"‹ ›";position:absolute;top:50%;left:0;width:44px;height:44px;margin-top:-22px;border-radius:50%;
+background:var(--accent);color:var(--on-accent);font:800 20px/40px system-ui,sans-serif;text-align:center;white-space:pre}
+.note{position:relative;z-index:1;width:fit-content;max-width:min(36ch,calc(100% - 24px));margin:-20px 0 0 18px;padding:11px 16px 12px 46px;
+border-radius:4px 14px 14px 14px;background:var(--note);color:var(--note-ink);font-size:15px;line-height:1.4;font-weight:550;
+transform:rotate(-.8deg);box-shadow:0 10px 24px -10px #000,0 0 0 1px #0c2a2640}
+.note::before{content:"";position:absolute;left:16px;top:-8px;border:8px solid transparent;border-top:0;border-bottom-color:var(--note)}
+.phone:not(:only-child)>.note::before{left:22px}
+.note::after{content:"";position:absolute;left:15px;top:15px;width:19px;height:13px;border-radius:5px;background:#0f766e;
+clip-path:polygon(0 0,100% 0,100% 80%,45% 80%,15% 100%,20% 80%,0 80%)}
+.phone>.note{margin-left:-6px;padding-left:40px;max-width:calc(100% + 6px);font-size:14px}
+.phone>.note::after{left:13px}
+.shot figcaption{display:flex;flex-wrap:wrap;align-items:center;gap:2px 12px;margin-top:8px;min-height:44px;font-size:14px;color:var(--mute)}
+.cap{margin-right:auto;min-width:0}
+.shot.new .cap::before{content:"";display:inline-block;width:8px;height:8px;margin-right:8px;border-radius:50%;background:var(--accent)}
+.shot figcaption button,.shot figcaption .live{background:none}
+.live{color:var(--accent)!important}
+.live::after{content:"↗"}
+.dead{color:var(--mute)}
+.tag{padding:0 8px;border-radius:7px;font-size:12px;font-weight:700;background:var(--accent);color:var(--on-accent)}.tag.before{background:var(--work)}
+.links>.nopic{padding:30px 20px;color:var(--soft);font-weight:700}
+.rest>.links{flex:1 1 320px;max-width:520px}
+.sess{opacity:.75;font-size:12px}
+.full{margin:24px 0 0;padding:12px 16px;border:1px solid var(--work);border-radius:10px;color:var(--work)}
+.more{margin:28px auto 0;display:flex}
+.nopic{margin:0;max-width:760px;padding:34px 24px;border:1px dashed #3a444e;border-radius:12px;color:var(--mute);text-align:center}
+body.only-new .task.seen{display:none}
+/* nothing new */
+.empty{padding:72px 0;text-align:center}
+.art{position:relative;width:min(340px,100%);height:200px;margin:0 auto 34px}
+.art i{position:absolute;display:block;border:2px solid #38434e;background:var(--bg)}
+.art i:first-child{inset:0 40px 22px 0;border-radius:14px;border-top-width:20px}
+.art i:nth-child(2){right:4px;bottom:0;width:86px;height:160px;border-width:6px;border-radius:22px}
+.art i:nth-child(3){left:calc(50% - 66px);top:54px;width:64px;height:64px;border-radius:50%;border-color:var(--accent)}
+.art i:nth-child(4){left:calc(50% - 50px);top:74px;width:32px;height:17px;border:solid var(--accent);border-width:0 0 4px 4px;background:none;transform:rotate(-45deg)}
+.empty h2{margin:0 0 10px;font-size:clamp(28px,4vw,40px);font-weight:800;letter-spacing:-.028em;line-height:1.15}
+.empty p{max-width:44ch;margin:0 auto 22px;color:var(--soft)}
+/* enlarged */
+dialog{position:fixed;inset:0;width:100%;height:100%;height:100dvh;max-width:none;max-height:none;margin:0;padding:0;border:0;background:#07090b;color:var(--ink)}
+dialog[open]{display:grid;grid-template-columns:minmax(0,1fr) 360px;grid-template-rows:minmax(0,1fr);animation:in .16s ease}
+@keyframes in{from{opacity:0;transform:scale(.99)}}
+.big{position:relative;min-height:0;overflow:auto;display:flex;padding:24px;touch-action:pan-y pinch-zoom}
+.big>img{margin:auto;max-width:100%;max-height:100%;min-width:0;min-height:0;cursor:zoom-in}
+.big.full>img{max-height:none;cursor:zoom-out}
+.big>.compare{margin:auto;flex:none;border-radius:10px}
+.side{display:flex;flex-direction:column;gap:14px;overflow:auto;padding:20px 24px;background:var(--panel);border-left:1px solid var(--line)}
+.side h2{margin:0;font-size:22px;line-height:1.2;font-weight:800;letter-spacing:-.02em}
+.side p{margin:0}.side .outcome{color:var(--soft);font-size:15px}
+.side .which{color:var(--mute);font-size:14px}
+.side .note{margin:6px 0 0;max-width:100%;width:auto;border-radius:12px}
+.side .note::before{display:none}
+.nav,.extra{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.nav output{margin:0 4px;color:var(--mute);font-size:14px;font-variant-numeric:tabular-nums}
+.nav .close{margin-left:auto}
+@media(max-width:800px){
+ dialog[open]{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,62%) minmax(0,38%)}
+ .big{padding:10px}
+ .side{border-left:0;border-top:1px solid var(--line);padding:12px 16px}
+ .side .nav,.side .note{order:-1}
+ .side .note{flex:none}
+}
+@media(max-width:700px){
+ :root{--bar:118px}
+ .top{gap:4px 10px;padding-top:8px;padding-bottom:8px}
+ .top h1{flex:1 0 100%}
+ .top .filter{order:3}.top #all-seen{order:4;margin-left:auto}
+ .task{padding:36px 0 44px}
+ .story{margin-bottom:22px}
+ .hero{display:flex;flex-direction:column;align-items:stretch;gap:30px}
+ .hero>.shot{margin:0;width:100%}
+ .hero>.desk>figcaption,.hero>.desk>.note{margin-right:0!important}
+ .stage .hero.hero>.shot.phone{grid-area:auto;width:min(68%,270px);max-width:none;align-self:center;margin:0}
+ .hero>.phone:only-child{display:block}
+ .hero>.phone:only-child>.note{margin:-20px 0 0 -6px}
+ .hero>.phone:only-child>.note::before{left:16px;top:-8px}
+ .rest>.desk,.rest>.desk:only-child{flex:1 0 100%;max-width:none}
+ .shot>figcaption>.cap{flex-basis:100%;margin-top:4px}
+ .rest{justify-content:space-between}
+ .rest>.phone{flex:0 1 calc(50% - 11px);max-width:none}
+}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}.open:hover img{transform:none}}
 """
 
-SCRIPT = """
-const token = document.querySelector('meta[name=fcc-token]').content;
-const main = document.querySelector('main'), big = document.getElementById('big');
-let version = main.dataset.version, filter = localStorage.getItem('fcc-filter') || 'new', shown = [], at = 0;
-let limit = 60;
-function apply() {
+# The words the script itself writes, then the script.
+SCRIPT = "const T = %s;\n" % json.dumps({
+    "title": L("Képek", "Pictures"), "before": L("előtte", "before"),
+    "allSeen": L("Mindent láttál.", "You have seen everything."), "noPictures": L("Még nincs kép.", "No pictures yet."),
+    "busy": L("feladaton most is dolgozunk.", "jobs are still being worked on."),
+    "later": L("Ha új kép készül, itt jelenik meg magától.", "A new picture shows up here by itself."),
+    "divider": L("Előtte és utána elválasztó", "Divider between before and after"),
+    "earlier": L("Korábbi változat", "Earlier take"), "newest": L("Vissza a legújabbra", "Back to the newest")})
+SCRIPT += r"""
+'use strict';
+const $ = (s, el = document) => el.querySelector(s), $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const token = $('meta[name=fcc-token]').content;
+const list = $('#list'), view = $('#view'), big = $('.big', view), index = $('#index');
+const places = new Map();   // slider place by the picture's key, which a new take keeps
+let filter = 'new';
+try { filter = localStorage.getItem('fcc-filter') || 'new'; } catch (e) {}
+let drag = null, pending = null, open = null, swipe = null;
+let version = $('main').dataset.version, limit = 60, queue = Promise.resolve();
+
+const byKey = key => $$('[data-key]:not(.compare)', list).find(el => el.dataset.key === key);
+const visibleShots = () => $$('.shot:not(.links)', list).filter(f => f.offsetParent);
+
+function setPlace(key, value) {
+  value = Math.min(100, Math.max(0, value));
+  places.set(key, value);
+  for (const c of $$('.compare')) {
+    if (c.dataset.key !== key) continue;
+    c.style.setProperty('--pos', value + '%');
+    const h = $('.handle', c);
+    h.setAttribute('aria-valuenow', Math.round(value));
+    h.setAttribute('aria-valuetext', Math.round(value) + '% ' + T.before);
+  }
+}
+
+/* A picture wider than its frame would lose its sides: the frame then takes the picture's shape. */
+function shape() {
+  for (const box of $$('.open,.compare', list)) {
+    const img = $('img', box), w = +img.getAttribute('width'), h = +img.getAttribute('height');
+    if (w / h > (box.closest('.phone') ? 390 / 844 : 1.6) * 1.08) box.style.aspectRatio = w + ' / ' + h;
+  }
+}
+
+/* After every new list: put back what the reader had. */
+function decorate() {
   document.body.classList.toggle('only-new', filter === 'new');
-  for (const b of document.querySelectorAll('[data-filter]')) b.setAttribute('aria-pressed', b.dataset.filter === filter);
-  const count = main.querySelectorAll('figure.new').length;
-  document.getElementById('count').textContent = count;
-  document.title = (count ? '(' + count + ') ' : '') + document.querySelector('h1').textContent;
-  document.getElementById('nothing').hidden = !!(filter === 'new' ? count : main.querySelector('figure'));
+  for (const b of $$('.filter [data-filter]')) b.setAttribute('aria-pressed', b.dataset.filter === filter);
+  shape();
+  for (const [key, value] of places) setPlace(key, value);
+  const tasks = $$('.task', list), fresh = $$('.task.new', list).length;
+  $('#n-new').textContent = fresh;
+  document.title = (fresh ? '(' + fresh + ') ' : '') + T.title;
+  $('#all-seen').hidden = !fresh;
+  $('#empty').hidden = !!(filter === 'all' ? tasks.length : fresh);
+  $('#empty h2').textContent = tasks.length ? T.allSeen : T.noPictures;
+  $('#empty [data-filter]').hidden = !tasks.length;
+  const busy = $$('.task .state.working', list).length;
+  $('#empty-text').textContent = (busy ? busy + ' ' + T.busy + ' ' : '') + T.later;
+  buildIndex();
 }
-async function poll() {
-  try {
-    const data = await (await fetch('/state?n=' + limit + '&v=' + encodeURIComponent(version))).json();
-    if (data.version !== version) { version = data.version; main.innerHTML = data.html; apply(); }
-  } catch (e) {}
+
+function buildIndex() {
+  const scroll = index.scrollTop;
+  index.replaceChildren(...$$('.task', list).filter(t => t.offsetParent).map(task => {
+    const a = document.createElement('a'), dot = document.createElement('i'), text = document.createElement('span');
+    a.href = '#' + task.id;
+    a.dataset.task = task.id;
+    a.className = task.classList.contains('new') ? 'new' : 'seen';
+    text.textContent = $('.ask', task).textContent;
+    a.append(dot, text);
+    return a;
+  }));
+  index.scrollTop = scroll;
+  spy();
 }
-async function seen(figures) {
-  const ids = [...figures].flatMap(f => f.dataset.ids.split(' '));
+
+function spy() {
+  const tasks = $$('.task', list).filter(t => t.offsetParent);
+  let now = tasks[0];
+  for (const t of tasks) if (t.getBoundingClientRect().top < innerHeight * .35) now = t;
+  for (const a of index.children) {
+    const on = !!now && a.dataset.task === now.id;
+    if (on === (a.getAttribute('aria-current') === 'true')) continue;
+    if (on) a.setAttribute('aria-current', 'true'); else a.removeAttribute('aria-current');
+    if (on && index.offsetParent) {
+      const r = a.getBoundingClientRect(), box = index.getBoundingClientRect();
+      if (r.top < box.top || r.bottom > box.bottom) index.scrollTop += r.top - box.top - box.height / 2;
+    }
+  }
+}
+
+/* The server's new list. Held back while a slider is being dragged. */
+function replaceList(html) {
+  if (drag) { pending = html; return; }
+  const el = document.activeElement;
+  const inside = list.contains(el) && el.dataset.role;
+  const held = inside ? [el.closest('[data-key]:not(.compare)')?.dataset.key, el.dataset.role] : null;
+  const anchor = $$('.task', list).find(t => t.offsetParent && t.getBoundingClientRect().bottom > 80);
+  const was = anchor && [anchor.dataset.key, anchor.getBoundingClientRect().top];
+  list.innerHTML = html;
+  decorate();
+  const again = was && byKey(was[0]);
+  if (again && again.offsetParent) {
+    const moved = again.getBoundingClientRect().top - was[1];
+    if (Math.abs(moved) > 1) scrollBy({top: moved, behavior: 'instant'});
+  }
+  if (held) {
+    const box = held[0] ? byKey(held[0]) : list;
+    const target = box && $('[data-role="' + held[1] + '"]', box);
+    if (target) target.focus({preventScroll: true});
+  }
+  if (view.open) refreshView();
+}
+
+/* One request at a time, so that an older answer never overtakes a newer one. */
+function poll() {
+  queue = queue.then(async () => {
+    try {
+      const data = await (await fetch('/state?n=' + limit + '&v=' + encodeURIComponent(version))).json();
+      if (data.version !== version) { version = data.version; replaceList(data.html); }
+    } catch (e) {}
+  });
+  return queue;
+}
+
+async function markSeen(tasks) {
+  const ids = tasks.flatMap(t => $$('.shot.new', t)).flatMap(f => f.dataset.ids.split(' '));
+  const all = $$('.task', list).filter(t => t.offsetParent);
+  const marked = new Set(tasks.map(t => t.dataset.key));
+  const next = all.slice(all.indexOf(tasks[0]) + 1).find(t => !marked.has(t.dataset.key));
+  const key = next && next.dataset.key;
   if (ids.length) {
     const reply = await fetch('/seen', {method: 'POST', headers: {'X-Token': token}, body: JSON.stringify({ids})});
     // A restarted server has a new token: load the page again, once.
@@ -869,38 +1134,175 @@ async function seen(figures) {
     if (reply.ok) sessionStorage.removeItem('fcc-reloaded');
   }
   await poll();
+  const to = filter === 'new' && tasks.length === 1 && key && byKey(key);
+  if (to) { const h = $('.ask', to); h.focus({preventScroll: true}); h.scrollIntoView({block: 'start'}); }
 }
-function view(step) {
-  if (!shown.length) return;
-  at = (at + step + shown.length) % shown.length;
-  big.querySelector('img').src = shown[at].src;
-  big.querySelector('p').textContent = (at + 1) + '/' + shown.length + ' · ' + shown[at].alt;
-  big.hidden = false;
-  big.scrollTop = 0;
+
+/* ---- enlarged view ---- */
+function takes(shot) {
+  const earlier = shot && $('.earlier', shot);
+  return earlier ? earlier.dataset.shots.split(' ') : [];
 }
+
+const seenBy = shot => shot.innerHTML + shot.closest('.task').querySelector('.story').textContent;
+
+function show(key, take = null) {
+  const shot = byKey(key);
+  if (!shot) return;
+  const task = shot.closest('.task'), old = takes(shot);
+  if (take !== null && !old.length) take = null;
+  open = {key, take, html: seenBy(shot)};
+  big.classList.remove('full');
+  const compare = $('.compare', shot);
+  if (compare && take === null) {
+    const copy = compare.cloneNode(true);
+    copy.removeAttribute('style');
+    $('.handle', copy).removeAttribute('aria-labelledby');
+    $('.handle', copy).setAttribute('aria-label', T.divider);
+    big.replaceChildren(copy);
+    fit();
+  } else {
+    const img = new Image();
+    img.src = take === null ? $('.open img', shot).getAttribute('src') : old[take];
+    img.alt = $('.cap', shot).textContent;
+    big.replaceChildren(img);
+  }
+  $('#v-ask').textContent = $('.ask', task).textContent;
+  $('.outcome', view).textContent = $('.got', task)?.textContent || '';
+  $('.which', view).textContent = (take === null ? '' : T.earlier + ' ' + (take + 1) + '/' + old.length + ' · ') + $('.cap', shot).textContent;
+  const note = $('.note', shot), mine = $('.side .note', view);
+  mine.hidden = !note || take !== null;
+  mine.textContent = note ? note.textContent : '';
+  const links = $$('.live,.dead', shot).map(x => x.cloneNode(true));
+  for (const l of links) delete l.dataset.role;
+  if (old.length) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.dataset.take = take === null ? old.length - 1 : '';
+    b.textContent = take === null ? $('.earlier', shot).textContent : T.newest;
+    links.unshift(b);
+  }
+  $('.extra', view).replaceChildren(...links);
+  const all = visibleShots(), at = all.indexOf(shot);
+  $('output', view).textContent = take !== null ? (take + 1) + ' / ' + old.length : at < 0 ? '' : (at + 1) + ' / ' + all.length;
+  if (compare && take === null) setPlace(key, places.has(key) ? places.get(key) : 50);
+  if (!view.open) { view.showModal(); if (compare) fit(); }
+}
+
+function fit() {   // a compare has no size of its own: the largest box of the after picture's shape that fits
+  const c = $('.compare', big);
+  if (!c || !big.clientWidth) return;
+  const img = $('img.after', c), ratio = img.getAttribute('width') / img.getAttribute('height');
+  const pad = 2 * parseFloat(getComputedStyle(big).paddingLeft);
+  const room = big.clientWidth - pad, height = big.clientHeight - pad;
+  // A whole long page would become a thread: it gets a readable width and scrolls.
+  const long = ratio < .4;
+  const w = long ? Math.min(room, 420) : Math.min(room, height * ratio);
+  c.style.width = w + 'px';
+  c.style.height = w / ratio + 'px';
+}
+
+function refreshView() {
+  const shot = byKey(open.key);
+  if (!shot) return;   // gone from the list: keep what is being looked at
+  const plain = s => s.replace(/ (style|aria-valuenow|aria-valuetext)="[^"]*"/g, '');
+  if (plain(seenBy(shot)) !== plain(open.html)) {
+    const full = big.classList.contains('full'), role = view.contains(document.activeElement) && document.activeElement.closest('.handle');
+    show(open.key, open.take);
+    big.classList.toggle('full', full);
+    if (role) $('.handle', big)?.focus({preventScroll: true});
+  }
+}
+
+function step(n) {
+  if (open.take !== null) {
+    const count = takes(byKey(open.key)).length;
+    if (count) return show(open.key, (open.take + n + count) % count);
+  }
+  const all = visibleShots();
+  if (!all.length) return;
+  const at = all.findIndex(f => f.dataset.key === open.key);
+  show(all[(at + n + all.length) % all.length].dataset.key);
+}
+
+view.addEventListener('close', () => {
+  const shot = open && byKey(open.key);
+  if (shot && shot.offsetParent) {
+    const b = $('.open,.handle', shot);
+    if (b) b.focus({preventScroll: true});
+    shot.scrollIntoView({block: 'nearest'});
+  }
+  open = null;
+  big.replaceChildren();
+});
+
+/* ---- one listener for each kind of event ---- */
 document.addEventListener('click', e => {
-  const t = e.target;
-  if (t.dataset.filter) { filter = t.dataset.filter; localStorage.setItem('fcc-filter', filter); apply(); }
+  const t = e.target.closest('button,a,.big>img');
+  if (!t) return;
+  if (t.dataset.filter) {
+    filter = t.dataset.filter;
+    try { localStorage.setItem('fcc-filter', filter); } catch (x) {}
+    decorate();
+    scrollTo(0, 0);
+  } else if (t.id === 'all-seen') markSeen($$('.task.new', list));
+  else if (t.classList.contains('seen-task')) markSeen([t.closest('.task')]);
   else if (t.classList.contains('more')) { limit += 60; poll(); }
-  else if (t.classList.contains('earlier')) {
-    shown = t.dataset.shots.split(' ').map(src => ({src, alt: t.dataset.title}));
-    at = shown.length - 2; view(0);
-  }
-  else if (t.id === 'all-seen') seen(main.querySelectorAll('figure.new'));
-  else if (t.classList.contains('seen-job')) seen(t.closest('section').querySelectorAll('figure.new'));
-  else if (big.contains(t)) big.hidden = true;
-  else if (t.matches('figure img')) {
-    shown = [...main.querySelectorAll('figure img')].filter(i => i.offsetParent);
-    at = shown.indexOf(t); view(0);
-  }
+  else if (t.classList.contains('open') || t.classList.contains('zoom')) show(t.closest('.shot').dataset.key);
+  else if (t.classList.contains('earlier')) show(t.closest('.shot').dataset.key, takes(t.closest('.shot')).length - 1);
+  else if (t.classList.contains('close')) view.close();
+  else if (t.dataset.step) step(+t.dataset.step);
+  else if (t.dataset.take !== undefined) show(open.key, t.dataset.take === '' ? null : +t.dataset.take);
+  else if (t.matches('.big>img')) big.classList.toggle('full');
 });
+
+function follow(e) {
+  const box = drag.compare.isConnected ? drag.compare.getBoundingClientRect() : null;
+  if (box && box.width) setPlace(drag.key, (e.clientX - box.left) / box.width * 100);
+}
+document.addEventListener('pointerdown', e => {
+  const c = e.target.closest('.compare');
+  if (c && e.button === 0) {
+    drag = {key: c.dataset.key, compare: c, x: e.clientX, y: e.clientY, live: e.pointerType === 'mouse' || !!e.target.closest('.handle')};
+    if (drag.live) follow(e);
+    $('.handle', c).focus({preventScroll: true});
+  } else if (e.target.closest('.big') && !big.classList.contains('full')) swipe = {x: e.clientX, y: e.clientY};
+});
+document.addEventListener('pointermove', e => {
+  if (!drag) return;
+  // A finger that goes up or down is scrolling the page, not dragging.
+  if (!drag.live) drag.live = Math.abs(e.clientX - drag.x) > 6 && Math.abs(e.clientX - drag.x) > Math.abs(e.clientY - drag.y);
+  if (drag.live) follow(e);
+});
+function release(e) {
+  if (drag && drag.live && e.type === 'pointerup') follow(e);
+  drag = null;
+  if (swipe && e.type === 'pointerup') {
+    const dx = e.clientX - swipe.x, dy = e.clientY - swipe.y;
+    if (Math.abs(dx) > 50 && Math.abs(dx) > 1.5 * Math.abs(dy)) step(dx < 0 ? 1 : -1);
+  }
+  swipe = null;
+  if (pending !== null) { const html = pending; pending = null; replaceList(html); }
+}
+document.addEventListener('pointerup', release);
+document.addEventListener('pointercancel', release);
+document.addEventListener('dragstart', e => { if (e.target.closest('.big,.compare')) e.preventDefault(); });
+
 document.addEventListener('keydown', e => {
-  if (big.hidden) return;
-  if (e.key === 'Escape') big.hidden = true;
-  else if (e.key === 'ArrowRight') view(1);
-  else if (e.key === 'ArrowLeft') view(-1);
+  const h = e.target.closest('.handle');
+  if (h) {
+    const key = h.closest('.compare').dataset.key, now = places.has(key) ? places.get(key) : 50;
+    const to = {ArrowLeft: now - 5, ArrowDown: now - 5, ArrowRight: now + 5, ArrowUp: now + 5,
+                PageDown: now - 20, PageUp: now + 20, Home: 0, End: 100}[e.key];
+    if (to !== undefined) { e.preventDefault(); setPlace(key, to); return; }
+    if (e.key === 'Enter' && !view.open) { e.preventDefault(); show(h.closest('.shot').dataset.key); return; }
+  }
+  if (view.open && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); step(e.key === 'ArrowRight' ? 1 : -1); }
 });
-apply();
+addEventListener('scroll', spy, {passive: true});
+addEventListener('resize', () => { fit(); spy(); });
+
+decorate();
 setInterval(poll, 2000);
 """
 
@@ -1022,86 +1424,165 @@ def jobs_of(found):
             sorted(jobs.items(), key=lambda j: -max(i["added"] for i in j[1]))]
 
 
+def when(stamp):
+    """"today 14:32" as people say it."""
+    then, now = time.localtime(stamp), time.localtime()
+    days = (datetime.date(*now[:3]) - datetime.date(*then[:3])).days
+    clock = time.strftime("%H:%M", then)
+    if days == 0:
+        return f'{L("ma", "today")} {clock}'
+    if days == 1:
+        return f'{L("tegnap", "yesterday")} {clock}'
+    if 1 < days < 7:
+        weekday = L("hétfő kedd szerda csütörtök péntek szombat vasárnap",
+                    "Monday Tuesday Wednesday Thursday Friday Saturday Sunday").split()[then.tm_wday]
+        return f"{weekday} {clock}"
+    return time.strftime("%m-%d %H:%M", then)
+
+
+def pairs(cards):
+    """[(before or None, card)]: one "before" and one "after" whose names otherwise agree become one."""
+    waiting = {}
+    for card in cards:
+        subject, width, phase = shot_key(card[-1])
+        if phase == 0:
+            waiting.setdefault((subject, width), []).append(card)
+    used, partner = set(), {}
+    for card in cards:
+        subject, width, phase = shot_key(card[-1])
+        if phase == 1 and waiting.get((subject, width)):
+            partner[card[-1]["id"]] = before = waiting[(subject, width)].pop(0)
+            used.add(before[-1]["id"])
+    return [(partner.get(card[-1]["id"]), card) for card in cards if card[-1]["id"] not in used]
+
+
 def render(jobs, hidden, skipped, links, states, written):
-    """The page body: newest swarm first, one section a job, the shots of one page in one row."""
+    """The page body: newest job first, one article a task: what was asked, what became of it, the pictures."""
     esc = lambda value: html.escape(str(value), quote=True)
-    sessions = {}
-    for session, source, found in jobs:
-        sessions.setdefault(session, []).append((source, found))
     out = []
     if skipped:
         out.append(f'<p class="full">{esc(L(f"A tár megtelt, {skipped} kép kimaradt", f"The store is full, {skipped} pictures were left out"))}</p>')
+    several = len({session for session, _, _ in jobs}) > 1
 
-    def button(label, url):
-        if not links.alive(url):
-            return f'<span class="btn off" title="{esc(url)}">{esc(label)}: {esc(L("már nem fut", "no longer running"))}</span>'
-        return f'<a class="btn" href="{esc(url)}" target="_blank" rel="noopener noreferrer">{esc(label)}</a>'
-
-    def figure(card):
-        item = card[-1]   # the newest take is on top
-        fresh = "new" if any(not i.get("seen") for i in card) else "seen"
-        held = f'data-id="{esc(item["id"])}" data-ids="{esc(" ".join(i["id"] for i in card))}"'
-        buttons = "".join(button(*pair) for pair in addresses(item))
-        note = f'<p class="note">{esc(item["note"])}</p>' if item.get("note") else ""
-        if not item["file"]:
-            return (f'<figure class="links {fresh}" {held}><figcaption><span class="name">'
-                    f'{esc(item["title"])}</span>{buttons}</figcaption>{note}</figure>')
-        label, tag = label_of(item), ""
-        if label:
-            tag = (f'<span class="label tag before">{esc(L("előtte", "before"))}</span>' if label == "before"
-                   else f'<span class="label tag after">{esc(L("utána", "after"))}</span>')
-        if len(card) > 1:
-            shots = " ".join(f'/items/{i["file"]}' for i in card if i["file"])
-            buttons = (f'<button class="earlier" data-shots="{esc(shots)}" data-title="{esc(item["title"])}">'
-                       f'+{len(card) - 1} {esc(L("korábbi", "earlier"))}</button>') + buttons
-        phone = "phone " if item["w"] <= 600 else ""
-        return (f'<figure class="{phone}{fresh}" {held}><img src="/items/{esc(item["file"])}" '
-                f'alt="{esc(item["title"])}" loading="lazy"><figcaption>{tag}<span class="name">{esc(item["title"])}'
-                f'</span>{buttons}</figcaption>{note}</figure>')
-
-    for session, of_session in sessions.items():
-        out.append(f'<h2>{esc(L("Munkamenet", "Session"))} {esc(session[:8] or "—")}</h2>')
-        for source, found in of_session:
-            takes = {}
-            for item in found:   # in time order
-                takes.setdefault(key_of(item), []).append(item)
-            cards = {card[-1]["id"]: card for card in takes.values()}
-            tops = [card[-1] for card in cards.values()]
-            fresh = sum(any(not i.get("seen") for i in card) for card in cards.values())
-            job = next((i["job"] for i in found if i.get("job")), "")
-            key = job_of(found[0])
-            words = written.get((session, source, key)) or written.get((session, "", key)) or {}
-            # A written word wins, but a "working" one never over what the job's own file says by now.
-            live, state = states.get(job, ""), words.get("state", "")
-            if live and state in ("", "working"):
-                state = shown = live
+    def buttons(taken):
+        found = []
+        for label, url in dict.fromkeys(pair for card in taken for pair in addresses(card[-1])):
+            role = f'data-role="live{len(found)}"'
+            if not links.alive(url):
+                found.append(f'<span class="dead" title="{esc(url)}">{esc(label)}: {esc(L("már nem fut", "no longer running"))}</span>')
             else:
-                shown = {"working": L("dolgozik", "working"), "done": L("kész", "done"),
-                         "failed": L("sikertelen", "failed")}.get(state, state)
-            model = next((i["model"] for i in found if i.get("model")), "")
-            kind = {"cloud": L("felhő", "cloud"), "browser": L("böngésző", "browser"), "local": L("helyi", "local")}[source]
-            when = time.strftime("%m-%d %H:%M", time.localtime(max(i["added"] for i in found)))
-            out.append(f'<section class="{"" if fresh else "no-new"}"><div class="head"><h3>{esc(found[0]["group"])}</h3>'
-                       + (f'<span class="job-state state {esc(state)}">{esc(shown)}</span>' if state else "")
-                       + f'<span class="meta">{esc(" · ".join(x for x in (kind, model, when) if x))}</span>'
-                       + (f'<button class="seen-job">{esc(L("Láttam", "Seen"))} ({fresh})</button>' if fresh else "")
-                       + "</div>"
-                       + "".join(f'<p class="job-{f}">{esc(words[f])}</p>' for f in JOB_WORDS if words.get(f)))
-            linked = sorted((i for i in tops if not i["file"]), key=lambda i: i["id"])
-            if linked:
-                out.append('<div class="row">' + "".join(figure(cards[i["id"]]) for i in linked) + "</div>")
-            shots = ordered([i for i in tops if i["file"]])
-            for _, row in itertools.groupby(shots, key=lambda i: shot_key(i)[0]):
-                out.append('<div class="row">')
-                # Before and after of one width stay together; phones and desktop share the line when it fits.
-                for width, pair in itertools.groupby(row, key=lambda i: shot_key(i)[1]):
-                    inside = [figure(cards[i["id"]]) for i in pair]
-                    out.append(inside[0] if len(inside) == 1 else
-                               f'<div class="pair {"wide" if width else "phones"}">{"".join(inside)}</div>')
-                out.append("</div>")
-            out.append("</section>")
+                found.append(f'<a class="live" {role} href="{esc(url)}" target="_blank" rel="noopener noreferrer">{esc(label)}</a>')
+        return "".join(found)
+
+    def is_new(taken):
+        return any(not i.get("seen") for card in taken for i in card)
+
+    def picture(item, layer=""):
+        return ("<img" + (f' class="{layer}"' if layer else "") + f' src="/items/{esc(item["file"])}" width="{int(item["w"])}" height="{int(item["h"])}" '
+                f'alt="" loading="lazy">')
+
+    def figure(before, card):
+        item = card[-1]   # the newest take is on top
+        taken = [before, card] if before else [card]
+        key, title = key_hash(item), item["title"]
+        if before:
+            bare = re.sub(r"(?i)(?<![^\W_])(before|after|elotte|előtte|utana|utána)(?![^\W_])[\s_·./\-]*", "", title)
+            title = bare.strip(" _·./-") or L("Előtte és utána", "Before and after")
+        ids = " ".join(i["id"] for c in taken for i in c)
+        kind = "links" if not item["file"] else "phone" if is_phone(item) else "desk"
+        head = (f'<figure class="shot {kind}{" ba" if before else ""} {"new" if is_new(taken) else "seen"}" '
+                f'data-id="{esc(item["id"])}" data-ids="{esc(ids)}" data-key="{key}">')
+        notes = [(c[-1].get("note"), name) for c, name in zip(taken, (L("Előtte", "Before"), L("Utána", "After")))]
+        notes = [(text, name) for text, name in notes if text]
+        note = " ".join(f"{name}: {text}" for text, name in notes) if len(notes) > 1 else notes[0][0] if notes else ""
+        note = f'<p class="note">{esc(note)}</p>' if note else ""
+        if not item["file"]:
+            return (f'{head}<p class="nopic">{esc(L("Ehhez nincs kép", "No picture for this"))}</p>{note}<figcaption><span class="cap">{esc(title)}</span> '
+                    f'{buttons(taken)}</figcaption></figure>')
+        chrome = ""
+        if kind == "desk":
+            host = next((urllib.parse.urlsplit(item[k]).hostname for k in ("url", "after_url", "before_url")
+                         if web_url(item.get(k))), "")
+            chrome = f'<div class="chrome" aria-hidden="true"><i></i><i></i><i></i><span>{esc(host)}</span></div>'
+        tag = zoom = ""
+        if before:
+            old = before[-1]
+            frame = (f'<div class="compare" data-key="{key}">{picture(item, "after")}'
+                     f'{picture(old, "before")}<span class="label l">{esc(L("Előtte", "Before"))}</span>'
+                     f'<span class="label r">{esc(L("Utána", "After"))}</span><span class="handle" role="slider" tabindex="0" '
+                     f'aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" aria-labelledby="h-{key}" data-role="handle">'
+                     f'<span class="sr" id="h-{key}">{esc(title)}: {esc(L("előtte és utána elválasztó", "before and after divider"))}'
+                     f'</span></span></div>')
+            zoom = f' <button type="button" class="zoom" data-role="zoom">{esc(L("Nagyítás", "Enlarge"))}</button>'
+        else:
+            frame = (f'<button type="button" class="open" data-role="open">{picture(item)}<span class="sr">'
+                     f'{esc(L("Nagyítás", "Enlarge"))}: {esc(title)}</span></button>')
+            label = label_of(item)
+            if label:
+                tag = (f' <span class="tag before">{esc(L("előtte", "before"))}</span>' if label == "before"
+                       else f' <span class="tag after">{esc(L("utána", "after"))}</span>')
+        older = [i for c in taken for i in c[:-1] if i["file"]]
+        earlier = ""
+        if older:
+            shots = " ".join(f'/items/{i["file"]}' for i in older)
+            earlier = (f' <button type="button" class="earlier" data-role="earlier" data-shots="{esc(shots)}">'
+                       f'+{len(older)} {esc(L("korábbi", "earlier"))}</button>')
+        return (f'{head}<div class="frame">{chrome}{frame}</div>{note}<figcaption><span class="cap">{esc(title)}</span>'
+                f'{tag}{zoom}{earlier} {buttons(taken)}</figcaption></figure>')
+
+    for session, source, found in jobs:
+        takes = {}
+        for item in found:   # in time order
+            takes.setdefault(key_of(item), []).append(item)
+        cards = {card[-1]["id"]: card for card in takes.values()}
+        shots = pairs([cards[i["id"]] for i in ordered([c[-1] for c in cards.values() if c[-1]["file"]])])
+        linked = [(None, card) for _, card in sorted(cards.items()) if not card[-1]["file"]]
+        # The stage: one desktop picture with a phone one over its corner, else two of a kind; the rest below.
+        desks = [s for s in shots if not is_phone(s[1][-1])]
+        phones = [s for s in shots if is_phone(s[1][-1])]
+        if desks and phones:
+            subject = shot_key(desks[0][1][-1])[0]
+            hero = [desks[0], next((s for s in phones if shot_key(s[1][-1])[0] == subject), phones[0])]
+        else:
+            hero = (desks or phones)[:2]
+        rest = [s for s in shots if s not in hero] + linked
+
+        fresh = sum(is_new([c for c in s if c]) for s in shots + linked)
+        job = next((i["job"] for i in found if i.get("job")), "")
+        key = job_of(found[0])
+        words = written.get((session, source, key)) or written.get((session, "", key)) or {}
+        # A written word wins, but a "working" one never over what the job's own file says by now.
+        live, state = states.get(job, ""), words.get("state", "")
+        if live and state in ("", "working"):
+            state = live
+        chip = {"working": ("working", L("dolgozik", "working")), "running": ("working", L("dolgozik", "working")),
+                "queued": ("working", L("sorban áll", "queued")), "done": ("done", L("kész", "done")),
+                "failed": ("failed", L("nem sikerült", "failed")), "lost": ("failed", L("elveszett", "lost")),
+                "stopped": ("failed", L("leállítva", "stopped"))}.get(state)
+        model = next((i["model"] for i in found if i.get("model")), "")
+        who = {"cloud": L("felhős ügynök", "cloud agent"), "browser": L("böngészős ügynök", "browser"),
+               "local": L("helyi ügynök", "local")}[source]
+        added = max(i["added"] for i in found)
+        count = len(shots)
+        many = (f'{fresh} {L("új kép", "new")}' if fresh and count else
+                f'{count} {L("kép", "pictures" if count > 1 else "picture")}' if count else "")
+        ident = words_id(session, source, key)
+        facts = ((f'<span class="state {chip[0]}">{esc(chip[1])}</span>' if chip else "")
+                 + f'<span>{esc(who + (" · " + model if model else ""))}</span>'
+                 + f'<time datetime="{time.strftime("%Y-%m-%dT%H:%M", time.localtime(added))}">{esc(when(added))}</time>'
+                 + (f'<span class="count">{esc(many)}</span>' if many else "")
+                 + (f'<span class="sess">{esc(L("munkamenet", "session"))} {esc(session[:8] or "—")}</span>' if several else ""))
+        out.append(f'<article class="task {"new" if fresh else "seen"}" id="t-{ident}" data-key="{ident}"><header class="story">'
+                   f'<p class="facts">{facts}</p>'
+                   f'<h2 class="ask" tabindex="-1" data-role="ask">{esc(words.get("task") or found[0]["group"])}</h2>'
+                   + (f'<p class="got">{esc(words["result"])}</p>' if words.get("result") else "")
+                   + (f'<button type="button" class="seen-task" data-role="seen">{esc(L("Láttam", "Seen"))}</button>' if fresh else "")
+                   + '</header><div class="stage">'
+                   + "".join(f'<div class="{name}">{"".join(figure(*s) for s in row)}</div>'
+                             for name, row in (("hero", hero), ("rest", rest)) if row)
+                   + "</div></article>")
     if hidden:
-        out.append(f'<button class="more">{esc(L("mutass többet", "show more"))} ({hidden})</button>')
+        out.append(f'<button type="button" class="more" data-role="more">{esc(L("mutass többet", "show more"))} ({hidden})</button>')
     return "".join(out)
 
 
@@ -1153,7 +1634,8 @@ class Page:
                       sorted({i["job"] for _, _, found in shown for i in found if i.get("job")})}
             skipped = len(left_out(self.root))
             signature = (self.items.generation, self.words.generation, limit, skipped, tuple(states.items()),
-                         tuple(self.links.alive(url) for url in urls))
+                         tuple(self.links.alive(url) for url in urls),
+                         time.strftime("%F"))   # "today" turns into "yesterday"
             if signature != self.last[0]:
                 written = {(w["session"], w["source"], w["key"]): w for w in self.words.found}
                 body = render(shown, hidden, skipped, self.links, states, written)
@@ -1162,17 +1644,28 @@ class Page:
 
 
 def shell(token, version, body):
-    title = html.escape(L("Képek", "Pictures"))
-    new, every, done, none = (html.escape(t) for t in (L("Új", "New"), L("Mind", "All"),
-                              L("Láttam mindet", "All seen"), L("Nincs új kép.", "No new pictures.")))
+    t = {name: html.escape(L(hu, en)) for name, hu, en in (
+        ("title", "Képek", "Pictures"), ("filter", "Szűrő", "Filter"), ("new", "Új", "New"), ("every", "Összes", "All"),
+        ("done", "Láttam mindet", "All seen"), ("jobs", "Feladatok", "Jobs"), ("older", "Korábbiak megnézése", "Look at the older ones"),
+        ("prev", "Előző kép", "Previous picture"), ("next", "Következő kép", "Next picture"), ("close", "Bezárás", "Close"))}
     return (f'<!DOCTYPE html><html lang="{LANG}"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
-            f'<meta name="fcc-token" content="{token}"><title>{title}</title>'
+            f'<meta name="fcc-token" content="{token}"><title>{t["title"]}</title>'
             '<link rel="stylesheet" href="/app.css"></head><body class="only-new">'
-            f'<header><h1>{title}</h1><button data-filter="new">{new} (<span id="count">0</span>)</button>'
-            f'<button data-filter="all">{every}</button><button id="all-seen">{done}</button></header>'
-            f'<main data-version="{version}">{body}</main><p class="empty" id="nothing" hidden>{none}</p>'
-            '<div id="big" hidden><p></p><img alt=""></div><script src="/app.js"></script></body></html>')
+            f'<header class="top"><h1>{t["title"]}</h1><div class="filter" role="group" aria-label="{t["filter"]}">'
+            f'<button type="button" data-filter="new" aria-pressed="true">{t["new"]} <span id="n-new"></span></button>'
+            f'<button type="button" data-filter="all" aria-pressed="false">{t["every"]}</button></div>'
+            f'<button type="button" id="all-seen" hidden>{t["done"]}</button></header>'
+            f'<div class="page"><nav class="index" id="index" aria-label="{t["jobs"]}"></nav>'
+            f'<main class="main" data-version="{version}"><div id="list">{body}</div>'
+            '<div class="empty" id="empty" hidden><div class="art" aria-hidden="true"><i></i><i></i><i></i><i></i></div>'
+            f'<h2></h2><p id="empty-text"></p><button type="button" data-filter="all">{t["older"]}</button></div></main></div>'
+            '<dialog id="view" aria-labelledby="v-ask"><div class="big"></div><aside class="side"><div class="nav">'
+            f'<button type="button" data-step="-1" aria-label="{t["prev"]}">‹</button><output></output>'
+            f'<button type="button" data-step="1" aria-label="{t["next"]}">›</button>'
+            f'<button type="button" class="close" autofocus>{t["close"]}</button></div><h2 id="v-ask"></h2><p class="outcome"></p>'
+            '<p class="which"></p><p class="note" hidden></p><div class="extra"></div></aside></dialog>'
+            '<script src="/app.js"></script></body></html>')
 
 
 def mark(root, ids):
