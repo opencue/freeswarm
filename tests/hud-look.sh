@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$(mktemp -d); trap 'rm -rf "$root"' EXIT; tmp=$root
-export FCC_WORKER_DIR=$tmp FCC_HOME=$tmp FCC_LANG=en NO_COLOR=1 FCC_HUD_FORCE_ALIVE=1 COLUMNS=110
+export FCC_WORKER_DIR=$tmp FCC_HOME=$tmp FCC_LANG=en NO_COLOR=1 FCC_HUD_FORCE_ALIVE=1 COLUMNS=110 LC_ALL=C.UTF-8  # widths are counted in characters
 unset FCC_HUD_ALL FCC_HUD_STEPS FCC_HUD_ROWS
 
 worker() {  # name, extra meta line, then one JSON Bash input per step
@@ -47,10 +47,16 @@ step Bash '{"command":"pnpm test"}'; has '3/4 checking'
 echo 0 > "$tmp/two/exit"; out=$(hud)
 has '2 running · 1 free, 1 Codex · 1 done'
 has '✓ two'
-# What a finished worker answered stays readable for ten minutes.
+# What a finished worker answered stays readable for two minutes, a failure for ten.
 echo '{"type":"result","result":"\n## Fixed **the menu**.\nMore."}' >> "$tmp/two/out.json"
-touch -d '-5 minutes' "$tmp/two/exit"; out=$(hud)
-has 'done 5m ago · Fixed the menu.'
+touch -d '-90 seconds' "$tmp/two/exit"; out=$(hud)
+has 'done 1m ago · Fixed the menu.'
+echo '{"type":"result","result":"Now I have it all. Let me compile.\n\n**VERDICT: CLEAN**"}' >> "$tmp/two/out.json"; out=$(hud)
+has 'done 1m ago · VERDICT: CLEAN'
+touch -d '-3 minutes' "$tmp/two/exit"; out=$(FCC_HUD_FORCE_ALIVE='' hud)
+hasnt 'two'
+echo 1 > "$tmp/two/exit"; touch -d '-9 minutes' "$tmp/two/exit"; out=$(FCC_HUD_FORCE_ALIVE='' hud)
+has 'failed (exit 1) 9m ago'
 touch -d '-11 minutes' "$tmp/two/exit"; out=$(FCC_HUD_FORCE_ALIVE='' hud)
 hasnt 'two'
 rm "$tmp/two/exit"
@@ -77,6 +83,10 @@ has 'FCC swarm · 1 done'
 hasnt '✗'
 printf 'name=fix-1-r\n' >> "$tmp/fix-1b/meta"; out=$(hud)  # what `retry` calls it
 hasnt '✗'
+# The good retry leaves after two minutes, and does not bring the failure back.
+touch -d '-5 minutes' "$tmp/fix-1/exit"; touch -d '-130 seconds' "$tmp/fix-1b/exit"; out=$(FCC_HUD_FORCE_ALIVE='' hud)
+hasnt 'fix-1'; hasnt 'failed'
+touch "$tmp/fix-1/exit" "$tmp/fix-1b/exit"
 # Another task under the same name in the same folder is another job; a task may be a list.
 printf '[swarm rules]\n- Do not commit.\n\n- Paint the door\n- Close it\n' > "$tmp/fix-1b/prompt.txt"; out=$(hud)
 has '1 failed · 1 done'
@@ -95,4 +105,18 @@ has '✗ job-of-1'
 for i in 1 2; do worker "rev$i" $'dir=/a/shop\nname=review'; printf 'Review the branch.\nFocus %s\n' "$i" > "$tmp/rev$i/prompt.txt"; echo 1 > "$tmp/rev$i/exit"; done
 out=$(hud)
 has '3 failed · 5 done'
+# Jobs in the cloud: a good one leaves after two minutes, any other end after ten.
+rm -rf "${tmp:?}"/*; mkdir "$tmp/.server"; export FCC_HUD_FORCE_ALIVE=''
+job() { printf 'script=/x/fcc-cloud\nname=%s\nsession=s\nmodel=sonnet\nstate=%s\nsince=%s\n' "$1" "$1" "$(($(date +%s) - $2))" > "$tmp/.server/1229-120000-$1-00aa"; }
+for state in done failed lost stopped; do
+  job "$state" 100; out=$(hud); has "$state"
+  job "$state" 130; out=$(hud); if [[ $state == done ]]; then [[ -z $out ]] || { echo "a good job stays: $out"; exit 1; }; else has "$state"; fi
+  job "$state" 610; out=$(hud); [[ -z $out ]] || { echo "$state stays: $out"; exit 1; }
+  rm "$tmp/.server"/*
+done
+# The view of one wave keeps all it started.
+wave="7-$(($(date +%s) - 1000))"
+for i in 0 1; do worker "end$i" "hud_wave=$wave"; echo "$i" > "$tmp/end$i/exit"; touch -d '-15 minutes' "$tmp/end$i/exit"; done
+out=$(bin/claude-fcc-hud --frame "$wave" <<< '{"session_id":"s"}')
+has 'end0'; has 'end1'; has '2/2'
 echo 'HUD look checks passed'
