@@ -178,16 +178,24 @@ take() (  # ID
   echo "started=$(date +%s)" >> "$ROOT/$1/job"; rm -f "$ROOT/$1/queued"
 ) 9>> "$ROOT/.lock"
 
+# What the list on claude.ai/code shows. Without a name every machine for tests is called "Test execution" there.
+# Plain letters only: it goes through the command line of a shell that may not know the quoting of others.
+title() {  # ID
+  local repo; repo=$(basename -- "$(get "$1" url)" .git)
+  if [[ $(get "$1" kind) == host ]]; then echo "Tests - $repo ${1:0:2}-${1:2:2} ${1:5:2}:${1:7:2}"
+  else echo "$repo - $(get "$1" name)"; fi
+}
+
 # Start the session of a job that has a place. `claude --cloud` wants a terminal: script gives it one. The brief goes
 # through a file, not through the command line of a shell.
 # 75 from the claude program: this computer has no memory for one more just now. The job goes back into the line.
 launch() {  # ID → 0 started, 75 later, 1 refused
   local dir=$ROOT/$1 session rc=1 pid as
-  printf '%s\n' 'exec "$1" --model "$2" --cloud "$(cat "$3")"' > "$dir/start.sh"
+  printf '%s\n' 'exec "$1" --model "$2" --cloud "$(cat "$3")" --name "$4"' > "$dir/start.sh"
   if cd -- "$(get "$1" tree)" 2> "$dir/start.log" && account_of "$1" > "$dir/start.log"; then
     # One plain command, so that $! is timeout itself and a kill reaches everything under it.
     "${as[@]}" TERM=xterm-256color timeout -k 5 "${FCC_CLOUD_START:-90}" script -qec \
-      "$(printf '%q ' bash "$dir/start.sh" "$CLAUDE" "$(get "$1" model)" "$dir/brief")" /dev/null < /dev/null > "$dir/start.log" 2>&1 &
+      "$(printf '%q ' bash "$dir/start.sh" "$CLAUDE" "$(get "$1" model)" "$dir/brief" "$(title "$1")")" /dev/null < /dev/null > "$dir/start.log" 2>&1 &
     pid=$!
     # A folder this account has never opened: claude asks whether to trust it. That is for its owner to answer.
     while kill -0 "$pid" 2>/dev/null; do
