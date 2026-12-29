@@ -30,8 +30,7 @@ def test_locks_and_pr_share_one_task_without_granting_controls() -> None:
     assert not lane_rows(REPO, "Shop", locks, [], {merged["id"]: merged})
     [latest] = lane_rows(REPO, "Shop", locks, [dict(pr, number=43), pr], previous)
     assert latest["pr"] == 43
-    [lost] = lane_rows(REPO, "Shop", Counter(), [], previous)
-    assert lost["status"] != "done"
+    assert not lane_rows(REPO, "Shop", Counter(), [], previous)
     assert not lane_rows(
         REPO, "Shop", Counter(), [dict(pr, isCrossRepository=True)], {}
     )

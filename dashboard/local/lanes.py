@@ -81,13 +81,17 @@ def lane_rows(
                     pr["state"]
                 ],
             )
+            if pr["state"] != "OPEN":
+                row["note"] = "GitHub · " + (
+                    "Beolvasztva" if pr["state"] == "MERGED" else "Lezárva"
+                )
         result[key] = row
     for key, old in previous.items():
         if (
             key.startswith("gx-")
             and old.get("project") == repo
             and key not in result
-            and old["status"] in ("running", "review")
+            and old["status"] == "running"
         ):
             result[key] = dict(
                 old, status="blocked", note="Nincs aktív foglalás vagy igazolt lezárás."

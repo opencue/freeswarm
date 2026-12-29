@@ -26,7 +26,9 @@ targets: dict[str, tuple[Path, list[str]]] = {}
 
 
 def pull_requests(previous: dict[str, Row]) -> tuple[list[Row], list[str]]:
-    fields = " ".join(f"pr{n}:pullRequest(number:{n}){{state}}" for n in PRS)
+    fields = " ".join(
+        f"pr{n}:pullRequest(number:{n}){{state headRefName}}" for n in PRS
+    )
     lanes = config.get("lanes")
     if not PRS and not lanes:
         return [], []
@@ -36,7 +38,16 @@ def pull_requests(previous: dict[str, Row]) -> tuple[list[Row], list[str]]:
     owner, name = repo_name.split("/")
     roots = []
     if lanes:
-        roots, counts = snapshot(Path(lanes["root"]), repo_name)
+        try:
+            roots, counts = snapshot(Path(lanes["root"]), repo_name)
+        except (OSError, subprocess.SubprocessError, KeyError, TypeError, ValueError):
+            print(
+                "GitGuardex unavailable; syncing configured PRs only", file=sys.stderr
+            )
+            lanes = None
+            if not PRS:
+                return [], []
+    if lanes:
         tracked = {
             r["pr"]
             for k, r in previous.items()
@@ -78,6 +89,8 @@ def pull_requests(previous: dict[str, Row]) -> tuple[list[Row], list[str]]:
         for n, (agent, title, note) in PRS.items()
     ]
     if lanes:
+        for n in PRS:
+            counts.pop(repo[f"pr{n}"]["headRefName"], None)
         pulls = repo["open"]["nodes"] + [
             repo[f"tracked{n}"] for n in sorted(tracked, reverse=True)
         ]
@@ -87,7 +100,7 @@ def pull_requests(previous: dict[str, Row]) -> tuple[list[Row], list[str]]:
                 lanes["run"],
                 counts,
                 [p for p in pulls if p and p["number"] not in PRS],
-                previous,
+                {key: r for key, r in previous.items() if r.get("pr") not in PRS},
             )
         )
     return rows, roots
@@ -186,10 +199,22 @@ def main() -> None:
     previous = state.get("rows", {})
     now = int(time.time())
     since = max(state.get("since", now - 60), now - 1800)
-    rows = list(state.get("pending", {}).values())
     scope = [config.get("repo"), config.get("lanes")]
     if state.get("scope") != scope:
         state.update(scope=scope, roots=[], github=0)
+        state["pending"] = {
+            k: v
+            for k, v in state.get("pending", {}).items()
+            if not k.startswith(("pr-", "gx-"))
+        }
+    state["pending"] = {
+        k: v
+        for k, v in state.get("pending", {}).items()
+        if not k.startswith(("pr-", "gx-"))
+        or (k.startswith("pr-") and v.get("pr") in PRS)
+        or (k.startswith("gx-") and v.get("pr") not in PRS)
+    }
+    rows = list(state["pending"].values())
     if now >= state.get("github", 0) or (
         config_file.exists() and config_file.stat().st_mtime > state.get("since", 0)
     ):
