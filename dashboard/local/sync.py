@@ -195,16 +195,18 @@ def main() -> None:
         except (OSError, subprocess.SubprocessError, KeyError, TypeError, ValueError):
             print("GitHub nem elérhető, a korábbi állapot megmarad.", file=sys.stderr)
             state["github"] = now + 90
+    targets.clear()
     try:
         rows.extend(worker_rows(previous, since))
     except OSError:
+        targets.clear()
         print("A helyi FreeSwarm-állapot nem elérhető.", file=sys.stderr)
         rows.extend(row for key, row in previous.items() if key.startswith("fcc-"))
     changed = [row for row in rows if previous.get(row["id"]) != row]
     changed.sort(
         key=lambda row: (
-            row["id"] not in targets,
             row["id"] in state.get("rejected", []),
+            row["id"] not in targets,
         )
     )
     batch = changed[:40]

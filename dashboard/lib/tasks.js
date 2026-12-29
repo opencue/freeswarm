@@ -42,7 +42,7 @@ export function publish(rows,owner) {
       if (old?.approval && old.approval===row.approval) next.decision=old.decision
       if (old?.command && old.command.until>Date.now() && old.status===row.status &&
           old.startedAt===next.startedAt && row.controls?.includes(old.command.op)) next.command=old.command
-      if (old?.receipt) next.receipt=old.receipt
+      if (old?.receipt && old.startedAt===next.startedAt) next.receipt=old.receipt
       tasks.set(row.id,next)
     }
     const value=retain([...tasks.values()])
@@ -102,7 +102,7 @@ export function deliver(current,body) {
       Object.assign(task,transition(task,{...task,status:body.status,note:body.note}))
       return {value:tasks,result:{status:200,events:[body.status]}}
     }
-    if (body.action==='receipt' && task.receipt?.nonce===body.nonce && task.receipt.status==='accepted' && task.receipt.until>Date.now()) {
+    if (body.action==='receipt' && task.receipt && task.receipt.nonce===body.nonce && task.receipt.status==='accepted') {
       task.receipt.status=body.ok===true?'done':'failed'
       return {value:tasks,result:{status:200}}
     }

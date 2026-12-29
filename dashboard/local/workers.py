@@ -203,9 +203,23 @@ def execute(path: Path, op: str, message: str) -> bool:
             subprocess.run(
                 ["systemctl", "--user", "thaw", scope], check=True, timeout=5
             )
-            subprocess.run(
-                ["systemctl", "--user", "stop", timer + ".timer"], check=True, timeout=5
+            result = subprocess.run(
+                ["systemctl", "--user", "stop", timer + ".timer"], timeout=5
             )
+            if result.returncode:
+                state = subprocess.check_output(
+                    [
+                        "systemctl",
+                        "--user",
+                        "show",
+                        "--value",
+                        "-p",
+                        "LoadState",
+                        timer + ".timer",
+                    ],
+                    timeout=5,
+                )
+                return state.strip() == b"not-found"
             return True
         try:
             subprocess.run(
@@ -271,9 +285,25 @@ def dispatch(targets: dict[str, tuple[Path, list[str]]]) -> None:
             continue
         ok = False
         try:
-            if action["op"] in allowed:
+            started = next(
+                (
+                    v[8:]
+                    for v in metadata(path / "meta").splitlines()
+                    if v.startswith(b"started=")
+                ),
+                b"",
+            )
+            if (
+                action["op"] in allowed
+                and started.isdigit()
+                and len(started) == 10
+                and iso(int(started)) == action.get("start")
+            ):
                 ok = execute(path, action["op"], action.get("message", ""))
         except (OSError, subprocess.SubprocessError):
             ok = False
         finally:
-            rpc("receipt", task, {"nonce": request["nonce"], "ok": ok})
+            try:
+                rpc("receipt", task, {"nonce": request["nonce"], "ok": ok})
+            except (OSError, subprocess.SubprocessError):
+                print("Worker acknowledgement unavailable; no replay")

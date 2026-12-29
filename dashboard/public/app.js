@@ -293,8 +293,8 @@ function actionLine(t,text){
   if(t.files?.length)text.append(node('span',t.files.join(' · '),'files'))
   const details=[t.model,t.inputTokens!=null||t.outputTokens!=null?((t.inputTokens??0)+(t.outputTokens??0)).toLocaleString('hu-HU')+' token':null]
   if(t.approval)details.push(t.approval,t.decision==='approve'?'Jóváhagyva':t.decision==='reject'?'Elutasítva':'Döntésre vár')
-  if(t.pending) details.push('Küldésre vár')
-  else if(t.receipt)details.push(({accepted:'Átvéve',done:'Végrehajtva',failed:'Sikertelen'})[t.receipt])
+  if(t.pending) details.push(t.receipt==='accepted'?'Végrehajtás folyamatban':'Küldésre vár')
+  else if(t.receipt)details.push(({accepted:'Nincs visszaigazolás',done:'Végrehajtva',failed:'Sikertelen'})[t.receipt])
   if(details.some(Boolean))text.append(node('div',details.filter(Boolean).join(' · '),'mono'))
   if(!controlEnabled||t.pending)return
   const actions=t.approval&&!t.decision?['approve','reject']:(t.controls||[])
