@@ -1,0 +1,32 @@
+f1f839b91f6c39792358bc28c45bdb1b688a8fec
+ok: output, exit code, reuse and signatures
+ok: only commits that are on GitHub
+ok: no result is never a pass
+ok: places, and a stopped test
+ok: the last place for another repository, and packing
+ok: tests kept apart, or alone
+ok: a machine without a sign of life
+ok: a deleted branch ends the test
+ok: the profile that knows the repository
+ok: the account with which authmux opened Claude Code
+ok: a dead caller holds no place
+ok: idle machine ends and is cleaned
+ok: detached tests go on without their caller
+== cloud-test exit=0
+HUD look checks passed
+== hud-look exit=0
+ok: output, exit code, reuse and signatures
+ok: only commits that are on GitHub
+ok: no result is never a pass
+ok: places, and a stopped test
+ok: the last place for another repository, and packing
+ok: tests kept apart, or alone
+ok: a machine without a sign of life
+ok: a deleted branch ends the test
+ok: the profile that knows the repository
+ok: the account with which authmux opened Claude Code
+rm: cannot remove '/fcc-cloud/cache/cloud-test.RKb3Xa/gone/.git/objects': Directory not empty
+ok: a dead caller holds no place
+ok: idle machine ends and is cleaned
+ok: detached tests go on without their caller
+== cloud-test exit=0
