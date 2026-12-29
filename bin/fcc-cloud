@@ -37,6 +37,17 @@ detached() { [[ -f $ROOT/$1/detach ]]; }
 active() {  # ID
   if detached "$1"; then [[ ! -s $ROOT/$1/state ]] && (( $(date +%s) <= $(get "$1" started) + $(get "$1" time) + 900 )); else alive "$1"; fi
 }
+# The window that started something, for the HUD. Without one (a timer, a plain terminal) it is empty: every HUD shows it then.
+owner() { local o=${FCC_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-${CODEX_THREAD_ID:-}}}; printf '%s' "${o//[[:cntrl:]]/}"; }
+shown() { printf '%s' "${1:0:300}" | LC_ALL=C tr -s '\000-\037\177' ' '; }  # COMMAND, as one line
+# A test without a place ends with 75 and its caller tries again: the HUD shows it as waiting meanwhile.
+waits() {  # 0|1 COMMAND
+  local f since; f=$ROOT/.waits/$(printf '%s\n' "$(owner)" "$PWD" "$2" | sha256sum | cut -c1-16)
+  (( $1 )) || { rm -f -- "$f"; return 0; }
+  mkdir -p "$ROOT/.waits" && find "$ROOT/.waits" -type f -mmin +5 -delete
+  since=$(sed -n 's/^started=//p' "$f" 2>/dev/null)
+  printf 'owner=%s\nstarted=%s\ncmd=%s\n' "$(owner)" "${since:-$(date +%s)}" "$(shown "$2")" > "$f.$$" && mv -f "$f.$$" "$f" || true
+}
 known() { [[ ${1:-} =~ $ID && -f $ROOT/$1/job ]] || die "unknown job: ${1:-}"; }
 # Sets `as`, the start of a claude command on the account the job was queued with. The window that wakes the line may be on
 # another account: its folder is never used instead.
@@ -550,9 +561,9 @@ cmd_swarm() {
 }
 # The record by which the HUD and `fcc-worker status` know a job, also when nobody went through fcc-worker (which writes its own over it).
 on_hud() {  # ID
-  local list who=${FCC_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-${CODEX_THREAD_ID:-}}}; list=$(dirname "$ROOT")/.server
+  local list; list=$(dirname "$ROOT")/.server
   mkdir -p "$list" && printf 'script=%s\ndir=%s\nname=%s\nsession=%s\nmodel=%s\naccess=%s\nstate=queued\nsince=%s\n' "$(realpath "$0")" "$PWD" \
-    "$(get "$1" name)" "${who//[[:cntrl:]]/}" "$(get "$1" model)" "$(get "$1" access)" "$(date +%s)" > "$list/$1" || true
+    "$(get "$1" name)" "$(owner)" "$(get "$1" model)" "$(get "$1" access)" "$(date +%s)" > "$list/$1" || true
 }
 
 # ── A test for a caller who waits ───────────────────────────────────────────────────────────────
@@ -935,6 +946,7 @@ take_test() (  # attempt → test host new
   mkdir "$ROOT/$id" &&
     printf 'kind=test\nname=test\ncaller=%s\nsince=%s\nurl=%s\nstore=%s\nbase=%s\ntime=%s\nstarted=%s\nhost=%s\n' \
       "$$" "$(since "$$")" "$url" "$store" "$sha" "$secs" "$(date +%s)" "$host" > "$ROOT/$id/job" || exit 96
+  printf 'owner=%s\ncmd=%s\n' "$(owner)" "$(shown "$2")" >> "$ROOT/$id/job"
   find "$ROOT" -maxdepth 1 \( -name '.tests-20*' -o -name '.tokens-20*' \) -mtime +30 -delete
   echo "$id $host $new"
 ) 9>> "$ROOT/.lock"
@@ -1033,7 +1045,8 @@ cmd_test() {
   config=${notes##*$'\n'}; notes=${notes%"$config"} account=$(whose "$config")
   for attempt in 0 1 2 3; do
     # A detached test that is over may still hold the place nobody got: the next caller finds it free.
-    choice=$(take_test "$attempt") || { rc=$?; (( rc != 75 )) || sweep_tests > /dev/null 2>&1 < /dev/null & return "$rc"; }
+    choice=$(take_test "$attempt" "$1") || { rc=$?; (( rc != 75 )) || waits 1 "$1"; (( rc != 75 )) || sweep_tests > /dev/null 2>&1 < /dev/null & return "$rc"; }
+    waits 0 "$1"
     read -r id host new <<< "$choice"
     # Beside the test: a GitHub that is slow for others does not hold it up. A new machine may have taken the place of another.
     (( attempt && ! new )) || sweep_tests > /dev/null 2>&1 < /dev/null &

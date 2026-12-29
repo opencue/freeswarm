@@ -217,6 +217,7 @@ echo "ok: no result is never a pass"
 
 "$worker" test "touch $tmp/began; until [ -e $tmp/go-on ]; do sleep .2; done; touch $tmp/ended" > /dev/null 2> "$tmp/began.err" & pid=$!
 for _ in $(seq 100); do [[ ! -e $tmp/began ]] || break; sleep .2; done; [[ -e $tmp/began ]] || fail "it did not begin"
+echo '{"session_id":"test"}' | FCC_LANG=en NO_COLOR=1 COLUMNS=160 "$bin/claude-fcc-hud" > "$tmp/hud"; grep -q '1 running' "$tmp/hud" && grep -q 'touch .*began' "$tmp/hud" || fail "a running test is not on the HUD: $(cat "$tmp/hud")"
 host=$(basename "$(ls -d "$cloud"/*-host-*)")
 secret=$(sed -n 2p "$cloud/$host/key"); [[ ${#secret} == 64 ]] && ! grep -qF -- "$secret" "$cloud/$host/brief" || fail "key"
 if git --git-dir="$tmp/hub.git" rev-list --objects --all --no-object-names | git --git-dir="$tmp/hub.git" cat-file --batch |
@@ -238,6 +239,9 @@ id=$(basename "$(ls -d "$cloud"/*-test-*)")
 "$worker" test "touch $tmp/second; until [ -e $tmp/release ]; do sleep .2; done" > /dev/null 2> "$tmp/second.err" & second=$!
 soon '[[ -e $tmp/second ]]' && [[ $(hosts | wc -l) == 1 ]] || fail "not beside the first"
 FCC_CLOUD_MACHINES=1 run true; [[ $rc == 75 ]] && grep -q 'no place now' "$tmp/err" || fail "machine limit"
+hud() { echo "{\"session_id\":\"$1\"}" | FCC_LANG=en NO_COLOR=1 COLUMNS=160 "$bin/claude-fcc-hud" > "$tmp/hud"; }
+hud test; grep -q 'waiting for a test machine · true' "$tmp/hud" || fail "a test that waits is not on the HUD: $(cat "$tmp/hud")"
+hud other; ! grep -q 'waiting for a test machine' "$tmp/hud" || fail "it is on the HUD of another window"
 FCC_CLOUD_PER_MACHINE=5 run true; [[ $rc == 0 && $(hosts | wc -l) == 2 ]] || fail "no second machine"
 FCC_CLOUD_PER_MACHINE=1 run true; [[ $rc == 0 && $(hosts | wc -l) == 2 ]] || fail "free second machine"
 FCC_CLOUD_TEST_MODEL=other run true; [[ $rc == 0 && $(hosts | wc -l) == 2 ]] || fail "idle machine was not replaced"

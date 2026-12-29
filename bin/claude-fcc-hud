@@ -14,6 +14,7 @@ the first line of its answer.
 Reads the status-line JSON on stdin (session_id) and ~/.fcc/workers/<id>/
 (meta, pid, exit, out.json stream-json log) written by ~/.local/bin/fcc-worker.
 """
+import contextlib
 import hashlib
 import math
 import json
@@ -1445,7 +1446,8 @@ def server_rows():
         return
     for record in records:
         info = meta(record)
-        if info.get("session") != session and not os.environ.get("FCC_HUD_ALL"):
+        # One that nobody's window started is on every HUD: nothing runs unseen.
+        if info.get("session") not in (session, "") and not os.environ.get("FCC_HUD_ALL"):
             continue
         state = info.get("state", "")
         since = int(info["since"]) if re.fullmatch(r"[0-9]{1,12}", info.get("since", "")) else int(now)
@@ -1483,8 +1485,38 @@ def server_rows():
             pass
 
 
+def test_rows():
+    """Tests in the cloud (`fcc-worker test`): those that run, and those that found no free machine and are tried again."""
+    cloud, now = ROOT / ".cloud", time.time()
+    def number(info, key):
+        return int(info[key]) if re.fullmatch(r"[0-9]{1,12}", info.get(key, "")) else int(now)
+    def here(pid):
+        return re.fullmatch(r"[0-9]{1,10}", pid) and Path(f"/proc/{pid}").exists()
+    found = []
+    for folder in cloud.glob("*-test-*"):
+        info = meta(folder / "job")
+        with contextlib.suppress(OSError):
+            if info.get("kind") == "test" and not ((folder / "state").exists() and (folder / "state").stat().st_size):
+                over = now > number(info, "started") + number(info, "time") + 900
+                if (not over) if (folder / "detach").exists() else here(info.get("caller", "")):
+                    found.append((info, False))
+    for record in (cloud / ".waits").glob("*"):
+        with contextlib.suppress(OSError):
+            if "." not in record.name and now - record.stat().st_mtime < 90:
+                found.append((meta(record), True))
+    for info, waiting in sorted(found, key=lambda f: number(f[0], "started")):
+        if info.get("owner", "") not in (session, "") and not os.environ.get("FCC_HUD_ALL"):
+            continue
+        act = clean(info.get("cmd", ""), 200) or L("teszt", "test")
+        if waiting:
+            act = L("⏳ szabad tesztgépre vár · ", "⏳ waiting for a test machine · ") + act
+        yield (L("teszt", "test"), "Claude · ☁️", "claude", [act], "", 0.0, now - number(info, "started"), "", "", "", "", "", "",
+               {"done": None, "claude": "", "short": "", "stuck": False, "server": True, "waits": waiting, "cloud": True, "ago": 0, "tokens": ""})
+
+
 if not wave:
     rows += server_rows()
+    rows += test_rows()
 if not rows:
     if wave:
         print(json.dumps({"lines": ["FCC swarm · starting…"], "ids": [], "finished": True}))
