@@ -580,7 +580,7 @@ lean_access() {
 can_edit() { [[ ,$1, =~ ,(Write|Edit|MultiEdit|NotebookEdit)[,\(] ]]; }
 
 task_class() {
-  if grep -qiE '\b(translat(e|ion|ing)|locali[sz](e|ation)|fordítás|fordíts|i18n)\b' <<< "$1"; then echo translation
+  if grep -qiE '^[[:space:]]*(translate (the )?(labels|strings|messages|text|captions|copy)|fordíts(d)? (le )?((a|az) )?(szöveg(ek)?et|címkéket|üzeneteket))\b' <<< "$1"; then echo translation
   elif grep -qiE '\b(debug(ging)?|root causes?|hibakeresés|race conditions?)\b' <<< "$1"; then echo debug
   elif grep -qiE '\b(review|audit|ellenőrzés)\b' <<< "$1"; then echo review
   elif [[ $2 == write ]] || can_edit "$2"; then echo write
@@ -919,6 +919,7 @@ cmd_exec() {
       fi
       [[ ! -e $w/ctl.stop ]] || { echo 130 > "$w/exit"; return; }
       lane=claude
+      meta_set "$w" planned_account "$planned_account"
       if [[ $planned_account == codex:* ]]; then meta_set "$w" planned_route codex
       else meta_set "$w" planned_route claude
       fi
@@ -1981,7 +1982,8 @@ mem_wait() {
 # polling window, not a permanent reservation for a blocked or pinned job.
 yield_slot() {
   local current other d id mine=0 theirs
-  (( yielded == 0 && ${#waiting[@]} && ${#sessions[@]} )) || return 1
+  # A planned first attempt must not lose a free slot and then spend quota.
+  (( ! ${plan_start:-0} && ! yielded && ${#waiting[@]} && ${#sessions[@]} )) || return 1
   current=$(meta_get "$w" session)
   for id in "${sessions[@]}"; do
     [[ $id != "$current" ]] || (( ++mine ))
@@ -2962,14 +2964,15 @@ cmd_swarm() {
   [ -f "$file" ] || die "usage: fcc-worker swarm -f FILE [--lean] [--no-rules] [-F off] [-t SECONDS] [-w|--wait] [-c CMD]"
   local rows
   if (( plan )); then
-    rows=$(python3 -I "${worker_path%/*}/fcc-split" < "$file") || die "invalid planner tasks"
+    rows=$(python3 -I "${worker_path%/*}/fcc-split" --numbered < "$file") || die "invalid planner tasks"
   else
     rows=$(cat -- "$file") || die "cannot read tasks"
   fi
   local kinds=() names=() dirs=() access=() tasks=() line kind name d acc task n=0
   local checks=() dir_ids=() linenos=() row_check engine dir_id design_model=claude here=0 there="" there_of="" cloudy
   while IFS= read -r line || [ -n "$line" ]; do
-    n=$((n + 1))
+    if (( plan )); then n=${line%%$'\t'*}; line=${line#*$'\t'}
+    else n=$((n + 1)); fi
     [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
     IFS='|' read -r kind name d acc task <<< "$line"
     kind=$(trim "$kind"); name=$(trim "$name"); d=$(trim "$d"); acc=$(trim "$acc"); task=$(trim "$task")

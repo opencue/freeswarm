@@ -37,6 +37,7 @@ with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, FCC_CLAUDE_MAX
     assert judge([], False) == "unknown"
     assert judge([(40, near, False), (60, late, False)], False) == f"ok 60 {late}"
     assert judge([(90, near, False)], False) == f"full {near}"
+    assert judge([(89.6, near, False)], False) == f"ok 89 {near}"
 
     def no_probe(*args):
         raise AssertionError("unexpected live quota probe")

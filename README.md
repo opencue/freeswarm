@@ -171,6 +171,9 @@ reported tokens. Otherwise it keeps the existing selection. Set
 `FCC_TASK_ROUTING=round-robin` to skip this preference. Subscription accounts
 near reset get a small preference without relaxing the usage cutoff.
 `fcc-accounts quota` reads cached remaining percentages only; null means unknown.
+The expanded live HUD shows active workers and waiters, the best cached
+remaining quota per provider in parentheses (— if unknown), RAM and CPU.
+It refreshes balances every 30 seconds without sending model requests.
 
 The default is free-only unless the owner puts `enabled` in
 `~/.config/freeswarm/planner`. Remove that file to opt out or pass `--lean`

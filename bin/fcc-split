@@ -5,23 +5,24 @@ import re
 import sys
 
 
-def expand(text):
+def expand(text, numbered=False):
     if "\0" in text:
         raise ValueError("NUL in task file")
     rows = []
     names = set()
     generated = set()
     for n, line in enumerate(text.split("\n"), 1):
+        prefix = f"{n}\t" if numbered else ""
         fields = line.split("|", 4)
         if len(fields) != 5 or line.lstrip(" \t").startswith("#"):
-            rows.append(line)
+            rows.append(prefix + line)
             continue
         kind, name, directory, access, task = (s.strip(" \t\r") for s in fields)
         if name in generated:
             raise ValueError(f"line {n}: duplicate split name")
         names.add(name)
         if not re.match(r"@split(?:[ \t]|$)", task):
-            rows.append(line)
+            rows.append(prefix + line)
             continue
         if kind != "simple" or access != "read" or not name:
             raise ValueError(f"line {n}: @split requires a named simple read row")
@@ -44,12 +45,12 @@ def expand(text):
                 raise ValueError(f"line {n}: split name too long or already used")
             names.add(child)
             generated.add(child)
-            rows.append(f"simple | {child} | {directory} | read | {item}")
+            rows.append(f"{prefix}simple | {child} | {directory} | read | {item}")
     return "\n".join(rows)
 
 
 if __name__ == "__main__":
     try:
-        sys.stdout.buffer.write(expand(sys.stdin.buffer.read().decode()).encode())
+        sys.stdout.buffer.write(expand(sys.stdin.buffer.read().decode(), sys.argv[1:] == ["--numbered"]).encode())
     except ValueError as error:
         sys.exit(f"fcc-split: {error}")

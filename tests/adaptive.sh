@@ -3,7 +3,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source <(sed -n '/^yield_slot() {/,/^}/p; /^task_class() {/,/^}/p; /^can_edit() {/p' bin/fcc-worker)
-[[ $(task_class 'Fordíts németre' write) == translation ]]
+[[ $(task_class 'Fordítsd le a szöveget németre' write) == translation ]]
+[[ $(task_class 'Translate the parser from Python to Rust' write) == write ]]
+[[ $(task_class 'Implement an i18n framework' write) == write ]]
 [[ $(task_class 'debug race conditions' read) == debug ]]
 [[ $(task_class 'review diff' read) == review ]]
 [[ $(task_class 'change heading' write) == write ]]
@@ -22,8 +24,10 @@ meta_get() {
   esac
 }
 yielded=0
+plan_start=0
 sessions=(first first second)
 yield_slot
+if plan_start=1 yield_slot; then exit 1; fi
 yielded=1
 if yield_slot; then exit 1; fi
 yielded=0

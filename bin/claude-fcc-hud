@@ -119,6 +119,30 @@ def worker_view(card, mode, entries, width, height, offset, message):
     return lines, offset, hits, min(12, max(4, len(body)+3))
 
 
+def capacity_line(counts, quota, previous_cpu):
+    """Local counters only. A missing measurement is not a zero balance."""
+    parts = []
+    for name in ("Codex", "Claude"):
+        left = quota.get(name.lower())
+        remaining = f"{left}%" if type(left) is int and 0 <= left <= 100 else "—"
+        parts.append(f"{name} {counts.get(name, 0)} ({remaining})")
+    parts += [f"FCC {counts.get('FCC', 0)}", L("vár", "waiting") + f" {counts.get('queued', 0)}"]
+    cpu = None
+    try:
+        mem = dict(re.findall(r"^(MemTotal|MemAvailable):\s+(\d+)", Path("/proc/meminfo").read_text(), re.M))
+        total, available = int(mem["MemTotal"]), int(mem["MemAvailable"])
+        parts.append(f"RAM {(total-available)/1048576:.1f}/{total/1048576:.1f} GiB")
+        with open("/proc/stat") as stats:
+            ticks = list(map(int, stats.readline().split()[1:9]))
+        cpu = sum(ticks), sum(ticks[3:5])
+        if previous_cpu and cpu[0] > previous_cpu[0]:
+            busy = 1 - (cpu[1] - previous_cpu[1]) / (cpu[0] - previous_cpu[0])
+            parts.append(f"CPU {min(1, max(0, busy)):.0%}")
+    except (OSError, KeyError, ValueError):
+        pass
+    return " · ".join(parts), cpu
+
+
 def watch_live():
     """Interactive mode runs only inside the Codex-owned tmux split."""
     import select
@@ -145,6 +169,7 @@ def watch_live():
     snapshot = []
     notified = None
     offset = first = 0
+    quota, refresh_at, previous_cpu = {}, 0, None
     try:
         while True:
             try:
@@ -247,7 +272,18 @@ def watch_live():
             elif compact:
                 lines = lines[:1]
                 ids = []
-            target = min(12, max(2, room+height-8), detail_height if mode else 1 if compact else max(2, len(lines)))
+            footer = ""
+            if not mode and not compact and data.get("running"):
+                if time.monotonic() >= refresh_at:
+                    refresh_at = time.monotonic() + 30
+                    try:
+                        raw = subprocess.check_output([sys.executable, "-I", here / "fcc-accounts", "quota"],
+                                                      stderr=subprocess.DEVNULL, timeout=1)
+                        quota = json.loads(raw)
+                    except (OSError, ValueError, subprocess.SubprocessError):
+                        quota = {}
+                footer, previous_cpu = capacity_line(data.get("counts", {}), quota, previous_cpu)
+            target = min(12, max(2, room+height-8), detail_height if mode else 1 if compact else max(2, len(lines) + bool(footer)))
             if not zoom and (x, cols, y+room+1) == (left, width, top) and height != target:
                 subprocess.run(["tmux", "resize-pane", "-t", leader, "-y", str(max(1, room+height-target))],
                                stderr=subprocess.DEVNULL)
@@ -262,6 +298,10 @@ def watch_live():
                 ids = ids[first:first+count]
             elif not selected:
                 first = 0
+            if footer and len(lines) < height:
+                lines.append(paint(footer[:width], "2"))
+            elif footer and len(lines) == height and len(ids) < len(lines)-1:
+                lines[-1] = (lines[-1] + " · " + footer)[:width]
             screen = "\n".join(lines[:height])
             if (width, height, screen) != previous:
                 print("\033[H\033[2J" + screen, end="", flush=True)
@@ -1317,7 +1357,7 @@ for worker, info, done, _ in found_workers:
     rows.append((shown_name(info.get("name") or worker.name, info.get("dir", "")), model, phase, act, label, quiet,
                  (done[1] if done else time.time()) - started, diag_label(info), think, text, model_raw, sent, info.get("endpoint", "local"),
                  {"done": done and done[0], "claude": who if claude else "", "short": short, "task": task_line(worker), "ago": time.time() - done[1] if done else 0,
-                  "worker": worker, "started": started, "batch": info.get("hud_wave"), "route": route_note,
+                  "worker": worker, "started": started, "batch": info.get("hud_wave"), "route": route_note, "provider": route,
                   "file": focus.get("file"), "part": part, "queued": (worker / "queued").exists(),
                   "read_only": bool(re.fullmatch(r"(Read|Glob|Grep)(,(Read|Glob|Grep))*", allow))
                                and info.get("check") != "1" and bool(done and re.fullmatch(r"[1-9]\d*", done[0])),
@@ -1604,7 +1644,11 @@ if wave:
         space = max(1, space - len(meter))
         lines.append(f"{mark} {job}  {meter}{paint(engine, '36')}  "
                      f"{color_counts(fit(current, space).ljust(space))}  {clock}")
-    print(json.dumps({"lines": lines, "card": card, "ids": [r[-1]["worker"].name for r in rows],
+    counts = {}
+    for row in running:
+        provider = "queued" if row[-1]["queued"] else row[-1]["provider"]
+        counts[provider] = counts.get(provider, 0) + 1
+    print(json.dumps({"lines": lines, "counts": counts, "card": card, "ids": [r[-1]["worker"].name for r in rows],
                       "batches": {r[-1]["worker"].name: r[-1]["batch"] for r in rows},
                       "finished": all(r[-1]["done"] is not None for r in rows),
                       "running": len(running), "success": ended == total, "failed": broken > 0}))

@@ -18,6 +18,8 @@ assert result.returncode == 0 and result.stdout == plain + (
     "simple | audit-1 | ./a b | read | Find A | B\nsimple | audit-2 | ./a b | read | List tests"
 )
 collision = "free | audit-2 | . | read | Inspect"
+numbered = subprocess.check_output([sys.executable, helper, "--numbered"], input=row + "\n# next", text=True)
+assert [line.split("\t")[0] for line in numbered.splitlines()] == ["1", "1", "2"]
 for invalid in (
     row.replace("read", "write"), row.replace("simple", "free"), row.replace("simple", "codex"),
     row.replace("audit", "a" * 48), row + "\n" + collision, collision + "\n" + row,

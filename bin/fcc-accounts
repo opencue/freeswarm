@@ -173,7 +173,7 @@ def judge(windows, refused):
         return "unknown"
     used = max(w[0] for w in windows)
     reset = max((int(w[1] or 0) for w in windows if w[0] == used), default=0)
-    return f"ok {round(used)} {reset}"
+    return f"ok {int(used)} {reset}"
 
 
 def json_lines(text):
@@ -292,7 +292,7 @@ def busy(kind):
     n = 0
     for meta in ROOT.glob("[0-9]*/meta"):
         try:
-            if not (meta.parent / "exit").exists() and f"account={kind}" in meta.read_text().splitlines():
+            if not (meta.parent / "exit").exists() and {f"account={kind}", f"planned_account={kind}"}.intersection(meta.read_text().splitlines()):
                 os.kill(int((meta.parent / "pid").read_text()), 0)
                 n += 1
         except (OSError, ValueError):
