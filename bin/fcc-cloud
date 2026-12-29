@@ -453,7 +453,7 @@ sweep_tests() {
       # The remote session owns this branch. Retain the receipt for a day
       # and never interpret an absent local caller as cancellation.
       local age=$(( $(date +%s) - $(get "$id" started) ))
-      if (( age <= 86400 || age <= $(get "$id" time) + 900 )); then
+      if (( age <= $(get "$id" time) + 900 )); then
         [[ -s $d/state ]] || (
           flock -n 8 || exit
           last=$(cat "$d/.polled" 2>/dev/null || echo 0)
@@ -463,6 +463,7 @@ sweep_tests() {
         ) 8>>"$d/.refresh" || :
         continue
       fi
+      (( age > 86400 )) || continue
     fi
     alive "$id" || arriving "$id" || ( cmd_clean "$id" ) > /dev/null 2>&1 ||
       echo lost 2>/dev/null > "$d/state"   # GitHub or the clone does not answer: it holds no place, and is tried again next time
@@ -558,9 +559,13 @@ cmd_test() {
     (( rc == 75 )) && return 75; die "no cloud session was started"
   fi
   if (( detach )); then
-    trap - INT TERM HUP
-    printf 'detached %s %s https://claude.ai/code/%s\n' "$id" "$sha" "$(get "$id" session)" ||
+    local session
+    session=$(get "$id" session)
+    [[ $session =~ ^session_[A-Za-z0-9]+$ ]] || die "receipt missing; inspect $id before resubmitting"
+    trap '' PIPE
+    printf 'detached %s %s https://claude.ai/code/%s\n' "$id" "$sha" "$session" ||
       die "receipt not delivered; inspect $id before resubmitting"
+    trap - INT TERM HUP PIPE
     return 0
   fi
   SECONDS=0 WATCHED=$id

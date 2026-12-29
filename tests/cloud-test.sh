@@ -184,6 +184,11 @@ touch "$tmp/full"; run --detach true
 [[ $rc == 75 && ! -s $tmp/out && -z $(branches) ]] || fail 'detached rejection left a job'
 rm "$tmp/full"
 touch "$tmp/silent"
+rc=0
+"$worker" test --detach true 2>"$tmp/broken" | head -c0 || rc=${PIPESTATUS[0]}
+[[ $rc == 96 ]] && grep -q 'receipt not delivered; inspect' "$tmp/broken" || fail 'lost receipt on closed pipe'
+lost=$(sed -n 's/.*receipt not delivered; inspect \([^ ]*\) before.*/\1/p' "$tmp/broken")
+bash "$bin/fcc-cloud" clean "$lost" || fail 'cannot recover lost receipt'
 run --detach -s "$(git rev-parse HEAD)" 'echo detached'
 read -r mode id head url < "$tmp/out"
 [[ $rc == 0 && $mode == detached && $head == "$(git rev-parse HEAD)" && $url == https://claude.ai/code/session_* ]] || fail 'missing handoff receipt'
