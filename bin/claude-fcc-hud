@@ -1075,6 +1075,19 @@ def worker_route(info):
     return "FCC"
 
 
+def fcc_overflow(info, route):
+    return route in ("Codex", "Claude") and info.get("planned_route") == route.lower()
+
+
+def token_subtotal(reports):
+    known = [u for u in reports if u]
+    if not known:
+        return "—", None
+    inputs, outputs, snapshots = map(sum, zip(*known))
+    suffix = "+" if snapshots or len(known) < len(reports) else ""
+    return f"{inputs + outputs:,}{suffix} tok", (inputs, outputs)
+
+
 def history(root, scope, mode):
     """Same-session records, ordered by start time, never by the worker ID."""
     from datetime import date
@@ -1103,15 +1116,18 @@ def history(root, scope, mode):
         if route != "FCC":
             model = route
         if mode in ("history", "duration"):
+            if mode == "history":
+                model = alias(model) + (" · FCC overflow" if fcc_overflow(info, route) else "")
             waves.setdefault(clean(batch), []).append((start, name, model, ok, duration))
         elif mode == "stats":
             for group, key in ((models, model), (workers, name)):
                 group.setdefault(key, []).append((ok, duration))
         elif 0 <= age < 7:
             usage = None if (job / "out.json").is_symlink() else hud_usage(job)
-            periods["Last 7 days"].append((route, usage))
+            entry = (route, usage, fcc_overflow(info, route))
+            periods["Last 7 days"].append(entry)
             if age == 0:
-                periods["Today"].append((route, usage))
+                periods["Today"].append(entry)
     lines = []
     if mode == "duration":
         from statistics import median
@@ -1123,7 +1139,7 @@ def history(root, scope, mode):
             stamp = time.strftime("%m-%d %H:%M", time.localtime(min(jobs)[0]))
             lines.append(f"{stamp} · {batch} · {sum(j[3] for j in jobs)}/{len(jobs)} ok")
             for _, name, model, ok, duration in sorted(jobs):
-                lines.append(f"  {'✓' if ok else '✗'} {name} · {alias(model)} · {timer(duration)}")
+                lines.append(f"  {'✓' if ok else '✗'} {name} · {model} · {timer(duration)}")
     elif mode == "stats":
         for title, group in (("Model", models), ("Worker", workers)):
             for key, jobs in sorted(group.items()):
@@ -1131,27 +1147,26 @@ def history(root, scope, mode):
                 lines.append(f"{title} {key} · {sum(ok for ok, _ in jobs)}/{len(jobs)} ok · avg {timer(avg)}")
     else:
         for label, jobs in periods.items():
-            measured = [u for _, u in jobs if u]
+            measured = [u for _, u, _ in jobs if u]
             inp, out, partial = map(sum, zip(*measured)) if measured else (0, 0, 0)
             mark = "+" if partial or len(measured) != len(jobs) else ""
             savings, breakdown = None, []
             for route in ("FCC", "Codex", "Claude", "Unavailable"):
-                reports = [u for r, u in jobs if r == route]
+                reports = [u for r, u, _ in jobs if r == route]
                 if not reports:
                     continue
-                known = [u for u in reports if u]
-                if not known:
-                    breakdown.append(f"{route}: —")
-                    continue
-                inputs, outputs, snapshots = map(sum, zip(*known))
-                suffix = "+" if snapshots or len(known) < len(reports) else ""
-                breakdown.append(f"{route}: {inputs + outputs:,}{suffix} tok")
-                if route == "FCC":
-                    savings = hud_savings(inputs, outputs)
+                subtotal, counts = token_subtotal(reports)
+                breakdown.append(f"{route}: {subtotal}")
+                if route == "FCC" and counts:
+                    savings = hud_savings(*counts)
             estimate = f" · ≈${savings:.3f} saved" if savings is not None else ""
             lines.append(f"{label}: {inp + out:,}{mark} tok · {len(measured)}/{len(jobs)} reported{estimate}")
             if breakdown:
                 lines.append("  " + " · ".join(breakdown))
+            overflow = [u for _, u, switched in jobs if switched]
+            if overflow:
+                subtotal, _ = token_subtotal(overflow)
+                lines.append(f"    ↳ FCC overflow: {len(overflow)}/{len(jobs)} jobs · {subtotal}")
     return lines or ["No completed workers in this session"]
 
 
@@ -1293,7 +1308,7 @@ for worker, info, done, _ in found_workers:
     model = alias(model_raw)
     phase = info.get("phase", "fcc")
     route = worker_route(info)
-    overflow = info.get("planned_route") in ("codex", "claude")
+    overflow = fcc_overflow(info, route)
     claude, who, why = False, "", ""
     if route == "Unavailable":
         model = L("Nincs hely", "Unavailable")
@@ -1313,7 +1328,7 @@ for worker, info, done, _ in found_workers:
         if route == "Unavailable":
             route_note = L("Nincs szabad előfizetéses hely", "No subscription capacity")
         elif route in ("Codex", "Claude"):
-            model = route
+            model = who or route
             if why:
                 reason = L("Átvétel", "Takeover") + ": " + clean(tr(REASONS.get(why, why)))
             elif overflow:
@@ -1322,8 +1337,9 @@ for worker, info, done, _ in found_workers:
             else:
                 reason = L("Feladattípus", "Task type")
             route_note = reason + " · " + route + L("-előfizetés", " subscription")
-            if info.get("account"):
-                route_note += " · " + clean(info["account"].removeprefix("codex:"))
+            account = (info.get("planned_account") if overflow else None) or info.get("account")
+            if account:
+                route_note += " · " + clean(account.removeprefix("codex:"))
         elif (info.get("kind") == "planned" and not done
               and not any((worker / f).exists() for f in ("active", "start.mark", "out.json"))):
             model = L("Útvonalválasztás", "Routing")
@@ -1609,7 +1625,7 @@ if wave:
                 status, style = L("▲ ELAKADT", "▲ STALLED"), "1;33"
             else:
                 status, style = L("● FUT", "● RUNNING"), "1;35"
-            meta_text = f"{engine} · {clock}"
+            meta_text = f"{clean(model or 'auto')} · {clock}"
             if tokens:
                 meta_text += f" · {tokens[0]+tokens[1]:,}{'+' if tokens[2] else ''} tok"
             fields = []
