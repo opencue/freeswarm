@@ -117,7 +117,8 @@ echo "ok: output, exit code, reuse and signatures"
   for n in 1 2; do "$worker" test "python3 -c '$port'" > "$tmp/out$n" 2> "$tmp/err$n" & eval "p$n=$!"; done
   wait "$p1" && wait "$p2" && [[ $(hosts | wc -l) == 1 ]] || fail "the same port: $(cat "$tmp"/{out,err}[12])"
   # Every push of the machine arrives, and none of its answers.
-  printf '#!/bin/sh\n%s "$@"; r=$?; [ "$1$CLAUDE_CODE_REMOTE" != pushtrue ] || [ ! -e "$FAKE/lost" ] || exit 1; exit $r\n' "$(command -v git)" > "$tmp/git"
+  # (The caller pushes to an address, the machine to `origin`.)
+  printf '#!/bin/sh\n%s "$@"; r=$?; [ ! -e "$FAKE/lost" ] || case "$*" in push*" origin "*) exit 1 ;; esac; exit $r\n' "$(command -v git)" > "$tmp/git"
   chmod +x "$tmp/git"; touch "$tmp/lost"; close_hosts; export FCC_CLOUD_MACHINE_BEAT=1
   run 'sleep 7; echo there'; [[ $rc == 0 && $(cat "$tmp/out") == there ]] || fail "lost answers of GitHub: $rc $(cat "$tmp/out" "$tmp/err")"
   rm "$tmp/lost" "$tmp/git"; unset FCC_CLOUD_MACHINE_BEAT; close_hosts
