@@ -3372,6 +3372,27 @@ print(summary if len(summary) <= 240 else summary[:239] + "…")
 PY
 }
 
+# A project may want to look at a swarm's work before it is merged: its scripts/after-swarm.sh gets the ids of the cloud and
+# server workers that may write, once per repository, right after the start. It returns at once and waits by itself.
+after_swarm() {  # ID...
+  local id dir top store log
+  local -A hook=() jobs=()
+  for id in "$@"; do
+    [[ -n $id ]] && is_server_job "$id" && [[ $(server_get "$id" access) == write ]] || continue
+    dir=$(server_get "$id" dir)
+    top=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) && store=$(git -C "$dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || continue
+    jobs[$store]+="$id "
+    [[ -n ${hook[$store]:-} || ! -f $top/scripts/after-swarm.sh ]] || hook[$store]=$top/scripts/after-swarm.sh
+  done
+  for store in "${!hook[@]}"; do
+    # Never a reason for the swarm itself to fail. A file, not a pipe: the waiter it leaves behind may keep its output open.
+    log=$(mktemp) || continue
+    # shellcheck disable=SC2086
+    ( cd -- "${hook[$store]%/scripts/after-swarm.sh}" && exec timeout -k 5 20 bash "${hook[$store]}" ${jobs[$store]} ) < /dev/null > "$log" 2>&1 || printf 'after-swarm.sh failed\n' >&2
+    cat -- "$log" >&2; rm -f -- "$log"
+  done
+}
+
 # Mixed swarm from a task file. Every line is validated first, so a typo launches nothing.
 cmd_swarm() {
   local plan=0
@@ -3615,6 +3636,7 @@ ${tasks[$i]}"
     (( lean )) || printf '%-12s %-20s %s\n' "${kinds[$i]}" "${names[$i]}" "$id"
     ids+=("$id"); labels+=("${kinds[$i]} ${names[$i]}")
   done
+  after_swarm "${ids[@]}"
   [ "$wait_flag" = 1 ] || return "$failed"
   # -w: wait until no worker runs. "lost" (no live pid, no exit file) counts as finished,
   # except in the first 60 s, before the detached _exec has written its pid.
