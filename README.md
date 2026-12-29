@@ -380,6 +380,26 @@ flowchart LR
 4. **Recover:** try another healthy free model with a handoff. In lean mode, stop there.
    Mixed mode may escalate to paid Claude.
 
+## Picture page
+
+Pictures that cloud jobs commit, and browser screenshots, collect in `~/.fcc/gallery` (`FCC_GALLERY_DIR`) and show on
+one local page, `http://kepek.localhost` (through portless, else a free port on 127.0.0.1). A finished cloud job puts its
+pictures there by itself. Each task is one story: what was asked, what became of it, then its pictures with notes, and
+before/after pairs with a slider. The first new picture opens the page in ego-browser; without it the address is printed.
+
+```bash
+fcc-worker pictures show              # open the page
+fcc-worker pictures list              # what is on it, with the ids of the pictures
+fcc-worker pictures add FILE... --group api --task "…" --result "…" --note "…"
+fcc-worker pictures add --group api --before-url U --after-url U   # no pictures: a card with two buttons
+fcc-worker pictures note --group api --result "…"                  # change the words later
+fcc-worker pictures cloud ID          # what a job added or changed, straight from git
+```
+
+Only "Seen" (per task or all) marks pictures; scrolling does not. Seen pictures are deleted after 7 days, unseen ones not
+before 30; the store stays under 1 GB, and when unseen pictures fill it, new ones are refused. `FCC_GALLERY=off` opens
+nothing. `echo hu > ~/.fcc/gallery/lang` sets its language. Needs ImageMagick.
+
 ## What you get
 
 | | |

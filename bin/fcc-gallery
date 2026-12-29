@@ -268,7 +268,7 @@ def prune(root, room=0):
         total -= item["size"]
     # Words go with the job's last picture, but words may also come before the first one.
     for words in all_words(root):
-        if now - words.get("changed", 0) > 86400 and not any(
+        if now - words.get("changed", 0) > (86400 if words["source"] else UNSEEN_DAYS * 86400) and not any(
                 belongs(i, words) for i in kept if i["id"] not in gone):
             with contextlib.suppress(OSError):
                 os.unlink(os.path.join(root, "jobs", words["id"] + ".json"))
@@ -389,6 +389,9 @@ def put(root, data, meta, again=False):
               "the store is full of unseen pictures: open the picture page"))
         return "full"
     total = stored_bytes(root)
+    if meta.get("label") is None and same:
+        # Before or after belongs to the page, a note to the one picture it was written on.
+        meta = dict(meta, label=(load(root, same[-1]) or {}).get("label"))
     ident = new_id(meta, sha)
     item = dict(meta, id=ident, file=f"{ident}.{ext}", sha=sha, size=len(data), w=w, h=h, added=time.time(), seen=None)
     path = os.path.join(root, "items", item["file"])
@@ -518,10 +521,15 @@ def record(path):
 
 
 def first_sentence(path):
-    """What a job was asked, from its task file: the first sentence of the first paragraph."""
-    text = []
+    """What a job was asked, from its task file: the first sentence of the first paragraph after the rules."""
+    text, rules = [], False
     with contextlib.suppress(OSError), open(path, encoding="utf-8", errors="replace") as f:
         for line in f.read(4000).splitlines():
+            if not text and re.fullmatch(r"\[[a-z ]+ rules\]", line):
+                rules = True
+            if rules:
+                rules = bool(line)   # a block of rules ends at its empty line
+                continue
             bare = line.strip().lstrip("#").strip()
             if bare:
                 text.append(bare)
@@ -1150,7 +1158,7 @@ function show(key, take = null) {
   const shot = byKey(key);
   if (!shot) return;
   const task = shot.closest('.task'), old = takes(shot);
-  if (take !== null && !old.length) take = null;
+  if (take !== null && !old[take]) take = null;
   open = {key, take, html: seenBy(shot)};
   big.classList.remove('full');
   const compare = $('.compare', shot);

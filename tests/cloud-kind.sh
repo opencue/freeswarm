@@ -5,6 +5,7 @@ set -euo pipefail
 bin=$(realpath "$(dirname "$0")/../bin") worker=$(realpath "$(dirname "$0")/../bin/fcc-worker")
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
+export FCC_GALLERY=off
 export PATH="$tmp:$(getconf PATH)" HOME=$tmp FCC_WORKER_DIR="$tmp/jobs" FCC_BIN_DIR="$bin" FCC_SESSION_ID=test FCC_SERVER_POLL=0
 export GIT_CONFIG_GLOBAL="$tmp/gitconfig" FCC_CLAUDE_BIN="$tmp/claude" FCC_CLOUD_ANY_REMOTE=1 FCC_CLOUD_PUMP=1 FAKE=$tmp ANTHROPIC_API_KEY=must-not-reach-it
 unset TMUX TMUX_PANE FCC_CLOUD_MODEL FCC_CLOUD_MAX FCC_CLOUD_LEAN FCC_CLOUD_STEPS FCC_CLOUD_ROUNDS CODEX_THREAD_ID; mkdir -p "$tmp/jobs/.cloud"; echo 2 > "$tmp/jobs/.cloud/.max"
@@ -112,6 +113,9 @@ c=$("$worker" swarm -t 60 -f "$tmp/one" | grep -oE '[0-9]{4}-[0-9]{6}-third-[0-9
 sed -i 's/^started=.*/started=1000/' "$FCC_WORKER_DIR/.cloud/$c/job"
 "$worker" stop "$c" > /dev/null; [[ $(wc -l < "$tmp/messages") == 2 ]] || fail "stop of an overdue job sent nothing"
 "$worker" cloud-max 2 > /dev/null
+# Cleaned with fcc-cloud itself: no record stays that the HUD would call lost.
+[[ -e $FCC_WORKER_DIR/.server/$w ]] || fail "no record of a job"
+bash "$bin/fcc-cloud" clean "$w" > /dev/null 2>&1 && [[ ! -e $FCC_WORKER_DIR/.server/$w ]] || fail "a cleaned job kept its record"
 "$worker" clean --days 0 > /dev/null
 [[ $("$worker" status) == "no workers" && -z $(git ls-remote origin 'refs/heads/fcc-cloud/*') && -z $(git for-each-ref refs/fcc-cloud) ]] || fail "clean left something"
 [[ -n $(git ls-remote origin refs/heads/main) ]] || fail "clean went too far"

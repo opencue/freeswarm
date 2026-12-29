@@ -24,6 +24,7 @@ cleanup() {
   rm -rf -- "$tmp"
 }
 trap cleanup EXIT
+export FCC_GALLERY=off
 export PATH="$tmp:$(getconf PATH)" HOME=$tmp FCC_WORKER_DIR="$tmp/jobs" FCC_BIN_DIR="$bin" FCC_SESSION_ID=test FAKE=$tmp
 export GIT_CONFIG_GLOBAL="$tmp/gitconfig" FCC_CLAUDE_BIN="$tmp/claude" FCC_CLOUD_ANY_REMOTE=1 FCC_CLOUD_TEST_POLL=.2 FCC_CLOUD_TEST_GONE=1
 # Three machines, of which one clone may have two: the last place is kept for another repository.

@@ -173,6 +173,8 @@ listed "$id  home  [after]  now & then" "list"
 "$gallery" add --group v --title solo --note 'on a known one' "$tmp/pics/w1.png"
 page; has 'by add' "add --task"; has 'done by add' "add --result"; has 'on a known one' "a note on the same bytes"
 "$gallery" note --picture sol --note 'by part of the title'; listed 'by part of the title' "a part of a title"
+"$gallery" note --picture sol --label before; "$gallery" add --group v --title solo "$tmp/pics/w2.png"
+"$gallery" list > "$tmp/out"; [ "$(grep -c 'solo  \[before\]' "$tmp/out")" = 1 ] || fail "a new take lost its label: $(cat "$tmp/out")"
 FCC_LANG=hu "$gallery" note --group v --state failed; FCC_LANG=hu page; has '>nem sikerült<' "Hungarian state"
 python3 - "$tmp/words/items" <<'PY'  # an item of before has none of the new fields
 import glob, json, sys
@@ -215,6 +217,12 @@ for name in g.names(root, "jobs"):
     words["changed"] -= 2 * 86400
     g.write_file(os.path.join(root, "jobs", name), g.json.dumps(words).encode())
 g.prune(root)
+assert [w["source"] for w in g.all_words(root)] == [""], "only words that still wait for a first picture stay"
+name = g.names(root, "jobs")[0]
+words = g.load_words(root, name)
+words["changed"] -= 40 * 86400
+g.write_file(os.path.join(root, "jobs", name), g.json.dumps(words).encode())
+g.prune(root)
 assert not g.all_words(root), "words stayed without pictures"
 PY
 echo "ok: words cached and pruned"
@@ -226,7 +234,7 @@ printf 'name=talk\nstore=%s\nbase=%s\n' "$repo/.git" "$base" > jobs/.cloud/job3/
 printf '\n# Heading\n\nMake the <page>\nwider. Then rest.\n' > jobs/.cloud/job3/task
 echo 'session=cloudowner' > jobs/.server/job3
 "$gallery" cloud job3; listed '  task: Heading' "the task before anything came back"
-printf 'Make the <page>\nwider. Then rest.\n' > jobs/.cloud/job3/task
+printf '[swarm rules]\nWork alone. Commit.\n\nMake the <page>\nwider. Then rest.\n' > jobs/.cloud/job3/task
 "$gallery" cloud job3; listed '  task: Make the <page> wider.' "the first sentence"; listed '[working]' "a running job"
 cd "$repo"; git checkout -qb talk "$base"; mkdir before; cp "$tmp/pics/w1.png" before/home.png; cp "$tmp/pics/w2.png" "before/a b.png"
 git add -A; git commit -qm pictures; git update-ref refs/fcc-cloud/job3 HEAD; cd "$tmp"

@@ -2799,6 +2799,7 @@ cmd_help() {  # short cheatsheet; the long version is the comment at the top of 
   help_row 'stop <id|all>' "$(t "leállítás, Claude-átvétel nélkül" "stop without takeover")"
   help_row 'retry <id> [-m claude|MODEL]' "$(t "egy befejezett worker feladatának újrafuttatása" "re-run a finished worker's task")"
   help_row 'accounts' "$(t "authmux-fiókok és a megmaradt keretük" "authmux accounts and the usage they have left")"
+  help_row 'pictures [show|page]' "$(t "a felhős és böngészős képek egy helyi weboldalon" "cloud and browser pictures on one local page")"
   help_row 'diag [--auto]' "$(t "modellek állapota; --auto újrarangsorol (indításkor 15 percenként magától is)" "model health; --auto re-ranks routing (also runs every 15 min on launch)")"
   help_row 'clean [--days N]' "$(t "régi, befejezett workerek törlése" "delete old finished workers")"
   help_row 'brief [NAME]' "$(t "brief-váz egy swarm-feladathoz" "brief skeleton for a swarm task")"
@@ -3333,6 +3334,7 @@ case "${1:-}" in
   review) shift; cmd_review "$@" ;;
   diag) shift; exec "$HELPERS/fcc-diag" "$@" ;;
   accounts) shift; accounts list "$@" ;;
+  pictures) shift; exec "$HELPERS/fcc-gallery" "$@" ;;
   status) cmd_status ;;
   result) shift; cmd_result "$@" ;;
   log) shift; cmd_log "$@" ;;

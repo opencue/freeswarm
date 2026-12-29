@@ -207,7 +207,13 @@ refresh() {  # ID → state; 96: no answer
   # A quarter of an hour after its time without an answer nothing more is expected, also when GitHub cannot be asked:
   # a job of a repository that is gone must not hold its place for ever. `result` still looks once more.
   if [[ -z $state ]] && (( $(date +%s) - $(get "$id" started) > $(get "$id" time) + 900 )); then state=lost; fi
-  [[ -z $state ]] || { ! detached "$id" || seen_result "$id"; echo "$state" | tee "$dir/state"; return 0; }
+  if [[ -n $state ]]; then
+    ! detached "$id" || seen_result "$id"
+    # Its pictures go to the picture page. In the background and without the locks of this process.
+    [[ $(get "$id" kind) == test || $state == lost ]] ||
+      setsid -f "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/fcc-gallery" cloud "$id" > /dev/null 2>&1 < /dev/null 7>&- 8>&- 9>&-
+    echo "$state" | tee "$dir/state"; return 0
+  fi
   echo running; return "$rc"
 }
 
@@ -468,6 +474,10 @@ END, always, also when you could not do the task:
   (or: FCC-CLOUD $1 failed)$more, then an empty line, then your report: the answer, the files you changed, every check you ran with its exit code, what you did not check, and as its last line what this command prints:
   python3 -c 'import glob,json,os;u={};[u.__setitem__(m["id"],m["usage"]) for f in glob.glob((os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"))+"/projects/**/*.jsonl",recursive=True) for l in open(f) for m in [json.loads(l).get("message")] if isinstance(m,dict) and m.get("usage") and m.get("id")];s=lambda k:sum(x.get(k) or 0 for x in u.values());print("USAGE messages=%d output=%d input=%d cache_write=%d cache_read=%d"%(len(u),s("output_tokens"),s("input_tokens"),s("cache_creation_input_tokens"),s("cache_read_input_tokens")))'
   Then: git push origin HEAD:refs/heads/fcc-cloud/$1
+  When the task changed something that can be seen, first commit pictures of it (before and after, 390 and 1440 wide, PNG, names like shots/page-before-390.png), and put these lines into the report, in the language the task is written in, for a reader who is no programmer:
+  TASK: what was asked, one sentence
+  RESULT: what became of it, one or two sentences
+  PICTURE <path>: what to look at in it (one line for each picture)
   This commit is the only thing that is read. Without the push the work is lost. If hooks refuse it, say why in the report and use --no-verify for this last, empty commit only.
 
 TASK:
@@ -1222,6 +1232,7 @@ cmd_clean() {
   fi
   drop_start "$1" || die "$1 stays: its start branch could not be deleted" 1
   forget "$1"
+  rm -f -- "$(dirname "$ROOT")/.server/$1"   # else the HUD would ask for it again and call it lost
 }
 
 case ${1:-} in

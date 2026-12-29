@@ -1507,7 +1507,7 @@ def test_rows():
     for info, waiting in sorted(found, key=lambda f: number(f[0], "started")):
         if info.get("owner") not in (session, "") and not os.environ.get("FCC_HUD_ALL"):
             continue
-        act = clean(info.get("cmd", ""), 200) or L("teszt", "test")
+        act = re.sub(r"(?i)\b(\w*(?:key|token|secret|password|passwd|pwd)\w*)=\S+", r"\1=…", clean(info.get("cmd", ""), 200)) or L("teszt", "test")
         if waiting:
             act = L("⏳ szabad tesztgépre vár · ", "⏳ waiting for a test machine · ") + act
         yield (L("teszt", "test"), "Claude · ☁️", "claude", [act], "", 0.0, now - number(info, "started"), "", "", "", "", "", "",
