@@ -41,6 +41,9 @@
 #                                # run one command (a test, a build) in a Claude cloud session and wait: prints its output and ends
 #                                #   with its exit code, both brought back by a script, not by the model. Only a commit that is on
 #                                #   GitHub; FCC_CLOUD_TESTS (25) at a time. 75 = no place now, 96 = no result
+#                                #   A test that is red again at a later commit gets one cloud worker that repairs it (bin/fcc-red)
+#   fcc-worker red [-d DIR] EXIT COMMIT LOG "COMMAND" | on | off
+#                                # the same for a test that ran elsewhere; on/off for this computer, FCC_RED=0 for one run
 #   fcc-worker shots URL DIR      # full-page DIR/mobile.png (375px) and DIR/desktop.png (1280px) of a file:// or
 #                                # http(s):// page, at most 6000px tall (own headless google-chrome)
 #   fcc-worker gather ID|NAME|WORD ... [-b BRANCH] [-t TITLE] [--no-pr]
@@ -994,6 +997,7 @@ PY
 cmd_exec() {
   local w=$1 dir allow timeout model takeover kind adddir check_count=0 trusted_check=""
   local trusted_prompt handoff_note="" digest
+  export FCC_RED=0   # a worker that sees a red test starts no other one
   valid_policy "$w" || { echo 3 > "$w/exit"; return; }
   # Hold the authorized prompt through queueing, free retries and takeover.
   if ! read_text "$w/prompt.txt" trusted_prompt ||
@@ -1604,7 +1608,7 @@ End with a short report: files changed, commands run, what is verified, what is 
     # --bare removes Write, Glob and Grep even when --allowedTools names them.
     # Keep the actual tools for writers and lean workers without loading user
     # skills, project memory, MCP or provider credentials.
-    lane_env=(env -i HOME="$HOME" PATH="$PATH" LANG=C.UTF-8 FCC_HOME="$FCC_HOME"
+    lane_env=(env -i HOME="$HOME" PATH="$PATH" LANG=C.UTF-8 FCC_HOME="$FCC_HOME" FCC_RED=0
               FCC_DIAG_CACHE="$FCC_DIAG_CACHE" CLAUDE_CONFIG_DIR="$w/claude-home")
     if [[ -n $lean_prompt || ,$allow, == *,Write[,\(]* ]]; then
       lane_args+=(--safe-mode --restricted --disable-slash-commands --no-session-persistence
@@ -1666,7 +1670,7 @@ $( [ "$sb" = read-only ] && echo "This is a read-only task: you may run commands
 End with a short report: files changed, commands run, what is verified, what is not."
     rm -f "$w/last.md"
     [ -z "$lean_prompt" ] || preamble="$lean_prompt Sandbox: $sb."
-    setsid env -i HOME="$HOME" PATH="$cx_path" LANG=C.UTF-8 FCC_HOME="$FCC_HOME" \
+    setsid env -i HOME="$HOME" PATH="$cx_path" LANG=C.UTF-8 FCC_HOME="$FCC_HOME" FCC_RED=0 \
       CODEX_HOME="$home" FCC_CODEX_HOME="$home" \
       CODEX_HUD_LABEL="$(meta_get "$w" name)" "$cli" "${cx[@]}" - <<< "$preamble
 
@@ -2606,8 +2610,18 @@ server_refresh() {
     elif ! server_open "$state"; then since=$now
     elif [[ $secs =~ ^[0-9]{1,9}$ ]]; then since=$((now - 10#$secs)); fi
     server_put "$id" "$state" "$since" "$ahead"
+    server_open "$state" || red_done "$id" "$state"
   done
   exec 7>&-
+}
+# A worker of fcc-red is over: its window hears it once, when it has a mailbox. The HUD shows it anyway.
+red_done() {  # ID STATE
+  local f=$ROOT/.red/tell-$1 session dir test
+  mv "$f" "$f.told" 2>/dev/null || return 0
+  { read -r session; read -r dir; read -r test; } < "$f.told"
+  [[ -n $session ]] || return 0
+  printf '%s\n' "The cloud worker $1 that repairs a red test in $dir is over: $2. Read it with: fcc-worker result $1. Read its patch, apply it with git apply, commit and run the test. Do not take it over unread. The test's name, as its output gave it: «$test»" |
+    bash "$HELPERS/fcc-cue" send "$session" > /dev/null 2>&1 7>&- &
 }
 # Has the server been asked for this job for $2 seconds without an answer? Nobody asking is not silence.
 SILENT=0
@@ -3227,6 +3241,10 @@ cmd_test() {  # [-d DIR] + what fcc-cloud test takes
   if [[ ${1:-} == -d ]]; then cd -- "${2:-}" || exit 96; shift 2; fi
   exec bash "$HELPERS/fcc-cloud" test "$@"
 }
+cmd_red() {  # [-d DIR] + what fcc-red takes
+  if [[ ${1:-} == -d ]]; then cd -- "${2:-}" || exit 2; shift 2; fi
+  exec python3 -I "$HELPERS/fcc-red" "$@"
+}
 
 cmd_help() {  # short cheatsheet; the long version is the comment at the top of this file
   help_row() { printf '  %-28s %s\n' "$1" "$2"; }
@@ -3255,6 +3273,7 @@ cmd_help() {  # short cheatsheet; the long version is the comment at the top of 
   help_row 'answer <id|name> "text"' "$(t "válasz egy worker kérdésére" "answer a worker's question")"
   help_row 'windows' "$(t "nyitott Claude-ablakok, amelyeknek írni lehet (cue)" "open Claude windows that take messages (cue)")"
   help_row 'tell <window> "text"' "$(t "üzenet egy nyitott Claude-ablaknak" "message an open Claude window")"
+  help_row 'red on|off' "$(t "másodszor is piros teszt: felhős munkás javítja" "a test that is red again: a cloud worker repairs it")"
   help_row 'usage-cloud' "$(t "a mai felhős feladatok tokenjei modellenként" "tokens of today's cloud jobs, by model")"
   help_row 'takeover <id|all>' "$(t "futó ingyenes workert most átad Claude-nak" "hand a running free worker to Claude now")"
   help_row 'stop <id|all>' "$(t "leállítás, Claude-átvétel nélkül" "stop without takeover")"
@@ -3880,6 +3899,7 @@ case "${1:-}" in
   run) shift; cmd_run "$@" ;;
   shots) shift; cmd_shots "$@" ;;
   test) shift; cmd_test "$@" ;;
+  red) shift; cmd_red "$@" ;;
   sites) shift; FCC_LANG=$(ui_lang) exec "$HELPERS/fcc-sites" "$@" ;;
   cloud-max) shift; exec bash "$HELPERS/fcc-cloud" max "$@" ;;
   usage-cloud) exec bash "$HELPERS/fcc-cloud" usage ;;
