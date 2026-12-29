@@ -49,7 +49,7 @@ if prompt.startswith("after-write"):
 if prompt.startswith("Read-only independent review"):
     assert "Untrusted cumulative diff" in prompt and "+change" in prompt
     if "mutate-review" in prompt:
-        (Path(opt("-d"))/"README.md").write_text("unexpected edit")
+        (Path(opt("-d"))/"README.md").write_text("unexpected edit\n")
     if "self-review" in prompt:
         model = "alias/one:free"
     flag = root/"once"
@@ -127,7 +127,7 @@ with tempfile.TemporaryDirectory() as temp:
     target.chmod(mode ^ 0o100)
     run("resume", "docs", rc=1)
     target.chmod(mode)
-    target.write_text("unexpected edit")
+    target.write_text("unexpected edit\n")
     run("resume", "docs", rc=1)
     manifest(dict(name="x", task="retry"), dict(name="y", task="inspect", after=["x"]))
     run("resume", "docs", rc=2)
