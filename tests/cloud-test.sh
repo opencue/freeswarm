@@ -120,6 +120,8 @@ echo "ok: output, exit code, reuse and signatures"
       (( $(tail -n1 "$tmp/out") > first + 10000 )) || fail "a change stayed, or the same process numbers: $rc $first $(cat "$tmp/out" "$tmp/err")"
     first=$(tail -n1 "$tmp/out")
   done
+  run 'rm -rf .git && git init -q && git remote add origin nowhere; exit 5'; [[ $rc == 5 ]] || fail "a test with a repository of its own: $rc $(cat "$tmp/err")"
+  run 'cd .. && rm -rf tree; exit 6'; [[ $rc == 6 ]] || fail "a test without its folder: $rc $(cat "$tmp/err")"
   run "touch \$FCC_CLOUD_CACHE/$host"; run "rm \$FCC_CLOUD_CACHE/$host"; [[ $rc == 0 ]] || fail "the shared folder: $rc $(cat "$tmp/out")"
   run 'ls /fcc-cloud ../..; git status --short'; [[ $rc == 0 && $(sort -u "$tmp/out" | grep -c .) == 4 ]] && ! grep -q -- -host- "$tmp/out" || fail "it sees the folders of others: $(cat "$tmp/out")"
   # Two at once with the same port, on one machine.

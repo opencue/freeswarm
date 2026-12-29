@@ -354,30 +354,31 @@ test_script() {  # ID SHA COMMAND SECONDS
   cat <<'SCRIPT'
 work=$PWD
 number=$1 apart=$2 last=$3 repo=$4
-cd tree || exit 1
+# The result goes out from a repository of its own: a test may do what it likes with the folder and the repository it runs in.
+cp -r tree/.git own && own() { git --git-dir="$work/own" "$@"; } || exit 1
 export GIT_AUTHOR_NAME=fcc-cloud GIT_AUTHOR_EMAIL=fcc-cloud@localhost GIT_COMMITTER_NAME=fcc-cloud GIT_COMMITTER_EMAIL=fcc-cloud@localhost
 branch=refs/heads/fcc-cloud/$id rc=none   # not a code of the command: no result
 
 say() {  # STATE FILE TEXT: the newest commit of the branch. With the lease nothing comes back that the caller has deleted.
   local tree new
-  tree=$(printf '100644 blob %s\tlog\n' "$(git hash-object -w "$2")" | git mktree) &&
-    new=$(git commit-tree "$tree" -p "$last" -m "FCC-CLOUD $id $1" -m "$3") &&
-    timeout 120 git push -q --no-verify --force-with-lease="$branch:$last" origin "$new:$branch" 2> "$work/push" ||
-    [ "$(timeout 30 git ls-remote origin "$branch" 2> /dev/null | cut -f1)" = "${new:-none}" ] || return 1   # it had arrived, only the answer was lost
+  tree=$(printf '100644 blob %s\tlog\n' "$(own hash-object -w "$2")" | own mktree) &&
+    new=$(own commit-tree "$tree" -p "$last" -m "FCC-CLOUD $id $1" -m "$3") &&
+    timeout 120 git --git-dir="$work/own" push -q --no-verify --force-with-lease="$branch:$last" origin "$new:$branch" 2> "$work/push" ||
+    [ "$(timeout 30 git --git-dir="$work/own" ls-remote origin "$branch" 2> /dev/null | cut -f1)" = "${new:-none}" ] || return 1   # it had arrived, only the answer was lost
   last=$new
 }
 # Nothing runs before the caller can see that it does: he may have gone meanwhile, and asked somewhere else.
 echo > "$work/none"; text=; [ -n "$apart" ] || text=alone=1   # no other test may come to this machine
 say started "$work/none" "$text" || { sleep 10; say started "$work/none" "$text"; } || { sleep 20; say started "$work/none" "$text"; } ||
   exit 1
-gone() { local there t=$((${end:-SECONDS + 15} - SECONDS)); (( t > 0 && t < 15 )) || t=15; there=$(timeout "$t" git ls-remote origin "$branch" 2>/dev/null) && [ -z "$there" ] && touch "$work/gone"; }
+gone() { local there t=$((${end:-SECONDS + 15} - SECONDS)); (( t > 0 && t < 15 )) || t=15; there=$(timeout "$t" git --git-dir="$work/own" ls-remote origin "$branch" 2>/dev/null) && [ -z "$there" ] && touch "$work/gone"; }
 # Into the clone of the session, whose objects this one borrows: the next test of this machine has them already.
 if timeout 600 flock "$repo/fcc-cloud.lock" git --git-dir="$repo" -c gc.auto=0 -c maintenance.auto=false fetch -q --no-tags --no-write-fetch-head \
-     origin "+$sha:refs/fcc-cloud/$sha" && git checkout -q --detach "$sha"; then
+     origin "+$sha:refs/fcc-cloud/$sha" && git -C tree checkout -q --detach "$sha"; then
   ! gone || exit 1
   end=$((SECONDS + secs))
   if [ -n "$apart" ]; then runner=(bash "$apart" "$work" "$cmd" "$number")
-  else runner=(bash -c "$cmd"); touch "$work/ready"; fi
+  else runner=(env -C tree bash -c "$cmd"); touch "$work/ready"; fi
   setsid "${runner[@]}" < /dev/null & run=$!
   ( while :; do   # its time is over, or the caller has gone and taken the branch with him
       (( SECONDS < end )) || { touch "$work/late"; break; }
@@ -435,13 +436,14 @@ proxy=$(sed -nE 's#^http://(127\.0\.0\.1|localhost):([0-9]+)/?$#\2#p' <<< "${htt
 { printf 'net=%q proxy=%q\n' "$net" "$proxy"; cat <<'APART'; } > "$home/apart"
 if [ -z "${4:-}" ]; then   # DIR COMMAND NUMBER
   unshare --net sleep infinity & space=$!
-  python3 "${0%/*}/net.py" "$space" "$net" $(($3 % 250 + 1)) || { kill "$space"; exit 96; }
-  nsenter --net="/proc/$space/ns/net" unshare --mount --ipc --pid --fork --kill-child --mount-proc bash "$0" "$@" inside
+  slot=$(($3 % 250 + 1)); while grep -q "fcc$net\.$slot:" /proc/net/dev; do slot=$((slot % 250 + 1)); done
+  python3 "${0%/*}/net.py" "$space" "$net" "$slot" || { kill "$space"; exit 96; }
+  nsenter --net="/proc/$space/ns/net" unshare --mount --ipc --pid --fork --kill-child --mount-proc bash "$0" "$@" "$slot"
   rc=$?; kill "$space"; exit "$rc"
 fi
 if [ -n "$proxy" ]; then
   echo 1 > /proc/sys/net/ipv4/conf/all/route_localnet &&
-    /usr/sbin/iptables -w -t nat -A OUTPUT -d 127.0.0.1 -p tcp --dport "$proxy" -j DNAT --to-destination "10.$net.$(($3 % 250 + 1)).1:$proxy" &&
+    /usr/sbin/iptables -w -t nat -A OUTPUT -d 127.0.0.1 -p tcp --dport "$proxy" -j DNAT --to-destination "10.$net.$4.1:$proxy" &&
     /usr/sbin/iptables -w -t nat -A POSTROUTING -o eth0 -j MASQUERADE || exit 96
 fi
 for d in /*/; do
@@ -756,7 +758,7 @@ cmd_test() {
       echo "$(day_tokens) tokens used by the machines today"
     ) 9>> "$ROOT/.lock"
     sweep_tests > /dev/null 2>&1
-    return
+    return 0
   fi
   while [[ ${1:-} == -[st] && -n ${2:-} ]]; do
     if [[ $1 == -s ]]; then want=$2; else secs=$2; fi; shift 2
