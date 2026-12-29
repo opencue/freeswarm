@@ -40,6 +40,7 @@ a=$(grep -oE '[0-9]{4}-[0-9]{6}-big-look-[0-9a-f]{4}' <<< "$out") b=$(grep -oE '
 grep -q -- '--model opus --cloud You are a headless worker' "$tmp/briefs" && grep -q -- '--model sonnet --cloud' "$tmp/briefs" || fail "models"
 grep -qF 'what is "in" it, $HOME and `id`?' "$tmp/briefs" || fail "the task did not arrive as written"
 grep -qF "git fetch origin $(git rev-parse HEAD) && git checkout -B fcc-cloud/$a" "$tmp/briefs" || fail "the start commit"
+grep -q 'comes with a test that fails without it' "$tmp/briefs" && grep -q 'names the file and line' "$tmp/briefs" || fail "how to work, for a write and a read task"
 grep -q 'no change of the environment or its network access' "$tmp/briefs" || fail "the worker may stop with a question"
 grep -q -- '--name hub - edit$' "$tmp/briefs" || fail "the name of a session"
 echo "ok: rows start sessions"

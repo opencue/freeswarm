@@ -345,6 +345,8 @@ GOAL: <one sentence: what must be true when you are done>
 OWNS: <files this worker may edit, comma separated>
 DO NOT TOUCH: <files or areas other workers own>
 DONE WHEN: <the exact check command and its expected result>
+LIKE THIS: <a file of the repository that already does something similar well>
+EDGE CASES: <empty, wrong or double input, errors, rights: what must happen then>
 NOTES: <context, links, gotchas>
 ```
 
