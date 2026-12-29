@@ -310,8 +310,17 @@ def overflow():
             first, second = second, first
     finally:
         os.close(fd)
-    result = pick(first)
-    return result if result.startswith("ok ") else pick(second)
+    failures = []
+    for provider in (first, second):
+        result = pick(provider)
+        if result.startswith("ok "):
+            return result
+        failures.append(result)
+    # Report the earliest known reset regardless of the starting provider.
+    resets = [r for r in failures if r.startswith("full ")]
+    if resets:
+        return min(resets, key=lambda r: (int(r.split()[2]), r))
+    return min(failures)
 
 
 def show(as_json):

@@ -14,6 +14,9 @@ with tempfile.TemporaryDirectory() as tmp:
     answers["codex:auto"] = "full codex:auto 1"
     assert overflow() == overflow() == "ok work 2"
     answers["claude-auto"] = "unknown claude-auto"
-    assert not overflow().startswith("ok ")
+    assert overflow() == overflow() == "full codex:auto 1"
+    answers["claude-auto"] = "full claude-auto 2"
+    assert overflow() == overflow() == "full codex:auto 1"
+    answers["claude-auto"] = "unknown claude-auto"
     answers["codex:auto"] = "ok codex:fake 1"
     assert overflow() == overflow() == "ok codex:fake 1"
