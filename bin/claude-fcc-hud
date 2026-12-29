@@ -1643,7 +1643,7 @@ if wave:
                 status, style = L("▲ ELAKADT", "▲ STALLED"), "1;33"
             else:
                 status, style = L("● FUT", "● RUNNING"), "1;35"
-            meta_text = f"{clean(model or 'auto')} · {clock}"
+            meta_text = f"{clean(details['claude'] or model or 'auto')} · {clock}"
             if tokens:
                 meta_text += f" · {tokens[0]+tokens[1]:,}{'+' if tokens[2] else ''} tok"
             fields = []

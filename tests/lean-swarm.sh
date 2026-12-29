@@ -274,9 +274,21 @@ if bin/fcc-worker swarm --lean -f "$tmp/invalid" 2>/dev/null; then exit 1; fi
 ! compgen -G "$FCC_WORKER_DIR/*-reader-*" >/dev/null || exit 1
 printf '{"ts":%s,"states":{"a/coder":{"state":"ok","seconds":2},"b/two":{"state":"ok","seconds":0.2}}}\n' "$(date +%s)" > "$FCC_DIAG_CACHE"
 export FCC_HUD_WAVE=123-456
-output=$(bin/fcc-worker swarm --lean -f "$HOME/tasks" -c 'test -s marker && test -z "${FCC_TEST_SECRET:-}" && ! touch from-check 2>/dev/null')
+check=()
+expected=-
+if bwrap --help 2>/dev/null | grep -F -- --ro-bind-fd >/dev/null; then
+  check=(-c 'test -s marker && test -z "${FCC_TEST_SECRET:-}" && ! touch from-check 2>/dev/null')
+  expected=pass
+else
+  if bin/fcc-worker swarm --lean -f "$HOME/tasks" -c true 2>"$tmp/refusal"; then exit 1; fi
+  grep -q 'refusing an unsandboxed check' "$tmp/refusal"
+  ! compgen -G "$FCC_WORKER_DIR/*-reader-*" >/dev/null || exit 1
+  echo 'SKIP: isolated check and recheck require bwrap with --ro-bind-fd' >&2
+fi
+output=$(bin/fcc-worker swarm --lean -f "$HOME/tasks" "${check[@]}")
 mapfile -t lines <<< "$output"
-[[ ${#lines[@]} == 2 && ${lines[0]} == *' done check=- '* && ${lines[1]} == *' done check=pass '* ]]
+[[ ${#lines[@]} == 2 && ${lines[0]} == *' done check=- '* && ${lines[1]} == *" done check=$expected "* ]]
+test -s "$tmp/write/marker"
 for line in "${lines[@]}"; do
   (( ${#line} <= 240 ))
   [[ ! $line =~ [[:cntrl:]] ]]
@@ -350,16 +362,18 @@ cat > "$HOME/tasks" <<EOF
 free | recheck | $tmp/recheck | Read,Glob,Grep,Edit,Write | create marker
 free | failed | $tmp/failed | write | expected failure
 EOF
-touch "$tmp/failed/reject"
-if bin/fcc-worker swarm --lean -c 'test -s marker && test ! -e reject || { printf "%06000d" 0; echo private-log; exit 1; }' -f "$HOME/tasks" > "$tmp/summary"; then
-  exit 1
+if (( ${#check[@]} )); then
+  touch "$tmp/failed/reject"
+  if bin/fcc-worker swarm --lean -c 'test -s marker && test ! -e reject || { printf "%06000d" 0; echo private-log; exit 1; }' -f "$HOME/tasks" > "$tmp/summary"; then
+    exit 1
+  fi
+  grep -q ' done check=pass ' "$tmp/summary"
+  grep -q ' check-failed check=fail' "$tmp/summary"
+  ! grep -q private-log "$tmp/summary" || exit 1
+  recheck=("$FCC_WORKER_DIR"/*-recheck-*/)
+  grep -q private-log "$recheck/check.1.log"
+  [[ -f $recheck/check.log && ! -s $recheck/check.log ]]
 fi
-grep -q ' done check=pass ' "$tmp/summary"
-grep -q ' check-failed check=fail' "$tmp/summary"
-! grep -q private-log "$tmp/summary" || exit 1
-recheck=("$FCC_WORKER_DIR"/*-recheck-*/)
-grep -q private-log "$recheck/check.1.log"
-[[ -f $recheck/check.log && ! -s $recheck/check.log ]]
 # A sandbox startup failure must not trigger another model or a paid retry.
 mkdir "$tmp/startup"
 cat > "$tmp/bwrap" <<'STUB'
@@ -383,8 +397,10 @@ terminal partial 1 1
 terminal recovered 0 1
 terminal repair 0 2
 terminal unresolved 1 1
-terminal recheck 0 2
-terminal failed 3 2
+if (( ${#check[@]} )); then
+  terminal recheck 0 2
+  terminal failed 3 2
+fi
 terminal startup 3 1
 mkdir "$tmp/stallchanged" "$tmp/stallclean"
 for job in stallchanged stallclean; do
