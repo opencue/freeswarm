@@ -161,6 +161,20 @@ def capacity_line(counts, quota, previous_cpu):
     return " · ".join(parts), cpu
 
 
+def launcher_gone(batch):
+    """A killed launcher cannot publish @fcc_outcome. Unknown IDs stay open."""
+    match = re.fullmatch(r"([1-9][0-9]{0,8})-[0-9]+", batch)
+    if not match:
+        return False
+    try:
+        os.kill(int(match[1]), 0)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        pass
+    return False
+
+
 def watch_live():
     """Interactive mode runs only inside the Codex-owned tmux split."""
     import select
@@ -212,7 +226,11 @@ def watch_live():
                 typical = history(ROOT, scope, "duration")
                 totals = {}
             outcomes = dict(item.split(":", 1) for item in "".join(panes[pane][6:]).split(",") if ":" in item)
-            results = [outcomes.get(batch) for batch in wave.split("+")]
+            batches = wave.split("+")
+            results = [outcomes.get(batch) for batch in batches]
+            # Check before scanning workers: a live launcher may still submit
+            # one last worker while the frame is being collected.
+            settled = all(outcomes.get(batch) or launcher_gone(batch) for batch in batches)
             frame = subprocess.run([__file__, "--frame", wave], input=json.dumps({"session_id": scope}),
                                    capture_output=True, text=True, env={**os.environ, "COLUMNS": str(width),
                                                                       "FCC_HUD_TYPICAL": str(typical),
@@ -226,7 +244,7 @@ def watch_live():
             if failure and not data.get("failed"):
                 lines[0] = "FCC swarm · " + L("futási hiba", "batch failed") + " · exit " + failure
             state = "failed" if failure or data.get("failed") else "complete" if data.get("success") else ""
-            finished = state and all(results) and data.get("finished")
+            finished = state and settled and data.get("finished")
             if finished or selected:
                 for worker_id in ids if finished else [selected]:
                     if not finished or worker_id not in totals:
