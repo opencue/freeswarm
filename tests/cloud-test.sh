@@ -49,12 +49,14 @@ git checkout -q file; git checkout -qb side; echo four > file; git commit -qam f
 run -s "$old" 'cat file'; [[ $rc == 0 && $(cat "$tmp/out") == four ]] || fail "an older commit of another branch: $rc $(cat "$tmp/err")"
 run; [[ $rc == 96 ]] || fail "no command: $rc"
 run -t; [[ $rc == 96 ]] && grep -q '^fcc-cloud: usage' "$tmp/err" || fail "no value: $rc"
+run --help; [[ $rc == 96 ]] && grep -q '^fcc-cloud: usage' "$tmp/err" || fail "help is no command: $rc"
 git checkout -q file
 echo "ok: only commits that are on GitHub"
 
 touch "$tmp/refuse"; run true; [[ $rc == 96 ]] && grep -q 'not signed in' "$tmp/err" || fail "refused: $rc"; rm "$tmp/refuse"
 touch "$tmp/full"; run true; [[ $rc == 75 ]] || fail "no memory for the start: $rc"; rm "$tmp/full"
-book=$(ls "$FCC_WORKER_DIR"/.cloud/.tests-20*); mv "$book" "$tmp/book"; mkdir "$book"; run true; rmdir "$book"; mv "$tmp/book" "$book"
+book=$(ls "$FCC_WORKER_DIR"/.cloud/.tests-20*); mv "$book" "$tmp/book"; mkdir "$book"; run --day; [[ $rc == 96 && ! -s $tmp/out ]] || fail "a count that cannot be read: $rc $(cat "$tmp/out")"
+run true; rmdir "$book"; mv "$tmp/book" "$book"
 [[ $rc == 96 ]] && grep -q 'cannot count' "$tmp/err" || fail "the day's count cannot be read: $rc $(cat "$tmp/err")"
 before=$SECONDS; run -t 2 'echo begun; sleep 60'; [[ $rc == 96 && $(cat "$tmp/out") == begun*"stopped after 2 s"* ]] && ! grep -q 'exit=' "$tmp/err" && (( SECONDS - before < 40 )) || fail "over its time: $rc $(cat "$tmp/out")"
 run 'head -c 5000100 /dev/zero | tr "\0" x; echo'; [[ $rc == 0 && $(head -n 1 "$tmp/out") == "[fcc-cloud] the first 101 bytes of the output are left out" ]] || fail "a long output: $rc $(head -c 200 "$tmp/out")"
@@ -84,6 +86,12 @@ for _ in $(seq 100); do [[ ! -e $tmp/began ]] || break; sleep .2; done; [[ -e $t
 FCC_CLOUD_TESTS=1 run true; [[ $rc == 75 ]] && grep -q 'no place now: 1 tests' "$tmp/err" || fail "no place: $rc"
 used=$(cat "$FCC_WORKER_DIR"/.cloud/.tests-20* | wc -l); starts=$(grep -c -- '--cloud' "$tmp/briefs")
 FCC_CLOUD_TESTS_DAY=$used run true; [[ $rc == 75 && $(grep -c -- '--cloud' "$tmp/briefs") == "$starts" ]] && grep -q "no more tests today: all $used" "$tmp/err" || fail "the end of the day: $rc $(cat "$tmp/err")"
+run --day; [[ $rc == 0 && $(cat "$tmp/out") == "$used of 1000 tests started today" ]] || fail "the day: $rc $(cat "$tmp/out" "$tmp/err")"
+run --day "0$used"; [[ $rc == 0 && $(cat "$tmp/out") == "$used of $used tests started today" ]] || fail "a new limit: $rc $(cat "$tmp/out" "$tmp/err")"
+run true; [[ $rc == 75 ]] && grep -q "all $used are used up" "$tmp/err" || fail "the kept limit: $rc $(cat "$tmp/err")"
+FCC_CLOUD_TESTS_DAY=many run true; [[ $rc == 75 ]] || fail "a wrong variable lifts the kept limit: $rc $(cat "$tmp/err")"
+run --day many; [[ $rc == 96 ]] || fail "no number: $rc"
+echo many > "$FCC_WORKER_DIR/.cloud/.day"; run --day; [[ $(cat "$tmp/out") == "$used of 1000 tests started today" ]] || fail "an unreadable limit: $(cat "$tmp/out")"
 FCC_CLOUD_TESTS=2 FCC_CLOUD_TESTS_DAY=$((used + 1)) run 'echo beside'; [[ $rc == 0 ]] || fail "a second place: $rc"
 id=$(basename "$(ls -d "$FCC_WORKER_DIR"/.cloud/*-test-*)")
 for _ in $(seq 100); do ! grep -q 'has begun there$' "$tmp/began.err" || break; sleep .2; done
