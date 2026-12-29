@@ -57,7 +57,15 @@
 #                                # t takeover, r retry (keeps free-only policy), m msg, ? help, q quit
 #   fcc-worker stop ID|all       # stop worker(s) — no Claude takeover
 #   fcc-worker takeover ID|all   # hand running free worker(s) to Claude now
-#   fcc-worker msg ID|all "text"  # send a message to a running worker
+#   fcc-worker msg TARGET "text"  # send a message to a running worker, here or in the cloud. TARGET: an id, the name of a
+#                                # running worker (this session's before another's), or `all` running workers of this machine
+#   fcc-worker msg --swarm WORD "text"  # to every running worker that is called WORD or WORD-…
+#                                # One line for each: arrived, waiting, failed or takes no messages (codex, project server).
+#                                # Exit 0 when all got it, else 1. FCC_MSG_WAIT: seconds a worker here has to take it (10)
+#   fcc-worker questions [--all] # open questions of this session's workers (--all: of every session)
+#   fcc-worker windows           # open Claude windows with a mailbox of cue (cue launch)
+#   fcc-worker tell WINDOW "text" # a message to one of them: its session id or a word of its title, profile or folder name
+#   fcc-worker answer TARGET "text"  # like msg, for one worker that has an open question
 #   fcc-worker retry ID [-m M]   # re-run a finished worker's task (optionally on model M / claude)
 #   fcc-worker clean [--days N]  # delete finished workers older than N days (default 1)
 #
@@ -907,7 +915,7 @@ cmd_exec() {
   [[ $model != claude || $takeover != on ]] || paid=1
   echo $$ > "$w/pid"
   # The EXIT trap can run after cmd_exec's local variables have gone away.
-  trap 'rm -f -- "$1/active" "$1/queued"; tmux_update' EXIT
+  trap 'rm -f -- "$1/active" "$1/queued"; messages_close "$1"; tmux_update' EXIT
   tmux_update
   if [[ $model == claude && ( $takeover != on || $kind == lean ) ]]; then
     echo 2 > "$w/exit"; return
@@ -1260,6 +1268,121 @@ json_user_msg() {
   python3 -I -c 'import json,sys; print(json.dumps({"type":"user","message":{"role":"user","content":sys.stdin.read()}}))'
 }
 
+# ── Messages to a worker ────────────────────────────────────────────────────────────────────────
+# DIR/messages: one JSON object per line {id, at, from, text, state}; a change of state is a new line with the same id, the
+# last one counts. DIR/question {id, at, text, until} is there while the worker waits for an answer. Both are untrusted data.
+#   clean                 stdin → one line without control characters, at most 2000 characters; 1 = nothing left
+#   send DIR FROM         stdin = clean text → records it as sent and puts it into the inbox; prints its id
+#   arrived DIR           stdin = a line of the inbox that is in the engine now
+#   end DIR [ID]          the worker is over: what has not arrived (or only ID) has failed; prints the last state of ID
+#   state DIR ID          its last state
+#   question DIR          ID \x1f AGE \x1f TEXT of an open question; 1 = there is none
+#   answered DIR ID       removes that question
+msg_tool() {
+  python3 -I -X utf8 -c '
+import fcntl, json, os, secrets, sys, time, unicodedata
+do, args = sys.argv[1], sys.argv[2:]
+folder = args[0] if args else ""
+
+def clean(text, limit=2000):
+    return "".join(" " if unicodedata.category(c) in ("Cc", "Cs", "Zl", "Zp") else c for c in text).strip()[:limit].strip()
+
+def stdin():
+    return sys.stdin.buffer.read().decode("utf-8", "replace")
+
+def load(name, limit):
+    try:
+        fd = os.open(os.path.join(folder, name), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return ""
+    with os.fdopen(fd, "rb") as f:
+        try: return f.read(limit).decode("utf-8", "replace")
+        except OSError: return ""
+
+def append(name, line):
+    fd = os.open(os.path.join(folder, name), os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try: os.write(fd, (line + "\n").encode())
+    finally: os.close(fd)
+
+def record(ident, state, **more):
+    # A line that was cut off must not swallow this one.
+    old = load("messages", 1 << 24)
+    append("messages", ("\n" if old and not old.endswith("\n") else "") +
+           json.dumps(dict(id=ident, at=int(time.time()), state=state, **more)))
+
+def messages():
+    found = {}
+    for line in load("messages", 1 << 24).split("\n"):
+        try: m = json.loads(line)
+        except (ValueError, RecursionError): continue
+        if isinstance(m, dict) and isinstance(m.get("id"), str) and isinstance(m.get("state"), str):
+            found[m["id"]] = {**found.get(m["id"], {}), **m}
+    return found
+
+def question():
+    try:
+        q = json.loads(load("question", 1 << 16))
+        now = time.time()
+        text = clean(str(q["text"]))
+        if text and float(q.get("until", now + 1)) > now:
+            return clean(str(q["id"]), 64), max(0, int(now - float(q["at"]))), text
+    except (ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError):
+        pass
+
+if do == "clean":
+    text = clean(stdin())
+    sys.stdout.write(text)
+    sys.exit(not text)
+if do == "state":
+    print(messages().get(args[1], {}).get("state", "")); sys.exit()
+if do == "question":
+    q = question()
+    if not q: sys.exit(1)
+    print("%s\x1f%d\x1f%s" % q); sys.exit()
+
+lock = os.open(os.path.join(folder, "messages.lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+fcntl.flock(lock, fcntl.LOCK_EX)
+if do == "send":
+    ident, text = secrets.token_hex(4), stdin()
+    record(ident, "sent", **{"from": args[1], "text": text})
+    append("inbox", text)
+    print(ident)
+elif do == "arrived":
+    text = stdin()
+    # The inbox holds plain text: the oldest message with these words is the one.
+    for ident, m in messages().items():
+        if m["state"] == "sent" and m.get("text") == text:
+            record(ident, "arrived"); break
+elif do == "end":
+    found = messages()
+    for ident, m in found.items():
+        if m["state"] == "sent" and ident in (args[1:] or [ident]):
+            record(ident, "failed"); m["state"] = "failed"
+    if args[1:]: print(found.get(args[1], {}).get("state", "failed"))
+elif do == "answered":
+    q = question()
+    if q and q[0] == args[1]: os.unlink(os.path.join(folder, "question"))
+' "$@"
+}
+
+# The inbox → the engine (fd 7). The lock: a line that is being written now must not go into a file that is read already.
+inbox_deliver() {  # DIR
+  local line
+  ( flock -w 5 8 && mv "$1/inbox" "$1/inbox.proc" ) 8>> "$1/messages.lock" 2>/dev/null || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    [ -n "$line" ] || continue
+    printf '%s\n' "$line" >> "$1/inbox.sent"
+    printf '%s' "$line" | json_user_msg >&7 || continue
+    [ ! -f "$1/messages" ] || printf '%s' "$line" | msg_tool arrived "$1" 2>> "$1/stderr.log" || true
+  done < "$1/inbox.proc"
+  rm -f "$1/inbox.proc"
+}
+
+messages_close() {  # DIR of a worker that ends
+  [ ! -s "$1/messages" ] || msg_tool end "$1" 2>/dev/null || true
+  rm -f -- "$1/question"
+}
+
 # Count unresolved errors per path and confirm actual write results.
 # A tool request alone is not evidence that the file changed.
 edit_status() {
@@ -1549,17 +1672,10 @@ print(o+i, 1 if hit else 0, 1 if think else 0)' "$w/out.json" "$off" "$fast" 2>/
         fi
       fi
     fi
-    if [ "$fd7" = open ]; then
+    # An attempt that is about to end takes nothing more: the message waits for the next one.
+    if [[ $fd7 == open && -z $ATTEMPT_REASON ]] && kill -0 "$child" 2>/dev/null; then
       if [ -s "$w/inbox" ]; then
-        mv "$w/inbox" "$w/inbox.proc" 2>/dev/null || true
-        if [ -f "$w/inbox.proc" ]; then
-          while IFS= read -r line || [ -n "$line" ]; do
-            [ -n "$line" ] || continue
-            printf '%s' "$line" | json_user_msg >&7 || true
-            printf '%s\n' "$line" >> "$w/inbox.sent"
-          done < "$w/inbox.proc"
-          rm -f "$w/inbox.proc"
-        fi
+        inbox_deliver "$w"
       elif grep -aq '"type":"result"' "$w/out.json" 2>/dev/null; then
         exec 7>&-; fd7=closed   # turn finished and nothing queued: let claude exit
       fi
@@ -2411,7 +2527,7 @@ task_head() {
 }
 
 cmd_status() {
-  local any=0 st w line f why
+  local any=0 st w line f why ask
   server_ask
   for w in "$ROOT"/*/; do
     [ -d "$w" ] || continue; any=1
@@ -2430,8 +2546,10 @@ cmd_status() {
     why=""
     [[ $st != queued && $st != no-memory ]] || why=$(meta_get "$w" waiting_reason)
     [[ $why != "low memory"* ]] || st="$st ($why)"
+    ask=""
+    [[ ! -f $w/question ]] || ! is_running "$w" || ! msg_tool question "$w" >/dev/null 2>&1 || ask=" ❓"
     line=$(printf '%-34s %-11s%s %s' "${w##*/}" "$st" "$(model_short "$w")" "$(task_head "$w/prompt.txt")")
-    printf '%s\n' "$line"
+    printf '%s%s\n' "$line" "$ask"
     case $st in running | queued*) ;; *) { printf '%s\n' "$line" >"$w/status-line"; } 2>/dev/null || true ;; esac
   done
   for f in "$ROOT"/.server/*; do
@@ -2440,6 +2558,8 @@ cmd_status() {
     if server_open "$st"; then
       [[ $st != queued || -z $(server_get "${f##*/}" ahead) ]] || why=" ($(server_get "${f##*/}" ahead) before it)"
       server_silent "${f##*/}" 300 && why+=" (no answer from the $(server_place "${f##*/}") for $(( SILENT / 60 )) min)"
+      [[ ! -f $ROOT/.cloud/${f##*/}/question || $(server_place "${f##*/}") != cloud ]] ||
+        ! msg_tool question "$ROOT/.cloud/${f##*/}" >/dev/null 2>&1 || why+=" ❓"
     fi
     printf '%-34s %-11s[%s] %s%s\n' "${f##*/}" "$st" "$(server_place "${f##*/}")" "$(server_get "${f##*/}" name)" "$why"
   done
@@ -2588,18 +2708,205 @@ cmd_stop() {
   [ $n -gt 0 ] || die "no running worker matches '${1:-}'"
 }
 
-cmd_msg() {
-  local w n=0 text
-  [ $# -ge 2 ] || die "usage: fcc-worker msg ID|all \"text\""
-  text=$(printf '%s' "${*:2}" | tr '\r\n' '  ')
-  while read -r w; do
-    [ -n "$w" ] || continue
-    if runs_codex "$w"; then
-      echo "$(basename "$w"): $(t 'codex worker — nem fogad üzenetet' 'codex worker takes no messages')" >&2; continue
+# Every running worker, here and elsewhere: PLACE ID SESSION NAME, with \x1f between them (a tab would swallow empty fields).
+running_rows() {
+  local w f id place
+  for w in "$ROOT"/*/; do
+    w=${w%/}
+    is_running "$w" || continue
+    printf 'local\x1f%s\x1f%s\x1f%s\n' "${w##*/}" "$(meta_get "$w" session)" "$(meta_get "$w" name)"
+  done
+  for f in "$ROOT"/.server/*; do
+    id=${f##*/}
+    is_server_job "$id" && server_open "$(server_get "$id" state)" || continue
+    place=$(server_place "$id")
+    # Our record can be a minute old; the cloud launcher may have seen the end already.
+    [[ $place != cloud || ! -s $ROOT/.cloud/$id/state ]] || continue
+    printf '%s\x1f%s\x1f%s\x1f%s\n' "$place" "$id" "$(server_get "$id" session)" "$(server_get "$id" name)"
+  done
+}
+row_dir() { [[ $1 == cloud ]] && printf '%s\n' "$ROOT/.cloud/$2" || printf '%s\n' "$ROOT/$2"; }  # PLACE ID
+
+# Sets MATCH, the rows TARGET means: an id, else a name, else a part of one id. With `swarm`: all that are called WORD or
+# WORD-…. A name in several sessions means the worker of this session.
+MATCH=()
+find_running() {  # TARGET [swarm]
+  local target=$1 mode=${2:-one} scope row place id session name part=() mine=() sessions=" " ids=""
+  scope=$(session_id) || return 2
+  [[ -n $target ]] || die "$(t "hiányzik a worker neve vagy azonosítója" "the name or id of a worker is missing")"
+  MATCH=()
+  while IFS= read -r row; do
+    IFS=$'\x1f' read -r place id session name <<< "$row"
+    if [[ $mode == swarm ]]; then
+      [[ $name == "$target" || $name == "$target"-* ]] || continue
+    elif [[ $id == "$target" ]]; then MATCH=("$row"); return 0
+    elif [[ $name != "$target" ]]; then
+      [[ $id != *"$target"* ]] || part+=("$row")
+      continue
     fi
-    printf '%s\n' "$text" >> "$w/inbox"; n=$((n + 1)); echo "$(t üzenet msg) → $(basename "$w")"
-  done < <(resolve_ids "${1:-}")
-  [ $n -gt 0 ] || die "no running worker matches '${1:-}'"
+    MATCH+=("$row")
+    [[ $sessions == *" $session "* ]] || sessions+="$session "
+    [[ -z $scope || $session != "$scope" ]] || mine+=("$row")
+  done < <(running_rows)
+  (( ! ${#mine[@]} )) || { MATCH=("${mine[@]}"); sessions=" one "; }
+  (( ${#MATCH[@]} )) || MATCH=(${part[@]+"${part[@]}"})
+  if (( ! ${#MATCH[@]} )); then
+    local st=""
+    if is_server_job "$target"; then st=$(server_get "$target" state); ! server_open "$st" || st=$(cat "$ROOT/.cloud/$target/state" 2>/dev/null) || st=""
+    elif [[ $target != */* && $target != .* && -d $ROOT/$target ]]; then st=$(state_of "$ROOT/$target"); fi
+    [[ -z $st ]] || die "$(t "már nem fut" "not running any more"): $target ($st)"
+    die "$(t "nincs ilyen futó worker" "no running worker matches"): '$target'"
+  fi
+  for row in "${MATCH[@]}"; do IFS=$'\x1f' read -r place id session name <<< "$row"; ids+=$'\n'"  $id  $name"; done
+  if [[ $mode == swarm ]]; then
+    [[ $sessions != *" "*" "*" "* ]] || die "'$target': $(t "több munkamenetben is fut ilyen, az azonosító kell" "runs in several sessions, give the id"):$ids"
+  elif (( ${#MATCH[@]} > 1 )); then
+    die "'$target': $(t "több futó workerre illik, az azonosító kell" "fits several running workers, give the id"):$ids"
+  fi
+}
+
+cloud_msg() {  # ID TEXT LABEL FILE: hands it to the cloud launcher; FILE gets the line `EXIT REASON`
+  local rc=0 why
+  if [[ ! -f $HELPERS/fcc-cloud ]]; then echo "1 fcc-cloud $(t "hiányzik innen" "is missing in"): $HELPERS" > "$4"; return 0; fi
+  printf '%s' "$2" | timeout -k 5 "${FCC_CLOUD_MSG_TIMEOUT:-300}" bash "$HELPERS/fcc-cloud" msg "$1" --from "$3" > /dev/null 2> "$4.err" || rc=$?
+  why=$(grep -v '^[[:space:]]*$' "$4.err" | tail -n 1 | msg_tool clean) || why=""
+  why=${why#fcc-cloud: }
+  [[ $rc != 124 && $rc != 137 ]] || why=$(t "nem jött válasz, lehet, hogy mégis megérkezett" "no answer in time, it may have arrived all the same")
+  printf '%s %s\n' "$rc" "${why:-$(t "kilépési kód" "exit") $rc}" > "$4"
+}
+
+# TEXT to every row of MATCH, all at once; one line for each, then how many got it. 0 = all of them.
+message_matches() {  # TEXT
+  local text=$1 label tmp i row place id session name pool="" got=0 rc why mid wait=${FCC_MSG_WAIT:-10} until open=1 state=() line=() mids=()
+  label=$(session_id) || return 2
+  label=${label//[^A-Za-z0-9-]/}
+  label=${label:+session-${label:0:8}}
+  [[ $wait =~ ^[0-9]{1,4}$ ]] || wait=10
+  tmp=$(mktemp -d) || die "mktemp"
+  # shellcheck disable=SC2064
+  trap "rm -rf -- $(printf %q "$tmp")" EXIT
+  (
+    for i in "${!MATCH[@]}"; do
+      IFS=$'\x1f' read -r place id session name <<< "${MATCH[$i]}"
+      [[ $place == cloud ]] || continue
+      while (( $(jobs -rp | wc -l) >= 5 )); do wait -n || true; done
+      cloud_msg "$id" "$text" "${label:-terminal}" "$tmp/$i" &
+    done
+    wait
+  ) &
+  pool=$!
+  for i in "${!MATCH[@]}"; do
+    IFS=$'\x1f' read -r place id session name <<< "${MATCH[$i]}"
+    case $place in
+      cloud) state[i]=cloud ;;
+      server) state[i]=never; line[i]=$(t "a projekt szerverén fut" "runs on the project's server") ;;
+      *)
+        if runs_codex "$ROOT/$id" || [[ $(meta_get "$ROOT/$id" planned_route) == codex ]]; then
+          state[i]=never; line[i]=$(t "codex worker" "codex worker")
+        elif mid=$(printf '%s' "$text" | msg_tool send "$ROOT/$id" "${label:-terminal}" 2>/dev/null) && [[ -n $mid ]]; then
+          state[i]=sent; mids[i]=$mid
+        else state[i]=failed; line[i]=$(t "nem lehetett beírni a postaládájába" "could not write to its inbox"); fi ;;
+    esac
+  done
+  # The runner looks into the inbox every other second.
+  until=$((SECONDS + 10#$wait))
+  while :; do
+    open=0
+    for i in "${!mids[@]}"; do
+      [[ ${state[i]} == sent ]] || continue
+      IFS=$'\x1f' read -r place id session name <<< "${MATCH[$i]}"
+      if is_running "$ROOT/$id"; then state[i]=$(msg_tool state "$ROOT/$id" "${mids[i]}" 2>/dev/null) || state[i]=sent
+      else
+        state[i]=$(msg_tool end "$ROOT/$id" "${mids[i]}" 2>/dev/null) || state[i]=failed
+        line[i]=$(t "a worker közben befejeződött" "the worker has ended in between")
+      fi
+      [[ ${state[i]} != sent ]] || open=1
+    done
+    (( open && SECONDS < until )) || break
+    sleep .3
+  done
+  wait "$pool" || true
+  for i in "${!MATCH[@]}"; do
+    IFS=$'\x1f' read -r place id session name <<< "${MATCH[$i]}"
+    why=${line[i]:-}
+    if [[ ${state[i]} == cloud ]]; then
+      rc=1 why=""
+      read -r rc why < "$tmp/$i" || true
+      case $rc in
+        0) state[i]=arrived ;;
+        75) state[i]=waiting; why=$(t "még nem indult el, nem kapott semmit: küldd újra később" "not started yet, nothing was sent: send it again later") ;;
+        *) state[i]=failed ;;
+      esac
+    elif [[ ${state[i]} == sent ]]; then
+      why=$(t "a postaládájában van, magától megkapja, ha tovább tud lépni" "in its inbox, it gets it by itself; do not send it again")
+    fi
+    id="$id${name:+ ($name)}"
+    case ${state[i]} in
+      arrived) got=$((got + 1)); printf '%s → %s\n' "$(t megérkezett arrived)" "$id" ;;
+      waiting|sent) printf '%s → %s: %s\n' "$(t vár waiting)" "$id" "$why" ;;
+      never) printf '%s → %s: %s\n' "$(t "nem fogad üzenetet" "takes no messages")" "$id" "$why" ;;
+      *) printf '%s → %s: %s\n' "$(t "nem sikerült" failed)" "$id" "${why:-?}" ;;
+    esac
+  done
+  rm -rf -- "$tmp"; trap - EXIT
+  t "$got / ${#MATCH[@]} megkapta" "$got of ${#MATCH[@]} got it"; echo
+  (( got == ${#MATCH[@]} ))
+}
+
+message_text() {  # WORD... → the text as it is sent
+  local text
+  text=$(printf '%s' "$*" | msg_tool clean) || die "$(t "üres üzenet" "the message is empty")"
+  (( ${#text} < 2000 )) || echo "fcc-worker: $(t "legfeljebb 2000 karakter megy el" "at most 2000 characters are sent")" >&2
+  printf '%s' "$text"
+}
+
+cmd_msg() {
+  local text w usage="usage: fcc-worker msg ID|NAME|all \"text\"  |  fcc-worker msg --swarm WORD \"text\""
+  if [[ ${1:-} == --swarm ]]; then
+    [ $# -ge 3 ] || die "$usage"
+    text=$(message_text "${@:3}") || return 2
+    find_running "$2" swarm
+  else
+    [ $# -ge 2 ] || die "$usage"
+    text=$(message_text "${@:2}") || return 2
+    if [[ $1 == all ]]; then
+      MATCH=()
+      while read -r w; do
+        [[ -z $w ]] || MATCH+=("$(printf 'local\x1f%s\x1f\x1f%s' "${w##*/}" "$(meta_get "$w" name)")")
+      done < <(resolve_ids all)
+      (( ${#MATCH[@]} )) || die "$(t "ezen a gépen nem fut worker" "no worker is running on this machine")"
+    else find_running "$1"; fi
+  fi
+  message_matches "$text"
+}
+
+cmd_questions() {
+  local all=0 scope row place id session name q age text n=0
+  case ${1:-} in --all) all=1 ;; "") ;; *) die "usage: fcc-worker questions [--all]" ;; esac
+  scope=$(session_id) || return 2
+  while IFS= read -r row; do
+    IFS=$'\x1f' read -r place id session name <<< "$row"
+    # A plain terminal has no session of its own: it sees them all.
+    [[ $all == 1 || -z $scope || $session == "$scope" ]] || continue
+    [[ $place != server && -f $(row_dir "$place" "$id")/question ]] || continue
+    q=$(msg_tool question "$(row_dir "$place" "$id")" 2>/dev/null) || continue
+    IFS=$'\x1f' read -r _ age text <<< "$q"
+    if (( age >= 3600 )); then age="$((age / 3600))h$((age % 3600 / 60))m"; elif (( age >= 60 )); then age="$((age / 60))m"; else age="${age}s"; fi
+    printf '❓ %s (%s) %s: %s\n' "${name:-$id}" "$id" "$age" "$text"; n=$((n + 1))
+  done < <(running_rows)
+  (( n )) || { t "nincs nyitott kérdés" "no open questions"; echo; }
+}
+
+cmd_answer() {
+  local text place id session name dir q
+  [ $# -ge 2 ] || die "usage: fcc-worker answer ID|NAME \"text\""
+  text=$(message_text "${@:2}") || return 2
+  find_running "$1"
+  IFS=$'\x1f' read -r place id session name <<< "${MATCH[0]}"
+  dir=$(row_dir "$place" "$id")
+  q=$(msg_tool question "$dir" 2>/dev/null) || die "$(t "nincs nyitott kérdése" "has no open question"): $id${name:+ ($name)}"
+  message_matches "$text" || return 1
+  msg_tool answered "$dir" "${q%%$'\x1f'*}" 2>/dev/null || true
 }
 
 cmd_takeover() {
@@ -2793,7 +3100,12 @@ cmd_help() {  # short cheatsheet; the long version is the comment at the top of 
   help_row 'hud [--watch|--open]' "$(t "saját munkamenet (élőben vagy a Codex alatt)" "this session only (live or below Codex)")"
   help_row 'status' "$(t "mi fut, mi készült el, mi hibázott" "what runs, what finished, what failed")"
   help_row 'result <id>' "$(t "egy worker válasza" "a worker's answer")"
-  help_row 'msg <id|all> "text"' "$(t "üzenet egy futó workernek" "message a running worker")"
+  help_row 'msg <id|name|all> "text"' "$(t "üzenet egy futó workernek, a felhőben is" "message a running worker, in the cloud too")"
+  help_row 'msg --swarm WORD "text"' "$(t "üzenet minden WORD vagy WORD-… nevű workernek" "message all workers called WORD or WORD-…")"
+  help_row 'questions [--all]' "$(t "a workerek nyitott kérdései (--all: minden munkamenetből)" "open questions of the workers (--all: of every session)")"
+  help_row 'answer <id|name> "text"' "$(t "válasz egy worker kérdésére" "answer a worker's question")"
+  help_row 'windows' "$(t "nyitott Claude-ablakok, amelyeknek írni lehet (cue)" "open Claude windows that take messages (cue)")"
+  help_row 'tell <window> "text"' "$(t "üzenet egy nyitott Claude-ablaknak" "message an open Claude window")"
   help_row 'takeover <id|all>' "$(t "futó ingyenes workert most átad Claude-nak" "hand a running free worker to Claude now")"
   help_row 'stop <id|all>' "$(t "leállítás, Claude-átvétel nélkül" "stop without takeover")"
   help_row 'retry <id> [-m claude|MODEL]' "$(t "egy befejezett worker feladatának újrafuttatása" "re-run a finished worker's task")"
@@ -3337,6 +3649,12 @@ case "${1:-}" in
   stop) shift; cmd_stop "$@" ;;
   takeover) shift; cmd_takeover "$@" ;;
   msg) shift; cmd_msg "$@" ;;
+  questions) shift; cmd_questions "$@" ;;
+  answer) shift; cmd_answer "$@" ;;
+  windows) shift; exec bash "$HELPERS/fcc-cue" windows "$@" ;;
+  tell)
+    [[ $# == 3 ]] || die 'usage: fcc-worker tell WINDOW "text"'
+    printf '%s' "$3" | bash "$HELPERS/fcc-cue" send "$2"; exit "${PIPESTATUS[1]}" ;;
   retry) shift; cmd_retry "$@" ;;
   clean) shift; cmd_clean "$@" ;;
   top) cmd_top ;;
