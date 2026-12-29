@@ -8,6 +8,7 @@
 
 Run small, checkable tasks through [Free Claude Code](https://github.com/Alishahryar1/free-claude-code) (FCC).<br>
 Get a live terminal HUD and one short result per task.
+With a [paired browser](#watch-a-swarm-in-your-browser), you can also follow a run from your phone or laptop.
 
 [![MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/opencue/freeswarm)](https://github.com/opencue/freeswarm/releases)
@@ -224,6 +225,24 @@ part: it makes Claude Code talk to free providers. free-swarm is the swarm on to
 | model and key fallback per request | routing per worker, slots, queue |
 | concurrency limit per provider | stall diagnosis, cooldown, Claude takeover |
 | Admin UI for keys and models | live HUD, messages, free review, skill, installer |
+
+## Watch a swarm in your browser
+
+**Optional:** your swarm host needs a configured Rajnapló dashboard, its sync service and the
+`swarm-board` CLI. These are separate from the FreeSwarm installer. The terminal HUD works without them.
+
+1. On the swarm host, run `swarm-board url`. Open that address on the device you want to pair.
+2. Click **Párosítás indítása** (Start pairing). Leave the tab open.
+3. Copy the `swarm-board approve …` command from **your own browser** and run it on the swarm host.
+   Never approve a command someone sends you.
+
+The tab opens the dashboard automatically. Pick a run to see its workers, task status and progress.
+The visible tab refreshes every 30 seconds. A moving magnifier means a task is under review;
+a checkmark appears when it finishes. Bookmark the address to return in the same browser.
+The link alone grants no access. Each new browser needs its own approval.
+
+Pairing gives **read-only** access to the dashboard. Agents publish updates from the host.
+The FreeSwarm sync service sends worker status, not prompts or logs.
 
 ## Pair it with hasznoserver
 
