@@ -121,6 +121,7 @@ echo "ok: output, exit code, reuse and signatures"
     first=$(tail -n1 "$tmp/out")
   done
   run 'rm -rf .git && git init -q && git remote add origin nowhere; exit 5'; [[ $rc == 5 ]] || fail "a test with a repository of its own: $rc $(cat "$tmp/err")"
+  run 'ls -A ..; rm -rf ../* ../.[!.]*; exit 4'; [[ $rc == 4 && $(cat "$tmp/out") == tree ]] || fail "a test that clears the folder above: $rc $(cat "$tmp/out" "$tmp/err")"
   run 'cd .. && rm -rf tree; exit 6'; [[ $rc == 6 ]] || fail "a test without its folder: $rc $(cat "$tmp/err")"
   run "touch \$FCC_CLOUD_CACHE/$host"; run "rm \$FCC_CLOUD_CACHE/$host"; [[ $rc == 0 ]] || fail "the shared folder: $rc $(cat "$tmp/out")"
   run 'ls /fcc-cloud ../..; git status --short'; [[ $rc == 0 && $(sort -u "$tmp/out" | grep -c .) == 4 ]] && ! grep -q -- -host- "$tmp/out" || fail "it sees the folders of others: $(cat "$tmp/out")"

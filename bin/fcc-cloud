@@ -380,7 +380,7 @@ if timeout 600 flock "$repo/fcc-cloud.lock" git --git-dir="$repo" -c gc.auto=0 -
   ! gone || exit 1
   end=$((SECONDS + secs))
   if [ -n "$apart" ]; then runner=(bash "$apart" "$work" "$cmd" "$number")
-  else runner=(env -C tree bash -c "$cmd"); touch "$work/ready"; fi
+  else runner=(env -C tree bash -c "$cmd"); echo yes > "$work/ready"; fi
   env -u GIT_AUTHOR_DATE -u GIT_COMMITTER_DATE setsid "${runner[@]}" < /dev/null & run=$!
   ( while :; do   # its time is over, or the caller has gone and taken the branch with him
       (( SECONDS < end )) || { touch "$work/late"; break; }
@@ -391,7 +391,7 @@ if timeout 600 flock "$repo/fcc-cloud.lock" git --git-dir="$repo" -c gc.auto=0 -
   wait "$run"; rc=$?
   kill "$watch" 2>/dev/null; kill -KILL -- "-$run" 2>/dev/null   # nothing of it stays behind
   [ ! -e "$work/gone" ] || exit 1
-  [ -e "$work/ready" ] || { echo "[fcc-cloud] it could not be kept apart from the other tests, so it did not run: no result"; rc=none; }
+  [ -s "$work/ready" ] || { echo "[fcc-cloud] it could not be kept apart from the other tests, so it did not run: no result"; rc=none; }
   (( SECONDS <= end )) && [ ! -e "$work/late" ] || { echo "[fcc-cloud] stopped after $secs s: no result"; rc=none; }
 else echo "[fcc-cloud] the commit could not be checked out: no result"; fi
 state=failed; [ "$rc" != 0 ] || state=done
@@ -455,14 +455,15 @@ for d in /*/; do
   mkdir -p "$1/over/$d" "$1/over/.$d" && chmod --reference="/$d" "$1/over/$d" && chown --reference="/$d" "$1/over/$d" &&
     mount -t overlay overlay -o "lowerdir=/$d,upperdir=$1/over/$d,workdir=$1/over/.$d" "/$d" || exit 96
 done
-# Of the folders of the tests it sees its own and the shared one. Beside the folders of / it can make no others.
-mkdir "$1/view" && mount -t tmpfs tmpfs "$1/view" && mkdir "$1/view/${1##*/}" "$1/view/cache" && mount --bind "$1" "$1/view/${1##*/}" &&
+# Of the folders of the tests it sees its own checkout and the shared one, not what the script beside it needs to send the result.
+# Beside the folders of / it can make no others.
+mkdir -p "$1/view" "$1/tree" && exec 8> "$1/ready" && mount --bind "$1/tmp" /tmp && export TMPDIR=/tmp || exit 96
+mount -t tmpfs tmpfs "$1/view" && mkdir -p "$1/view/${1##*/}/tree" "$1/view/cache" && mount --bind "$1/tree" "$1/view/${1##*/}/tree" &&
   mount --bind "$FCC_CLOUD_CACHE" "$1/view/cache" && mount --rbind "$1/view" "${1%/*}" && mount -o remount,bind,ro / || exit 96
-[ ! -d "$1/tree" ] || cd "$1/tree" || exit 96
-mount --bind "$1/tmp" /tmp && export TMPDIR=/tmp && mount -t tmpfs -o mode=1777,size=75% tmpfs /dev/shm || exit 96
+cd "$1/tree" && mount -t tmpfs -o mode=1777,size=75% tmpfs /dev/shm || exit 96
 ! mountpoint -q /dev || mount -o remount,bind,ro /dev || exit 96   # its devices still work
 { echo $(($3 * 20000 % $(cat /proc/sys/kernel/pid_max))) > /proc/sys/kernel/ns_last_pid; } 2> /dev/null
-touch "$1/ready"
+echo yes >&8; exec 8>&-
 bash -c "$2"; exit $?
 APART
 cat > "$home/net.py" <<'NET'
@@ -500,7 +501,7 @@ mkdir -p "$base/$host-try/tmp"   # beside the others, as a test is
 { echo 1 > /proc/sys/net/ipv4/ip_forward && /usr/sbin/iptables -w -I FORWARD -s "10.$net.0.0/16" -d "10.$net.0.0/16" -j DROP && /usr/sbin/iptables -w -t nat -A POSTROUTING -s "10.$net.0.0/16" ! -d "10.$net.0.0/16" -j MASQUERADE &&
   { [[ -z $proxy ]] || { echo 1 > /proc/sys/net/ipv4/conf/all/route_localnet &&
     /usr/sbin/iptables -w -t nat -A PREROUTING -s "10.$net.0.0/16" -p tcp -m addrtype --dst-type LOCAL --dport "$proxy" -j DNAT --to-destination "127.0.0.1:$proxy"; }; }; } &&
-  bash "$home/apart" "$base/$host-try" 'timeout 30 git ls-remote origin HEAD > /dev/null' 0 && apart=$home/apart
+  bash "$home/apart" "$base/$host-try" "timeout 30 git --git-dir=$(printf %q "$repo") ls-remote origin HEAD > /dev/null" 0 && apart=$home/apart
 rm -rf "$base/$host-try"
 declare -A seen jobs
 count=0 last=0 start=0 beat=0 own=$(git rev-parse HEAD) sent=
