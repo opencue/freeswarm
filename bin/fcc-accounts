@@ -282,13 +282,16 @@ def usage(kind, login):
     try:
         if not cache.is_symlink() and cache.is_file() and cache.stat().st_size <= 64:
             previous = cache.read_text().strip()
-            now = int(time.time())
+            now = time.time()
             seconds = forecast(previous, text, now - cache.stat().st_mtime, now)
             if seconds:
                 fd, tmp = tempfile.mkstemp(prefix=".forecast.", dir=ROOT)
-                with os.fdopen(fd, "w") as f:
-                    f.write(f"{text} {now + seconds}")
-                os.replace(tmp, ROOT / f".forecast-{slug(kind)}")
+                try:
+                    with os.fdopen(fd, "w") as f:
+                        f.write(f"{text} {round(now + seconds)}")
+                    os.replace(tmp, ROOT / f".forecast-{slug(kind)}")
+                finally:
+                    Path(tmp).unlink(missing_ok=True)
     except (OSError, ValueError):
         pass
     try:

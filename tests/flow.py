@@ -81,7 +81,9 @@ if prompt.startswith("fix typo"):
         {"message": {"content": [{"type":"tool_result","tool_use_id":"edit","is_error":False}]}}
     ])
 (w/"out.json").write_text(events + json.dumps(dict(type="result", result=result)))
-if prompt in ("silent", "denial", "stop") and model == "a/one":
+if prompt == "repeat" and model != "a/one":
+    (w/"exit").write_text("125")
+elif prompt in ("silent", "denial", "stop", "repeat") and model == "a/one":
     assert os.getenv("FCC_FAST_START") == "1" and os.getenv("FCC_FREE_RETRIES") == "0"
     (w/"meta").write_text("model=a/one\nreason=stalled\n")
     (w/"exit").write_text("126" if prompt == "denial" else "125")
@@ -166,6 +168,9 @@ print("ok claude7 30" if provider == "claude" or task == "translation" else "ok 
     recovered = json.loads((root/".flows/max/state.json").read_text())["jobs"]["x"]
     assert recovered["rescue"] and len(recovered["attempts"]) == 2
     assert (root/"calls").read_text().splitlines()[-2:] == ["read a/one", "read codex:team"]
+    manifest(dict(name="x", task="repeat"))
+    run("start", "repeat", "--mode", "turbo-max", paid="yes", rc=1)
+    assert len(json.loads((root/".flows/repeat/state.json").read_text())["jobs"]["x"]["attempts"]) == 2
     for rejected in ("denial", "stop"):
         manifest(dict(name="x", task=rejected))
         run("start", rejected, "--mode", "turbo-max", paid="yes", rc=1)
