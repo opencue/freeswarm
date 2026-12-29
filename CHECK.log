@@ -1,0 +1,107 @@
+9050e1ea0fe923d66a27ccd1d9bf45bab76aa542
+ok: add, keep both, cap in the middle
+ok: phone shots, language
+ok: consume
+ok: symlinks, formats and limits
+ok: cloud job from git, once, hostile names
+ok: more than 60, refused once
+ok: words of jobs and pictures
+ok: words cached and pruned
+ok: words of a cloud job
+ok: seen and kept
+ok: page, host, token, paths, links, cards, show more, seen
+ok: opened once, address on failure, ends when idle
+== gallery exit=0
+ok: rows start sessions
+ok: status, limit and HUD
+ok: the third waits and starts by itself
+Applied patch to 'file' cleanly.
+ok: answer and patch come back, nothing is applied by itself
+ok: refusals
+ok: stop and clean
+ok: silence ends as lost, a late answer is still found
+ok: one unreachable repository does not hide the others
+ok: a full computer only delays the start
+ok: every job runs on its own account
+ok: cloud-max changes the line that already waits
+ok: a lean job hands over, within its limits
+ok: a job started directly is on the HUD
+ok: any takes the cloud first
+== cloud-kind exit=0
+ok: output, exit code, reuse and signatures
+ok: only commits that are on GitHub
+ok: no result is never a pass
+ok: places, and a stopped test
+ok: the last place for another repository, and packing
+ok: tests kept apart, or alone
+ok: a machine without a sign of life
+ok: a deleted branch ends the test
+ok: the profile that knows the repository
+ok: the account with which authmux opened Claude Code
+rm: cannot remove '/fcc-cloud/cache/cloud-test.MLTqtq/gone/.git/objects': Directory not empty
+== cloud-test exit=1
+HUD look checks passed
+== hud-look exit=0
+ok: rows reach the launcher
+ok: status, result and HUD
+ok: stop and clean
+ok: any goes to the server on low memory, -w waits for it
+ok: lost worktree and silent server
+ok: refusals
+== server-kind exit=0
+ok: swarm_rules default
+ok: swarm_rules override
+ok: swarm_rules fallback
+ok: owns_conflict equal path
+ok: owns_conflict dir prefix
+ok: owns_conflict reverse dir prefix
+ok: owns_conflict disjoint
+ok: owns_conflict first conflict
+ok: brief default
+ok: brief custom name
+ok: CLI brief
+ok: host_busy high load
+ok: memory gate
+ok: host_busy disabled
+ok: host_busy unreadable
+ok: host_busy normal
+ok: owns_conflict same row
+ok: swarm e2e OWNS parsing
+ok: load gate wait cap
+ok: no login
+ok: path
+ok: unknown account
+ok: ambiguous account
+ok: usage left
+ok: asked on that account, without the session's token
+ok: asked once
+ok: auto takes the least used
+ok: auto leaves out the session's own
+ok: weekly window used up
+ok: 5-hour window refused
+ok: auto with none left
+ok: damaged cache ignored
+ok: no report
+ok: unreadable is asked again
+ok: claude login expired
+ok: subscription ended
+ok: codex by part of the name
+ok: a replaced login is handed back
+ok: only the model is taken over
+ok: codex login expired
+ok: the live login stands for its account
+ok: other logins keep their copy
+ok: a login is never written over another one
+ok: it goes back to its own saved copy
+ok: unknown live login: no Codex accounts
+ok: codex auto
+ok: used again after a new login
+ok: swarm rejects accounts it cannot use
+ok: design runs as claude-auto
+ok: design rules only on design rows
+ok: design rules override
+ok: design --no-rules
+ok: design without accounts runs as claude
+ok: design rejected with -F off and --lean
+ok swarm-guards
+== swarm-guards exit=0
