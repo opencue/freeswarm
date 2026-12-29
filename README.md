@@ -52,7 +52,9 @@ Click a worker (tmux mouse forwarding) or focus the panel and press 1–9
 to open its overview with the current status, result and task. Click the
 tabs or press **o** (overview), **l** (log), **d** (diff). Scroll with ↑/↓;
 click outside the tabs or press **q** to return.
-Success closes after 10 seconds (`FCC_HUD_CLOSE_SECONDS`); failures stay open.
+Success closes after 10 seconds (`FCC_HUD_CLOSE_SECONDS`); failures show a
+30-second countdown (`FCC_HUD_FAILURE_SECONDS`). Press **q** on a finished
+summary to close it now. Reading details or reports restarts the timer on return.
 In the focused live pane, **c** toggles a one-line summary (`FCC_HUD_COMPACT=1`
 starts collapsed). **h** shows history, **m** model/worker success counts and
 average times, **t** today's and rolling seven-day usage. After closing use
