@@ -672,7 +672,8 @@ cmd_run() {
   if [[ $kind == lean || $kind == planned ]]; then
     if [[ $kind == lean ]]; then takeover=off
     else
-      [[ $takeover == on && ( -z $model_override || $model_override == codex:* || $model_override == claude-auto || $model_override =~ ^claude[0-9]+$ ) ]] ||
+      [[ $takeover == on ]] && { [[ -z $model_override || $model_override == codex:* || $model_override == claude-auto || $model_override =~ ^claude[0-9]+$ ]] ||
+        { [[ ${FCC_FLOW_EXACT:-} == 1 ]] && is_account_kind "$model_override"; }; } ||
         die "invalid planned launch"
       strict_account=1
       [[ -n $model_override ]] || takeover=off
@@ -741,7 +742,11 @@ PY
 
   if [[ -n $account ]]; then
     local state picked value
-    read -r state picked value <<< "$(accounts pick "$account")" || true
+    local pick_cmd=pick
+    if [[ $kind == planned && ${FCC_FLOW_EXACT:-} == 1 && $account != codex:auto && $account != claude-auto ]]; then
+      pick_cmd=pick-exact
+    fi
+    read -r state picked value <<< "$(accounts "$pick_cmd" "$account")" || true
     case $state in
       ok) account=$picked ;;
       *)
@@ -3300,6 +3305,9 @@ case "${1:-}" in
   board) shift; exec python3 -I "${worker_path%/*}/fcc_board.py" "$@" ;;
   flow) shift; exec python3 -I -B "${worker_path%/*}/fcc-flow" "$@" ;;
   _flow_candidates) candidates ;;
+  _flow_task)
+    [[ ${2:-} == read || ${2:-} == write ]] || die "unknown access"
+    task_class "$(cat)" "$2" ;;
   _flow_classify)
     [[ ${2:-} == read || ${2:-} == write ]] || die "unknown access"
     planner_kind "$2" "$(cat)" "$([[ $2 == write ]] && echo 1 || echo 0)" ;;
