@@ -96,7 +96,7 @@ export function summarizeRuns(tasks) {
     r.at = Math.max(r.at, Date.parse(t.updatedAt));
     r.total += 1;
     if (t.status === 'done') r.done += 1;
-    if (t.status === 'running') r.active = true;
+    if (['queued', 'running', 'review', 'paused'].includes(t.status)) r.active = true;
     runs.set(t.run, r);
   }
   return [...runs.values()].sort((a, b) => b.at - a.at);

@@ -263,7 +263,7 @@ const names={pause:'Szünet',resume:'Folytatás',message:'Üzenet',retry:'Újrai
 const visibleTasks=()=>tasks.filter(t=>!$('project').value||(t.project||'Egyéb')===$('project').value)
 let shownRuns=''
 function fillRuns(runs) {
-  const groups=[['Most fut',runs.filter(r=>r.active)],['Korábbi futások',runs.filter(r=>!r.active)]]
+  const groups=[['Aktív futások',runs.filter(r=>r.active)],['Korábbi futások',runs.filter(r=>!r.active)]]
     .map(([label,list])=>[label,list.map(r=>[r.run,`${r.run} – ${shortDate.format(r.at)} – ${r.done}/${r.total} kész`])]).filter(([,list])=>list.length)
   // Unchanged rows stay in place: replacing them would close a list that is open.
   const next=JSON.stringify(groups)

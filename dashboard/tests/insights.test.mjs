@@ -166,4 +166,6 @@ test('runs are counted, marked active and listed with the latest first', () => {
     { run: 'new', at: NOW - 1 * MIN, done: 1, total: 2, active: true },
     { run: 'old', at: NOW - 9 * MIN, done: 1, total: 1, active: false },
   ]);
+  const active = (status) => summarizeRuns([task({ run: 'r', status })])[0].active;
+  assert.deepStrictEqual(['queued', 'running', 'review', 'paused', 'blocked', 'done'].filter(active), ['queued', 'running', 'review', 'paused']);
 });
