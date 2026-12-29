@@ -284,7 +284,7 @@ else
   if bin/fcc-worker swarm --lean -f "$HOME/tasks" -c true 2>"$tmp/refusal"; then exit 1; fi
   grep -q 'refusing an unsandboxed check' "$tmp/refusal"
   ! compgen -G "$FCC_WORKER_DIR/*-reader-*" >/dev/null || exit 1
-  echo 'SKIP: isolated check and recheck require bwrap with --ro-bind-fd' >&2
+  echo 'SKIP: real isolation requires bwrap with --ro-bind-fd; using simulated check results for retry coverage' >&2
 fi
 output=$(bin/fcc-worker swarm --lean -f "$HOME/tasks" "${check[@]}")
 mapfile -t lines <<< "$output"
@@ -364,18 +364,29 @@ cat > "$HOME/tasks" <<EOF
 free | recheck | $tmp/recheck | Read,Glob,Grep,Edit,Write | create marker
 free | failed | $tmp/failed | write | expected failure
 EOF
-if (( ${#check[@]} )); then
-  touch "$tmp/failed/reject"
-  if bin/fcc-worker swarm --lean -c 'test -s marker && test ! -e reject || { printf "%06000d" 0; echo private-log; exit 1; }' -f "$HOME/tasks" > "$tmp/summary"; then
-    exit 1
-  fi
-  grep -q ' done check=pass ' "$tmp/summary"
-  grep -q ' check-failed check=fail' "$tmp/summary"
-  ! grep -q private-log "$tmp/summary" || exit 1
-  recheck=("$FCC_WORKER_DIR"/*-recheck-*/)
-  grep -q private-log "$recheck/check.1.log"
-  [[ -f $recheck/check.log && ! -s $recheck/check.log ]]
+if (( ! ${#check[@]} )); then
+  # Simulate only the start byte, log and exit status; never run the supplied command.
+  cat > "$tmp/bwrap" <<'STUB'
+#!/usr/bin/env bash
+if [[ $1 == --help ]]; then echo --ro-bind-fd; exit 0; fi
+printf +
+[[ -s marker && ! -e reject ]] && exit 0
+printf '%06000d' 0
+echo private-log
+exit 1
+STUB
+  chmod +x "$tmp/bwrap"
 fi
+touch "$tmp/failed/reject"
+if bin/fcc-worker swarm --lean -c 'test -s marker && test ! -e reject || { printf "%06000d" 0; echo private-log; exit 1; }' -f "$HOME/tasks" > "$tmp/summary"; then
+  exit 1
+fi
+grep -q ' done check=pass ' "$tmp/summary"
+grep -q ' check-failed check=fail' "$tmp/summary"
+! grep -q private-log "$tmp/summary" || exit 1
+recheck=("$FCC_WORKER_DIR"/*-recheck-*/)
+grep -q private-log "$recheck/check.1.log"
+[[ -f $recheck/check.log && ! -s $recheck/check.log ]]
 # A sandbox startup failure must not trigger another model or a paid retry.
 mkdir "$tmp/startup"
 cat > "$tmp/bwrap" <<'STUB'
@@ -399,10 +410,8 @@ terminal partial 1 1
 terminal recovered 0 1
 terminal repair 0 2
 terminal unresolved 1 1
-if (( ${#check[@]} )); then
-  terminal recheck 0 2
-  terminal failed 3 2
-fi
+terminal recheck 0 2
+terminal failed 3 2
 terminal startup 3 1
 mkdir "$tmp/stallchanged" "$tmp/stallclean"
 for job in stallchanged stallclean; do
