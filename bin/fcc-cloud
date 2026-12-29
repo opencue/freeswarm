@@ -259,19 +259,21 @@ say() {  # STATE FILE TEXT: the newest commit of the branch. With the lease noth
 echo > "$work/none"
 say started "$work/none" "" || { sleep 10; say started "$work/none" ""; } || { sleep 20; say started "$work/none" ""; } ||
   { echo "FINISHED, not started: nobody waits for it" > "$work/end"; exit 1; }
+gone() { local there; there=$(timeout 15 git ls-remote origin "$branch" 2>/dev/null) && [ -z "$there" ] && touch "$work/gone"; }
 if git fetch -q origin "$sha" && git worktree add -q --detach "$work/tree" "$sha"; then
+  ! gone || { echo "FINISHED, not started: nobody waits for it" > "$work/end"; exit 1; }
   end=$((SECONDS + secs))
   (cd "$work/tree" && exec setsid bash -c "$cmd") < /dev/null & run=$!
   ( while :; do   # its time is over, or the caller has gone and taken the branch with him
       (( SECONDS < end )) || { touch "$work/late"; break; }
       sleep $((end - SECONDS < every ? end - SECONDS : every))
-      there=$(git ls-remote origin "$branch" 2>/dev/null) && [ -z "$there" ] && { touch "$work/gone"; break; }
+      (( SECONDS >= end )) || ! gone || break
     done
     kill -TERM -- "-$run"; sleep 15; kill -KILL -- "-$run" ) 2>/dev/null & watch=$!
   wait "$run"; rc=$?
   kill "$watch" 2>/dev/null; kill -KILL -- "-$run" 2>/dev/null   # nothing of it stays behind
   [ ! -e "$work/gone" ] || { echo "FINISHED, stopped: nobody waits for it" > "$work/end"; exit 1; }
-  [ ! -e "$work/late" ] || { echo "[fcc-cloud] stopped after $secs s: no result"; rc=96; }
+  (( SECONDS <= end )) && [ ! -e "$work/late" ] || { echo "[fcc-cloud] stopped after $secs s: no result"; rc=96; }
 else echo "[fcc-cloud] the commit could not be checked out: no result"; fi
 state=failed; [ "$rc" != 0 ] || state=done
 usage=$(python3 -c 'import glob,json,os;u={};[u.__setitem__(m["id"],m["usage"]) for f in glob.glob((os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"))+"/projects/**/*.jsonl",recursive=True) for l in open(f) for m in [json.loads(l).get("message")] if isinstance(m,dict) and m.get("usage") and m.get("id")];s=lambda k:sum(x.get(k) or 0 for x in u.values());print("USAGE messages=%d output=%d input=%d cache_write=%d cache_read=%d"%(len(u),s("output_tokens"),s("input_tokens"),s("cache_creation_input_tokens"),s("cache_read_input_tokens")))' 2>/dev/null)
