@@ -410,7 +410,7 @@ host_script() {
   printf '#!/usr/bin/env bash\nhost=%q idle=%q life=%q every=%q per=%q pub=%q\n' "$1" "$idle" "$life" "$beat" "$per" "$(openssl pkey -in "$ROOT/$1/key" -pubout)"
   cat <<'SCRIPT'
 base=/fcc-cloud   # beside the folders that each test gets for itself
-[[ -w / ]] || base=/var/tmp/fcc-cloud
+[[ -w / || -w $base ]] || base=/var/tmp/fcc-cloud
 home=$base/$host
 if [[ $1 != go ]]; then
   if [[ $1 != wait ]]; then
@@ -735,7 +735,7 @@ room() {
 # What the test machines have used today. Each line is a machine's sum so far: its highest one counts, without that of yesterday.
 day_tokens() {
   { sed 's/^/0 /' "$ROOT/.tokens-$(date -d yesterday +%F)"; sed 's/^/1 /' "$ROOT/.tokens-$(date +%F)"; } 2> /dev/null |
-    awk '$1 { today[$2] } $3 + 0 > most[$1, $2] { most[$1, $2] = $3 + 0 } END { for (h in today) n += most[1, h] - most[0, h]; printf "%d", n }'
+    awk '$1 { today[$2] } $3 + 0 > most[$1, $2] { most[$1, $2] = $3 + 0 } END { for (h in today) if (most[1, h] > most[0, h]) n += most[1, h] - most[0, h]; printf "%d", n }'
 }
 
 cmd_test() {
@@ -819,7 +819,8 @@ cmd_test() {
         told=$(timeout 30 git ls-remote "$url" "refs/heads/fcc-cloud/$host" 2>/dev/null) && [[ $told == "$sign" ]] || sign=$told seen=$SECONDS
         (( SECONDS - seen < 4 * beat )) || { state=lost; echo lost > "$ROOT/$host/state"; break 2; }
       fi
-      if [[ -z $begun ]] && { (( SECONDS >= ${FCC_CLOUD_TEST_WAIT:-420} )) || [[ -s $ROOT/$host/state ]] ||
+      # A new machine begins within half a minute, or not at all: on 2026-12-29 the cloud left one session in four without a start.
+      if [[ -z $begun ]] && { (( SECONDS >= ${FCC_CLOUD_TEST_WAIT:-150} )) || [[ -s $ROOT/$host/state ]] ||
           { [[ -e $ROOT/$host/up ]] && (( SECONDS >= warm )) && { ! busy_elsewhere || { (( SECONDS >= 2 * warm )) && room; }; }; }; }; then
         # The lease and the machine's started push race. Only one can win.
         if withdraw; then
