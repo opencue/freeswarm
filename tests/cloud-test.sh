@@ -92,10 +92,14 @@ grep -q 'has begun there$' "$tmp/began.err" || fail "nobody was told that it beg
 echo "ok: places, and a stopped test"
 
 # Its branch is deleted by somebody: nothing can come any more, so the caller does not wait until its time is over.
-"$worker" test 'sleep 60' > /dev/null 2> "$tmp/err" & pid=$!
-for _ in $(seq 100); do ! grep -q 'has begun there$' "$tmp/err" || break; sleep .2; done; before=$SECONDS
-git push -q origin ":$(branches | cut -f2)"; rc=0; wait "$pid" || rc=$?
-[[ $rc == 96 ]] && (( SECONDS - before < 20 )) || fail "a branch that is gone: $rc after $((SECONDS - before)) s"
+for word in 'has begun there' 'runs in https'; do   # also before anything was heard from it
+  : > "$tmp/gone.err"; "$worker" test 'sleep 60' > /dev/null 2> "$tmp/gone.err" & pid=$!
+  for _ in $(seq 150); do ! grep -q "$word" "$tmp/gone.err" || break; sleep .2; done
+  grep -q "$word" "$tmp/gone.err" && [[ -n $(branches) ]] || fail "it did not start: $(cat "$tmp/gone.err")"
+  before=$SECONDS; git push -q origin ":$(branches | cut -f2)"; rc=0; wait "$pid" || rc=$?
+  [[ $rc == 96 ]] && (( SECONDS - before < 20 )) || fail "a branch that is gone: $rc after $((SECONDS - before)) s"
+  touch "$tmp/silent"
+done; rm "$tmp/silent"
 echo "ok: a deleted branch ends the test"
 
 # A profile that does not know the repository: another one of the same account starts it, never one of another account.

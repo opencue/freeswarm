@@ -67,8 +67,8 @@ umask 077   # an address of a repository can hold a token
 pull() {  # ID
   local head store; store=$(get "$1" store)
   head=$(timeout 30 git ls-remote "$(get "$1" url)" "refs/heads/fcc-cloud/$1" 2>/dev/null) || return 96
-  # A test that had begun and has no branch any more: its result cannot come.
-  [[ -n $head || $(get "$1" kind) != test ]] || ! git --git-dir="$store" rev-parse -q --verify "refs/fcc-cloud/$1" > /dev/null || echo lost > "$ROOT/$1/state"
+  # A test with a session had its branch. Now that it is gone, no result can come.
+  [[ -n $head || $(get "$1" kind) != test || -z $(get "$1" session) ]] || echo lost > "$ROOT/$1/state"
   [[ -z $head ]] ||
     timeout 60 git --git-dir="$store" -c gc.auto=0 -c maintenance.auto=false fetch -q --no-tags --no-write-fetch-head "$(get "$1" url)" "+refs/heads/fcc-cloud/$1:refs/fcc-cloud/$1" 2>/dev/null || return 96
 }
