@@ -132,15 +132,18 @@ listed '--group "w"' "a job without pictures is not listed"
 pic w1.png red; pic w2.png blue
 "$gallery" add --group w --title home --label before --note 'as it <was>' "$tmp/pics/w1.png"
 "$gallery" add --group w --title home --label after "$tmp/pics/w2.png"
-page; has '<p class="job-task">early &lt;i&gt;task&lt;/i&gt;</p>' "the task written before the picture"
-has '<p class="note">as it &lt;was&gt;</p>' "the note"; has 'class="label tag before"' "the label"
-has 'class="pair phones"' "before and after of one title are not side by side"
-has 'class="job-state state working">working' "the state"
+page; has 'data-role="ask">early &lt;i&gt;task&lt;/i&gt;</h2>' "the task written before the picture"
+has '<p class="note">as it &lt;was&gt;</p>' "the note"; [ "$(grep -o '<figure ' "$tmp/page" | wc -l)" = 1 ] && [ "$(grep -o 'data-ids="[^"]* [^"]*"' "$tmp/page" | wc -l)" = 1 ] \
+  || fail "before and after of one title are not one figure: $(cat "$tmp/page")"
+has 'class="shot phone ba new"' "the slider figure"; has '<img class="before"' "the before layer"; has '<img class="after"' "the after layer"
+has '<span class="label l">Before</span>' "the label"; has 'role="slider"' "the slider"
+has 'class="state working">working' "the state"
 "$gallery" note --group w --result "$(printf 'r%.0s' $(seq 500))" --state done
-page; has "<p class=\"job-result\">$(printf 'r%.0s' $(seq 400))</p>" "the result is not cut at 400"
+page; has "<p class=\"got\">$(printf 'r%.0s' $(seq 400))</p>" "the result is not cut at 400"
 has 'early' "the task went when only the result was given"
 [ "$(ls "$tmp/words/jobs" | wc -l)" = 1 ] || fail "the early words did not move to the source"
-"$gallery" note --group w --task '' --state ''; page; hasnt 'job-task' "an empty string removes"; has 'job-result' "the result stays"
+"$gallery" note --group w --task '' --state ''; page; hasnt 'early' "an empty string removes"; has 'data-role="ask">w</h2>' "the name without a task"
+has 'class="got"' "the result stays"; hasnt 'class="state ' "a chip without a state"
 all_seen; "$gallery" note --group w --result quiet; status 'owner  0 new, 2 seen' "new again without --again"
 "$gallery" note --group w --result quiet --again; status 'owner  0 new, 2 seen' "an unchanged result made it new"
 "$gallery" note --group w --result loud --again; status 'owner  2 new, 0 seen' "--again"
@@ -156,13 +159,22 @@ listed "$id  home  [after]  now & then" "list"
 "$gallery" add --group v --title solo --note 'on a known one' "$tmp/pics/w1.png"
 page; has 'by add' "add --task"; has 'done by add' "add --result"; has 'on a known one' "a note on the same bytes"
 "$gallery" note --picture sol --note 'by part of the title'; listed 'by part of the title' "a part of a title"
-FCC_LANG=hu "$gallery" note --group v --state failed; FCC_LANG=hu page; has '>sikertelen<' "Hungarian state"
+FCC_LANG=hu "$gallery" note --group v --state failed; FCC_LANG=hu page; has '>nem sikerült<' "Hungarian state"
 python3 - "$tmp/words/items" <<'PY'  # an item of before has none of the new fields
 import glob, json, sys
 path = glob.glob(sys.argv[1] + "/*.json")[0]
 item = json.load(open(path)); item.pop("note", None); item.pop("label", None); json.dump(item, open(path, "w"))
 PY
 page; has '<figure' "an old item"
+# Before and after by the files' names, a lone one, two sessions, and no empty paragraph without a result.
+export FCC_GALLERY_DIR="$tmp/pairs"
+pic home-before.png red 1280x800; pic home-after.png blue 1280x500; pic cart-before.png gray 390x844
+"$gallery" add --group p "$tmp/pics/home-before.png" "$tmp/pics/home-after.png" "$tmp/pics/cart-before.png"
+page; has 'class="shot desk ba new"' "names alone did not pair"; has '<span class="cap">home</span>' "the pair's name"
+has '<span class="tag before">before</span>' "a lone before"; hasnt 'class="got"' "an empty result"; hasnt 'class="sess"' "one session"
+hasnt ' style=' "an inline style the policy would refuse"
+"$gallery" add --session another --group q "$tmp/pics/home-after.png"; page; has 'class="sess"' "which session"
+export FCC_GALLERY_DIR="$tmp/words"
 echo "ok: words of jobs and pictures"
 
 # The server's memory notices new words; words go with the job's last picture, not in their first day.
@@ -211,7 +223,7 @@ PICTURE nowhere.png: lost'; git update-ref refs/fcc-cloud/job3 HEAD; cd "$tmp"
 echo done > jobs/.cloud/job3/state
 "$gallery" cloud job3 > "$tmp/out"; [ ! -s "$tmp/out" ] || fail "words are no new pictures: $(cat "$tmp/out")"
 page; has 'wider &lt;now&gt;' "RESULT"; has '<p class="note">the &lt;note&gt;</p>' "PICTURE"; hasnt 'lost' "a note without a picture"
-has 'class="job-state state done">done' "the state from the state file"
+has 'class="state done">done' "the state from the state file"
 FCC_SESSION_ID=someone-else "$gallery" note --job job3 --result 'by hand'; "$gallery" cloud job3; listed '  result: by hand' "a later cloud call undid a note"
 cd "$repo"; git commit -q --allow-empty -m 'TASK: said in the report'; git update-ref refs/fcc-cloud/job3 HEAD; cd "$tmp"
 "$gallery" cloud job3; listed '  task: said in the report' "TASK"; listed '  result: by hand' "no RESULT takes nothing"
@@ -281,7 +293,7 @@ def ask(method, path, host=f"127.0.0.1:{port}", headers={}, body=None):
 
 status, headers, body = ask("GET", "/")
 first = body.decode()
-assert 'class="more"' in first and first.count("<section") == 60, "only the newest 60 jobs at first"
+assert 'class="more"' in first and first.count("<article") == 60, "only the newest 60 jobs at first"
 status, headers, body = ask("GET", "/?n=1000")
 page = body.decode()
 assert 'class="more"' not in page, "show more"
@@ -298,7 +310,7 @@ for path in ("/items/../server.json", "/items/%2e%2e%2fserver.json", "/server.js
     assert ask("GET", path)[0] == 404, path
 status, headers, _ = ask("GET", re.search(r"/items/[0-9a-f-]+\.\w+", page)[0])
 assert status == 200 and headers["Content-Type"].startswith("image/") and headers["X-Content-Type-Options"] == "nosniff"
-ids = re.findall(r'class="[^"]*new" data-id="([^"]+)"', page)
+ids = re.findall(r'<figure class="[^"]*new" data-id="([^"]+)"', page)
 open(sys.argv[1] + "/full", "w").write("abc\ndef")
 assert "2 pictures were left out" in ask("GET", "/?n=1000")[2].decode(), "the full store line"
 token = re.search(r'fcc-token" content="([^"]+)', page)[1]
@@ -308,7 +320,7 @@ assert ask("POST", "/seen", headers={"X-Token": "x"}, body=seen)[0] == 403, "wro
 assert ask("POST", "/seen", headers={"X-Token": token}, body=seen)[0] == 204, "seen"
 after = ask("GET", "/?n=1000")[2].decode()
 assert "left out" not in after, "marking as seen makes room"
-assert len(re.findall(r'class="[^"]*new" data-id=', after)) == len(ids) - 1, "only the named one is seen"
+assert len(re.findall(r'<figure class="[^"]*new" data-id=', after)) == len(ids) - 1, "only the named one is seen"
 PY
 [ ! -s "$tmp/sent" ] || fail "the photographed address was asked for: $(cat "$tmp/sent")"
 kill "$listener"; listener=
