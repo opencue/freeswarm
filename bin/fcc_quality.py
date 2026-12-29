@@ -7,12 +7,12 @@ import re
 def identity(meta):
     # The CLI engine can also run free models; only the actual route counts.
     model = meta.get("model") or meta.get("reserved_model") or ""
-    account = meta.get("planned_account") or meta.get("account") or ""
-    author = meta.get("planned_route")
+    account = meta.get("account") or meta.get("planned_account") or ""
+    author = ("codex" if account.startswith("codex:") else "claude") if account else meta.get("planned_route")
     if not author:
-        if account.startswith("codex:") or model == "codex":
+        if model == "codex":
             author = "codex"
-        elif account or meta.get("phase") == "claude" or model == "claude":
+        elif meta.get("phase") == "claude" or model == "claude":
             author = "claude"
         elif model:
             author = "free"
@@ -23,20 +23,23 @@ def identity(meta):
     return author, model.rsplit("/", 1)[-1].lower().removesuffix(":free") if author == "free" else ""
 
 
-def reviewer(mode, meta, candidates):
+def reviewer(mode, meta, candidates, previous=()):
     if mode not in ("economy", "balanced", "turbo"):
         raise ValueError("unknown review mode")
-    author, original = identity(meta)
+    excluded = {identity(meta), *(identity(writer) for writer in previous)}
     if mode != "turbo":
         # Multiple FCC providers can serve the same underlying model.
         for candidate in candidates:
             if not re.fullmatch(r"[a-zA-Z0-9][\w.-]*(?:/[\w.+-]+)+(?::[\w.-]+)?", candidate):
                 continue
-            if candidate.rsplit("/", 1)[-1].lower().removesuffix(":free") != original:
+            if identity({"model": candidate}) not in excluded:
                 return "free:" + candidate
     if mode == "economy":
         raise ValueError("no independent free reviewer")
-    return "claude" if author == "codex" else "codex"
+    for provider in ("codex", "claude"):
+        if (provider, "") not in excluded:
+            return provider
+    raise ValueError("no independent subscription reviewer")
 
 
 # Do not forward parts of a suspicious note, even in a shortened preview.

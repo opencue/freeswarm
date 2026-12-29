@@ -11,6 +11,10 @@ check = TestCase()
 author = {"engine": "codex", "model": "a/first"}
 assert identity(author) == identity({"model": "alias/first:free"})
 assert identity(author) != identity({"model": "a/second"})
+assert identity({"planned_route": "claude", "account": "codex:test"}) == ("codex", "")
+assert reviewer("economy", {"model": "a/third"}, ["a/first", "a/second"], [author]) == "free:a/second"
+with check.assertRaises(ValueError):
+    reviewer("turbo", {"model": "claude"}, [], [{"model": "codex"}])
 assert verdict("REPAIR: x") == "blocked"
 assert reviewer("economy", author, ["b/first:free", "a/second"]) == "free:a/second"
 assert reviewer("balanced", author, []) == "codex"

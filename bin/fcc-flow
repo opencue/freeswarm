@@ -51,6 +51,7 @@ def answer(folder):
     text = event.get("result")
     if not isinstance(text, str) or not text.strip():
         raise ValueError("empty result")
+    text.encode("utf-8", errors="strict")
     return text
 
 
@@ -62,9 +63,11 @@ def route(spec, job, mode):
         if job.get("failed_reviewer"):
             # Prefer a new independent free model, retaining the old one as last resort.
             candidates.sort(key=lambda model: model == job["failed_reviewer"])
-        return quality.reviewer(policy, job["author"], candidates)
+        return quality.reviewer(policy, job["author"], candidates, job.get("previous", []))
     if requested != "auto":
         return requested
+    if job["step"] == "repair" and mode == "turbo":
+        return quality.identity(job["author"])[0]
     if mode == "economy":
         return "free"
     if mode == "balanced":
@@ -151,7 +154,7 @@ def observe(spec, job):
                 if pid <= 1:
                     raise ValueError("bad worker PID")
                 os.kill(pid, 0)
-            except (OSError, ValueError):
+            except (OSError, ValueError, OverflowError):
                 if not exit_file.exists() or not exit_file.stat().st_size:
                     job.update(status="uncertain", reason="lost worker; inspect before restarting")
         return
@@ -160,10 +163,13 @@ def observe(spec, job):
         job.update(status="failed", reason="worker exit " + str(int(code)))
         return
     text = answer(folder)
-    if job["step"] == "review":
-        if quality.identity(metadata(folder)) == quality.identity(job["author"]):
-            job.update(status="failed", reason="reviewer not independent")
+    if job["step"] == "review" or job.get("replace"):
+        actual = quality.identity(metadata(folder))
+        if any(quality.identity(writer) == actual for writer in [job["author"], *job.get("previous", [])]):
+            reason = "reviewer not independent" if job["step"] == "review" else "replacement reused original model"
+            job.update(status="failed", reason=reason)
             return
+    if job["step"] == "review":
         verdict = quality.verdict(text)
         job.pop("replace", None)
         job.pop("failed_reviewer", None)
@@ -177,6 +183,8 @@ def observe(spec, job):
     job["note"] = quality.clean_note(text)
     if spec["access"] == "write":
         meta = metadata(folder)
+        if "author" in job:
+            job.setdefault("previous", []).append(job["author"])
         job.update(status="pending", step="review", author=author_info(meta))
     else:
         job.update(status="done")
@@ -185,8 +193,9 @@ def observe(spec, job):
 def author_info(meta):
     # Keep provider identity, not login names, in the shared checkpoint.
     info = {k: meta[k] for k in ("model", "reserved_model", "planned_route", "phase") if k in meta}
-    if meta.get("account"):
-        info["account"] = "codex:auto" if meta["account"].startswith("codex:") else "claude-auto"
+    account = meta.get("account") or meta.get("planned_account")
+    if account:
+        info["account"] = "codex:auto" if account.startswith("codex:") else "claude-auto"
     return info
 
 
