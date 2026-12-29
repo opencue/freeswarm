@@ -14,7 +14,7 @@ printf 'session=s\nname=abc\nkind=lean\nmodel=gpt-oss\nstarted=%s\nhud_wave=%s\n
 sed 's/session=s/session=different/' "$w/meta" > "$FCC_WORKER_DIR/other/meta"
 echo 0 > "$w/exit"
 printf '%s\n' '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":5}}' \
-  '{"type":"result","result":"finished","usage":{"input_tokens":1000,"output_tokens":2000}}' > "$w/out.json"
+  '{"type":"result","result":"finished","usage":{"input_tokens":700,"cache_read_input_tokens":200,"cache_creation_input_tokens":100,"output_tokens":2000}}' > "$w/out.json"
 frame() { bin/claude-fcc-hud --frame "$wave" <<< '{"session_id":"s"}'; }
 frame | python3 -c '
 import json, sys
@@ -22,6 +22,13 @@ d = json.load(sys.stdin)
 assert d["success"] and d["ids"] == ["abc"], d
 assert all(s in d["lines"][0] for s in ("1/1", "100%", "3,000 tok", "$0.010 saved")), d
 assert "gpt-oss" in d["lines"][1], d'
+mkdir "$FCC_WORKER_DIR/lost"
+sed "s/$wave/778-$epoch/" "$w/meta" > "$FCC_WORKER_DIR/lost/meta"
+echo 2147483647 > "$FCC_WORKER_DIR/lost/pid"
+bin/claude-fcc-hud --frame "$wave+778-$epoch" <<< '{"session_id":"s"}' | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+assert d["failed"] and not d["success"] and sorted(d["ids"]) == ["abc", "lost"], d'
 echo 1 > "$w/exit"
 frame | python3 -c '
 import json, sys

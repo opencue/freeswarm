@@ -79,12 +79,19 @@ hud() (
   local monitors
   monitors=$(tmux list-panes -t "$TMUX_PANE" -F '#{pane_id} #{pane_pid} #{pane_dead} #{@fcc_codex_hud} #{@fcc_codex_owner}') || return 1
   pane=$(awk -v key="$token" -v owner="$owner" '$3==0 && $4==key ":" $2 && $5==owner {print $1; exit}' <<< "$monitors")
-  if [[ $action == batch && -n $pane && -z $(tmux display-message -pt "$pane" '#{@fcc_wave}') ]]; then
-    pane="" # rebind a manually opened snapshot to the live viewer below
-  fi
   if [[ $action != close && -n $pane ]]; then
     if [[ $action == batch ]]; then
-      tmux set-option -p -t "$pane" @fcc_wave "$FCC_HUD_WAVE" || return 1
+      local waves outcomes prior next=$FCC_HUD_WAVE
+      waves=$(tmux display-message -pt "$pane" '#{@fcc_wave}') || return 1
+      if [[ -n $waves ]]; then
+        outcomes=$(tmux display-message -pt "$pane" '#{@fcc_outcome}') || return 1
+        # Keep concurrent launches together until all launchers have exited.
+        for prior in ${waves//+/ }; do
+          if [[ ,$outcomes != *",$prior:"* ]]; then next="$waves+$next"; break; fi
+        done
+        if [[ $next == "$FCC_HUD_WAVE" ]]; then tmux set-option -pu -t "$pane" @fcc_outcome || return 1; fi
+        tmux set-option -p -t "$pane" @fcc_wave "$next" || return 1
+      fi
     fi
     printf '%s\n' "$pane"; return 0
   fi
@@ -143,7 +150,7 @@ hud() (
     if [[ $(tmux display-message -pt "$pane" '#{pane_pid}') == "$pid" ]]; then tmux kill-pane -t "$pane"; fi
     return 1
   fi
-  tmux set-option -p -t "$pane" @fcc_wave "${FCC_HUD_WAVE:-}" || return 1
+  tmux set-option -pu -t "$pane" @fcc_outcome \; set-option -p -t "$pane" @fcc_wave "${FCC_HUD_WAVE:-}" || return 1
   # Older tmux versions without pane-scoped hooks can still display a HUD.
   watch_failures "$pane" "$token" 2>/dev/null || :
   printf '%s\n' "$pane"
@@ -161,9 +168,16 @@ export FCC_HUD_WAVE="$$-$(date +%s)"
 if monitor=$(hud); then
   export FCC_HUD_READY=1
   result=0
-  "$worker" swarm --lean -f "$file" "${extra[@]}" || result=$?
-  tmux if-shell -Ft "$monitor" "#{==:#{@fcc_wave},$FCC_HUD_WAVE}" \
-    "set-option -p -t $monitor @fcc_outcome $FCC_HUD_WAVE:$result" 2>/dev/null || :
+  "$worker" swarm --lean -f "$file" "${extra[@]}" <&0 &
+  child=$!
+  trap 'kill -TERM "$child" 2>/dev/null || :' TERM INT HUP
+  while :; do
+    result=0
+    wait "$child" || result=$?
+    kill -0 "$child" 2>/dev/null || break
+  done
+  trap - TERM INT HUP
+  tmux set-option -pa -t "$monitor" @fcc_outcome ",$FCC_HUD_WAVE:$result" 2>/dev/null || :
   exit "$result"
 fi
 exec "$worker" swarm --lean -f "$file" "${extra[@]}"

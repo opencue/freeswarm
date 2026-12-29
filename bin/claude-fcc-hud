@@ -68,7 +68,8 @@ def watch_live():
             if wave != current:
                 wave, selected, deadline = current, None, None
                 first = 0
-            outcome = panes[pane][6:7]
+            outcomes = dict(item.split(":", 1) for item in "".join(panes[pane][6:]).split(",") if ":" in item)
+            results = [outcomes.get(batch) for batch in wave.split("+")]
             frame = subprocess.run([__file__, "--frame", wave], input=json.dumps({"session_id": scope}),
                                    capture_output=True, text=True, env={**os.environ, "COLUMNS": str(width)})
             if frame.returncode:
@@ -76,8 +77,9 @@ def watch_live():
             else:
                 data = json.loads(frame.stdout)
             lines, ids = data["lines"], data["ids"]
-            if outcome and outcome[0].startswith(wave + ":") and outcome != [wave + ":0"] and not data.get("failed"):
-                lines[0] = "FCC swarm · " + L("indítási hiba", "launch failed") + " · exit " + outcome[0].split(":")[1]
+            failure = next((rc for rc in results if rc and rc != "0"), None)
+            if failure and not data.get("failed"):
+                lines[0] = "FCC swarm · " + L("indítási hiba", "launch failed") + " · exit " + failure
             if selected:
                 entries = hud_log(ROOT, scope, selected) or ["—"]
                 offset = min(offset, max(0, len(entries) - height + 1))
@@ -98,7 +100,7 @@ def watch_live():
             if (width, height, screen) != previous:
                 print("\033[H\033[2J" + screen, end="", flush=True)
                 previous = width, height, screen
-            if data.get("success") and outcome == [wave + ":0"] and not selected:
+            if data.get("success") and all(rc == "0" for rc in results) and not selected:
                 if deadline is None:
                     deadline = time.monotonic() + delay
                 if time.monotonic() >= deadline:
@@ -114,17 +116,14 @@ def watch_live():
                 if not key:
                     return
                 click = re.search(rb"\x1b\[<0;\d+;(\d{1,5})M", key)
+                move = key.count(b"k") + key.count(b"\x1b[A") - key.count(b"j") - key.count(b"\x1b[B")
                 if selected:
                     if click or key in (b"q", b"\x1b"):
                         selected = None
-                    elif key in (b"k", b"\x1b[A"):
-                        offset += 1
-                    elif key in (b"j", b"\x1b[B"):
-                        offset = max(0, offset - 1)
-                elif key in (b"k", b"\x1b[A"):
-                    first = max(0, first - 1)
-                elif key in (b"j", b"\x1b[B"):
-                    first += 1
+                    elif move:
+                        offset = max(0, offset + move)
+                elif move:
+                    first = max(0, first - move)
                 elif click or re.fullmatch(rb"[1-9]", key):
                     index = int(click[1])-2 if click else int(key)-1
                     if 0 <= index < len(ids):
@@ -723,7 +722,8 @@ def hud_usage(worker):
             if event.get("type") not in ("result", "turn.completed", "assistant"):
                 continue
             usage = event.get("usage") or event.get("turn", {}).get("usage") or event.get("message", {}).get("usage")
-            pair = usage["input_tokens"], usage["output_tokens"]
+            cached = sum(usage.get(k) or 0 for k in ("cache_creation_input_tokens", "cache_read_input_tokens"))
+            pair = usage["input_tokens"] + cached, usage["output_tokens"]
             if all(type(n) is int and 0 <= n < 10**15 for n in pair):
                 return (*pair, event["type"] == "assistant")
         except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
@@ -744,7 +744,8 @@ if sys.argv[1:] == ["--live"]:
     watch_live()
     sys.exit(0)
 
-DONE_SHOWN = max(600, time.time() - int(wave.split("-")[1]) + 5) if re.fullmatch(r"\d+-\d{1,12}", wave) else 600
+waves = set(wave.split("+"))
+DONE_SHOWN = max([600] + [time.time() - int(w.split("-")[1]) + 5 for w in waves if re.fullmatch(r"\d+-\d{1,12}", w)])
 DONE_ROWS = 3  # at most so many of them; the header counts them all
 RULES = re.compile(r"\[[a-z ]+ rules\]")  # the blocks fcc-worker puts before a swarm task
 
@@ -850,8 +851,10 @@ if ROOT.is_dir():
         info = meta(worker / "meta")
         if info.get("session") != session and not os.environ.get("FCC_HUD_ALL"):
             continue
-        if wave and info.get("hud_wave") != wave:
+        if wave and info.get("hud_wave") not in waves:
             continue
+        if wave and not done and (worker / "pid").exists() and not alive(worker):
+            done = just_done(worker) or ("lost", (worker / "meta").stat().st_mtime)
         found_workers.append((worker, info, done, worker if wave else job_of(worker, info)))
     # A job that was started again shows its newest worker only.
     newest = {job: worker for worker, _, _, job in found_workers}
