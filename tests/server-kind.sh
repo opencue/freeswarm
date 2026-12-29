@@ -89,6 +89,14 @@ grep -q -- '— queued' "$tmp/out" || fail "-w did not give up: $(cat "$tmp/out"
 rm "$tmp/offline"
 echo "ok: lost worktree and silent server"
 
+# After the start the project's own scripts/after-swarm.sh hears of the workers that may write, and cannot fail the swarm.
+printf 'echo "$@" >> "$HOME/after"; exit 3\n' > "$repo/scripts/after-swarm.sh"
+printf 'server | reader | %s | read | q\nserver | writer | %s | write | w\nserver | second | %s | write | w\n' "$repo" "$repo" "$repo" > "$tmp/tasks"
+"$worker" swarm -f "$tmp/tasks" > /dev/null 2> "$tmp/err" || fail "a failing after-swarm.sh must not fail the swarm"
+[[ $(wc -l < "$tmp/after") == 1 ]] && grep -qE '^1224-[0-9]+-writer-[0-9a-f]+ 1224-[0-9]+-second-[0-9a-f]+$' "$tmp/after" || fail "after-swarm.sh: $(cat "$tmp/after")"
+rm "$repo/scripts/after-swarm.sh"
+echo "ok: after-swarm.sh"
+
 touch "$tmp/refuse"
 printf 'server | no | %s | read | q\n' "$repo" > "$tmp/tasks"
 ! "$worker" swarm -f "$tmp/tasks" > /dev/null 2> "$tmp/err" || fail "a refused start must fail"
