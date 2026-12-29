@@ -585,7 +585,7 @@ def main():
                         help="Turbo: seconds to wait for capacity when idle (default 120)")
     parser.add_argument("--supervise", action="store_true", help="verify handoffs and findings without automatic repairs")
     parser.add_argument("--retry-reads", action="store_true", help="on resume, switch eligible failed reads to another model once")
-    args = parser.parse_args()
+    args = parser.parse_intermixed_args()
     automatic = args.action == "auto"
     if automatic:
         if args.file or args.mode not in ("economy", "turbo-max"):

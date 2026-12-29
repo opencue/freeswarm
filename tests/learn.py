@@ -72,6 +72,9 @@ with tempfile.TemporaryDirectory() as tmp:
     assert startup(root, "write", "failed", "local", "alpha") == 25
     job("fast", code=1, extra="project=alpha\nreason=stalled\nstartup_limit=15")
     assert startup(root, "write", "fast", "local", "alpha") == 25
+    for i in range(5):
+        job("fast", extra="project=alpha\nfirst_progress=3").rename(root/f"{prefix}-recent-{i}")
+        assert startup(root, "write", "fast", "local", "alpha") == (25 if i < 4 else 15)
     for i in range(90):
         job("burst", extra="project=alpha\nfirst_progress=3")
     assert startup(root, "write", "burst", "local", "alpha") == 15

@@ -325,7 +325,10 @@ else:
     no_dispatch()
     estimate = json.loads(subprocess.check_output([cli, "--preview", goal], cwd=base/"work", env=env,
                                                    timeout=5))["estimated_prompt_tokens"]
-    for budget in (str(estimate - 1), "-1", "invalid"):
+    for budget in (str(estimate - 1), "-1", "invalid", "", "1"*13, "١٢٣"):
+        preview = subprocess.check_output([cli, "--preview", goal], cwd=base/"work",
+                                          env={**env, "FCC_AUTO_PROMPT_BUDGET": budget}, timeout=5)
+        assert json.loads(preview)["estimated_prompt_tokens"] == estimate
         limited = subprocess.run([cli, goal], cwd=base/"work", env={**env, "FCC_AUTO_PROMPT_BUDGET": budget},
                                  capture_output=True, timeout=5)
         assert limited.returncode == 2 and b"FCC_AUTO_PROMPT_BUDGET" in limited.stderr
@@ -375,3 +378,7 @@ $(touch injected); `touch injected` | &"""
     assert json.loads(paid.splitlines()[0])["mode"] == "turbo-max"
     assert sorted((root/"calls").read_text()[start:].splitlines()) == ["read a/one"]*2 + ["read codex:team"]*2
     assert paid.count("README.md:2 changed") == 2 and "README.md changed" not in paid
+    manifest(dict(name="x", task="map"))
+    for action in ("start", "resume"):
+        subprocess.check_call([sys.executable, "-I", base/"fcc-flow", action, "options", "--jobs", "1", plan],
+                              env=env, timeout=15)
