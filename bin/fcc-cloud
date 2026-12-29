@@ -462,7 +462,7 @@ Run this with the Bash tool and its timeout set to 600000:
 
   bash run.sh
 
-When it prints STILL RUNNING, repeat that command with the same timeout. When it prints FINISHED, answer FINISHED and stop.
+When it prints STILL RUNNING, or its timeout ends it, repeat that command with the same timeout. When it prints FINISHED, answer FINISHED and stop.
 Do nothing else: look at no files, repair nothing, commit nothing, push nothing.
 BRIEF
 }
@@ -598,9 +598,9 @@ cmd_test() {
   local NO_RESULT=96 want="" secs=1800 url sha id dir job="" state rc told store nap="" begun=""
   local -A load=()
   local -a machines=()
-  local host new choice attempt session config asked seen sign model=${FCC_CLOUD_TEST_MODEL:-haiku} idle=${FCC_CLOUD_MACHINE_IDLE:-600} life=${FCC_CLOUD_MACHINE_LIFE:-3000} beat=${FCC_CLOUD_MACHINE_BEAT:-120}
-  [[ $idle =~ ^[1-9][0-9]*$ ]] || idle=600
-  [[ $life =~ ^[1-9][0-9]*$ ]] || life=3000
+  local host new choice attempt session config asked seen sign model=${FCC_CLOUD_TEST_MODEL:-haiku} idle=${FCC_CLOUD_MACHINE_IDLE:-1200} life=${FCC_CLOUD_MACHINE_LIFE:-10800} beat=${FCC_CLOUD_MACHINE_BEAT:-120}
+  [[ $idle =~ ^[1-9][0-9]*$ ]] || idle=1200
+  [[ $life =~ ^[1-9][0-9]*$ ]] || life=10800
   [[ $beat =~ ^[1-9][0-9]*$ ]] || beat=120
   if [[ ${1:-} == --day && $# -le 2 && ${2:-0} =~ ^[0-9]{1,6}$ ]]; then
     # Renamed into place: a test that starts meanwhile never reads half a number.
@@ -672,8 +672,8 @@ cmd_test() {
           { [[ -e $ROOT/$host/up ]] && (( SECONDS >= ${FCC_CLOUD_TEST_WARM:-45} )) && ! busy_elsewhere; }; }; then
         # The lease and the machine's started push race. Only one can win.
         if withdraw; then
-          echo lost > "$ROOT/$host/state"
-          ( FCC_CLOUD_OWN=""; cmd_clean "$host" ) > /dev/null 2>&1
+          # A machine that is only full goes on; one that says nothing is given up.
+          busy_elsewhere || { echo lost > "$ROOT/$host/state"; ( FCC_CLOUD_OWN=""; cmd_clean "$host" ) > /dev/null 2>&1; }
           (( attempt < 3 )) && continue 2
           die "no answer from https://claude.ai/code/$session: no result"
         fi
