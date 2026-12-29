@@ -5,17 +5,19 @@ set -euo pipefail
 gallery=$(realpath "$(dirname "$0")/../bin/fcc-gallery")
 tmp=$(mktemp -d)
 server=
-trap '[ -z "$server" ] || kill "$server" 2>/dev/null; rm -rf -- "$tmp"' EXIT
+listener=
+trap '[ -z "$server" ] || kill "$server" 2>/dev/null; [ -z "$listener" ] || kill "$listener" 2>/dev/null; rm -rf -- "$tmp"' EXIT
 export PATH="$tmp/fake:$(getconf PATH)" HOME=$tmp FCC_GALLERY_DIR="$tmp/store" FCC_WORKER_DIR="$tmp/jobs" FCC_LANG=en
 export GIT_CONFIG_GLOBAL="$tmp/gitconfig" FCC_SESSION_ID=owner FAKE=$tmp
-unset TMUX TMUX_PANE FCC_HOME FCC_GALLERY_MAX_BYTES PORT PORTLESS_URL
+unset TMUX TMUX_PANE FCC_HOME FCC_GALLERY_MAX_BYTES PORT PORTLESS_URL PORTLESS_STATE_DIR
+export TMPDIR=$tmp
 export FCC_GALLERY=off PORTLESS=0
 printf '[user]\n name = t\n email = t@t\n[init]\n defaultBranch = main\n' > "$tmp/gitconfig"
 fail() { echo "FAIL: $*"; exit 1; }
 status() { "$gallery" status > "$tmp/status"; grep -qF -- "$1" "$tmp/status" || fail "$2: $(cat "$tmp/status")"; }
 
 mkdir "$tmp/fake" "$tmp/pics"
-printf '#!/bin/sh\necho "$*" >> "$FAKE/ego.log"\ncat > "$FAKE/ego.js"\n[ ! -e "$FAKE/ego.fail" ]\n' > "$tmp/fake/ego-browser"
+printf '#!/bin/sh\necho "$*" >> "$FAKE/ego.log"\ncat > "$FAKE/ego.js"\necho '\''FCC_GALLERY {"space": 7, "name": "K\303\251pek", "tab": "T1"}'\''\n[ ! -e "$FAKE/ego.fail" ]\n' > "$tmp/fake/ego-browser"
 chmod +x "$tmp/fake/ego-browser"
 pic() { convert -size "${3:-40x30}" "xc:$2" "$tmp/pics/$1"; }
 
@@ -25,8 +27,26 @@ pic home.png red; pic other.png blue
 status 'owner  1 new, 0 seen' "the same picture twice"
 pic home.png green
 "$gallery" add --group g "$tmp/pics/home.png" "$tmp/pics/other.png"
-status 'owner  2 new, 0 seen' "a newer picture replaces the unseen one"
-echo "ok: add and replace"
+status 'owner  3 new, 0 seen' "both takes of one title are kept, only the same bytes are skipped"
+"$gallery" add --group g --variant 1a "$tmp/pics/home.png"
+status 'owner  4 new, 0 seen' "another query is another picture"
+for i in $(seq 25); do
+  convert -size 40x30 "xc:rgb($i,0,0)" "$tmp/pics/take.png"
+  FCC_GALLERY_DIR="$tmp/takes" "$gallery" add --title one "$tmp/pics/take.png"
+  [ "$i" != 1 ] || first=$(sha256sum "$tmp/pics/take.png" | cut -c1-16)
+done
+[ "$(ls "$tmp/takes/items"/*.json | wc -l)" = 20 ] || fail "more than 20 unseen takes of one thing"
+last=$(sha256sum "$tmp/pics/take.png" | cut -c1-16)
+ls "$tmp/takes/items" | grep -q "$first" && ls "$tmp/takes/items" | grep -q "$last" || fail "the first or the newest take went"
+echo "ok: add, keep both, cap in the middle"
+
+mkdir -m 700 "$tmp/fcc-shots-$(id -u)"
+pic handed.png orange; cp "$tmp/pics/handed.png" "$tmp/fcc-shots-$(id -u)/x.png"
+! FCC_GALLERY_DIR="$tmp/consume" "$gallery" add --consume "$tmp/pics/handed.png" 2>/dev/null || fail "--consume took a file from elsewhere"
+[ -e "$tmp/pics/handed.png" ] || fail "--consume deleted a file from elsewhere"
+FCC_GALLERY_DIR="$tmp/consume" "$gallery" add --consume "$tmp/fcc-shots-$(id -u)/x.png"
+[ ! -e "$tmp/fcc-shots-$(id -u)/x.png" ] || fail "the handed-over file stayed"
+echo "ok: consume"
 
 ln -s "$tmp/pics/home.png" "$tmp/pics/link.png"
 echo '<svg xmlns="http://www.w3.org/2000/svg"/>' > "$tmp/pics/vector.png"
@@ -37,13 +57,15 @@ mkfifo "$tmp/pics/pipe.png"
 for bad in link vector noise broken big pipe; do
   ! timeout 20 "$gallery" add "$tmp/pics/$bad.png" 2>/dev/null || fail "$bad was taken"
 done
-status 'owner  2 new, 0 seen' "a refused file was stored"
+status 'owner  4 new, 0 seen' "a refused file was stored"
 many=(); for i in $(seq 61); do cp "$tmp/pics/home.png" "$tmp/pics/n$i.png"; many+=("$tmp/pics/n$i.png"); done
 ! FCC_GALLERY_DIR="$tmp/many" "$gallery" add "${many[@]}" 2>/dev/null || fail "61 pictures in one call"
 [ "$(ls "$tmp/many/items"/*.json | wc -l)" = 60 ] || fail "the limit of one call"
 pic more.png yellow
 ! FCC_GALLERY_MAX_BYTES=10 "$gallery" add "$tmp/pics/more.png" 2>/dev/null || fail "a full store took more"
-status 'owner  2 new, 0 seen' "an unseen picture went for space"
+status 'owner  4 new, 0 seen' "an unseen picture went for space"
+[ "$(wc -l < "$tmp/store/full" 2>/dev/null)" = 0 ] && [ -s "$tmp/store/full" ] || fail "no mark of the picture left out"
+touch -d '2 hours ago' "$tmp/store/items/orphan.png"; rm "$tmp/store/.pruned"
 echo "ok: symlinks, formats and limits"
 
 repo=$tmp/repo; git init -q "$repo"; cd "$repo"
@@ -62,6 +84,18 @@ status 'cloudowner  3 new, 0 seen' "the job's session"
 "$gallery" cloud job1 > "$tmp/out"; [ ! -s "$tmp/out" ] || fail "the same commit again"
 ! grep -q '"title": "[^"]*\\n' "$tmp/store/items"/*.json || fail "a newline in a title"
 echo "ok: cloud job from git, once, hostile names"
+[ ! -e "$tmp/store/items/orphan.png" ] || fail "a picture without a card stayed"
+
+cd "$repo"; git checkout -qb many "$base"; mkdir many
+head -c 100 /dev/urandom > many/000-bad.png
+for i in $(seq -w 65); do convert -size 20x20 "xc:rgb(0,$((10#$i)),0)" "many/p$i.png"; done
+git add -A; git commit -qm many; git update-ref refs/fcc-cloud/job2 HEAD; cd "$tmp"
+mkdir -p jobs/.cloud/job2
+printf 'name=many\nstore=%s\nbase=%s\n' "$repo/.git" "$base" > jobs/.cloud/job2/job
+FCC_GALLERY_DIR="$tmp/batches" "$gallery" cloud job2 > "$tmp/out" 2>/dev/null; grep -q '^65 new' "$tmp/out" || fail "batches: $(cat "$tmp/out")"
+grep -q '"refused": \["' "$tmp/batches/cloud/job2" || fail "the broken file is not remembered"
+FCC_GALLERY_DIR="$tmp/batches" "$gallery" cloud job2 > "$tmp/out" 2>&1; [ ! -s "$tmp/out" ] || fail "tried again: $(cat "$tmp/out")"
+echo "ok: more than 60, refused once"
 
 python3 - "$tmp/store/items" <<'PY'
 import glob, json, sys, time
@@ -70,10 +104,10 @@ for path in glob.glob(sys.argv[1] + "/*.json"):
     if item["session"] == "owner":
         json.dump(dict(item, seen=time.time()), open(path, "w"))
 PY
-status 'owner  0 new, 2 seen' "marked as seen"
+status 'owner  0 new, 4 seen' "marked as seen"
 pic home.png white
 "$gallery" add --group g "$tmp/pics/home.png"
-status 'owner  1 new, 2 seen' "a seen picture was replaced"
+status 'owner  1 new, 4 seen' "a seen picture was replaced"
 age() {  # seen|added DAYS: move that time back on every picture that has it
   python3 - "$tmp/store/items" "$1" "$2" <<'PY'
 import glob, json, sys, time
@@ -84,7 +118,7 @@ for path in glob.glob(sys.argv[1] + "/*.json"):
         json.dump(item, open(path, "w"))
 PY
 }
-age added 29; age seen 8
+age added 29; age seen 8; rm "$tmp/store/.pruned"
 pic last.png cyan; "$gallery" add "$tmp/pics/last.png"
 status 'owner  2 new, 0 seen' "seen for a week goes, unseen stays"
 echo "ok: seen and kept"
@@ -92,6 +126,26 @@ echo "ok: seen and kept"
 "$gallery" add --title '<script>alert(1)</script>' --group '"><b>' --url 'javascript:alert(2)' "$tmp/pics/other.png" 2>/dev/null
 ! "$gallery" add --url 'file:///etc/passwd' 2>/dev/null || fail "a file address was taken"
 "$gallery" add --group 'only links' --before-url https://haszno.com/ --after-url http://gallery-test-stopped.localhost:1/
+# A listener that writes down what it is sent, and portless files that name it.
+python3 - "$tmp" <<'PY' & listener=$!
+import os, socket, sys
+server = socket.create_server(("127.0.0.1", 0))
+with open(sys.argv[1] + "/listener", "w") as f:
+    f.write(str(server.getsockname()[1]))
+while True:
+    conn = server.accept()[0]
+    conn.settimeout(5)
+    with open(sys.argv[1] + "/sent", "ab") as f:
+        f.write(conn.recv(1000))
+    conn.close()
+PY
+for _ in $(seq 50); do [ -s "$tmp/listener" ] && break; sleep .1; done
+listen=$(cat "$tmp/listener")
+mkdir "$tmp/.portless"; echo 9 > "$tmp/.portless/proxy.port"
+printf '[{"hostname":"up.localhost","port":%s,"pid":0}]' "$listen" > "$tmp/.portless/routes.json"
+"$gallery" add --group routes --url http://up.localhost:9/once --before-url http://gone.localhost:9/ --after-url "http://127.0.0.1:$listen/logout"
+"$gallery" add --group 'two takes' --title t "$tmp/pics/home.png"; "$gallery" add --group 'two takes' --title t "$tmp/pics/other.png"
+for i in $(seq 61); do "$gallery" add --group "job$i" --url https://haszno.com/; done
 FCC_GALLERY_IDLE=60 "$gallery" serve > "$tmp/serve.log" & server=$!
 for _ in $(seq 50); do [ -e "$tmp/store/server.json" ] && break; sleep .1; done
 python3 - "$tmp/store" <<'PY' || fail "server"
@@ -105,7 +159,14 @@ def ask(method, path, host=f"127.0.0.1:{port}", headers={}, body=None):
     return reply.status, reply.headers, reply.read()
 
 status, headers, body = ask("GET", "/")
+first = body.decode()
+assert 'class="more"' in first and first.count("<section") == 60, "only the newest 60 jobs at first"
+status, headers, body = ask("GET", "/?n=1000")
 page = body.decode()
+assert 'class="more"' not in page, "show more"
+assert "+1 earlier" in page, "two takes, one card"
+assert "A tár" not in page and "left out" not in page, "no full store line without a full store"
+assert 'href="http://up.localhost:9/once"' in page and 'href="http://gone.localhost:9/"' not in page, "portless routes"
 assert status == 200 and "default-src 'none'" in headers["Content-Security-Policy"], status
 assert ask("GET", "/", host="evil.example")[0] == 403, "a foreign Host"
 assert "<script>alert" not in page and "&lt;script&gt;" in page and '"><b>' not in page, "escaping"
@@ -117,15 +178,20 @@ for path in ("/items/../server.json", "/items/%2e%2e%2fserver.json", "/server.js
 status, headers, _ = ask("GET", re.search(r"/items/[0-9a-f-]+\.\w+", page)[0])
 assert status == 200 and headers["Content-Type"].startswith("image/") and headers["X-Content-Type-Options"] == "nosniff"
 ids = re.findall(r'class="[^"]*new" data-id="([^"]+)"', page)
+open(sys.argv[1] + "/full", "w").write("abc\ndef")
+assert "2 pictures were left out" in ask("GET", "/?n=1000")[2].decode(), "the full store line"
 token = re.search(r'fcc-token" content="([^"]+)', page)[1]
 seen = json.dumps({"ids": ids[:1]})
 assert ask("POST", "/seen", body=seen)[0] == 403, "no token"
 assert ask("POST", "/seen", headers={"X-Token": "x"}, body=seen)[0] == 403, "wrong token"
 assert ask("POST", "/seen", headers={"X-Token": token}, body=seen)[0] == 204, "seen"
-after = ask("GET", "/")[2].decode()
+after = ask("GET", "/?n=1000")[2].decode()
+assert "left out" not in after, "marking as seen makes room"
 assert len(re.findall(r'class="[^"]*new" data-id=', after)) == len(ids) - 1, "only the named one is seen"
 PY
-echo "ok: page, host, token, paths, links, seen"
+[ ! -s "$tmp/sent" ] || fail "the photographed address was asked for: $(cat "$tmp/sent")"
+kill "$listener"
+echo "ok: page, host, token, paths, links, cards, show more, seen"
 
 "$gallery" show
 [ ! -e "$tmp/ego.log" ] || fail "a page that is being looked at was opened again"
@@ -138,5 +204,6 @@ pic one.png pink; pic two.png gray
 grep -q 'createTaskSpace' "$tmp/ego.js" && grep -q 'handOff' "$tmp/ego.js" || fail "the script: $(cat "$tmp/ego.js")"
 touch "$tmp/ego.fail"; rm "$tmp/store/.opened"
 "$gallery" show > "$tmp/out"; grep -q 'http://127.0.0.1:' "$tmp/out" || fail "no address when ego-browser fails"
+grep -q 'saved = {"space": 7, "name": "K\\u00e9pek", "tab": "T1"}' "$tmp/ego.js" || fail "the space is not remembered by id"
 sleep 8; [ ! -e "$tmp/store/server.json" ] || fail "the idle server still runs"
 echo "ok: opened once, address on failure, ends when idle"

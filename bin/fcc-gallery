@@ -2,7 +2,8 @@
 """fcc-gallery: pictures from cloud workers and browser screenshots, on one live local page.
 
   fcc-gallery add [--session S] [--source cloud|browser|local] [--group NAME] [--title T]
-                  [--url U] [--before-url U] [--after-url U] [--no-show] [FILE...]
+                  [--url U] [--before-url U] [--after-url U] [--variant HASH] [--consume]
+                  [--no-show] [FILE...]
   fcc-gallery cloud ID [--no-show]     pictures a cloud job added or changed
   fcc-gallery show                     open the live page in ego-browser (one space, one tab)
   fcc-gallery page                     start the live page's server and print its address
@@ -13,13 +14,18 @@ Store: FCC_GALLERY_DIR (default ~/.fcc/gallery). FCC_GALLERY=off never opens the
 Needs ImageMagick (convert).
 """
 import argparse, contextlib, fcntl, hashlib, hmac, html, http.client, http.server, itertools, json, os, re, secrets, shutil
-import signal, socket, ssl, stat, struct, subprocess, sys, threading, time, unicodedata, urllib.parse
+import signal, socket, stat, struct, subprocess, sys, tempfile, threading, time, unicodedata, urllib.parse
 
 MAX_FILE = 20 << 20
 MAX_CALL = 60
 MAX_PIXELS = 50_000_000          # a small file can unpack to gigabytes
 MAX_STORE = int(os.environ.get("FCC_GALLERY_MAX_BYTES") or 1 << 30)
 SEEN_DAYS, UNSEEN_DAYS = 7, 30
+MAX_UNSEEN_PER_KEY = 20
+PRUNE_EVERY = 600
+PAGE_JOBS = 60
+# Pictures with all of these equal are takes of one thing: one card on the page.
+KEY = ("source", "session", "job", "group", "title", "url", "before_url", "after_url", "variant")
 SOURCES = ("cloud", "browser", "local")
 # Own limits, so a hostile picture cannot eat the machine even where policy.xml allows it.
 CONVERT = ["convert", "-limit", "memory", "256MiB", "-limit", "map", "512MiB",
@@ -88,26 +94,64 @@ def save(root, item):
     write_file(os.path.join(root, "items", item["id"] + ".json"), json.dumps(item).encode())
 
 
+def load(root, name):
+    """The item of one JSON file name, or None."""
+    try:
+        with open(os.path.join(root, "items", name), encoding="utf-8") as f:
+            item = json.load(f)
+        # An empty file name is a card that only holds links.
+        if re.fullmatch(r"([0-9a-f-]+\.(png|jpg|webp|gif))?", item["file"]) and item["id"] == name[:-5]:
+            return item
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
+def names(root):
+    return [name for name in os.listdir(os.path.join(root, "items")) if name.endswith(".json")]
+
+
 def items(root):
-    found = []
-    for name in os.listdir(os.path.join(root, "items")):
-        if not name.endswith(".json"):
-            continue
-        try:
-            with open(os.path.join(root, "items", name), encoding="utf-8") as f:
-                item = json.load(f)
-            # An empty file name is a card that only holds links.
-            if re.fullmatch(r"([0-9a-f-]+\.(png|jpg|webp|gif))?", item["file"]) and item["id"] == name[:-5]:
-                found.append(item)
-        except (OSError, ValueError, KeyError, TypeError):
-            pass
-    return sorted(found, key=lambda i: i["id"])
+    found = (load(root, name) for name in names(root))
+    return sorted((item for item in found if item), key=lambda i: i["id"])
+
+
+def key_of(item):
+    return tuple(item.get(k) or "" for k in KEY)
+
+
+def key_hash(meta):
+    return hashlib.sha256(json.dumps(key_of(meta)).encode()).hexdigest()[:16]
+
+
+def new_id(meta, sha):
+    """Time, key and content are in the name, so that `add` finds its twins without opening every file."""
+    return f"{time.time_ns():020d}-{key_hash(meta)}-{(sha or '0' * 16)[:16]}"
+
+
+def twins(root, meta):
+    wanted = key_hash(meta)
+    return sorted(name for name in names(root) if name.split("-")[1:2] == [wanted])
 
 
 def remove(root, item):
     for name in (item["file"], item["id"] + ".json"):
         with contextlib.suppress(OSError):
             os.unlink(os.path.join(root, "items", name))
+
+
+def stored_bytes(root):
+    """The size counter; counted from the files when it is missing."""
+    try:
+        with open(os.path.join(root, ".size"), encoding="ascii") as f:
+            return int(f.read())
+    except (OSError, ValueError):
+        with os.scandir(os.path.join(root, "items")) as entries:
+            return sum(e.stat().st_size for e in entries if not e.name.endswith(".json"))
+
+
+def count_bytes(root, total):
+    write_file(os.path.join(root, ".size"), str(max(0, total)).encode())
 
 
 def prune(root, room=0):
@@ -125,7 +169,46 @@ def prune(root, room=0):
             break
         remove(root, item)
         total -= item["size"]
+    # A picture or half-written file that a killed run left behind has no card.
+    known = {i["file"] for i in kept}
+    with os.scandir(os.path.join(root, "items")) as entries:
+        for entry in entries:
+            if entry.name not in known and not entry.name.endswith(".json"):
+                with contextlib.suppress(OSError):
+                    if now - entry.stat().st_mtime > 3600:
+                        os.unlink(entry.path)
+    count_bytes(root, total - room)
+    write_file(os.path.join(root, ".pruned"), b"")
     return total <= MAX_STORE
+
+
+def make_room(root, length):
+    """Pruning opens every item, so it runs now and then, or when the counter says full."""
+    with contextlib.suppress(OSError):
+        if time.time() - os.path.getmtime(os.path.join(root, ".pruned")) < PRUNE_EVERY \
+                and stored_bytes(root) + length <= MAX_STORE:
+            return True
+    return prune(root, length)
+
+
+# The pictures a full store turned away, so that the page can say so.
+def left_out(root):
+    try:
+        with open(os.path.join(root, "full"), encoding="ascii") as f:
+            return f.read().split()
+    except (OSError, ValueError):
+        return []
+
+
+def leave_out(root, sha):
+    shas = left_out(root)
+    if sha not in shas:
+        write_file(os.path.join(root, "full"), "\n".join(shas + [sha]).encode())
+
+
+def room_again(root):
+    with contextlib.suppress(OSError):
+        os.unlink(os.path.join(root, "full"))
 
 
 # ---- pictures ---------------------------------------------------------------------------
@@ -179,8 +262,8 @@ def read_picture(path):
         return f.read(MAX_FILE + 1)
 
 
-def put(root, data, meta, added):
-    """Store one picture (call under the lock). Returns the new item, "known" or None (refused)."""
+def put(root, data, meta):
+    """Store one picture (call under the lock). Returns the new item, "known", "full" or None (refused)."""
     found = sniff(data)
     if not found or len(data) > MAX_FILE:
         say(L("nem kép vagy túl nagy, kihagyva: ", "not a picture or too large, skipped: ") + meta["title"])
@@ -190,16 +273,16 @@ def put(root, data, meta, added):
         say(L("túl nagy felbontás, kihagyva: ", "too many pixels, skipped: ") + meta["title"])
         return None
     sha = hashlib.sha256(data).hexdigest()
-    # The address counts too: a single-page app gives every page one title, and they must not replace each other.
-    key = ("source", "session", "group", "title", "url", "before_url", "after_url")
-    same = [i for i in items(root) if all(i.get(k) == meta[k] for k in key)]
-    if any(i["sha"] == sha for i in same):
+    same = twins(root, meta)
+    if any(name.endswith(f"-{sha[:16]}.json") for name in same):
         return "known"
-    if not prune(root, len(data)):
+    if not make_room(root, len(data)):
+        leave_out(root, sha)
         say(L("a tár megtelt csupa meg nem nézett képpel: nyisd meg a képoldalt",
               "the store is full of unseen pictures: open the picture page"))
-        return None
-    ident = f"{time.time_ns():020d}-{os.urandom(3).hex()}"
+        return "full"
+    total = stored_bytes(root)
+    ident = new_id(meta, sha)
     item = dict(meta, id=ident, file=f"{ident}.{ext}", sha=sha, size=len(data), w=w, h=h, added=time.time(), seen=None)
     path = os.path.join(root, "items", item["file"])
     write_file(path, data)
@@ -210,22 +293,42 @@ def put(root, data, meta, added):
         say(L("sérült kép, kihagyva: ", "broken picture, skipped: ") + meta["title"])
         return None
     save(root, item)
-    # Repeated screenshots of one page must not pile up; those of this same call are all kept.
-    for old in same:
-        if not old.get("seen") and old["id"] not in added:
+    room_again(root)
+    total += len(data)
+    # One page shot over and over must not pile up: the takes in the middle go, never the first or the newest.
+    if len(same) >= MAX_UNSEEN_PER_KEY:
+        unseen = [i for i in (load(root, name) for name in same) if i and not i.get("seen")] + [item]
+        while len(unseen) > MAX_UNSEEN_PER_KEY:
+            old = unseen.pop(len(unseen) // 2)
             remove(root, old)
-    added.add(ident)
+            total -= old["size"]
+    count_bytes(root, total)
     return item
 
 
 def put_links(root, meta):
     """A job with nothing to picture: a card with its addresses (call under the lock)."""
-    key = ("source", "session", "group", "title", "url", "before_url", "after_url")
-    if any(not i["file"] and not i.get("seen") and all(i.get(k) == meta[k] for k in key) for i in items(root)):
-        return False
-    ident = f"{time.time_ns():020d}-{os.urandom(3).hex()}"
+    for name in twins(root, meta):
+        item = load(root, name)
+        if item and not item["file"] and not item.get("seen"):
+            return False
+    ident = new_id(meta, "")
     save(root, dict(meta, id=ident, file="", sha="", size=0, w=0, h=0, added=time.time(), seen=None))
     return True
+
+
+def shots_dir():
+    """Where ego-browser leaves its copies; only files in here may be deleted after storing."""
+    return os.path.join(tempfile.gettempdir(), f"fcc-shots-{os.getuid()}")
+
+
+def handed_over(path):
+    try:
+        folder = os.lstat(shots_dir())
+        return (stat.S_ISDIR(folder.st_mode) and folder.st_uid == os.getuid()
+                and os.path.dirname(os.path.abspath(path)) == os.path.abspath(shots_dir()))
+    except OSError:
+        return False
 
 
 def env_session():
@@ -250,7 +353,7 @@ def cmd_add(args):
     if len(args.files) > MAX_CALL:
         say(L(f"egyszerre legfeljebb {MAX_CALL} kép", f"at most {MAX_CALL} pictures a call"))
     common = dict(links, source=args.source, session=session, job="", model="",
-                  group=clean(args.group or L("képek", "pictures"), 80))
+                  variant=clean(args.variant, 64), group=clean(args.group or L("képek", "pictures"), 80))
     if not args.files:
         with locked(root):
             new = put_links(root, dict(common, title=clean(args.title or args.group or L("oldal", "page")), name=""))
@@ -261,14 +364,25 @@ def cmd_add(args):
     for path in args.files[:MAX_CALL]:
         title = clean(args.title or os.path.splitext(os.path.basename(path))[0])
         meta = dict(common, title=title, name=clean(os.path.basename(path)))
+        if args.consume and not handed_over(path):
+            say(L("a --consume csak az átadó mappából vesz át: ", "--consume only takes from the hand-over folder: ")
+                + clean(path, 300))
+            failed += 1
+            continue
         try:
             data = read_picture(path)
+            with locked(root):
+                result = put(root, data, meta)
+            if result in (None, "full"):
+                failed += 1
+            elif result != "known":
+                added.add(result["id"])
         except OSError as error:
             say(f"{clean(path, 300)}: {clean(error, 200)}")
             failed += 1
-            continue
-        with locked(root):
-            failed += put(root, data, meta, added) is None
+        if args.consume:
+            with contextlib.suppress(OSError):
+                os.unlink(path)
     if added and not args.no_show:
         auto_show()
     return 1 if failed or len(args.files) > MAX_CALL else 0
@@ -308,47 +422,55 @@ def cmd_cloud(args):
     root = store()
     marker = os.path.join(root, "cloud", args.id)
     session = clean(record(os.path.join(workers, ".server", args.id)).get("session") or env_session(), 200)
-    with locked(root):
+    def recall():
         try:
             with open(marker, encoding="utf-8") as f:
                 state = json.load(f)
         except (OSError, ValueError):
-            state = {"commit": None, "blobs": []}
-        if state["commit"] == commit:
-            return 0
-        raw = git("diff", "--raw", "-z", "--no-renames", "--no-abbrev", "--diff-filter=AM", base, commit, "--")
-        fields = raw.decode("utf-8", "replace").split("\0")
-        found = []
-        for info, path in zip(fields[::2], fields[1::2]):
-            _, mode, _, blob, _ = info.split()
-            if mode in ("100644", "100755") and re.search(r"(?i)\.(png|jpe?g|webp|gif)$", path):
-                found.append((path, blob))
-        stems = [os.path.splitext(os.path.basename(p))[0] for p, _ in found]
-        added, taken, complete = set(), 0, True
-        for (path, blob), stem in zip(found, stems):
-            seen_key = f"{blob} {path}"
-            if seen_key in state["blobs"]:
-                continue
-            if taken == MAX_CALL:
-                complete = False
-                say(L(f"{MAX_CALL} képnél több van: futtasd újra", f"more than {MAX_CALL} pictures: run again"))
-                break
-            taken += 1
-            # Two folders may hold the same file name; the folder then belongs to the title.
-            title = stem if stems.count(stem) == 1 else f"{os.path.basename(os.path.dirname(path))}/{stem}"
-            meta = dict(source="cloud", session=session, job=args.id, model=clean(job.get("model"), 40),
-                        group=clean(job.get("name") or args.id, 80), title=clean(title), name=clean(path, 300),
-                        url="", before_url="", after_url="")
-            if int(git("cat-file", "-s", blob)) > MAX_FILE:
-                say(L("20 MB-nál nagyobb, kihagyva: ", "larger than 20 MB, skipped: ") + meta["title"])
-                state["blobs"].append(seen_key)
-                continue
-            if put(root, git("cat-file", "blob", blob), meta, added) is None:
-                complete = False   # tried again on the next call
-            else:
-                state["blobs"].append(seen_key)
-        state["commit"] = commit if complete else None
-        write_file(marker, json.dumps(state).encode())
+            state = {}
+        return {"commit": state.get("commit"), "blobs": state.get("blobs", []), "refused": state.get("refused", [])}
+
+    if recall()["commit"] == commit:
+        return 0
+    raw = git("diff", "--raw", "-z", "--no-renames", "--no-abbrev", "--diff-filter=AM", base, commit, "--")
+    fields = raw.decode("utf-8", "replace").split("\0")
+    found = []
+    for info, path in zip(fields[::2], fields[1::2]):
+        _, mode, _, blob, _ = info.split()
+        if mode in ("100644", "100755") and re.search(r"(?i)\.(png|jpe?g|webp|gif)$", path):
+            found.append((path, blob))
+    stems = [os.path.splitext(os.path.basename(p))[0] for p, _ in found]
+    state = recall()
+    todo = [(path, blob, stem) for (path, blob), stem in zip(found, stems)
+            if f"{blob} {path}" not in state["blobs"] and blob not in state["refused"]]
+    added, complete = set(), True
+    # In batches, so that a job with many pictures does not hold the lock and every one gets its turn.
+    for start in range(0, max(len(todo), 1), MAX_CALL):
+        with locked(root):
+            state = recall()
+            for path, blob, stem in todo[start:start + MAX_CALL]:
+                if f"{blob} {path}" in state["blobs"] or blob in state["refused"]:
+                    continue
+                # Two folders may hold the same file name; the folder then belongs to the title.
+                title = stem if stems.count(stem) == 1 else f"{os.path.basename(os.path.dirname(path))}/{stem}"
+                meta = dict(source="cloud", session=session, job=args.id, model=clean(job.get("model"), 40),
+                            group=clean(job.get("name") or args.id, 80), title=clean(title), name=clean(path, 300),
+                            url="", before_url="", after_url="", variant="")
+                if int(git("cat-file", "-s", blob)) > MAX_FILE:
+                    say(L("20 MB-nál nagyobb, kihagyva: ", "larger than 20 MB, skipped: ") + meta["title"])
+                    result = None
+                else:
+                    result = put(root, git("cat-file", "blob", blob), meta)
+                if result == "full":
+                    complete = False   # tried again on the next call
+                elif result is None:
+                    state["refused"].append(blob)
+                else:
+                    state["blobs"].append(f"{blob} {path}")
+                    if result != "known":
+                        added.add(result["id"])
+            state["commit"] = commit if complete and start + MAX_CALL >= len(todo) else None
+            write_file(marker, json.dumps(state).encode())
     if added:
         print(f"{len(added)} " + L("új kép", "new pictures"))
         if not args.no_show:
@@ -421,6 +543,8 @@ figcaption{padding:8px 2px 0;overflow-wrap:anywhere;display:flex;flex-wrap:wrap;
 figcaption .name{margin-right:auto}.new .name:before{content:"";display:inline-block;width:8px;height:8px;margin-right:6px;
 border-radius:4px;background:#2dd4bf}
 .tag{padding:0 8px;border-radius:7px;font-size:11px;background:#0f766e}.tag.before{background:#b45309}
+.full{margin:14px 0 0;padding:10px 14px;border:1px solid #b45309;border-radius:10px;color:#fbbf24}
+figcaption .earlier{padding:2px 10px;font-size:12px}.more{margin:16px auto 0;display:flex}
 body.only-new .seen,body.only-new .no-new,body.only-new .pair:not(:has(.new)),body.only-new .row:not(:has(.new)){display:none}
 #big{position:fixed;inset:0;z-index:3;overflow:auto;background:#05080bf7;padding:52px 16px 16px;text-align:center}
 #big[hidden]{display:none}#big img{max-width:100%;height:auto;cursor:zoom-out}
@@ -434,6 +558,7 @@ SCRIPT = """
 const token = document.querySelector('meta[name=fcc-token]').content;
 const main = document.querySelector('main'), big = document.getElementById('big');
 let version = main.dataset.version, filter = localStorage.getItem('fcc-filter') || 'new', shown = [], at = 0;
+let limit = 60;
 function apply() {
   document.body.classList.toggle('only-new', filter === 'new');
   for (const b of document.querySelectorAll('[data-filter]')) b.setAttribute('aria-pressed', b.dataset.filter === filter);
@@ -444,13 +569,22 @@ function apply() {
 }
 async function poll() {
   try {
-    const data = await (await fetch('/state?v=' + encodeURIComponent(version))).json();
+    const data = await (await fetch('/state?n=' + limit + '&v=' + encodeURIComponent(version))).json();
     if (data.version !== version) { version = data.version; main.innerHTML = data.html; apply(); }
   } catch (e) {}
 }
 async function seen(figures) {
-  const ids = [...figures].map(f => f.dataset.id);
-  if (ids.length) await fetch('/seen', {method: 'POST', headers: {'X-Token': token}, body: JSON.stringify({ids})});
+  const ids = [...figures].flatMap(f => f.dataset.ids.split(' '));
+  if (ids.length) {
+    const reply = await fetch('/seen', {method: 'POST', headers: {'X-Token': token}, body: JSON.stringify({ids})});
+    // A restarted server has a new token: load the page again, once.
+    if (reply.status === 403 && !sessionStorage.getItem('fcc-reloaded')) {
+      sessionStorage.setItem('fcc-reloaded', '1');
+      location.reload();
+      return;
+    }
+    if (reply.ok) sessionStorage.removeItem('fcc-reloaded');
+  }
   await poll();
 }
 function view(step) {
@@ -464,6 +598,11 @@ function view(step) {
 document.addEventListener('click', e => {
   const t = e.target;
   if (t.dataset.filter) { filter = t.dataset.filter; localStorage.setItem('fcc-filter', filter); apply(); }
+  else if (t.classList.contains('more')) { limit += 60; poll(); }
+  else if (t.classList.contains('earlier')) {
+    shown = t.dataset.shots.split(' ').map(src => ({src, alt: t.dataset.title}));
+    at = shown.length - 2; view(0);
+  }
   else if (t.id === 'all-seen') seen(main.querySelectorAll('figure.new'));
   else if (t.classList.contains('seen-job')) seen(t.closest('section').querySelectorAll('figure.new'));
   else if (big.contains(t)) big.hidden = true;
@@ -500,37 +639,42 @@ def local_host(name):
     return name in ("localhost", "127.0.0.1") or (name or "").endswith(".localhost")
 
 
+def portless_routes():
+    """(proxy port, {name: app port}) from portless's own files, or None without them."""
+    where = os.environ.get("PORTLESS_STATE_DIR") or os.path.expanduser("~/.portless")
+    try:
+        with open(os.path.join(where, "proxy.port"), encoding="ascii") as f:
+            proxy = int(f.read())
+        with open(os.path.join(where, "routes.json"), encoding="utf-8") as f:
+            return proxy, {route["hostname"]: int(route["port"]) for route in json.load(f)}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def listens(port):
+    for address in ("127.0.0.1", "::1"):
+        try:
+            socket.create_connection((address, port), timeout=2).close()
+            return True
+        except (OSError, OverflowError):
+            pass
+    return False
+
+
 def answers(url):
-    """Does a preview on this computer still run? Never asks another host, never follows a redirect."""
+    """Does a preview on this computer still run? Only a TCP connect: a request for the photographed
+    address could repeat what that address does (a one-time link, a logout)."""
     parts = urllib.parse.urlsplit(url)
-    host, secure = parts.hostname, parts.scheme == "https"
+    host = parts.hostname
     if not local_host(host):
         return True
-    path = (parts.path or "/") + ("?" + parts.query if parts.query else "")
-    for address in ("127.0.0.1", "::1"):
-        conn = http.client.HTTPConnection(host, parts.port or (443 if secure else 80), timeout=2)
-        try:
-            # Connected by hand, so that no resolver can send a .localhost name elsewhere.
-            sock = socket.create_connection((address, conn.port), timeout=2)
-            if secure:   # local certificates are self-made and only liveness is asked
-                context = ssl._create_unverified_context()
-                sock = context.wrap_socket(sock, server_hostname=host)
-            conn.sock = sock
-            conn.request("GET", path, headers={"Host": parts.netloc, "Accept": "application/json"})
-            reply = conn.getresponse()
-            # portless answers for a name nobody serves with its own JSON error; an app's own 404 is alive.
-            if reply.status in (404, 502) and reply.getheader("X-Portless"):
-                try:
-                    body = json.loads(reply.read(2000))
-                    return not (body.get("error") in ("not_found", "bad_gateway") and body.get("upstream"))
-                except (ValueError, AttributeError):
-                    pass
-            return True
-        except (OSError, http.client.HTTPException, UnicodeError):
-            continue
-        finally:
-            conn.close()
-    return False
+    port = parts.port or (443 if parts.scheme == "https" else 80)
+    table = portless_routes() if host.endswith(".localhost") else None
+    if table and port == table[0]:
+        # The proxy itself always listens, so the name's own route is asked. A wildcard route serves names under it.
+        route = table[1].get(host) or next((p for n, p in table[1].items() if host.endswith("." + n)), None)
+        return route is not None and listens(route)
+    return listens(port)
 
 
 class Links:
@@ -586,73 +730,139 @@ def workers_root():
         os.environ.get("FCC_HOME") or os.path.expanduser("~/.fcc"), "workers")
 
 
-def render(root, links):
+def jobs_of(found):
+    """[(session, source, items)], the job with the newest picture first."""
+    jobs = {}
+    for item in found:
+        jobs.setdefault((item["session"], item["source"], item.get("job") or item["group"]), []).append(item)
+    return [(session, source, group) for (session, source, _), group in
+            sorted(jobs.items(), key=lambda j: -max(i["added"] for i in j[1]))]
+
+
+def render(jobs, hidden, skipped, links, states):
     """The page body: newest swarm first, one section a job, the shots of one page in one row."""
     esc = lambda value: html.escape(str(value), quote=True)
     sessions = {}
-    for item in items(root):
-        jobs = sessions.setdefault(item["session"], {})
-        jobs.setdefault((item["source"], item.get("job") or item["group"]), []).append(item)
-    newest = lambda found: max(i["added"] for i in found)
+    for session, source, found in jobs:
+        sessions.setdefault(session, []).append((source, found))
     out = []
+    if skipped:
+        out.append(f'<p class="full">{esc(L(f"A tár megtelt, {skipped} kép kimaradt", f"The store is full, {skipped} pictures were left out"))}</p>')
 
     def button(label, url):
         if not links.alive(url):
             return f'<span class="btn off" title="{esc(url)}">{esc(label)}: {esc(L("már nem fut", "no longer running"))}</span>'
         return f'<a class="btn" href="{esc(url)}" target="_blank" rel="noopener noreferrer">{esc(label)}</a>'
 
-    def figure(item):
-        fresh = "seen" if item.get("seen") else "new"
+    def figure(card):
+        item = card[-1]   # the newest take is on top
+        fresh = "new" if any(not i.get("seen") for i in card) else "seen"
+        held = f'data-id="{esc(item["id"])}" data-ids="{esc(" ".join(i["id"] for i in card))}"'
         buttons = "".join(button(*pair) for pair in addresses(item))
         if not item["file"]:
-            return (f'<figure class="links {fresh}" data-id="{esc(item["id"])}"><figcaption><span class="name">'
+            return (f'<figure class="links {fresh}" {held}><figcaption><span class="name">'
                     f'{esc(item["title"])}</span>{buttons}</figcaption></figure>')
         phase = shot_key(item)[2]
         tag = ""
         if phase != 0.5:
             tag = (f'<span class="tag before">{esc(L("előtte", "before"))}</span>' if phase == 0
                    else f'<span class="tag">{esc(L("utána", "after"))}</span>')
+        if len(card) > 1:
+            shots = " ".join(f'/items/{i["file"]}' for i in card if i["file"])
+            buttons = (f'<button class="earlier" data-shots="{esc(shots)}" data-title="{esc(item["title"])}">'
+                       f'+{len(card) - 1} {esc(L("korábbi", "earlier"))}</button>') + buttons
         phone = "phone " if item["w"] <= 600 else ""
-        return (f'<figure class="{phone}{fresh}" data-id="{esc(item["id"])}"><img src="/items/{esc(item["file"])}" '
+        return (f'<figure class="{phone}{fresh}" {held}><img src="/items/{esc(item["file"])}" '
                 f'alt="{esc(item["title"])}" loading="lazy"><figcaption>{tag}<span class="name">{esc(item["title"])}'
                 f'</span>{buttons}</figcaption></figure>')
 
-    workers = workers_root()
-    for session, jobs in sorted(sessions.items(), key=lambda s: -max(map(newest, s[1].values()))):
+    for session, of_session in sessions.items():
         out.append(f'<h2>{esc(L("Munkamenet", "Session"))} {esc(session[:8] or "—")}</h2>')
-        for (source, _), found in sorted(jobs.items(), key=lambda j: -newest(j[1])):
-            fresh = sum(not i.get("seen") for i in found)
+        for source, found in of_session:
+            takes = {}
+            for item in found:   # in time order
+                takes.setdefault(key_of(item), []).append(item)
+            cards = {card[-1]["id"]: card for card in takes.values()}
+            tops = [card[-1] for card in cards.values()]
+            fresh = sum(any(not i.get("seen") for i in card) for card in cards.values())
             job = next((i["job"] for i in found if i.get("job")), "")
-            state = job_state(workers, job)
+            state = states.get(job, "")
             model = next((i["model"] for i in found if i.get("model")), "")
             kind = {"cloud": L("felhő", "cloud"), "browser": L("böngésző", "browser"), "local": L("helyi", "local")}[source]
-            when = time.strftime("%m-%d %H:%M", time.localtime(newest(found)))
+            when = time.strftime("%m-%d %H:%M", time.localtime(max(i["added"] for i in found)))
             out.append(f'<section class="{"" if fresh else "no-new"}"><div class="head"><h3>{esc(found[0]["group"])}</h3>'
                        + (f'<span class="state {esc(state)}">{esc(state)}</span>' if state else "")
                        + f'<span class="meta">{esc(" · ".join(x for x in (kind, model, when) if x))}</span>'
                        + (f'<button class="seen-job">{esc(L("Láttam", "Seen"))} ({fresh})</button>' if fresh else "")
                        + "</div>")
-            cards = [i for i in found if not i["file"]]
-            if cards:
-                out.append('<div class="row">' + "".join(map(figure, cards)) + "</div>")
-            shots = ordered([i for i in found if i["file"]])
+            linked = sorted((i for i in tops if not i["file"]), key=lambda i: i["id"])
+            if linked:
+                out.append('<div class="row">' + "".join(figure(cards[i["id"]]) for i in linked) + "</div>")
+            shots = ordered([i for i in tops if i["file"]])
             for _, row in itertools.groupby(shots, key=lambda i: shot_key(i)[0]):
                 out.append('<div class="row">')
                 # Before and after of one width stay together; phones and desktop share the line when it fits.
                 for width, pair in itertools.groupby(row, key=lambda i: shot_key(i)[1]):
-                    pair = list(pair)
-                    inside = "".join(map(figure, pair))
-                    out.append(inside if len(pair) == 1 else
-                               f'<div class="pair {"wide" if width else "phones"}">{inside}</div>')
+                    inside = [figure(cards[i["id"]]) for i in pair]
+                    out.append(inside[0] if len(inside) == 1 else
+                               f'<div class="pair {"wide" if width else "phones"}">{"".join(inside)}</div>')
                 out.append("</div>")
             out.append("</section>")
+    if hidden:
+        out.append(f'<button class="more">{esc(L("mutass többet", "show more"))} ({hidden})</button>')
     return "".join(out)
 
 
-def page_state(root, links):
-    links.check([url for item in items(root) for _, url in addresses(item)])
-    body = render(root, links)
-    return hashlib.sha256(body.encode("utf-8", "replace")).hexdigest()[:16], body
+class Items:
+    """The store in memory: a file is read again only after the folder changed and the file with it."""
+    def __init__(self, root):
+        self.root, self.known, self.mtime, self.generation, self.found = root, {}, None, 0, []
+
+    def load(self):
+        where = os.path.join(self.root, "items")
+        mtime = os.stat(where).st_mtime_ns
+        if mtime == self.mtime:
+            return
+        fresh = {}
+        with os.scandir(where) as entries:
+            for entry in entries:
+                if entry.name.endswith(".json"):
+                    with contextlib.suppress(OSError):
+                        info = entry.stat()
+                        stamp = (info.st_ino, info.st_mtime_ns)
+                        old = self.known.get(entry.name)
+                        fresh[entry.name] = old if old and old[0] == stamp else (stamp, load(self.root, entry.name))
+        if {n: v[0] for n, v in fresh.items()} != {n: v[0] for n, v in self.known.items()}:
+            self.generation += 1
+            self.found = sorted((v[1] for v in fresh.values() if v[1]), key=lambda i: i["id"])
+        self.known = fresh
+        # The folder's clock is coarse: a change right after this look may carry the same time.
+        self.mtime = mtime if time.time_ns() - mtime > 1_000_000_000 else None
+
+
+class Page:
+    """Renders only when something on the page changed."""
+    def __init__(self, root):
+        self.root, self.items, self.links = root, Items(root), Links()
+        self.lock, self.last = threading.Lock(), (None, "", "")
+
+    def state(self, limit=PAGE_JOBS):
+        with self.lock:
+            self.items.load()
+            jobs = jobs_of(self.items.found)
+            shown, hidden = jobs[:limit], max(0, len(jobs) - limit)
+            urls = sorted({url for _, _, found in shown for item in found for _, url in addresses(item)})
+            self.links.check(urls)
+            workers = workers_root()
+            states = {job: job_state(workers, job) for job in
+                      sorted({i["job"] for _, _, found in shown for i in found if i.get("job")})}
+            skipped = len(left_out(self.root))
+            signature = (self.items.generation, limit, skipped, tuple(states.items()),
+                         tuple(self.links.alive(url) for url in urls))
+            if signature != self.last[0]:
+                body = render(shown, hidden, skipped, self.links, states)
+                self.last = (signature, hashlib.sha256(body.encode("utf-8", "replace")).hexdigest()[:16], body)
+            return self.last[1], self.last[2]
 
 
 def shell(token, version, body):
@@ -672,10 +882,13 @@ def shell(token, version, body):
 def mark(root, ids):
     """Only what the page named: a picture that arrived meanwhile stays new."""
     with locked(root):
+        marked = False
         for item in items(root):
             if item["id"] in ids and not item.get("seen"):
-                item["seen"] = time.time()
+                item["seen"], marked = time.time(), True
                 save(root, item)
+        if marked:
+            room_again(root)   # a seen picture may now go for a new one
         prune(root)
 
 
@@ -713,12 +926,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.reply(200, "application/json", json.dumps({"app": "fcc-gallery", "viewer": viewer}).encode())
         if path.path in ("/", "/state"):
             server.viewed = time.time()
-            version, body = page_state(server.root, server.links)
+            query = urllib.parse.parse_qs(path.query)
+            try:
+                limit = min(max(int(query.get("n", [""])[0]), PAGE_JOBS), 1_000_000)
+            except ValueError:
+                limit = PAGE_JOBS
+            version, body = server.page.state(limit)
             if path.path == "/":
                 return self.reply(200, "text/html; charset=utf-8",
                                   shell(server.token, version, body).encode("utf-8", "replace"))
             data = {"version": version}
-            if urllib.parse.parse_qs(path.query).get("v") != [version]:
+            if query.get("v") != [version]:
                 data["html"] = body
             return self.reply(200, "application/json", json.dumps(data).encode())
         if path.path == "/app.js":
@@ -764,7 +982,7 @@ def cmd_serve(_args):
     port = server.server_address[1]
     url = os.environ.get("PORTLESS_URL") or f"http://127.0.0.1:{port}"
     netloc = urllib.parse.urlsplit(url).netloc
-    server.root, server.links, server.token = root, Links(), secrets.token_urlsafe(32)
+    server.root, server.page, server.token = root, Page(root), secrets.token_urlsafe(32)
     server.hosts = {f"127.0.0.1:{port}", f"localhost:{port}", netloc, f"{netloc}:80"}
     server.viewed, server.timeout = None, 1
     info = os.path.join(root, "server.json")
@@ -829,18 +1047,32 @@ def ensure_server(root):
 
 
 # One space, one tab. A handed-off space is the owner's: it is never idle-closed, and no window is raised.
+# Only the space and tab this script made (remembered by id) are used: a space the owner happens to
+# call the same, or a tab they opened in ours, is left alone.
 EGO_SCRIPT = """
 {
-const url = %s, name = %s;
-const found = (await listTaskSpaces()).find((s) => s.name === name);
-const task = found ? await claimTaskSpace(found.id) : await createTaskSpace(name);
-const pages = await task.pages();
-let page;
-for (const p of pages) if (String(await p.url()).startsWith(url)) page = p;
-if (!page) await (pages[0] ?? (await task.newPage())).goto(url);
+const url = %s, saved = %s;
+const mine = (await listTaskSpaces()).find((s) => s.id === saved.space && s.name === saved.name);
+let name = mine?.name, task;
+if (mine) task = await claimTaskSpace(mine.id);
+else {
+  try { task = await createTaskSpace((name = "Képek")); }
+  catch { task = await createTaskSpace((name = "Képek (fcc)")); }
+}
+let page = mine && (await task.pages()).find((p) => p.targetId === saved.tab);
+if (!page) page = await task.newPage();
+if (!String(await page.url()).startsWith(url)) await page.goto(url);
+console.log("FCC_GALLERY " + JSON.stringify({ space: task.spaceId, name, tab: page.targetId }));
 await task.handOff();
 }
 """
+
+
+def remember_tab(root, output):
+    for line in str(output or "").splitlines():
+        if line.startswith("FCC_GALLERY "):
+            with contextlib.suppress(ValueError):
+                write_file(os.path.join(root, ".ego.json"), json.dumps(json.loads(line[12:])).encode())
 
 
 def open_page(root):
@@ -856,7 +1088,8 @@ def open_page(root):
     stamp = os.path.join(root, ".opened")
     with locked(root):
         with contextlib.suppress(OSError):
-            if time.time() - os.path.getmtime(stamp) < 30:
+            # Longer than the time ego-browser gets below, so that two calls never open two tabs.
+            if time.time() - os.path.getmtime(stamp) < 90:
                 return 0
         write_file(stamp, b"")
     ego = shutil.which("ego-browser")
@@ -864,10 +1097,18 @@ def open_page(root):
         # An agent's private browser settings would open the page where nobody sees it.
         env = {k: v for k, v in os.environ.items() if not k.startswith("EGO_")}
         env["EGO_BROWSER_SESSION_ID"] = "fcc-gallery"
-        script = EGO_SCRIPT % (json.dumps(url.rstrip("/") + "/"), json.dumps(L("Képek", "Pictures")))
         try:
-            if subprocess.run([ego, "nodejs"], input=script, env=env, text=True, timeout=60,
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+            with open(os.path.join(root, ".ego.json"), encoding="utf-8") as f:
+                saved = json.load(f)
+            saved = {k: saved.get(k) for k in ("space", "name", "tab")}
+        except (OSError, ValueError, AttributeError):
+            saved = {}
+        script = EGO_SCRIPT % (json.dumps(url.rstrip("/") + "/"), json.dumps(saved))
+        try:
+            done = subprocess.run([ego, "nodejs"], input=script, env=env, text=True, errors="replace", timeout=60,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            remember_tab(root, done.stdout)
+            if done.returncode == 0:
                 return 0
         except (OSError, subprocess.TimeoutExpired):
             pass
@@ -900,6 +1141,8 @@ def main(argv):
     add.add_argument("--url")
     add.add_argument("--before-url")
     add.add_argument("--after-url")
+    add.add_argument("--variant", help="keeps pictures apart whose address differs only in what is not stored")
+    add.add_argument("--consume", action="store_true", help="delete the file after storing (hand-over folder only)")
     add.add_argument("--no-show", action="store_true")
     add.add_argument("files", nargs="*")
     cloud = subs.add_parser("cloud")
