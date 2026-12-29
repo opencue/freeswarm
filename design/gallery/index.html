@@ -1,0 +1,680 @@
+<!DOCTYPE html>
+<html lang="hu">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Képek</title>
+<style>
+:root{color-scheme:dark;--bg:#0d1013;--panel:#161b20;--line:#262d35;--ink:#eef1f3;--soft:#c3cbd2;--mute:#929da7;
+--accent:#2dd4bf;--on-accent:#04201c;--work:#f0b44c;--fail:#ff8a8a;--note:#dcf3ee;--note-ink:#0c2a26;--bar:68px}
+*{box-sizing:border-box}
+html{scroll-padding-top:calc(var(--bar) + 16px)}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+overflow-wrap:anywhere;-webkit-text-size-adjust:100%}
+[hidden]{display:none!important}
+.sr{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+button,.live,.dead{font:inherit;font-size:14px;min-height:44px;min-width:44px;display:inline-flex;align-items:center;justify-content:center;gap:8px}
+button,.live{padding:0 16px;border-radius:10px;border:1px solid var(--line);background:var(--panel);color:var(--ink);cursor:pointer;text-decoration:none}
+button:hover,.live:hover{border-color:#44505c}
+:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
+
+.top{position:sticky;top:0;z-index:20;display:flex;flex-wrap:wrap;gap:10px;align-items:center;min-height:var(--bar);
+padding:10px clamp(14px,3vw,40px);background:var(--bg);border-bottom:1px solid var(--line)}
+.top h1{margin:0 auto 0 0;white-space:nowrap;font-size:22px;font-weight:800;letter-spacing:-.02em}
+.filter{display:flex;padding:3px;gap:3px;border-radius:13px;background:var(--panel)}
+.filter button{border:0;background:none;min-height:44px;color:var(--soft)}
+.filter button[aria-pressed=true]{background:var(--accent);color:var(--on-accent);font-weight:700}
+
+.page{max-width:1480px;margin:0 auto;padding:0 clamp(14px,3vw,40px) 120px}
+.index{display:none}
+@media(min-width:1200px){
+ .page{display:grid;grid-template-columns:232px minmax(0,1fr);gap:56px}
+ .index{display:block;position:sticky;top:var(--bar);align-self:start;max-height:calc(100vh - var(--bar));overflow:auto;padding:44px 4px 30px}
+}
+.index a{display:grid;grid-template-columns:10px 1fr;gap:10px;min-height:44px;padding:9px 8px;border-radius:9px;color:var(--mute);
+font-size:13.5px;line-height:1.35;text-decoration:none}
+.index a span{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.index a:hover{color:var(--ink)}
+.index a[aria-current=true]{background:var(--panel);color:var(--ink);font-weight:600}
+.index i{width:8px;height:8px;margin-top:5px;border-radius:50%;background:#4b5661}
+.index a.new i{background:var(--accent)}
+.main{min-width:0}
+
+/* one task: a headline, what became of it, then the pictures */
+.task{padding:52px 0 64px;border-bottom:1px solid var(--line)}
+.task:last-child{border-bottom:0}
+.story{max-width:760px;margin-bottom:30px}
+.facts{display:flex;flex-wrap:wrap;align-items:center;gap:4px 16px;margin:0 0 12px;font-size:14px;color:var(--mute)}
+.state{display:inline-flex;align-items:center;gap:7px;font-weight:700;color:var(--accent)}
+.state::before{content:"";width:9px;height:9px;border-radius:50%;background:currentColor}
+.state.working{color:var(--work)}.state.working::before{background:none;border:2px solid currentColor;animation:wait 1.6s ease-in-out infinite}
+.state.failed{color:var(--fail)}.state.failed::before{border-radius:1px;transform:rotate(45deg)}
+@keyframes wait{50%{opacity:.3}}
+.count{color:var(--ink)}
+.ask{margin:0;font-size:clamp(26px,3.6vw,40px);line-height:1.12;font-weight:800;letter-spacing:-.028em;text-wrap:balance;hyphens:auto;scroll-margin-top:100px}
+.got{margin:14px 0 0;font-size:clamp(16px,1.5vw,19px);color:var(--soft);max-width:62ch;text-wrap:pretty}
+.story .seen-task{margin-top:18px}
+.seen-task::before,#all-seen::before{content:"";width:11px;height:6px;border:solid var(--accent);border-width:0 0 2px 2px;transform:translateY(-2px) rotate(-45deg)}
+
+/* pictures */
+.stage{display:flex;flex-direction:column;gap:44px}
+.hero{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));column-gap:20px;row-gap:36px;align-items:start}
+.shot{margin:0;min-width:0;position:relative}
+.hero>.shot{grid-column:1/-1}
+.hero>.desk:only-child{grid-column:1/12}
+.hero:has(>.desk):has(>.phone)>.desk{grid-area:1/1/2/11}
+.hero:has(>.desk):has(>.phone)>.phone{grid-area:1/10/2/13;align-self:end;z-index:2;margin-top:104px}
+.hero:has(>.desk):has(>.phone)>.desk>figcaption,.hero:has(>.desk):has(>.phone)>.desk>.note{margin-right:12%}
+.hero>.desk+.desk{grid-column:9/13;align-self:end}
+.hero:has(>.desk+.desk)>.desk:first-child{grid-column:1/9}
+.hero>.phone:first-child:not(:only-child){grid-column:1/5;width:100%;max-width:300px}
+.hero>.phone+.phone{grid-column:5/9;width:100%;max-width:300px;margin-top:56px}
+.hero>.phone:only-child{display:grid;grid-template-columns:minmax(0,280px) minmax(0,1fr);grid-template-rows:auto 1fr;column-gap:8px}
+.hero>.phone:only-child>.frame{grid-area:1/1/3/2}
+.hero>.phone:only-child>figcaption{grid-area:3/1}
+.hero>.phone:only-child>.note{grid-area:2/2;align-self:center;margin:0 0 0 -14px}
+.hero>.phone:only-child>.note::before{left:-8px;top:18px}
+.rest{display:flex;flex-wrap:wrap;gap:34px 22px;align-items:flex-start}
+/* growth and basis follow the shapes, so what shares a line is about equally tall */
+.rest>.desk{flex:1.6 1 320px;max-width:520px}
+.rest>.phone{flex:.47 1 110px;max-width:158px}
+.rest>:only-child{margin-left:auto}
+.rest>.desk:only-child{flex-grow:0;flex-basis:580px;max-width:100%}
+.phone>figcaption>.cap{flex-basis:100%;margin-top:4px}
+
+.frame{position:relative;border-radius:12px;overflow:hidden;background:var(--panel);box-shadow:0 0 0 1px #343d46,0 18px 40px -18px #000}
+.chrome{display:flex;align-items:center;gap:6px;height:30px;padding:0 12px;font-size:12px;color:var(--mute);white-space:nowrap}
+.chrome i{width:8px;height:8px;flex:none;border-radius:50%;background:#414b55}
+.chrome span{margin-left:10px;overflow:hidden;text-overflow:ellipsis}
+.open{display:block;width:100%;padding:0;border:0;border-radius:0;background:none;cursor:zoom-in;overflow:hidden}
+.open img,.compare img{display:block;width:100%;height:100%;object-fit:cover;object-position:top}
+.desk .open,.desk .compare{aspect-ratio:16/10}
+.phone .open,.phone .compare{aspect-ratio:390/844}
+.open img{transition:transform .25s ease}
+.open:hover img{transform:scale(1.012)}
+.open:focus-visible,.handle:focus-visible{outline-offset:-4px}
+.phone>.frame{padding:7px;border-radius:32px;background:#232a31;box-shadow:0 0 0 1px #46515c,0 22px 44px -16px #000}
+.phone .open,.phone .compare{border-radius:26px}
+
+.compare{position:relative;overflow:hidden;touch-action:pan-y;cursor:ew-resize;user-select:none;-webkit-user-select:none;--pos:50%}
+.compare img{position:absolute;inset:0;pointer-events:none}
+.compare .before{clip-path:inset(0 calc(100% - var(--pos)) 0 0)}
+.label{position:absolute;top:12px;padding:3px 11px;border-radius:7px;background:#0d1013e6;color:var(--ink);font-size:13px;font-weight:700;pointer-events:none}
+.label.l{left:12px}.label.r{right:12px}
+.phone .label{font-size:12px;padding:2px 8px}.phone .label.l{left:8px}.phone .label.r{right:8px}
+.handle{position:absolute;top:0;bottom:0;left:var(--pos);width:44px;margin-left:-22px}
+.handle::before{content:"";position:absolute;top:0;bottom:0;left:21px;width:2px;background:var(--accent)}
+.handle::after{content:"‹ ›";position:absolute;top:50%;left:0;width:44px;height:44px;margin-top:-22px;border-radius:50%;
+background:var(--accent);color:var(--on-accent);font:800 20px/40px system-ui,sans-serif;text-align:center;white-space:pre}
+
+.note{position:relative;z-index:1;width:fit-content;max-width:min(36ch,calc(100% - 24px));margin:-20px 0 0 18px;padding:11px 16px 12px 46px;
+border-radius:4px 14px 14px 14px;background:var(--note);color:var(--note-ink);font-size:15px;line-height:1.4;font-weight:550;
+transform:rotate(-.8deg);box-shadow:0 10px 24px -10px #000,0 0 0 1px #0c2a2640}
+.note::before{content:"";position:absolute;left:16px;top:-8px;border:8px solid transparent;border-top:0;border-bottom-color:var(--note)}
+.phone:not(:only-child)>.note::before{left:22px}
+.note::after{content:"";position:absolute;left:15px;top:15px;width:19px;height:13px;border-radius:5px;background:#0f766e;
+clip-path:polygon(0 0,100% 0,100% 80%,45% 80%,15% 100%,20% 80%,0 80%)}
+.phone>.note{margin-left:-6px;padding-left:40px;max-width:calc(100% + 6px);font-size:14px}
+.phone>.note::after{left:13px}
+.shot figcaption{display:flex;flex-wrap:wrap;align-items:center;gap:2px 12px;margin-top:8px;min-height:44px;font-size:14px;color:var(--mute)}
+.cap{margin-right:auto;min-width:0}
+.shot.new .cap::before{content:"";display:inline-block;width:8px;height:8px;margin-right:8px;border-radius:50%;background:var(--accent)}
+.shot figcaption button,.shot figcaption .live{background:none}
+.live{color:var(--accent)!important}
+.live::after{content:"↗"}
+.dead{color:var(--mute)}
+.nopic{margin:0;max-width:760px;padding:34px 24px;border:1px dashed #3a444e;border-radius:12px;color:var(--mute);text-align:center}
+
+body.only-new .task.seen{display:none}
+
+/* nothing new */
+.empty{padding:72px 0;text-align:center}
+.art{position:relative;width:min(340px,100%);height:200px;margin:0 auto 34px}
+.art i{position:absolute;display:block;border:2px solid #38434e;background:var(--bg)}
+.art i:first-child{inset:0 40px 22px 0;border-radius:14px;border-top-width:20px}
+.art i:nth-child(2){right:4px;bottom:0;width:86px;height:160px;border-width:6px;border-radius:22px}
+.art i:nth-child(3){left:calc(50% - 66px);top:54px;width:64px;height:64px;border-radius:50%;border-color:var(--accent)}
+.art i:nth-child(4){left:calc(50% - 50px);top:74px;width:32px;height:17px;border:solid var(--accent);border-width:0 0 4px 4px;background:none;transform:rotate(-45deg)}
+.empty h2{margin:0 0 10px;font-size:clamp(28px,4vw,40px);font-weight:800;letter-spacing:-.028em;line-height:1.15}
+.empty p{max-width:44ch;margin:0 auto 22px;color:var(--soft)}
+
+/* enlarged */
+dialog{position:fixed;inset:0;width:100%;height:100%;height:100dvh;max-width:none;max-height:none;margin:0;padding:0;border:0;background:#07090b;color:var(--ink)}
+dialog[open]{display:grid;grid-template-columns:minmax(0,1fr) 360px;grid-template-rows:minmax(0,1fr);animation:in .16s ease}
+@keyframes in{from{opacity:0;transform:scale(.99)}}
+.big{position:relative;min-height:0;overflow:auto;display:flex;padding:24px;touch-action:pan-y pinch-zoom}
+.big>img{margin:auto;max-width:100%;max-height:100%;min-width:0;min-height:0;cursor:zoom-in}
+.big.full>img{max-height:none;cursor:zoom-out}
+.big>.compare{margin:auto;flex:none;border-radius:10px}
+.side{display:flex;flex-direction:column;gap:14px;overflow:auto;padding:20px 24px;background:var(--panel);border-left:1px solid var(--line)}
+.side h2{margin:0;font-size:22px;line-height:1.2;font-weight:800;letter-spacing:-.02em}
+.side p{margin:0}.side .outcome{color:var(--soft);font-size:15px}
+.side .which{color:var(--mute);font-size:14px}
+.side .note{margin:6px 0 0;max-width:100%;width:auto;border-radius:12px}
+.side .note::before{display:none}
+.nav,.extra{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.nav output{margin:0 4px;color:var(--mute);font-size:14px;font-variant-numeric:tabular-nums}
+.nav .close{margin-left:auto}
+
+@media(max-width:800px){
+ dialog[open]{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,62%) minmax(0,38%)}
+ .big{padding:10px}
+ .side{border-left:0;border-top:1px solid var(--line);padding:12px 16px}
+ .side .nav,.side .note{order:-1}
+ .side .note{flex:none}
+}
+@media(max-width:700px){
+ :root{--bar:118px}
+ .top{gap:4px 10px;padding-top:8px;padding-bottom:8px}
+ .top h1{flex:1 0 100%}
+ .top .filter{order:3}.top #all-seen{order:4;margin-left:auto}
+ .task{padding:36px 0 44px}
+ .story{margin-bottom:22px}
+ .hero{display:flex;flex-direction:column;align-items:stretch;gap:30px}
+ .hero>.shot{margin:0;width:100%}
+ .hero>.desk>figcaption,.hero>.desk>.note{margin-right:0!important}
+ .hero>.phone,.hero>.phone:first-child:not(:only-child),.hero>.phone+.phone{width:min(68%,270px);max-width:none;align-self:center;margin:0}
+ .hero>.phone:only-child{display:block}
+ .hero>.phone:only-child>.note{margin:-20px 0 0 -6px}
+ .hero>.phone:only-child>.note::before{left:16px;top:-8px}
+ .rest>.desk,.rest>.desk:only-child{flex:1 0 100%;max-width:none}
+ .rest>:only-child{margin-left:0}
+ .shot>figcaption>.cap{flex-basis:100%;margin-top:4px}
+ .rest{justify-content:space-between}
+ .rest>.phone{flex:0 1 calc(50% - 11px);max-width:none}
+}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}.open:hover img{transform:none}}
+</style>
+</head>
+<body class="only-new">
+<header class="top">
+ <h1>Képek</h1>
+ <div class="filter" role="group" aria-label="Szűrő">
+  <button type="button" data-filter="new" aria-pressed="true">Új <span id="n-new"></span></button>
+  <button type="button" data-filter="all" aria-pressed="false">Összes</button>
+ </div>
+ <button type="button" id="all-seen">Láttam mindet</button>
+</header>
+<div class="page">
+<nav class="index" id="index" aria-label="Feladatok"></nav>
+<main class="main">
+<div id="list">
+<article class="task new" id="t-1" data-id="t-1">
+ <header class="story">
+  <p class="facts"><span class="state done">kész</span><span>felhős ügynök</span><time datetime="2026-12-29T14:32">ma 14:32</time><span class="count">2 új kép</span></p>
+  <h2 class="ask" tabindex="-1">Az érmebolt főoldala legyen végre olyan, amiben megbízik a vevő</h2>
+  <p class="got">Új főoldal készült nagy címmel, egyetlen gombbal és négy kiemelt érmével. Telefonon is kényelmesen olvasható. Húzd a csíkot, és látod a különbséget.</p>
+  <button type="button" class="seen-task" data-role="seen">Láttam</button>
+ </header>
+ <div class="stage">
+  <div class="hero">
+  <figure class="shot desk ba new" data-id="a1" data-ids="a1">
+   <div class="frame"><div class="chrome" aria-hidden="true"><i></i><i></i><i></i><span>ermetar.example</span></div><div class="compare" data-key="a1"><img class="after" src="samples/shop-new-desk.jpg" width="1280" height="800" alt="" loading="lazy"><img class="before" src="samples/shop-old-desk.jpg" width="1280" height="800" alt="" loading="lazy"><span class="label l">Előtte</span><span class="label r">Utána</span><span class="handle" role="slider" tabindex="0" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" aria-labelledby="h-a1" data-role="handle"><span class="sr" id="h-a1">Főoldal, asztali gépen: előtte és utána elválasztó</span></span></div></div>
+   <p class="note">Húzd balra-jobbra: balra a régi oldal, jobbra az új. A termékek sorrendjén nem változtattam.</p>
+   <figcaption><span class="cap">Főoldal, asztali gépen</span> <button type="button" class="zoom" data-role="zoom">Nagyítás</button> <a class="live" data-role="live" href="https://example.com/" target="_blank" rel="noopener noreferrer">Élő oldal</a></figcaption>
+  </figure>
+  <figure class="shot phone ba new" data-id="a2" data-ids="a2">
+   <div class="frame"><div class="compare" data-key="a2"><img class="after" src="samples/shop-new-phone.jpg" width="585" height="1266" alt="" loading="lazy"><img class="before" src="samples/shop-old-phone.jpg" width="585" height="1266" alt="" loading="lazy"><span class="label l">Előtte</span><span class="label r">Utána</span><span class="handle" role="slider" tabindex="0" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" aria-labelledby="h-a2" data-role="handle"><span class="sr" id="h-a2">Főoldal, telefonon: előtte és utána elválasztó</span></span></div></div>
+   <p class="note">Telefonon a gomb teljes szélességű, hüvelykujjal is eltalálható.</p>
+   <figcaption><span class="cap">Főoldal, telefonon</span> <button type="button" class="zoom" data-role="zoom">Nagyítás</button></figcaption>
+  </figure>
+  </div>
+ </div>
+</article>
+<article class="task new" id="t-2" data-id="t-2">
+ <header class="story">
+  <p class="facts"><span class="state done">kész</span><span>böngészős ügynök</span><time datetime="2026-12-29T11:05">ma 11:05</time><span class="count">2 új kép</span></p>
+  <h2 class="ask" tabindex="-1">Nézd meg, hogy a vásárlás végig megy-e telefonon</h2>
+  <p class="got">Végigmentem a vásárláson: a termékoldaltól a megrendelésig minden működik. Egy dolog maradt: a szállítási díj csak az utolsó lépésben látszik.</p>
+  <button type="button" class="seen-task" data-role="seen">Láttam</button>
+ </header>
+ <div class="stage">
+  <div class="hero">
+  <figure class="shot phone new" data-id="b1" data-ids="b1">
+   <div class="frame"><button type="button" class="open" data-role="open"><img src="samples/product-phone.jpg" width="585" height="1266" alt="" loading="lazy"><span class="sr">Nagyítás: 1. A termék</span></button></div>
+   <figcaption><span class="cap">1. A termék</span> <a class="live" data-role="live" href="https://example.com/" target="_blank" rel="noopener noreferrer">Élő oldal</a></figcaption>
+  </figure>
+  <figure class="shot phone new" data-id="b2" data-ids="b2">
+   <div class="frame"><button type="button" class="open" data-role="open"><img src="samples/checkout-phone.jpg" width="585" height="1266" alt="" loading="lazy"><span class="sr">Nagyítás: 2. A pénztár</span></button></div>
+   <p class="note">Itt kellene kiírni a szállítási díjat. Szóljak, ha tegyem bele?</p>
+   <figcaption><span class="cap">2. A pénztár</span> <button type="button" class="earlier" data-role="earlier" data-shots="samples/contact-phone.jpg samples/booking-phone.jpg">+2 korábbi</button></figcaption>
+  </figure>
+  </div>
+ </div>
+</article>
+<article class="task new" id="t-3" data-id="t-3">
+ <header class="story">
+  <p class="facts"><span class="state working">dolgozik</span><span>felhős ügynök</span><time datetime="2026-12-29T10:48">ma 10:48</time><span class="count">2 új kép</span></p>
+  <h2 class="ask" tabindex="-1">Készíts tavaszi hírlevelet a Koronás Kertnek, és legyen hozzá kapcsolati oldal is, ahol a vevők kérdezhetnek az ültetésről és a szállításról</h2>
+  <p class="got">Az első változat megvan, a kapcsolati oldalt most csiszolom. A kedvezmény mértékét még te döntöd el; addig 20% szerepel benne.</p>
+  <button type="button" class="seen-task" data-role="seen">Láttam</button>
+ </header>
+ <div class="stage">
+  <div class="hero">
+  <figure class="shot desk new" data-id="c1" data-ids="c1">
+   <div class="frame"><div class="chrome" aria-hidden="true"><i></i><i></i><i></i><span>level.example</span></div><button type="button" class="open" data-role="open"><img src="samples/mail-desk.jpg" width="1280" height="800" alt="" loading="lazy"><span class="sr">Nagyítás: Hírlevél</span></button></div>
+   <p class="note">A 20% csak helykitöltő.</p>
+   <figcaption><span class="cap">Hírlevél</span> <button type="button" class="earlier" data-role="earlier" data-shots="samples/blog-desk.jpg">+1 korábbi</button></figcaption>
+  </figure>
+  <figure class="shot desk new" data-id="c2" data-ids="c2">
+   <div class="frame"><div class="chrome" aria-hidden="true"><i></i><i></i><i></i><span>koronaskert.example</span></div><button type="button" class="open" data-role="open"><img src="samples/contact-desk.jpg" width="1280" height="800" alt="" loading="lazy"><span class="sr">Nagyítás: Kapcsolati oldal</span></button></div>
+   <figcaption><span class="cap">Kapcsolati oldal</span> <span class="dead">Élő oldal: már nem fut</span></figcaption>
+  </figure>
+  </div>
+ </div>
+</article>
+<article class="task new" id="t-4" data-id="t-4">
+ <header class="story">
+  <p class="facts"><span class="state done">kész</span><span>helyi ügynök</span><time datetime="2026-12-28T17:20">tegnap 17:20</time><span class="count">3 új kép</span></p>
+  <h2 class="ask" tabindex="-1">Fodrászat: árlista és online időpontfoglalás</h2>
+  <p class="got">Kész az árlista és a naptár. A szabad napok lilák, egy koppintással lehet választani.</p>
+  <button type="button" class="seen-task" data-role="seen">Láttam</button>
+ </header>
+ <div class="stage">
+  <div class="hero">
+  <figure class="shot desk new" data-id="d1" data-ids="d1">
+   <div class="frame"><div class="chrome" aria-hidden="true"><i></i><i></i><i></i><span>liget.example</span></div><button type="button" class="open" data-role="open"><img src="samples/booking-desk.jpg" width="1280" height="800" alt="" loading="lazy"><span class="sr">Nagyítás: Időpontválasztó</span></button></div>
+   <p class="note">A naptár januárral indul.</p>
+   <figcaption><span class="cap">Időpontválasztó</span> <a class="live" data-role="live" href="https://example.com/" target="_blank" rel="noopener noreferrer">Élő oldal</a></figcaption>
+  </figure>
+  <figure class="shot phone new" data-id="d2" data-ids="d2">
+   <div class="frame"><button type="button" class="open" data-role="open"><img src="samples/booking-phone.jpg" width="585" height="1266" alt="" loading="lazy"><span class="sr">Nagyítás: Időpontválasztó, telefonon</span></button></div>
+   <figcaption><span class="cap">Időpontválasztó, telefonon</span></figcaption>
+  </figure>
+  </div>
+  <div class="rest">
+  <figure class="shot desk new" data-id="d3" data-ids="d3">
+   <div class="frame"><div class="chrome" aria-hidden="true"><i></i><i></i><i></i><span>liget.example</span></div><button type="button" class="open" data-role="open"><img src="samples/prices-desk.jpg" width="1280" height="800" alt="" loading="lazy"><span class="sr">Nagyítás: Árlista</span></button></div>
+   <p class="note">Az árakat a tavalyi táblázatodból vettem át, érdemes átnézni.</p>
+   <figcaption><span class="cap">Árlista</span> <a class="live" data-role="live" href="https://example.com/" target="_blank" rel="noopener noreferrer">Élő oldal</a></figcaption>
+  </figure>
+  </div>
+ </div>
+</article>
+<article class="task new" id="t-5" data-id="t-5">
+ <header class="story">
+  <p class="facts"><span class="state done">kész</span><span>felhős ügynök</span><time datetime="2026-12-28T09:02">tegnap 09:02</time><span class="count">7 új kép</span></p>
+  <h2 class="ask" tabindex="-1">Végy sorra minden oldalt, és mutasd meg, hogyan néznek ki az átállás után</h2>
+  <p class="got">Hét képernyőt fényképeztem le. Mind betölt, egyiken sincs szétcsúszott rész.</p>
+  <button type="button" class="seen-task" data-role="seen">Láttam</button>
+ </header>
+ <div class="stage">
+  <div class="hero">
+  <figure class="shot desk new" data-id="e1" data-ids="e1">
+   <div class="frame"><div class="chrome" aria-hidden="true"><i></i><i></i><i></i><span>ermetar.example</span></div><button type="button" class="open" data-role="open"><img src="samples/product-desk.jpg" width="1280" height="800" alt="" loading="lazy"><span class="sr">Nagyítás: Termékoldal</span></button></div>
+   <p class="note">Ez a legfontosabb: itt dől el a vásárlás.</p>
+   <figcaption><span class="cap">Termékoldal</span> <button type="button" class="earlier" data-role="earlier" data-shots="samples/shop-old-desk.jpg samples/shop-new-desk.jpg">+2 korábbi</button> <a class="live" data-role="live" href="https://example.com/" target="_blank" rel="noopener noreferrer">Élő oldal</a></figcaption>
+  </figure>
+  <figure class="shot phone new" data-id="e2" data-ids="e2">
+   <div class="frame"><button type="button" class="open" data-role="open"><img src="samples/shop-new-phone.jpg" width="585" height="1266" alt="" loading="lazy"><span class="sr">Nagyítás: Főoldal, telefonon</span></button></div>
+   <figcaption><span class="cap">Főoldal, telefonon</span></figcaption>
+  </figure>
+  </div>
+  <div class="rest">
+  <figure class="shot desk new" data-id="e3" data-ids="e3">
+   <div class="frame"><div class="chrome" aria-hidden="true"><i></i><i></i><i></i><span>admin.ermetar.example</span></div><button type="button" class="open" data-role="open"><img src="samples/stats-desk.jpg" width="1280" height="800" alt="" loading="lazy"><span class="sr">Nagyítás: Forgalmi összesítő</span></button></div>
+   <figcaption><span class="cap">Forgalmi összesítő</span> <span class="dead">Élő oldal: már nem fut</span></figcaption>
+  </figure>
+  <figure class="shot desk new" data-id="e4" data-ids="e4">
+   <div class="frame"><div class="chrome" aria-hidden="true"><i></i><i></i><i></i><span>ermetar.example</span></div><button type="button" class="open" data-role="open"><img src="samples/blog-desk.jpg" width="1280" height="800" alt="" loading="lazy"><span class="sr">Nagyítás: Cikk</span></button></div>
+   <p class="note">A cikk sötét maradt, ahogy kérted.</p>
+   <figcaption><span class="cap">Cikk</span></figcaption>
+  </figure>
+  <figure class="shot phone new" data-id="e5" data-ids="e5">
+   <div class="frame"><button type="button" class="open" data-role="open"><img src="samples/contact-phone.jpg" width="585" height="1266" alt="" loading="lazy"><span class="sr">Nagyítás: Kapcsolat</span></button></div>
+   <figcaption><span class="cap">Kapcsolat</span></figcaption>
+  </figure>
+  <figure class="shot desk new" data-id="e6" data-ids="e6">
+   <div class="frame"><div class="chrome" aria-hidden="true"><i></i><i></i><i></i><span>ermetar.example</span></div><button type="button" class="open" data-role="open"><img src="samples/checkout-desk.jpg" width="1280" height="800" alt="" loading="lazy"><span class="sr">Nagyítás: Pénztár</span></button></div>
+   <figcaption><span class="cap">Pénztár</span></figcaption>
+  </figure>
+  <figure class="shot phone new" data-id="e7" data-ids="e7">
+   <div class="frame"><button type="button" class="open" data-role="open"><img src="samples/mail-phone.jpg" width="585" height="1266" alt="" loading="lazy"><span class="sr">Nagyítás: Hírlevél telefonon</span></button></div>
+   <figcaption><span class="cap">Hírlevél telefonon</span></figcaption>
+  </figure>
+  </div>
+ </div>
+</article>
+<article class="task new" id="t-6" data-id="t-6">
+ <header class="story">
+  <p class="facts"><span class="state failed">nem sikerült</span><span>felhős ügynök</span><time datetime="2026-12-27T21:40">vasárnap 21:40</time><span class="count">1 új kép</span></p>
+  <h2 class="ask" tabindex="-1">Kösd be a bankkártyás fizetést</h2>
+  <p class="got">Nem sikerült: a fizetési szolgáltatótól még nincs hozzáférés. Ha megkapod az e-mailt tőlük, küldd tovább, és folytatom.</p>
+  <button type="button" class="seen-task" data-role="seen">Láttam</button>
+ </header>
+ <div class="stage">
+  <div class="hero">
+  <figure class="shot phone new" data-id="f1" data-ids="f1">
+   <div class="frame"><button type="button" class="open" data-role="open"><img src="samples/checkout-phone.jpg" width="585" height="1266" alt="" loading="lazy"><span class="sr">Nagyítás: Eddig jutott a fizetés</span></button></div>
+   <p class="note">A gomb még nem terhel kártyát.</p>
+   <figcaption><span class="cap">Eddig jutott a fizetés</span></figcaption>
+  </figure>
+  </div>
+ </div>
+</article>
+<article class="task seen" id="t-7" data-id="t-7">
+ <header class="story">
+  <p class="facts"><span class="state working">dolgozik</span><span>felhős ügynök</span><time datetime="2026-12-29T15:10">ma 15:10</time><span class="count">még nincs kép</span></p>
+  <h2 class="ask" tabindex="-1">Fordítsd le a termékleírásokat németre</h2>
+  <p class="got">Most kezdtem el. 40 leírásból 6 van kész.</p>
+ </header>
+ <p class="nopic">Még nincs mit megmutatni. Az első kép itt jelenik meg.</p>
+</article>
+<article class="task seen" id="t-8" data-id="t-8">
+ <header class="story">
+  <p class="facts"><span class="state done">kész</span><span>böngészős ügynök</span><time datetime="2026-12-22T13:00">dec. 22.</time><span class="count">1 kép</span></p>
+  <h2 class="ask" tabindex="-1">Mutasd meg a forgalmi adatokat egy helyen</h2>
+  <p class="got">Egy oldalon látod a látogatókat, a rendeléseket és a bevételt.</p>
+ </header>
+ <div class="stage">
+  <div class="hero">
+  <figure class="shot desk seen" data-id="h1" data-ids="h1">
+   <div class="frame"><div class="chrome" aria-hidden="true"><i></i><i></i><i></i><span>admin.ermetar.example</span></div><button type="button" class="open" data-role="open"><img src="samples/stats-desk.jpg" width="1280" height="800" alt="" loading="lazy"><span class="sr">Nagyítás: Forgalmi összesítő</span></button></div>
+   <figcaption><span class="cap">Forgalmi összesítő</span> <a class="live" data-role="live" href="https://example.com/" target="_blank" rel="noopener noreferrer">Élő oldal</a></figcaption>
+  </figure>
+  </div>
+ </div>
+</article>
+</div>
+<div class="empty" id="empty" hidden>
+ <div class="art" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+ <h2>Mindent láttál.</h2>
+ <p id="empty-text">Ha egy feladatból új kép készül, itt jelenik meg magától.</p>
+ <button type="button" data-filter="all">Korábbiak megnézése</button>
+</div>
+</main>
+</div>
+
+<dialog id="view" aria-labelledby="v-ask">
+ <div class="big"></div>
+ <aside class="side">
+  <div class="nav">
+   <button type="button" data-step="-1" aria-label="Előző kép">‹</button>
+   <output></output>
+   <button type="button" data-step="1" aria-label="Következő kép">›</button>
+   <button type="button" class="close">Bezárás</button>
+  </div>
+  <h2 id="v-ask"></h2>
+  <p class="outcome"></p>
+  <p class="which"></p>
+  <p class="note" hidden></p>
+  <div class="extra"></div>
+ </aside>
+</dialog>
+
+<script>
+'use strict';
+const $ = (s, el = document) => el.querySelector(s), $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const list = $('#list'), view = $('#view'), big = $('.big', view), index = $('#index');
+const places = new Map();   // slider place by picture id
+let filter = 'new';
+try { filter = localStorage.getItem('fcc-filter') || 'new'; } catch (e) {}
+let drag = null, pending = null, open = null, swipe = null;
+
+const byId = id => $$('[data-id]', list).find(el => el.dataset.id === id);
+const visibleShots = () => $$('.shot', list).filter(f => f.offsetParent);
+
+function setPlace(id, value) {
+  value = Math.min(100, Math.max(0, value));
+  places.set(id, value);
+  for (const c of $$('.compare')) {
+    if (c.dataset.key !== id) continue;
+    c.style.setProperty('--pos', value + '%');
+    const h = $('.handle', c);
+    h.setAttribute('aria-valuenow', Math.round(value));
+    h.setAttribute('aria-valuetext', Math.round(value) + '% előtte');
+  }
+}
+
+/* After every new list: put back what the reader had. */
+function decorate() {
+  document.body.classList.toggle('only-new', filter === 'new');
+  for (const b of $$('.filter [data-filter]')) b.setAttribute('aria-pressed', b.dataset.filter === filter);
+  for (const [id, value] of places) setPlace(id, value);
+  const fresh = $$('.task.new', list).length;
+  $('#n-new').textContent = fresh;
+  document.title = (fresh ? '(' + fresh + ') ' : '') + 'Képek';
+  $('#all-seen').hidden = !fresh;
+  const none = !$$('.task', list).some(t => filter === 'all' || t.classList.contains('new'));
+  $('#empty').hidden = !none;
+  $('#empty [data-filter]').hidden = !$('.task', list);
+  const busy = $$('.task .state.working', list).length;
+  $('#empty-text').textContent = (busy ? busy + ' feladaton most is dolgozunk. ' : '') + 'Ha új kép készül, itt jelenik meg magától.';
+  buildIndex();
+}
+
+function buildIndex() {
+  const scroll = index.scrollTop;
+  index.replaceChildren(...$$('.task', list).filter(t => t.offsetParent).map(task => {
+    const a = document.createElement('a'), dot = document.createElement('i'), text = document.createElement('span');
+    a.href = '#' + task.id;
+    a.dataset.task = task.id;
+    a.className = task.classList.contains('new') ? 'new' : 'seen';
+    text.textContent = $('.ask', task).textContent;
+    a.append(dot, text);
+    return a;
+  }));
+  index.scrollTop = scroll;
+  spy();
+}
+
+function spy() {
+  const tasks = $$('.task', list).filter(t => t.offsetParent);
+  let now = tasks[0];
+  for (const t of tasks) if (t.getBoundingClientRect().top < innerHeight * .35) now = t;
+  for (const a of index.children) {
+    const on = !!now && a.dataset.task === now.id;
+    if (on === (a.getAttribute('aria-current') === 'true')) continue;
+    if (on) a.setAttribute('aria-current', 'true'); else a.removeAttribute('aria-current');
+    if (on && index.offsetParent) {
+      const r = a.getBoundingClientRect(), box = index.getBoundingClientRect();
+      if (r.top < box.top || r.bottom > box.bottom) index.scrollTop += r.top - box.top - box.height / 2;
+    }
+  }
+}
+
+/* The server's new list. Held back while a slider is being dragged. */
+function replaceList(html) {
+  if (drag) { pending = html; return; }
+  const el = document.activeElement;
+  const held = list.contains(el) && el.dataset.role ? [el.closest('[data-id]').dataset.id, el.dataset.role] : null;
+  const anchor = $$('.task', list).find(t => t.offsetParent && t.getBoundingClientRect().bottom > 80);
+  const was = anchor && [anchor.dataset.id, anchor.getBoundingClientRect().top];
+  list.innerHTML = html;
+  decorate();
+  const again = was && byId(was[0]);
+  if (again && again.offsetParent) {
+    const moved = again.getBoundingClientRect().top - was[1];
+    if (Math.abs(moved) > 1) scrollBy({top: moved, behavior: 'instant'});
+  }
+  if (held) {
+    const box = byId(held[0]);
+    const target = box && $('[data-role="' + held[1] + '"]', box);
+    if (target) target.focus({preventScroll: true});
+  }
+  if (view.open) refreshView();
+}
+
+/* ---- enlarged view ---- */
+function takes(shot) {
+  const earlier = $('.earlier', shot);
+  return earlier ? earlier.dataset.shots.split(' ') : [];
+}
+
+function show(id, take = null) {
+  const shot = byId(id);
+  if (!shot) return;
+  const task = shot.closest('.task'), old = takes(shot);
+  if (take !== null && !old.length) take = null;
+  open = {id, take, html: shot.innerHTML + task.querySelector('.story').textContent};
+  big.classList.remove('full');
+  const compare = $('.compare', shot);
+  if (compare && take === null) {
+    const copy = compare.cloneNode(true);
+    $('.handle', copy).removeAttribute('aria-labelledby');
+    $('.handle', copy).setAttribute('aria-label', 'Előtte és utána elválasztó');
+    big.replaceChildren(copy);
+    fit();
+  } else {
+    const img = new Image();
+    img.src = take === null ? $('.open img', shot).getAttribute('src') : old[take];
+    img.alt = $('.cap', shot).textContent;
+    big.replaceChildren(img);
+  }
+  $('#v-ask').textContent = $('.ask', task).textContent;
+  $('.outcome', view).textContent = $('.got', task).textContent;
+  $('.which', view).textContent = (take === null ? '' : 'Korábbi változat ' + (take + 1) + '/' + old.length + ' · ') + $('.cap', shot).textContent;
+  const note = $('.note', shot), mine = $('.side .note', view);
+  mine.hidden = !note || take !== null;
+  mine.textContent = note ? note.textContent : '';
+  const links = $$('.live,.dead', shot).map(x => x.cloneNode(true));
+  for (const l of links) delete l.dataset.role;
+  if (old.length) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.dataset.take = take === null ? old.length - 1 : '';
+    b.textContent = take === null ? $('.earlier', shot).textContent : 'Vissza a legújabbra';
+    links.unshift(b);
+  }
+  $('.extra', view).replaceChildren(...links);
+  const all = visibleShots(), at = all.indexOf(shot);
+  $('output', view).textContent = take !== null ? (take + 1) + ' / ' + old.length : at < 0 ? '' : (at + 1) + ' / ' + all.length;
+  if (compare && take === null) setPlace(id, places.has(id) ? places.get(id) : 50);
+  if (!view.open) { view.showModal(); if (compare) fit(); }
+}
+
+function fit() {   // a compare has no picture of its own size: give it the largest box that fits
+  const c = $('.compare', big);
+  if (!c || !big.clientWidth) return;
+  const ratio = byId(open.id).classList.contains('phone') ? 390 / 844 : 1.6;
+  const pad = 2 * parseFloat(getComputedStyle(big).paddingLeft);
+  const w = Math.min(big.clientWidth - pad, (big.clientHeight - pad) * ratio);
+  c.style.width = w + 'px';
+  c.style.height = w / ratio + 'px';
+}
+
+function refreshView() {
+  const shot = byId(open.id);
+  if (!shot) return;   // gone from the list: keep what is being looked at
+  const now = shot.innerHTML + shot.closest('.task').querySelector('.story').textContent;
+  const plain = s => s.replace(/ (style|aria-valuenow|aria-valuetext)="[^"]*"/g, '');
+  if (plain(now) !== plain(open.html)) {
+    const full = big.classList.contains('full');
+    show(open.id, open.take);
+    big.classList.toggle('full', full);
+  }
+}
+
+function step(n) {
+  if (open.take !== null) {
+    const count = takes(byId(open.id) || list).length;
+    if (count) return show(open.id, (open.take + n + count) % count);
+  }
+  const all = visibleShots();
+  if (!all.length) return;
+  const at = all.findIndex(f => f.dataset.id === open.id);
+  show(all[(at + n + all.length) % all.length].dataset.id);
+}
+
+function closed() {
+  const shot = open && byId(open.id);
+  if (shot && shot.offsetParent) {
+    const b = $('.open,.handle', shot);
+    if (b) b.focus({preventScroll: true});
+    shot.scrollIntoView({block: 'nearest'});
+  }
+  open = null;
+  big.replaceChildren();
+}
+view.addEventListener('close', closed);
+
+/* ---- one listener for each kind of event ---- */
+document.addEventListener('click', e => {
+  const t = e.target.closest('button,a,.big>img');
+  if (!t) return;
+  if (t.dataset.filter) {
+    filter = t.dataset.filter;
+    try { localStorage.setItem('fcc-filter', filter); } catch (x) {}
+    decorate();
+    scrollTo(0, 0);
+  } else if (t.id === 'all-seen') markSeen($$('.task.new', list));
+  else if (t.classList.contains('seen-task')) markSeen([t.closest('.task')]);
+  else if (t.classList.contains('open') || t.classList.contains('zoom')) show(t.closest('.shot').dataset.id);
+  else if (t.classList.contains('earlier')) show(t.closest('.shot').dataset.id, takes(t.closest('.shot')).length - 1);
+  else if (t.classList.contains('close')) view.close();
+  else if (t.dataset.step) step(+t.dataset.step);
+  else if (t.dataset.take !== undefined) show(open.id, t.dataset.take === '' ? null : +t.dataset.take);
+  else if (t.matches('.big>img')) big.classList.toggle('full');
+});
+
+function follow(e) {
+  const box = drag.compare.isConnected ? drag.compare.getBoundingClientRect() : null;
+  if (box && box.width) setPlace(drag.id, (e.clientX - box.left) / box.width * 100);
+}
+document.addEventListener('pointerdown', e => {
+  const c = e.target.closest('.compare');
+  if (c && e.button === 0) {
+    drag = {id: c.dataset.key, compare: c, x: e.clientX, y: e.clientY, live: e.pointerType === 'mouse' || !!e.target.closest('.handle')};
+    if (drag.live) follow(e);
+    $('.handle', c).focus({preventScroll: true});
+  } else if (e.target.closest('.big') && !big.classList.contains('full')) swipe = {x: e.clientX, y: e.clientY};
+});
+document.addEventListener('pointermove', e => {
+  if (!drag) return;
+  // A finger that goes up or down is scrolling the page, not dragging.
+  if (!drag.live) drag.live = Math.abs(e.clientX - drag.x) > 6 && Math.abs(e.clientX - drag.x) > Math.abs(e.clientY - drag.y);
+  if (drag.live) follow(e);
+});
+function release(e) {
+  if (drag && e.type === 'pointerup') follow(e);
+  drag = null;
+  if (swipe && e.type === 'pointerup') {
+    const dx = e.clientX - swipe.x, dy = e.clientY - swipe.y;
+    if (Math.abs(dx) > 50 && Math.abs(dx) > 1.5 * Math.abs(dy)) step(dx < 0 ? 1 : -1);
+  }
+  swipe = null;
+  if (pending !== null) { const html = pending; pending = null; replaceList(html); }
+}
+document.addEventListener('pointerup', release);
+document.addEventListener('pointercancel', release);
+document.addEventListener('dragstart', e => { if (e.target.closest('.big,.compare')) e.preventDefault(); });
+
+document.addEventListener('keydown', e => {
+  const h = e.target.closest('.handle');
+  if (h) {
+    const id = h.closest('.compare').dataset.key, now = places.has(id) ? places.get(id) : 50;
+    const to = {ArrowLeft: now - 5, ArrowDown: now - 5, ArrowRight: now + 5, ArrowUp: now + 5,
+                PageDown: now - 20, PageUp: now + 20, Home: 0, End: 100}[e.key];
+    if (to !== undefined) { e.preventDefault(); setPlace(id, to); return; }
+    if (e.key === 'Enter' && !view.open) { e.preventDefault(); show(h.closest('.shot').dataset.id); return; }
+  }
+  if (view.open && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); step(e.key === 'ArrowRight' ? 1 : -1); }
+});
+addEventListener('scroll', spy, {passive: true});
+addEventListener('resize', () => { fit(); spy(); });
+
+/* ---- stands in for the server: in the gallery these are GET /state and POST /seen ---- */
+let served = list.innerHTML;
+function markSeen(tasks) {
+  const box = document.createElement('template');
+  box.innerHTML = served;
+  const ids = new Set(tasks.map(t => t.dataset.id));
+  for (const t of $$('.task', box.content)) {
+    if (!ids.has(t.dataset.id)) continue;
+    for (const el of [t, ...$$('.shot', t)]) el.classList.replace('new', 'seen');
+    const b = $('.seen-task', t), c = $('.count', t);
+    if (b) b.remove();
+    if (c) c.textContent = $$('.shot', t).length + ' kép';
+  }
+  served = box.innerHTML;
+  const all = $$('.task', list).filter(t => t.offsetParent);
+  const next = all.slice(all.indexOf(tasks[0]) + 1).find(t => !ids.has(t.dataset.id));
+  replaceList(served);
+  const to = filter === 'new' && next && byId(next.dataset.id);
+  if (to && tasks.length === 1) { const h = $('.ask', to); h.focus({preventScroll: true}); h.scrollIntoView({block: 'start'}); }
+}
+setInterval(() => replaceList(served), 4000);
+decorate();
+</script>
+</body>
+</html>
