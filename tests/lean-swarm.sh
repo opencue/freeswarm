@@ -144,7 +144,10 @@ grep -q ' done check=- | read ok' "$tmp/summary"
   export FCC_CODEX_BIN="$tmp/paid-codex"
   cat > "$tmp/fcc-accounts" <<'PY'
 import os, sys
-cmd, account = sys.argv[1:]
+if sys.argv[1:] == ["overflow"]:
+    cmd, account = "pick", os.getenv("FAKE_OVERFLOW", "codex:auto")
+else:
+    cmd, account = sys.argv[1:]
 if cmd == "pick":
     assert account in ("codex:auto", "claude-auto")
     selected = "claude2" if account == "claude-auto" else "codex:fake"
@@ -212,11 +215,15 @@ echo claude >> "$HOME/visual-starts"
 exit 1
 FAKE
   chmod +x "$FCC_CLAUDE_BIN"
+  echo "simple | spill | $tmp/read | read | Inspect" > "$tmp/spill"
+  if FAKE_OVERFLOW=claude-auto PATH="$tmp/offline:$PATH" bin/codex-free-swarm --plan "$tmp/spill"; then exit 1; fi
+  grep -qx planned_route=claude "$FCC_WORKER_DIR"/*-spill-*/meta
+  [[ $(wc -l < "$HOME/visual-starts") == 1 ]]
   printf 'visual | inspectui | %s | read | inspect\nauto | designui | %s | write | redesign the landing page\n' "$tmp/read" "$tmp/write" > "$tmp/planned"
   if bin/codex-free-swarm --plan "$tmp/planned"; then exit 1; fi
   grep -qx kind=planned-design "$FCC_WORKER_DIR"/*-designui-*/meta
   grep -qx kind=planned "$FCC_WORKER_DIR"/*-inspectui-*/meta
-  [[ $(wc -l < "$HOME/visual-starts") == 2 && $(wc -l < "$HOME/paid-starts") == 3 ]]
+  [[ $(wc -l < "$HOME/visual-starts") == 3 && $(wc -l < "$HOME/paid-starts") == 3 ]]
 )
 bin/fcc-worker swarm -F off -w -f "$HOME/tasks" > "$tmp/summary"
 [[ -e $HOME/regular-read ]]

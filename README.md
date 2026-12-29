@@ -137,8 +137,9 @@ Run `codex-free-swarm --plan tasks.txt` only with authorization for paid
 accounts. Keep the same five columns, choosing a route for each independent job:
 
 * `simple`: prefer a free slot. Full slots, all free models down, **or an
-  unreachable local FCC server** can send every simple row to real Codex
-  immediately, consuming subscription quota.
+  unreachable local FCC server** send simple rows to Codex and Claude
+  in turn, using subscription quota immediately. If one provider has no
+  eligible account, try the other. No additional worker-count cap applies.
 * `quality`: start real Codex immediately for reasoning or complex changes.
 * `visual`: real Claude for design; visual writes use the design screenshot workflow.
 * `auto`: infer visual work, then complex analysis or writes, otherwise simple.

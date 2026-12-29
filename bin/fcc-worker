@@ -895,14 +895,16 @@ cmd_exec() {
     if (( plan_start && reservation == 77 )); then
       [[ ! -e $w/ctl.stop ]] || { echo 130 > "$w/exit"; return; }
       local availability unused
-      read -r availability planned_account unused <<< "$(accounts pick codex:auto)" || true
-      if [[ $availability != ok || $planned_account != codex:* ]]; then
-        meta_set "$w" reason no-codex-capacity
+      read -r availability planned_account unused <<< "$(accounts overflow)" || true
+      if [[ $availability != ok || -z $planned_account ]]; then
+        meta_set "$w" reason no-subscription-capacity
         echo 75 > "$w/exit"; return
       fi
       [[ ! -e $w/ctl.stop ]] || { echo 130 > "$w/exit"; return; }
       lane=claude
-      meta_set "$w" planned_route codex
+      if [[ $planned_account == codex:* ]]; then meta_set "$w" planned_route codex
+      else meta_set "$w" planned_route claude
+      fi
     elif (( reservation )); then echo "$reservation" > "$w/exit"; return
     fi
   fi
