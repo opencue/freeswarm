@@ -179,6 +179,51 @@ The default is free-only unless the owner puts `enabled` in
 `~/.config/freeswarm/planner`. Remove that file to opt out or pass `--lean`
 for a single free-only run. Explicit free rows never spend account quota.
 
+## Dependent jobs and recovery (Linux, Python 3.9+)
+
+For a trusted plan, save this as `plan.json` beside your isolated worktree:
+
+```json
+{"jobs":[
+  {"name":"map","dir":"work","task":"Find the CLI examples in README.md"},
+  {"name":"docs","dir":"work","access":"write","files":["README.md"],"priority":3,"after":["map"],"task":"Fix spelling in README.md CLI examples only"}
+]}
+```
+
+```sh
+fcc-worker flow start docs1 plan.json
+fcc-worker board --watch       # another terminal; --json for automation
+fcc-worker flow resume docs1 plan.json  # after interruption
+```
+
+Default economy is free only. With subscription permission add the same
+`--mode balanced` (free first, overflow on saturation) or `--mode turbo`
+(direct subscription rotation) to start and resume. Job route defaults to
+auto; free keeps even reviews free, codex/claude request a subscription
+author outside economy. Existing capacity and quota checks still apply.
+
+Ready jobs share one queue per flow; optional `--jobs N` limits concurrent
+launches. Each released slot takes the highest priority ready job (0 incident,
+1 normal, 2 checks, 3 docs/translation; prerequisites inherit urgency).
+Overlapping directories involving writes require ordering within a flow.
+Keep unrelated flows isolated. Writes must list relative UTF-8 text targets in
+\`files\` (1 MiB total). These files are checkpointed locally until approval;
+reviewers receive their cumulative diff (32 KB maximum). This is a review
+scope, not a filesystem sandbox. A write requires a different read-only
+reviewer, with one repair and re-review allowed. Failed prerequisites block
+dependents. Only direct dependents receive short, filtered result notes.
+Never include secrets; filtering is best effort. Reviews do not replace repo gates.
+
+The foreground coordinator checkpoints under `$FCC_WORKER_DIR/.flows`.
+Stopping it does not stop detached workers. Resume with the same plan and
+directories; inspect uncertain jobs manually. Add `--retry-reads` on resume
+to retry eligible failed auto/free reads once on another model or retry a
+failed reviewer without repeating its writer. If routing fails before launch
+three times, plain resume tries the route again.
+The board covers the latest 256 workers and 32 flows in this worker root.
+ETA extrapolates completed jobs; rankings describe observed outcomes, not
+proof that a model is superior.
+
 ## Lean mode: no paid takeover
 
 `codex-free-swarm [-c CMD] tasks.txt` wraps `fcc-worker swarm --lean -f tasks.txt [-c CMD]`.

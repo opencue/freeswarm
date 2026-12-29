@@ -1368,6 +1368,13 @@ $handoff_note"
 $(shots_note "$shots")"
   [ -f "$w/start.mark" ] || touch "$w/start.mark"   # first attempt: later retries count earlier writes too
   local child start now last fd7 codex=0
+  # Record the selected lane on every attempt, not the initial scheduling intent.
+  local actual_route=free
+  if [[ $lane == claude ]]; then
+    actual_route=claude
+    [[ $account != codex:* ]] || actual_route=codex
+  fi
+  meta_set "$w" actual_route "$actual_route" || { ATTEMPT_REASON=metadata; return 0; }
   if { [ "$lane" = fcc ] && [ "$(meta_get "$w" engine)" = codex ]; } || [[ $lane == claude && $account == codex:* ]]; then
     # Codex CLI on the free models. Lean CODEX_HOME = Codex's --bare: no AGENTS.md, skills, MCP,
     # plugins or hooks (with ~/.codex the free model stalled after its first tool call).
@@ -2680,6 +2687,8 @@ cmd_help() {  # short cheatsheet; the long version is the comment at the top of 
   printf '  %s\n' "$(t "KIND cloud[:MODELL] = saját gép a Claude felhőjében, a tesztjei is ott futnak (feltöltött kódból)" "KIND cloud[:MODEL] = a machine of its own in the Claude cloud, its tests run there too (code that is on GitHub)")"
   printf '\n%s\n' "$(t "Vezérlés (fcc-worker …):" "Control (fcc-worker …):")"
   help_row 'top' "$(t "minden worker élőben (tmux: prefix + F)" "live view of every worker (tmux: prefix + F)")"
+  help_row 'board [--watch|--json]' "$(t "projektek, keretek, modellranglista" "projects, quotas, model rankings")"
+  help_row 'flow start|resume ID FILE' "$(t "függőségek, prioritás, független ellenőrzés" "dependencies, priorities, independent review")"
   help_row 'hud [--watch|--open]' "$(t "saját munkamenet (élőben vagy a Codex alatt)" "this session only (live or below Codex)")"
   help_row 'status' "$(t "mi fut, mi készült el, mi hibázott" "what runs, what finished, what failed")"
   help_row 'result <id>' "$(t "egy worker válasza" "a worker's answer")"
@@ -3242,6 +3251,9 @@ case "${1:-}" in
   top) cmd_top ;;
   hud) shift; cmd_hud "$@" ;;
   swarm) shift; cmd_swarm "$@" ;;
+  board) shift; exec python3 -I "${worker_path%/*}/fcc_board.py" "$@" ;;
+  flow) shift; exec python3 -I -B "${worker_path%/*}/fcc-flow" "$@" ;;
+  _flow_candidates) candidates ;;
   brief) shift; cmd_brief "$@" ;;
   ""|help|-h|--help) cmd_help ;;
   *) printf 'fcc-worker: unknown command: %s\n\n' "$1" >&2; cmd_help >&2; exit 2 ;;
