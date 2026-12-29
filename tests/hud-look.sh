@@ -47,10 +47,16 @@ step Bash '{"command":"pnpm test"}'; has '3/4 checking'
 echo 0 > "$tmp/two/exit"; out=$(hud)
 has '2 running · 1 free, 1 Codex · 1 done'
 has '✓ two'
-# What a finished worker answered stays readable for ten minutes.
+# What a finished worker answered stays readable for two minutes, a failure for ten.
 echo '{"type":"result","result":"\n## Fixed **the menu**.\nMore."}' >> "$tmp/two/out.json"
-touch -d '-5 minutes' "$tmp/two/exit"; out=$(hud)
-has 'done 5m ago · Fixed the menu.'
+touch -d '-90 seconds' "$tmp/two/exit"; out=$(hud)
+has 'done 1m ago · Fixed the menu.'
+echo '{"type":"result","result":"Now I have it all. Let me compile.\n\n**VERDICT: CLEAN**"}' >> "$tmp/two/out.json"; out=$(hud)
+has 'done 1m ago · VERDICT: CLEAN'
+touch -d '-3 minutes' "$tmp/two/exit"; out=$(FCC_HUD_FORCE_ALIVE='' hud)
+hasnt 'two'
+echo 1 > "$tmp/two/exit"; touch -d '-9 minutes' "$tmp/two/exit"; out=$(FCC_HUD_FORCE_ALIVE='' hud)
+has 'failed (exit 1) 9m ago'
 touch -d '-11 minutes' "$tmp/two/exit"; out=$(FCC_HUD_FORCE_ALIVE='' hud)
 hasnt 'two'
 rm "$tmp/two/exit"

@@ -1339,6 +1339,11 @@ if sys.argv[1:] == ["--live"]:
 
 waves = set(wave.split("+"))
 DONE_SHOWN = max([600] + [time.time() - int(w.split("-")[1]) + 5 for w in waves if re.fullmatch(r"\d+-\d{1,12}", w)])
+def shown_for(code):
+    """Seconds a finished worker keeps its row: one that did well goes soon, a failure stays to be seen."""
+    return DONE_SHOWN if wave or code != "0" else 120
+
+
 DONE_ROWS = 3  # at most so many of them; the header counts them all
 RULES = re.compile(r"\[[a-z ]+ rules\]")  # the blocks fcc-worker puts before a swarm task
 
@@ -1389,7 +1394,7 @@ def fit_preview(text):
 
 
 def answer_line(log):
-    """The first line of a finished worker's answer."""
+    """The verdict of a finished worker's answer, else its first line."""
     try:
         with log.open("rb") as fh:
             fh.seek(max(0, log.stat().st_size - TAIL))
@@ -1406,7 +1411,8 @@ def answer_line(log):
         item = ev.get("item") if isinstance(ev.get("item"), dict) else {}
         text = ev.get("result") if ev.get("type") == "result" else item.get("text") if item.get("type") == "agent_message" else None
         if isinstance(text, str) and text.strip():
-            first = next((x for x in text.splitlines() if x.strip(" #*-`>|")), "")
+            lines = [x for x in text.splitlines() if x.strip(" #*-`>|")]
+            first = next((x for x in reversed(lines) if re.match(r"[\W_]*VERDICT\b", x)), lines[0] if lines else "")
             return fit_preview(re.sub(r"[*`]|^[#>\s-]+", "", first))
     return ""
 
@@ -1421,13 +1427,13 @@ def part_label(part, readonly):
 
 
 def just_done(worker):
-    """(exit code, when) of a worker that finished within DONE_SHOWN."""
+    """(exit code, when) of a finished worker that still has its row."""
     try:
         when = (worker / "exit").stat().st_mtime
         code = (worker / "exit").read_text().strip()
     except OSError:
         return None
-    return (code, when) if code and time.time() - when < DONE_SHOWN else None
+    return (code, when) if code and time.time() - when < shown_for(code) else None
 
 
 def unseen(exit_file):
@@ -1578,7 +1584,7 @@ def server_rows():
         state = info.get("state", "")
         since = int(info["since"]) if re.fullmatch(r"[0-9]{1,12}", info.get("since", "")) else int(now)
         is_open = state in ("queued", "running", "checking")
-        if not is_open and now - since >= DONE_SHOWN:
+        if not is_open and now - since >= shown_for("0" if state == "done" else state):
             continue
         stale |= is_open
         cloud = info.get("script", "").endswith("/fcc-cloud")
