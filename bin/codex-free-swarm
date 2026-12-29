@@ -2,7 +2,7 @@
 # One persistent HUD per Codex pane and thread. Batch lifetime is independent.
 set -euo pipefail
 usage() {
-  echo 'usage: codex-free-swarm [--plan|--lean] [-c CMD] TASKS_FILE | hud [open|status|close|history|stats|usage]' >&2
+  echo 'usage: codex-free-swarm [--plan|--lean] [-c CMD] TASKS_FILE | planner status | hud [open|status|close|history|stats|usage]' >&2
   exit 2
 }
 action=batch
@@ -22,6 +22,15 @@ else
         policy=--plan
       fi ;;
   esac
+  if [[ $# == 2 && $1 == planner && $2 == status ]]; then
+    if [[ $policy == --plan ]]; then
+      echo 'planner: enabled · auto by task · subscription overflow allowed'
+    else
+      echo 'planner: disabled · free only'
+    fi
+    echo 'free / codex: FCC only · account availability checked at launch'
+    exit 0
+  fi
   if [[ ${1:-} == -c && -n ${2:-} ]]; then extra=(-c "$2"); shift 2; fi
   [[ $# == 1 && -f $1 ]] || usage
   file=$1
