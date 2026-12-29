@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 
 
-FIELDS = {"name", "dir", "task", "access", "after", "priority", "route"}
+FIELDS = {"name", "dir", "task", "access", "after", "priority", "route", "files"}
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,31}")
 
 
@@ -84,6 +84,15 @@ def validate(manifest: dict, base: Path) -> dict:
         paths[name] = regions(path, table)
         specs[name] = dict(name=name, dir=str(path), task=task, access=access,
                            after=after.copy(), priority=priority, route=route)
+        if "files" in row:
+            files = row["files"]
+            if access != "write" or not isinstance(files, list) or not files:
+                raise ValueError("files must list the write targets")
+            for item in files:
+                if (not isinstance(item, str) or not item.isprintable() or not item or
+                        Path(item).is_absolute() or any(p in ("", ".", "..", ".git") for p in item.split("/"))):
+                    raise ValueError("invalid write target")
+            specs[name]["files"] = files
 
     for name, job in specs.items():
         if set(job["after"]) - specs.keys():

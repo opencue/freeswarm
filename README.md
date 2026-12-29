@@ -186,7 +186,7 @@ For a trusted plan, save this as `plan.json` beside your isolated worktree:
 ```json
 {"jobs":[
   {"name":"map","dir":"work","task":"Find the CLI examples in README.md"},
-  {"name":"docs","dir":"work","access":"write","priority":3,"after":["map"],"task":"Fix spelling in README.md CLI examples only"}
+  {"name":"docs","dir":"work","access":"write","files":["README.md"],"priority":3,"after":["map"],"task":"Fix spelling in README.md CLI examples only"}
 ]}
 ```
 
@@ -206,7 +206,10 @@ Ready jobs share one queue per flow; optional `--jobs N` limits concurrent
 launches. Each released slot takes the highest priority ready job (0 incident,
 1 normal, 2 checks, 3 docs/translation; prerequisites inherit urgency).
 Overlapping directories involving writes require ordering within a flow.
-Keep unrelated flows isolated. A write requires a different read-only
+Keep unrelated flows isolated. Writes must list relative UTF-8 text targets in
+\`files\` (1 MiB total). These files are checkpointed locally until approval;
+reviewers receive their cumulative diff (32 KB maximum). This is a review
+scope, not a filesystem sandbox. A write requires a different read-only
 reviewer, with one repair and re-review allowed. Failed prerequisites block
 dependents. Only direct dependents receive short, filtered result notes.
 Never include secrets; filtering is best effort. Reviews do not replace repo gates.

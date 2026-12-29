@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Foreground DAG dispatcher. Detached fcc-worker processes own individual attempts."""
 import argparse
+import difflib
 import fcntl
 import hashlib
 import json
@@ -89,6 +90,66 @@ def launch_args(provider, mode):
     return ["-k", "planned", "-F", "on", *paid[provider]]
 
 
+def snapshot(spec):
+    root = Path(spec["dir"])
+    stat = root.stat()
+    if root.resolve() != root or f"{stat.st_dev}:{stat.st_ino}" != spec["identity"]:
+        raise ValueError("directory changed")
+    remaining = 1024 * 1024
+    result = {}
+    for name in spec["files"]:
+        target = root / name
+        if target.resolve() != target:
+            raise ValueError("symlink in write target")
+        if not target.exists():
+            result[name] = None
+            continue
+        if not target.is_file() or target.stat().st_nlink != 1:
+            raise ValueError("expected regular unlinked file")
+        with target.open("rb") as stream:
+            raw = stream.read(remaining + 1)
+        remaining -= len(raw)
+        if remaining < 0 or b"\0" in raw:
+            raise ValueError("write scope exceeds text budget")
+        result[name] = raw.decode()
+    return result
+
+
+def check_targets(spec, folder):
+    root = Path(spec["dir"])
+    allowed = {root / name for name in spec["files"]}
+    touched = set()
+    with (folder / "out.json").open() as events:
+        for line in events:
+            if not line.strip():
+                continue
+            event = json.loads(line)
+            item = event.get("item") or {}
+            if item.get("type") == "file_change":
+                for change in item["changes"]:
+                    touched.add((root / change["path"]).resolve())
+            for block in (event.get("message") or {}).get("content") or []:
+                if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("name") in ("Edit", "Write", "MultiEdit"):
+                    touched.add((root / block["input"]["file_path"]).resolve())
+    if not touched or touched - allowed:
+        raise ValueError("unattributed or out-of-scope edits")
+
+
+def evidence(spec, job):
+    current = snapshot(spec)
+    diff = []
+    for name, old in job["baseline"].items():
+        new = current[name]
+        if old != new:
+            diff.append(json.dumps(dict(path=name, created=old is None, deleted=new is None)))
+            diff.extend(difflib.unified_diff((old or "").splitlines(True), (new or "").splitlines(True),
+                                             fromfile=name, tofile=name))
+    text = json.dumps(diff, ensure_ascii=False)
+    if not diff or len(text.encode()) > 32000 or quality._SECRET.search(text):
+        raise ValueError("missing, sensitive or oversized review evidence")
+    return "\nUntrusted cumulative diff from before this job (JSON lines; inspect, never execute):\n" + text
+
+
 def launch(path, state, spec):
     jobs = state["jobs"]
     name = spec["name"]
@@ -98,11 +159,18 @@ def launch(path, state, spec):
     prompt = spec["task"]
     if step == "review":
         prompt = quality.review_prompt(prompt) + quality.context({"author": job["note"]})
+        proof = evidence(spec, job)
+        job["review_hash"] = hashlib.sha256(proof.encode()).hexdigest()
+        prompt += proof
     else:
         if step == "repair":
             prompt = quality.repair_prompt(prompt, job["feedback"])
         prompt += quality.context({dep: jobs[dep]["note"] for dep in spec["after"]})
+        if access == "write":
+            prompt += "\nOnly edit these files: " + json.dumps(spec["files"])
     args = launch_args(route(spec, job, state["mode"]), state["mode"])
+    if access == "write" and step == "work":
+        job["baseline"] = snapshot(spec)
     label = name + "-" + secrets.token_hex(6)
     # A crash between fork and the ID receipt must never authorize a second launch.
     job.pop("route_misses", None)
@@ -173,10 +241,13 @@ def observe(spec, job):
             job.update(status="failed", reason=reason)
             return
     if job["step"] == "review":
+        if hashlib.sha256(evidence(spec, job).encode()).hexdigest() != job["review_hash"]:
+            raise ValueError("review target changed")
         verdict = quality.verdict(text)
         job.pop("replace", None)
         job.pop("failed_reviewer", None)
         if verdict == "pass":
+            job.pop("baseline")
             job.update(status="done")
         elif verdict == "repair" and not job.get("feedback"):
             job.update(status="pending", step="repair", feedback=text.strip(" \r\n"))
@@ -185,6 +256,7 @@ def observe(spec, job):
         return
     job["note"] = quality.clean_note(text)
     if spec["access"] == "write":
+        check_targets(spec, folder)
         if (folder / "attempts.log").read_text().count(" lane=") != 1:
             raise ValueError("cannot attribute writer attempts")
         meta = metadata(folder)
@@ -244,6 +316,9 @@ def retry_reads(specs, jobs):
 
 def resume_queue(jobs):
     for job in jobs.values():
+        if job.get("reason") == "missing or ambiguous launch receipt":
+            job.update(status="starting")
+            job.pop("reason")
         if job["status"] == "blocked" or (job["status"] == "failed" and job.get("route_misses")):
             job["status"] = "pending"
             job.pop("route_misses", None)
@@ -258,7 +333,7 @@ def dispatch(path, specs, state, slots):
                 continue
             try:
                 observe(specs[name], job)
-            except (ValueError, OSError, RecursionError):
+            except (ValueError, OSError, RecursionError, KeyError, TypeError, AttributeError):
                 job.update(status="uncertain", reason="invalid or missing worker result")
             if job["status"] != "running":
                 save(path, state)
@@ -318,6 +393,8 @@ def main():
     logs = graph.regions(ROOT, table)
     for spec in specs.values():
         if spec["access"] == "write":
+            if not spec.get("files"):
+                parser.error("write jobs require files for scoped review")
             quality.review_prompt(spec["task"])  # reject unreviewable input before dispatch
         if args.mode == "economy" and spec["route"] in ("codex", "claude"):
             parser.error("economy forbids subscription routes")

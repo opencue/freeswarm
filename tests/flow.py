@@ -24,6 +24,8 @@ w = root / ("0101-000000-" + opt("-n") + "-1")
 w.mkdir()
 if opt("-a") == "write":
     assert os.getenv("FCC_FREE_RETRIES") == "0"
+    with (Path(opt("-d"))/"README.md").open("a") as doc:
+        doc.write("change\n")
 (w/"attempts.log").write_text("12:00 lane=fcc reason=ok code=0")
 model = opt("-m") if "-m" in a else "a/one"
 prompt = sys.stdin.read()
@@ -31,6 +33,7 @@ with (root/"calls").open("a") as out:
     print(opt("-a"), model, file=out)
 result = "README.md changed"
 if prompt.startswith("Read-only independent review"):
+    assert "Untrusted cumulative diff" in prompt and "+change" in prompt
     if "self-review" in prompt:
         model = "alias/one:free"
     flag = root/"once"
@@ -49,7 +52,9 @@ if "multiple-authors" in prompt:
 if prompt.startswith("inspect"):
     assert "README.md changed" in prompt
 (w/"meta").write_text(("account=" if model in ("codex:auto", "claude-auto") else "model=") + model)
-(w/"out.json").write_text(json.dumps(dict(type="result", result=result)))
+edit = dict(type="item.completed", item=dict(type="file_change", changes=[dict(path="README.md")]))
+events = json.dumps(edit) + "\n" if opt("-a") == "write" else ""
+(w/"out.json").write_text(events + json.dumps(dict(type="result", result=result)))
 if prompt == "hold":
     (root/"holding").write_text(str(w))
 else:
@@ -75,6 +80,9 @@ with tempfile.TemporaryDirectory() as temp:
         assert result.returncode == rc, result
 
     def manifest(*jobs):
+        for job in jobs:
+            if job.get("access") == "write":
+                job["files"] = ["README.md"]
         plan.write_text(json.dumps({"jobs": [dict(j, dir="work") for j in jobs]}))
 
     manifest(dict(name="x", task="fix typo", access="write"),
