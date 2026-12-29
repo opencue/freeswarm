@@ -287,3 +287,17 @@ else:
     original = (base/"work/README.md").read_text()
     run("resume", "ordered", "--retry-reads")
     assert (base/"work/README.md").read_text() == original
+    env = {**os.environ, "FCC_WORKER_DIR": str(root), "FCC_ROUTE_ID": "local", "FLOW_TEST_PAID": ""}
+    before = (root/"calls").read_text()
+    goal = "Miért lassú a webshop?"
+    cli = Path(__file__).resolve().parents[1]/"bin/fcc"
+    for flags, mode in [([], "economy"), (["turbo"], "turbo-max")]:
+        preview = subprocess.check_output([cli, *flags, "--preview", goal], cwd=base/"work", env=env, text=True)
+        info = json.loads(preview)
+        assert info["mode"] == mode and info["access"] == "read" and info["reviews"] == 2
+        assert info["estimated_prompt_tokens"] > 0
+    assert (root/"calls").read_text() == before
+    result = subprocess.check_output([sys.executable, "-I", base/"fcc-flow", "--mode", "economy", "--", "auto", goal],
+                                     cwd=base/"work", env=env, text=True, timeout=25)
+    assert "README.md:2 changed" in result and "README.md changed" not in result
+    assert sorted((root/"calls").read_text()[len(before):].splitlines()) == ["read a/one"]*2 + ["read b/two"]*2

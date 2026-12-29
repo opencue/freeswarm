@@ -292,6 +292,8 @@ def usage(kind, login):
                     os.replace(tmp, ROOT / f".forecast-{slug(kind)}")
                 finally:
                     Path(tmp).unlink(missing_ok=True)
+            else:
+                (ROOT / f".forecast-{slug(kind)}").unlink(missing_ok=True)
     except (OSError, ValueError):
         pass
     try:

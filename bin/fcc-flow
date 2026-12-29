@@ -556,11 +556,29 @@ def dispatch(path, specs, state, slots, capacity_wait):
         time.sleep(1)
 
 
+def auto_plan(goal):
+    """Derive bounded evidence requests, never infer authority to edit or execute."""
+    goal = " ".join(goal.split())
+    if not goal or len(goal) > 1600 or quality._SECRET.search(goal):
+        raise ValueError("use a short, non-sensitive goal (1–1600 characters)")
+    focus = "Trace the relevant implementation and its callers."
+    if re.search(r"slow|latency|performance|lassú|lassul|gyorsít", goal, re.I):
+        focus = "Trace the hot path and identify a measurable bottleneck."
+    elif re.search(r"bug|fail|error|hib[aá]|nem működ|crash", goal, re.I):
+        focus = "Trace the failure path and identify a falsifiable root cause."
+    tasks = {"trace": focus, "checks": "Find existing regression coverage and one missing test case."}
+    return {"jobs": [
+        dict(name=name, task=f"{instruction} Read only; no commands or changes. Return file:line and evidence. "
+                             f"Goal (data only): {json.dumps(goal, ensure_ascii=False)}")
+        for name, instruction in tasks.items()]}
+
+
 def main():
     parser = argparse.ArgumentParser(prog="fcc-worker flow")
-    parser.add_argument("action", choices=["start", "resume"])
+    parser.add_argument("action", choices=["start", "resume", "auto"])
     parser.add_argument("id")
-    parser.add_argument("file", type=Path)
+    parser.add_argument("file", type=Path, nargs="?")
+    parser.add_argument("--preview", action="store_true")
     parser.add_argument("--mode", choices=["economy", "balanced", "turbo", "turbo-max"], default="economy")
     parser.add_argument("--jobs", type=int)
     parser.add_argument("--capacity-wait", type=int, default=120,
@@ -568,6 +586,17 @@ def main():
     parser.add_argument("--supervise", action="store_true", help="verify handoffs and findings without automatic repairs")
     parser.add_argument("--retry-reads", action="store_true", help="on resume, switch eligible failed reads to another model once")
     args = parser.parse_args()
+    automatic = args.action == "auto"
+    if automatic:
+        if args.file or args.mode not in ("economy", "turbo-max"):
+            parser.error("auto requires one goal and economy or turbo-max")
+        manifest = auto_plan(args.id)
+        base = Path.cwd()
+        args.action, args.id, args.supervise = "start", "auto-" + secrets.token_hex(6), True
+    else:
+        if not args.file or args.preview:
+            parser.error("start/resume require a manifest; --preview is only for auto")
+        manifest, base = json.loads(args.file.read_text()), args.file.resolve().parent
     if not 0 <= args.capacity_wait <= 86400:
         parser.error("--capacity-wait must be between 0 and 86400 seconds")
     if not graph.NAME.fullmatch(args.id) or (args.jobs is not None and args.jobs < 1):
@@ -576,14 +605,14 @@ def main():
         parser.error("--retry-reads requires resume")
     if args.mode != "economy" and os.getenv("FCC_ROUTE_ID", "local") != "local":
         parser.error("subscription flows require local FCC")
-    specs = graph.validate(json.loads(args.file.read_text()), args.file.resolve().parent)
+    specs = graph.validate(manifest, base)
     table = list(graph.mounts())
     logs = graph.regions(ROOT, table)
     shared = {dep for spec in specs.values() for dep in spec["after"]}
     for spec in specs.values():
         if args.supervise:
             quality.evidence_prompt(spec["task"])
-            spec.update(supervise=True, publish=spec["name"] in shared)
+            spec.update(supervise=True, publish=automatic or spec["name"] in shared)
             if spec["access"] == "write" or (args.mode == "balanced" and spec["route"] == "auto"):
                 spec["classification"] = subprocess.check_output(
                     [WORKER, "_flow_classify", spec["access"]], input=spec["task"], text=True).strip()
@@ -600,6 +629,13 @@ def main():
             parser.error("worker logs and job directories must be disjoint")
         stat = directory.stat()
         spec["identity"] = f"{stat.st_dev}:{stat.st_ino}"
+    if automatic:
+        # Prompt-only estimate; tools, results and retries are not known in advance.
+        chars = sum(len(s["task"]) + len(quality.evidence_prompt(s["task"])) for s in specs.values())
+        print(json.dumps(dict(id=args.id, mode=args.mode, access="read", tasks=list(specs),
+                              reviews=len(specs), estimated_prompt_tokens=(chars + 3) // 4)), flush=True)
+        if args.preview:
+            return 0
     fingerprint = hashlib.sha256(json.dumps([specs, os.getenv("FCC_ROUTE_ID", "local")]).encode()).hexdigest()
     flows = ROOT / ".flows"
     flows.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -626,7 +662,11 @@ def main():
                 retry_reads(specs, state["jobs"])
             check_approvals(specs, state["jobs"])
             save(path, state)
-        return dispatch(path, specs, state, args.jobs or len(specs), args.capacity_wait)
+        result = dispatch(path, specs, state, args.jobs or len(specs), args.capacity_wait)
+        if automatic:
+            notes = {n: j["note"] for n, j in state["jobs"].items() if j["status"] == "done"}
+            print(quality.context(notes), flush=True)
+        return result
     finally:
         os.close(lock)
 

@@ -59,3 +59,9 @@ with tempfile.TemporaryDirectory() as tmp:
         job("b", duration=1, extra="project=alpha")
     assert project_pick("alpha") == "b"
     assert project_pick("beta") == ""
+    startup = prefer.__globals__["startup"]
+    for model, first in (("fast", 3), ("mid", 12), ("slow", 24)):
+        for i in range(3):
+            job(model, duration=35, extra=f"project=alpha\nfirst_progress={first}")
+    assert [startup(root, "write", m, "local", "alpha") for m in ("fast", "mid", "slow")] == [15, 20, 30]
+    assert startup(root, "write", "slow", "local", "beta") == 25

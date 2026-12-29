@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Short form outside an agent session. Only explicit "turbo" opts into subscriptions.
+set -euo pipefail
+here=$(dirname "$(realpath -e -- "$0")")
+policy=--lean
+case ${1:-} in
+  turbo) policy=--turbo-max; shift ;;
+  board) shift; exec "$here/fcc-worker" board "$@" ;;
+esac
+export FCC_SESSION_ID=${FCC_SESSION_ID:-auto-$$}
+exec "$here/codex-free-swarm" "$policy" auto "$@"
