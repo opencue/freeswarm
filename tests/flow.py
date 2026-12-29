@@ -26,6 +26,10 @@ paid = os.getenv("FLOW_TEST_PAID")
 assert opt("-F") == ("on" if paid else "off")
 assert opt("-k") == ("planned" if paid else "lean")
 root = Path(os.environ["FCC_WORKER_DIR"])
+if opt("-n").startswith("orphan-"):
+    with (root/"orphan-launches").open("a") as out:
+        print("started", file=out)
+    sys.exit()
 w = root / ("0101-000000-" + opt("-n") + "-1")
 w.mkdir()
 if opt("-a") == "write":
@@ -154,6 +158,24 @@ print("ok claude7 30" if provider == "claude" or task == "translation" else "ok 
     manifest(dict(name="recover", task="lost"), dict(name="next", task="map"))
     run("start", "lost", "--jobs", "1")
     assert len(json.loads((root/".flows/lost/state.json").read_text())["jobs"]["recover"]["attempts"]) == 1
+    manifest(dict(name="orphan", task="lost"), dict(name="second", task="map"))
+    for action in ("start", "resume"):
+        run(action, "missing", "--jobs", "1", rc=1)
+        jobs = json.loads((root/".flows/missing/state.json").read_text())["jobs"]
+        assert jobs["orphan"]["status"] == "uncertain" and not jobs["second"]["attempts"]
+        assert (root/"orphan-launches").read_text() == "started\n"
+    manifest(dict(name="x", task="map"))
+    accounts.write_text('''from pathlib import Path
+marker = Path(__file__).with_name("retry")
+print("ok codex:team 42" if marker.exists() else "reserved overflow")
+marker.touch()
+''')
+    run("start", "recovered", "--mode", "turbo", "--capacity-wait", "5", paid="yes")
+    assert (root/"calls").read_text().splitlines()[-1] == "read codex:team"
+    accounts.write_text('print("ok codex:team invalid")')
+    run("start", "invalid", "--mode", "turbo", paid="yes", rc=1)
+    invalid = json.loads((root/".flows/invalid/state.json").read_text())["jobs"]["x"]
+    assert invalid["reason"] == "invalid subscription routing" and not invalid["attempts"]
     manifest(dict(name="x", task="map"))
     run("start", "balanced", "--mode", "balanced", paid="yes")
     assert (root/"calls").read_text().splitlines()[-1] == "read a/one"
