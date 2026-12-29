@@ -46,7 +46,7 @@ id=$(basename "$(ls -d "$tmp"/jobs/.cloud/*-fix-*)"); [[ $id == *-fix-feat-shop-
 said "a cloud worker called fix-feat-shop-chat repairs it now"
 for _ in $(seq 50); do grep -q 'red at a second commit' "$tmp/briefs" && break; sleep .2; done
 grep -q -- '--model sonnet --cloud' "$tmp/briefs" && grep -qF -- '- test/shop.test.ts > cart > adds one' "$tmp/briefs" &&
-  grep -qF 'expected 1 to be 2' "$tmp/briefs" && grep -qF '  pnpm test shop' "$tmp/briefs" && grep -q 'Never skip, delete or loosen a test' "$tmp/briefs" || fail "brief: $(cat "$tmp/briefs")"
+  grep -qF '> AssertionError: expected 1 to be 2' "$tmp/briefs" && grep -qF '  pnpm test shop' "$tmp/briefs" && grep -q 'Never skip, delete or loosen a test' "$tmp/briefs" || fail "brief: $(cat "$tmp/briefs")"
 commit; red; said "$id (Feat/Shop_chat) has it already"; none 1
 git checkout -qb other; commit; red; commit; red; said "has it already"; none 1
 echo "ok: the second time one worker starts, on whatever branch"
@@ -72,6 +72,11 @@ same() { "$worker" red "$1" HEAD "$tmp/same" "$2" 2> "$tmp/err"; }
 same 1 pytest; said "first time"
 same 0 "pytest other_t.py"; same 0 "pytest --ignore t.py"; same 0 "pytest t.py::other"; same 0 "pytest t.py -k other"
 commit; same 1 pytest; said "red again: t.py::same"; none 3
+# From the main folder pnpm says the package before each line; a pass in the folder of the package counts for it.
+part() { printf '%s test: FAIL src/i.test.ts > works\n' "$1" > "$tmp/part"; "$worker" red 1 HEAD "$tmp/part" "pnpm -r test" 2> "$tmp/err"; }
+part a; said "first time"; commit; part b; said "first time"; none 3
+(cd a && "$worker" red 0 HEAD "$tmp/part" "vitest run src/i.test.ts"); commit; part a; said "first time"; none 3
+part b; said "red again: src/i.test.ts > works (in b)"; none 4
 echo "ok: packages, other branches, and passes of something else are kept apart"
 
 git checkout -qb names
@@ -81,10 +86,10 @@ printf '%b\n' 'FAILED tests/test_a.py::test_one - assert 0' 'FAILED tests/test_a
   'FAIL src/d.test.js (5.2 s)' '  ● cart › adds' '  ● Console' '  ● Validation Warning:' 'FAIL web src/e.test.js' '  ● Test suite failed to run' \
   'FAILED tests/test_a.py::test_m[a - b] - x' 'FAILED tests/test_a.py::test_m[a - c] - x' 'packages/api test: FAILED tests/test_z.py::z - x' 'web:test: --- FAIL: TestTurbo' > "$tmp/log"
 commit; red; said "18 test(s) red for the first time"
-printf 'FAIL src/d.test.js\n  ● cart › removes\n' > "$tmp/log"; commit; red; said "1 test(s) red for the first time"; none 3
+printf 'FAIL src/d.test.js\n  ● cart › removes\n' > "$tmp/log"; commit; red; said "1 test(s) red for the first time"; none 4
 printf 'FAILED t.py::a\033]0;owned\a\033[31mb\001\n' > "$tmp/log"; commit; red; commit; red; said "red again: t.py::ab"
-! LC_ALL=C grep -q $'[\001-\010\033]' "$tmp/err" || fail "control characters"; none 4
-seq -f 'FAILED many.py::t%g' 30 > "$tmp/log"; commit; red; commit; red; said "and 19 more"; none 5; commit; red; said "and 9 more"; none 6
+! LC_ALL=C grep -q $'[\001-\010\033]' "$tmp/err" || fail "control characters"; none 5
+seq -f 'FAILED many.py::t%g' 30 > "$tmp/log"; commit; red; commit; red; said "and 19 more"; none 6; commit; red; said "and 9 more"; none 7
 echo "nothing that names a test" > "$tmp/log"; commit; red; [[ ! -s $tmp/err ]] || fail "said: $(cat "$tmp/err")"
 echo 'FAILED t.py::x' > "$tmp/log"
 for rc in 75 96 124 137 143; do red; [[ ! -s $tmp/err ]] || fail "exit $rc counted"; done; rc=1
@@ -95,9 +100,9 @@ git checkout -q main; red; [[ ! -s $tmp/err ]] || fail "main counted"
 echo "ok: names of tests, no result, off and main"
 
 # A worker that cannot start leaves the test free for the next try.
-git checkout -q names; echo more >> file; git commit -qam "not on GitHub"; red; said "repairs it now"; none 6
+git checkout -q names; echo more >> file; git commit -qam "not on GitHub"; red; said "repairs it now"; none 7
 grep -q "push first" "$tmp/jobs/.red/failed.log" || fail "why it did not start"
-git push -q origin HEAD; red; said "repairs it now"; none 7
+git push -q origin HEAD; red; said "repairs it now"; none 8
 echo "ok: a start that failed is tried again"
 
 # The window hears once that the worker is done.

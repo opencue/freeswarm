@@ -50,30 +50,40 @@ ONE_LINE = [re.compile(p) for p in (
 
 
 # What pnpm and turbo put before each line of a package: "packages/web test: ", "web:test: ".
-PACKAGE = re.compile(r"^(?!FAIL|ERROR|not )[\w@.](?:[\w@./-]* [\w:-]+|[\w@./-]*:[\w.-]+): ?")
+PACKAGE = re.compile(r"^(?!FAIL|ERROR|not )([\w@.][\w@./-]*)(?: [\w:-]+|:[\w.-]+): ?")
 NO_TEST = re.compile(r"Console$|(?:Validation|Deprecation) Warning|Cannot log after tests are done")
 
 
 def red_tests(text):
-    names, files, file = [], {}, None
+    """(package, test) of each red test; the package is empty when no tool has put one before the line."""
+    names, files, last = set(), {}, {}
     for line in text.split("\n"):
-        line = PACKAGE.sub("", line.rstrip())
+        line, package = line.rstrip(), ""
+        hit = PACKAGE.match(line)
+        if hit:
+            package, line = hit[1], line[hit.end():]
         hit = JS.search(line)
         if hit:   # vitest names the test in the line; jest only the file, and the tests below it
             file, rest = hit[1], hit[2] or ""
             if rest.startswith(">"):
-                names.append(file + " " + re.sub(r"\s+[\d.]+ ?m?s$", "", rest)); file = None
+                names.add((package, file + " " + re.sub(r"\s+[\d.]+ ?m?s$", "", rest))); last[package] = None
             else:
-                files.setdefault(file, False)
+                files.setdefault((package, file), False); last[package] = file
             continue
         hit = re.match(r"^\s*● (.+)$", line)
         if hit:
+            file = last.get(package)
             if file and not NO_TEST.match(hit[1]):
-                names.append(f"{file} › {hit[1]}"); files[file] = True
+                names.add((package, f"{file} › {hit[1]}")); files[package, file] = True
             continue
-        names += [hit[1] for hit in (p.search(line) for p in ONE_LINE) if hit][:1]
-    names += [file for file, told in files.items() if not told]
-    return sorted({" ".join(name.split())[:300] for name in names})
+        names |= {(package, hit[1]) for hit in [p.search(line) for p in ONE_LINE] if hit}
+    names |= {at for at, told in files.items() if not told}
+    return sorted({(package, " ".join(name.split())[:300]) for package, name in names})
+
+
+# With one of these a run leaves out tests of the files it names.
+PICKS = {"-t", "-k", "-m", "-g", "-run", "--lf", "--last-failed", "--shard", "--project", "--changed", "--onlyChanged", "--grep",
+         "--deselect", "--testNamePattern", "--test-name-pattern"}
 
 
 def covers(command, name, was):
@@ -81,7 +91,7 @@ def covers(command, name, was):
     if was == command or was.startswith((command + " ", command + "\\ ")):
         return True
     words = re.split(r"[\s\\'\"]+", command)
-    if {"-t", "-k", "--testNamePattern", "--grep", "--deselect"} & set(words):
+    if PICKS & {word.split("=")[0] for before, word in zip(["", *words], words) if not before.startswith("python")}:
         return False
     file = re.split(r" |::", name)[0]
     for before, word in zip(["", *words], words):
@@ -128,22 +138,27 @@ def key(*parts):
 
 
 def default_branch():
-    return git("symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD") or "origin/main"
+    return git("symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD") or next(
+        (name for name in ("origin/main", "origin/master") if git("rev-parse", "-q", "--verify", name)), None)
+
+
+def shown_as(place, name):
+    return name + (f" (in {place.rstrip('/')})" if place else "")
 
 
 def brief(branch, sha, command, inside, tests, text):
     base = default_branch()
     lines, shown = text.split("\n"), []
-    for name in tests:
+    for _, name in tests:
         # The last word of a jest name is in its own line below the file.
         at = [i for i, line in enumerate(lines) if name in " ".join(line.split()) or name.split(" › ", 1)[-1] in line][:2]
         for i in at:
-            shown += [line[:300] for line in lines[i:i + 30]] + [""]
+            shown += ["> " + line[:300] for line in lines[i:i + 30]] + [""]
     return f"""The same tests are red at a second commit of the branch {branch}, now at {sha[:12]}. The window that works on the branch tried to
 repair them and did not succeed. Find the cause and repair it with the smallest change.
 
 Red tests:
-{chr(10).join("- " + name for name in tests)}
+{chr(10).join("- " + shown_as(*test) for test in tests)}
 
 They were red with this command{f", in the folder {inside}" if inside else ""}:
   {command}
@@ -170,14 +185,14 @@ def start(folder):
     owner = os.getenv("FCC_SESSION_ID") or os.getenv("CLAUDE_CODE_SESSION_ID") or ""
     ok = done.returncode == 0 and found
     with Book() as book:
-        for name in task["tests"]:
-            k = key(task["place"], name)
+        for place, name in task["tests"]:
+            k = key(task["repo"], place, name)
             if ok:
                 book.workers[k] = {"id": found[-1], "branch": task["branch"], "time": time.time()}
             else:
                 book.workers.pop(k, None)   # the next red run may try again
         if ok:   # server_refresh of fcc-worker tells the window when the worker is over
-            (STATE / f"tell-{found[-1]}").write_text(f"{owner}\n{task['top']}\n{task['tests'][0]}\n")
+            (STATE / f"tell-{found[-1]}").write_text(f"{owner}\n{task['top']}\n{shown_as(*task['tests'][0])}\n")
     if not ok:
         why = " / ".join(plain(done.stdout).strip().split("\n")[-3:])   # the reason stands above the line that gives up
         (STATE / "failed.log").write_text(f"{time.strftime('%F %T')} {task['branch']}: {why}\n")
@@ -205,58 +220,61 @@ def main(args):
     sha, branch = git("rev-parse", "-q", "--verify", args[1] + "^{commit}"), git("symbolic-ref", "-q", "--short", "HEAD")
     if not (top and repo and sha and branch) or branch in ("main", "master"):
         return 0
-    # Two packages of one repository may have a test of the same name.
-    inside = git("rev-parse", "--show-prefix") or ""
-    place = key(repo, inside)
     # Only commits that this branch has made: not one of another branch, and not what was red on main already.
-    if git("merge-base", "--is-ancestor", sha, "HEAD") is None or git("merge-base", "--is-ancestor", sha, default_branch()) is not None:
+    main_branch = default_branch()
+    if not main_branch or git("merge-base", "--is-ancestor", sha, "HEAD") is None or git("merge-base", "--is-ancestor", sha, main_branch) is not None:
         return 0
+    inside = git("rev-parse", "--show-prefix") or ""
     if code == 0:
         with Book() as book:
             for k, was in list(book.red.items()):
-                if not k.startswith(key(place, branch, "")) or not covers(command, was["name"], was["command"]):
+                if (was["repo"], was["branch"]) != (repo, branch) or inside not in (was["inside"], was["place"]):
+                    continue
+                if not covers(command, was["name"], was["command"] if was["inside"] == inside else ""):
                     continue
                 del book.red[k]
-                worker = book.workers.get(key(place, was["name"]))
-                if worker and worker["branch"] == branch and not job_open(worker):
-                    del book.workers[key(place, was["name"])]
+                mark = key(repo, was["place"], was["name"])
+                if mark in book.workers and book.workers[mark]["branch"] == branch and not job_open(book.workers[mark]):
+                    del book.workers[mark]
         return 0
 
+    # Two packages of one repository may have a test of the same name. pnpm says the folder of the package, turbo its name.
     text = plain(Path(args[2]).read_text(errors="replace"))
-    tests, first, todo = red_tests(text), 0, []
+    tests = [(inside + (package + "/" if package and Path(package).is_dir() else package), name) for package, name in red_tests(text)]
+    first, todo = 0, []
     if not tests:
         return 0
-    moved = git("rev-parse", "HEAD") != sha or git("status", "--porcelain", "--untracked-files=no") != ""
+    moved = git("rev-parse", "HEAD") != sha or git("--no-optional-locks", "status", "--porcelain", "--untracked-files=no") != ""
     with Book() as book:
-        for name in tests:
-            row = book.red.setdefault(key(place, branch, name), {"name": name, "command": command, "at": [], "time": 0})
-            row["at"] = sorted({*row["at"], sha}); row["time"] = time.time()
-            worker = book.workers.get(key(place, name))
+        for place, name in tests:
+            row = book.red.setdefault(key(repo, place, branch, name), {"repo": repo, "branch": branch, "place": place, "name": name, "at": []})
+            row.update(at=sorted({*row["at"], sha}), time=time.time(), inside=inside, command=command)
+            worker = book.workers.get(key(repo, place, name))
             if len(row["at"]) < 2:
                 first += 1
             elif worker and (worker["id"] or job_open(worker)):
-                say(f"red again: {name}. " + (f"{worker['id']} ({worker['branch']}) has it already: fcc-worker result {worker['id']}"
-                                              if worker["id"] else "a worker is starting for it already"))
+                say(f"red again: {shown_as(place, name)}. " + (f"{worker['id']} ({worker['branch']}) has it already: fcc-worker result {worker['id']}"
+                                                               if worker["id"] else "a worker is starting for it already"))
             else:
-                todo.append(name)
+                todo.append((place, name))
         if not moved:
             del todo[MOST:]
-            for name in todo:
-                book.workers[key(place, name)] = {"id": "", "branch": branch, "time": time.time()}
+            for test in todo:
+                book.workers[key(repo, *test)] = {"id": "", "branch": branch, "time": time.time()}
     if first:
         say(f"{first} test(s) red for the first time on {branch}: repair them here. Red again at your next commit: a cloud worker takes them.")
     if not todo:
         return 0
     if moved:
-        say(f"red again: {todo[0]}, but this folder has changed since {sha[:12]}: no worker starts beside you"); return 0
+        say(f"red again: {shown_as(*todo[0])}, but this folder has changed since {sha[:12]}: no worker starts beside you"); return 0
     slug = "fix-" + (re.sub(r"[^a-z0-9]+", "-", branch.lower()).strip("-")[:20].strip("-") or "branch")
     folder = Path(tempfile.mkdtemp(prefix="start-", dir=STATE))
     (folder / "brief.md").write_text(brief(branch, sha, command, inside, todo, text))
     (folder / "row").write_text(f"{os.getenv('FCC_RED_KIND') or 'cloud:sonnet'} | {slug} | {top} | write | @{folder}/brief.md\n")
-    (folder / "task.json").write_text(json.dumps({"place": place, "branch": branch, "top": top, "tests": todo}))
+    (folder / "task.json").write_text(json.dumps({"repo": repo, "branch": branch, "top": top, "tests": todo}))
     subprocess.Popen([sys.executable, "-I", __file__, "--start", str(folder)], cwd=top, start_new_session=True, close_fds=True,
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    say(f"red again: {todo[0]}" + (f" and {len(todo) - 1} more" if len(todo) > 1 else ""))
+    say(f"red again: {shown_as(*todo[0])}" + (f" and {len(todo) - 1} more" if len(todo) > 1 else ""))
     say(f"a cloud worker called {slug} repairs it now. Leave these tests and their code alone meanwhile; other work can go on.")
     say("When 'fcc-worker status' says it is done: 'fcc-worker result ID', read the patch, apply it with git apply, commit, run the test.")
     return 0
