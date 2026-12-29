@@ -717,8 +717,9 @@ def diag_label(info):
 
 def edit_diff(data, truncated=False):
     """Reconstruct only acknowledged edits, never read paths from tool calls."""
+    from collections import deque
     from difflib import unified_diff
-    calls, lines = {}, []
+    calls, lines = {}, deque(maxlen=400)
     for raw in data.splitlines():
         try:
             event = json.loads(raw)
@@ -739,25 +740,23 @@ def edit_diff(data, truncated=False):
                         "is_error" not in block and receipt.get("filePath") == path
                         and isinstance(receipt.get("structuredPatch"), list)):
                     continue
-                lines.append(f"{tool} · {clean(path, 200)}")
+                chunk = [f"{tool} · {clean(path, 200)}"]
                 if tool == "Write":
-                    lines.append("Written content (snapshot)")
-                    lines.extend(args["content"].splitlines()[:400])
+                    chunk.append("Written content (snapshot)")
+                    chunk.extend(args["content"].splitlines()[:100])
                 else:
                     for edit in args["edits"] if tool == "MultiEdit" else [args]:
                         old, new = edit["old_string"], edit["new_string"]
                         before, after = old.splitlines(), new.splitlines()
                         truncated |= max(len(before), len(after)) > 400
-                        lines.extend(unified_diff(before[:400], after[:400], f"a/{path}", f"b/{path}", lineterm=""))
-                        if len(lines) >= 400:
+                        chunk.extend(unified_diff(before[:400], after[:400], f"a/{path}", f"b/{path}", lineterm=""))
+                        if len(chunk) >= 100:
                             break
-                if len(lines) >= 400:
-                    break
+                truncated |= len(chunk) >= 100 or len(lines) + len(chunk) > 400
+                lines.extend(chunk[:100])
         except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
             continue
-        if len(lines) >= 400:
-            break
-    out = ["".join(c if c.isprintable() else " " for c in line[:500]) for line in lines[:400]]
+    out = ["".join(c if c.isprintable() else " " for c in line[:500]) for line in lines]
     if truncated or len(lines) >= 400 or any(len(line) > 500 for line in lines):
         out.append("… Partial edit log: some events or lines omitted")
     return out

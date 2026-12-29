@@ -192,7 +192,24 @@ grep -qx 'model=b/two' "$FCC_WORKER_DIR/$reader/meta"
 grep -qx 'model=a/coder' "$FCC_WORKER_DIR/${lines[1]%% *}/meta"
 if FCC_SESSION_ID=other bin/fcc-worker _hud_control retry "$reader"; then exit 1; fi
 if FCC_HUD_WAVE=456-123 bin/fcc-worker _hud_control retry "$reader"; then exit 1; fi
+conflict="$FCC_WORKER_DIR/conflict"
+mkdir "$conflict"
+cp "$FCC_WORKER_DIR/$reader/meta" "$conflict/meta"
+echo $$ > "$conflict/pid"
+retry_denied() {
+  if bin/fcc-worker _hud_control retry "$reader"; then exit 1; fi
+  ! compgen -G "$FCC_WORKER_DIR/*-reader-r-*" >/dev/null || exit 1
+}
+retry_denied
+echo 2147483647 > "$conflict/pid"
+echo "started=$(date +%s)" >> "$conflict/meta"
+retry_denied
+echo started=1 >> "$conflict/meta"
+echo $$ > "$conflict/child"
+retry_denied
+echo 2147483647 > "$conflict/child"
 again=$(bin/fcc-worker _hud_control retry "$reader")
+rm -r "$conflict"
 for _ in {1..100}; do [[ -s $FCC_WORKER_DIR/$again/exit ]] && break; sleep .1; done
 grep -qx 0 "$FCC_WORKER_DIR/$again/exit"
 grep -qx takeover=off "$FCC_WORKER_DIR/$again/meta"
