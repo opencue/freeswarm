@@ -111,7 +111,17 @@ hud() (
           "FCC_HUD_NOTIFY=${FCC_HUD_NOTIFY:-1}" "FCC_HUD_COMPACT=${FCC_HUD_COMPACT:-0}"
           "FCC_TASK_ROUTING=${FCC_TASK_ROUTING:-auto}" "FCC_FREE_RETRIES=${FCC_FREE_RETRIES:-1}"
           "FCC_HUD_INPUT_USD_PER_M=${FCC_HUD_INPUT_USD_PER_M:-}" "FCC_HUD_OUTPUT_USD_PER_M=${FCC_HUD_OUTPUT_USD_PER_M:-}"
-          "FCC_HUD_CLOSE_SECONDS=${FCC_HUD_CLOSE_SECONDS:-10}" "$worker" hud --watch)
+          "FCC_HUD_CLOSE_SECONDS=${FCC_HUD_CLOSE_SECONDS:-10}")
+  # tmux may predate this shell. Keep only non-secret worker settings in
+  # respawn argv; never copy arbitrary FCC_* values, credentials or URLs.
+  local setting
+  for setting in FCC_DIAG_CACHE FCC_STALL FCC_THINK_STALL FCC_CODEX_STALL FCC_BACKOFF_MAX \
+      FCC_BIN_DIR FCC_CLAUDE_BIN FCC_CODEX_BIN FCC_CODEX_HOME FCC_CODEX_MODEL FCC_LEAN_MAX_TURNS \
+      FCC_LOAD_WAIT_MAX FCC_MAX_LOAD_PER_CPU FCC_MIN_FREE_MB FCC_MAX_WORKERS FCC_MAX_ACTIVE \
+      FCC_MAX_CEREBRAS FCC_MAX_NVIDIA_NIM FCC_MAX_OPEN_ROUTER FCC_CHECK_TIMEOUT FCC_REQUIRE_WRITES; do
+    [[ ! -v $setting ]] || launch+=("$setting=${!setting}")
+  done
+  launch+=("$worker" hud --watch)
 
   # Keep the OMX strip immediately below its leader, above the swarm HUD.
   read -r strip strip_height < <(tmux list-panes -t "$TMUX_PANE" \

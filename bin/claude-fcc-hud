@@ -103,7 +103,7 @@ def watch_live():
                     entries = hud_log(ROOT, scope, selected, mode == "diff") or ["No recorded events"]
                     title = message or f"FCC · q back · d diff/log · s stop · r retry · {clean(selected)}"
                 entries = [part for entry in entries
-                           for part in textwrap.wrap(entry, width if entry.isascii() else max(1, width // 2))] or ["—"]
+                           for part in (textwrap.wrap(entry, width if entry.isascii() else max(1, width // 2)) or [""])] or ["—"]
                 offset = min(offset, max(0, len(entries) - height + 1))
                 end = len(entries) - offset
                 lines = [title, *entries[max(0, end-height+1):end]]

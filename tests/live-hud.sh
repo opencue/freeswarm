@@ -67,6 +67,8 @@ socket=$tmp/tmux.sock
 trap 'tmux -S "$socket" kill-server 2>/dev/null || :; rm -rf -- "$tmp"' EXIT
 TMUX_PANE=$(tmux -S "$socket" -f /dev/null new-session -dP -x 110 -y 35 -F '#{pane_id}' 'sleep 100')
 export TMUX_PANE TMUX="$socket,1,0"
+# Simulate a tmux server started before this shell selected its worker binary.
+tmux set-environment -g FCC_CLAUDE_BIN /bin/false
 pane=$(FCC_HUD_WAVE="$wave" FCC_HUD_CLOSE_SECONDS=1 bin/codex-free-swarm hud)
 wait_for() {
   for _ in {1..70}; do

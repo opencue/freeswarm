@@ -63,7 +63,9 @@ data. tmux signals completion or failure (`FCC_HUD_NOTIFY=0` disables it).
 Select a worker, then **d** switches between its log and recorded edits (not a
 checkout-wide git diff). **s** requests a stop, **r** relaunches an exited
 worker with its original policy and inputs. A lost worker without an exit
-record must be at least one minute old with no live child. Confirm with **y**; other keys
+record must be at least one minute old with no live child. Shell-level routing
+and resource limits are captured when the pane opens, not per worker.
+Confirm with **y**; other keys
 cancel. A manual retry is a new worker, not a reversal of existing changes or
 of the original batch exit code. Check partial writes before retrying.
 Lean jobs prefer healthy low-latency models for reads and coding models for
