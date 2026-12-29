@@ -92,7 +92,9 @@ def status(job):
     try:
         pid = int(read(job / "pid", 16))
         if pid > 0:
-            os.kill(pid, 0)
+            args = Path(f"/proc/{pid}/cmdline").read_bytes().rstrip(b"\0").split(b"\0")
+            if args[-2:] != [b"_exec", os.fsencode(job)]:
+                return "uncertain"
             return "queued" if (job / "queued").exists() else "running"
     except (ValueError, OSError, OverflowError):
         pass
@@ -112,7 +114,15 @@ def model(info):
 def flows(root):
     for folder in latest(root / ".flows", 32):
         try:
-            data = json.loads(read(folder / "state.json", 16 * 1024 * 1024))
+            state = folder / "state.json"
+            if state.is_symlink() or not state.is_file():
+                continue
+            limit = 16 * 1024 * 1024
+            if state.stat().st_size > limit:
+                yield dict(id=label(folder.name), mode="?", counts={}, progress_pct=None,
+                           eta_seconds=None, error="checkpoint too large")
+                continue
+            data = json.loads(read(state, limit))
             counts = Counter(j.get("status") for j in data["jobs"].values() if j.get("status") in STATES)
             done = counts["done"]
             total = sum(counts.values())
@@ -123,7 +133,7 @@ def flows(root):
                 eta = round((time.time() - started) * (counts["pending"] + counts["running"]) / recent)
             yield dict(id=label(folder.name), mode=label(data["mode"]), counts=dict(counts),
                        progress_pct=100 * done // max(total, 1), eta_seconds=eta)
-        except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
             continue
 
 
@@ -187,6 +197,9 @@ def render(data):
     print(f"FCC · latest 256 | {counts(data['total'])}")
     print(f"load {cap['load_1m']}/{cap['cpus']} CPUs | RAM free {cap.get('available_mb','—')}/{cap.get('total_mb','—')} MiB | cached left: {quota}")
     for flow in data["flows"]:
+        if "error" in flow:
+            print(f"flow {flow['id']} · {flow['error']}")
+            continue
         eta = f" ETA ~{flow['eta_seconds']}s" if flow['eta_seconds'] is not None else ""
         print(f"flow {flow['id']} ({flow['mode']}) {flow['progress_pct']}% {counts(flow['counts'])}{eta}")
     for group in data["groups"]:

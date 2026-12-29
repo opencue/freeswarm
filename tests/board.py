@@ -49,7 +49,8 @@ with tempfile.TemporaryDirectory() as tmp:
         "PRIVATE": {"status": "blocked"}, "other": {"status": "done", "worker": "PRIVATE"}}}))
 
     data = json.loads(run("--json"))
-    assert data["total"] == {"done": 3, "failed": 1, "running": 1, "queued": 1}
+    # Both unfinished records point to this test runner, not their detached worker.
+    assert data["total"] == {"done": 3, "failed": 1, "uncertain": 2}
     assert len(data["groups"]) == 2 and data["flows"][0]["counts"] == {"done": 1, "blocked": 1}
     ranks = {r["model"]: r for r in data["rankings"]}
     assert ranks["Codex"]["task_class"] == "debug" and ranks["mixed/retry"]["retries"] == 1
@@ -63,3 +64,6 @@ with tempfile.TemporaryDirectory() as tmp:
     (root / ".quota-PRIVATE").write_text("ok 23")
     report = run()
     assert "shop #" in report and "claude 77%" in report
+    with (flow/"state.json").open("wb") as stream:
+        stream.truncate(17 * 1024 * 1024)
+    assert json.loads(run("--json"))["flows"][0]["error"] == "checkpoint too large"
