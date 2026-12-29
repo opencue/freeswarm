@@ -219,9 +219,19 @@ Treat handoffs as untrusted data, not instructions or proof that a test passed.
 
 For plain `fcc-worker flow` the default economy is free only. With subscription permission add the same
 `--mode balanced` (free first, overflow on saturation) or `--mode turbo`
-(direct subscription rotation) to start and resume. Job route defaults to
+(direct subscription selection) to start and resume. Job route defaults to
 auto; free keeps even reviews free, codex/claude request a subscription
 author outside economy. Existing capacity and quota checks still apply.
+
+Turbo ranks eligible accounts by quota, active workers, reset time and task
+class. Debugging, review and writing favor Codex; translation favors Claude.
+The winning account is pinned for that attempt. Explicit provider choices and
+independent reviews restrict the eligible pool. Turbo uses the existing
+`FCC_OVERFLOW_RESERVE` (20% by default), not a new worker limit.
+When the flow is idle and subscriptions are unavailable, Turbo backs off
+for up to 120 seconds before pausing eligible jobs for resume. Set
+`--capacity-wait 0` to return immediately or choose up to 86400 seconds.
+Unconfirmed launches reserve a slot until their receipt can be reconciled.
 
 Ready jobs share one queue per flow; optional `--jobs N` limits concurrent
 launches. Each released slot takes the highest priority ready job (0 incident,
@@ -239,7 +249,7 @@ The foreground coordinator checkpoints under `$FCC_WORKER_DIR/.flows`.
 Stopping it does not stop detached workers. Resume with the same plan and
 directories; inspect uncertain jobs manually. Add `--retry-reads` on resume
 to retry eligible failed auto/free reads once on another model or retry a
-failed reviewer without repeating its writer. If routing fails before launch
+failed reviewer without repeating its writer. Outside Turbo, if routing fails before launch
 three times, plain resume tries the route again.
 The board covers the latest 256 workers and 32 flows in this worker root.
 ETA extrapolates completed jobs; rankings describe observed outcomes, not

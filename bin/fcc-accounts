@@ -323,9 +323,9 @@ def score(kind, report):
     return int(used) + 15 * busy(kind) - bonus
 
 
-def pick(kind):
+def pick(kind, exact=False):
     if kind not in ("claude-auto", "codex:auto"):
-        kind, login = resolve(kind)
+        kind, login = resolve(kind, exact=exact)
         state = usage(kind, login).split()[:2]
         return " ".join([state[0], kind, *state[1:]])
     codex = kind == "codex:auto"
@@ -356,14 +356,15 @@ def rotation(marker):
     return first, second
 
 
-def overflow(task=""):
+def overflow(task="", provider="auto"):
     if task:
         reserve = os.getenv("FCC_OVERFLOW_RESERVE", "20")
         if not re.fullmatch(r"[1-9]?[0-9]", reserve):  # 100 or invalid: no probes
             return "reserved overflow"
         ceiling = 100 - int(reserve)
         own = own_account()
-        accounts = [a for a in every() if a[0] != own]
+        accounts = [a for a in every() if a[0] != own and
+                    (provider == "auto" or provider == ("codex" if a[0].startswith("codex:") else "claude"))]
         ranked = []
         reserved = False
         for (kind, _), report in zip(accounts, ask_all(accounts)):
@@ -385,7 +386,7 @@ def overflow(task=""):
             tied = [row for row in tied if row[1] == (first == "codex:auto")]
         _, _, best, used = min(tied)
         return f"ok {best} {used}"
-    # Provider-only selection for explicit turbo jobs, not routine overflow.
+    # Legacy provider-only selection when no task class was supplied.
     failures = []
     for provider in rotation(".overflow-claude-next"):
         result = pick(provider)
@@ -429,8 +430,10 @@ def main(argv):
             resolve(arg)
     elif cmd == "pick" and arg:
         print(pick(arg))
+    elif cmd == "pick-exact" and arg and arg not in ("claude-auto", "codex:auto"):
+        print(pick(arg, exact=True))
     elif cmd == "overflow":
-        print(overflow(arg or os.getenv("FCC_OVERFLOW_TASK", "")))
+        print(overflow(arg or os.getenv("FCC_OVERFLOW_TASK", ""), argv[2] if len(argv) > 2 else "auto"))
     elif cmd == "home" and arg:
         kind, login = resolve(arg, exact=True)
         print(codex_home(kind, login) if kind.startswith("codex:") else login.parent)
