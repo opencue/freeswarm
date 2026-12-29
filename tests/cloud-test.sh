@@ -80,7 +80,7 @@ for remote in git@github.com:org/repo.git ssh://git@ssh.github.com:443/org/repo.
 done
 git remote set-url origin "$tmp/hub.git"
 if grep -q private-id "$tmp/doctor"; then fail 'doctor exposed account'; fi
-rm "$HOME/.claude.json"
+echo '{"oauthAccount": {"accountUuid": "mine", "organizationUuid": "o"}}' > "$HOME/.claude.json"   # machines are shared by one account
 
 run -d "$repo" 'cat file; echo "it'\''s \"quoted\" $CLAUDE_CODE_REMOTE"; printf "\033[31mred\n"; git status --porcelain'
 [[ $rc == 0 && $(cat "$tmp/out") == $'one\nit\'s "quoted" true\n[31mred' ]] || fail "a pass: $rc $(cat "$tmp/out" "$tmp/err")"
@@ -124,10 +124,25 @@ echo "ok: output, exit code, reuse and signatures"
   run 'cd .. && rm -rf tree; exit 6'; [[ $rc == 6 ]] || fail "a test without its folder: $rc $(cat "$tmp/err")"
   run "touch \$FCC_CLOUD_CACHE/$host"; run "rm \$FCC_CLOUD_CACHE/$host"; [[ $rc == 0 ]] || fail "the shared folder: $rc $(cat "$tmp/out")"
   run 'ls /fcc-cloud ../..; git status --short'; [[ $rc == 0 && $(sort -u "$tmp/out" | grep -c .) == 4 ]] && ! grep -q -- -host- "$tmp/out" || fail "it sees the folders of others: $(cat "$tmp/out")"
-  # Two at once with the same port, on one machine.
-  port='import socket, time; s = socket.socket(); s.bind(("", 8765)); s.listen(); socket.create_connection(("127.0.0.1", 8765)); time.sleep(9)'
-  for n in 1 2; do "$worker" test "python3 -c '$port'" > "$tmp/out$n" 2> "$tmp/err$n" & eval "p$n=$!"; done
+  # Two at once with the same port, on one machine. Neither reaches the other.
+  cat > "$tmp/port.py" <<'PY'
+import os, socket, sys, time
+s = socket.socket(); s.bind(("", 8765)); s.listen(); socket.create_connection(("127.0.0.1", 8765)).close()
+u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); u.connect(("192.0.2.1", 9)); own = u.getsockname()[0]
+socket.create_connection((own, 8765), 1).close()
+mine, other = (os.path.join(os.path.dirname(__file__), "address" + n) for n in (sys.argv[1], str(3 - int(sys.argv[1]))))
+open(mine + ".new", "w").write(own); os.rename(mine + ".new", mine)
+for _ in range(200):
+    if os.path.exists(other): break
+    time.sleep(.1)
+try: socket.create_connection((open(other).read(), 8765), 2)
+except OSError: time.sleep(3)   # the other one still listens while it is asked
+else: sys.exit("it reached the other test")
+PY
+  for n in 1 2; do "$worker" test "python3 $tmp/port.py $n" > "$tmp/out$n" 2> "$tmp/err$n" & eval "p$n=$!"; done
   wait "$p1" && wait "$p2" && [[ $(hosts | wc -l) == 1 ]] || fail "the same port: $(cat "$tmp"/{out,err}[12])"
+  # A machine of another version of the program gets no tests of this one.
+  sed -i 's/^version=.*/version=old/' "$cloud"/*-host-*/job; run true; [[ $rc == 0 && $(hosts | wc -l) == 2 ]] || fail "a machine of another version was used: $rc"
   # Every push of the machine arrives, and none of its answers.
   # (The caller pushes to an address, the machine to `origin`.)
   printf '#!/bin/sh\n%s "$@"; r=$?; [ ! -e "$FAKE/lost" ] || case "$*" in push*" origin "*) exit 1 ;; esac; exit $r\n' "$(command -v git)" > "$tmp/git"
