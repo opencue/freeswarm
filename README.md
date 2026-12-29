@@ -142,12 +142,36 @@ accounts. Keep the same five columns, choosing a route for each independent job:
   eligible account, try the other. No additional worker-count cap applies.
 * `quality`: start real Codex immediately for reasoning or complex changes.
 * `visual`: real Claude for design; visual writes use the design screenshot workflow.
-* `auto`: infer visual work, then complex analysis or writes, otherwise simple.
+* `auto`: visual work goes to Claude; complex analysis and most writes to
+  Codex; routine translations and lookups prefer free models. For an independent
+  read-only review, prefix the task with `REVIEW_OF: codex ` or `REVIEW_OF: claude `
+  to request the other provider.
 * `free` and `codex` still pin free-only execution, including the FCC Codex CLI.
 
 The planner checks account availability before use. If no eligible account
 is available the row fails, never silently using the current login. Load and
 memory limits still apply. A failed free attempt does not authorize paid replay.
+If a planned free worker stalls, it may retry on another free model after the
+first exits. A possible write blocks that retry. When sessions share the free
+pool, a busier session yields one polling interval to a less busy waiter.
+
+To split independent lookups before validation, use one structured planner row:
+
+```text
+simple | audit | . | read | @split ["Find callers", "List related tests"]
+```
+
+This creates `audit-1` and `audit-2`. Only 2–16 distinct inline read tasks
+are accepted; no automatic split of writes, pinned routes or ordinary prose.
+
+For healthy free candidates, the router considers up to 128 recent jobs over
+seven days on the same endpoint. With three comparable results per model
+for at least two models, it prefers success, fewer edit errors, then speed and
+reported tokens. Otherwise it keeps the existing selection. Set
+`FCC_TASK_ROUTING=round-robin` to skip this preference. Subscription accounts
+near reset get a small preference without relaxing the usage cutoff.
+`fcc-accounts quota` reads cached remaining percentages only; null means unknown.
+
 The default is free-only unless the owner puts `enabled` in
 `~/.config/freeswarm/planner`. Remove that file to opt out or pass `--lean`
 for a single free-only run. Explicit free rows never spend account quota.

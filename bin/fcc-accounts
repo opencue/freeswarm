@@ -7,6 +7,7 @@
                                "login KIND" (login expired), "plan KIND" (subscription ended) or "unknown KIND"
   fcc-accounts home KIND       the config directory a worker on that account uses
   fcc-accounts overflow        alternate subscription providers for planned overflow only
+  fcc-accounts quota           best cached remaining % per provider (JSON; null if unknown); never probe
 
 KIND is an authmux Claude profile (`authmux parallel --list`: claude2, work, …), `claude-auto`,
 `codex:NAME` (`authmux list`; a unique part of the name is enough) or `codex:auto`.
@@ -166,7 +167,13 @@ def judge(windows, refused):
         full = windows or [(100, 0, True)]
     if full:
         return f"full {max(int(w[1] or 0) for w in full) or int(time.time()) + KEEP}"
-    return f"ok {round(max((w[0] for w in windows), default=0))}"
+    # Keep the reset of the limiting window for routing, not that of an
+    # unrelated short window when the weekly limit is the bottleneck.
+    if not windows:
+        return "unknown"
+    used = max(w[0] for w in windows)
+    reset = max((int(w[1] or 0) for w in windows if w[0] == used), default=0)
+    return f"ok {round(used)} {reset}"
 
 
 def json_lines(text):
@@ -231,17 +238,30 @@ def ask_codex(kind, login):
     return "unknown"
 
 
-def usage(kind, login):
-    """"ok USED", "full EPOCH", "login", "plan" or "unknown"; kept for KEEP seconds, an expired login until the next login or a day,
-    an unreadable answer for a minute."""
+def cached(kind, login):
+    """Keep usage for KEEP seconds, expired logins until the next login or a day, unreadable reports a minute."""
     cache = ROOT / f".quota-{slug(kind)}"
     try:
-        if not cache.is_symlink():
+        if not cache.is_symlink() and cache.is_file():
             text, at = cache.read_text().strip(), cache.stat().st_mtime
-            if (re.fullmatch(r"ok \d+|full [1-9]\d*|plan", text) and time.time() - at < KEEP) or (text == "login" and login.stat().st_mtime < at > time.time() - 86400) or (text == "unknown" and login.stat().st_mtime < at > time.time() - 60):
+            if re.fullmatch(r"(?:ok \d{1,3}|full) \d{1,12}", text) and at < int(text.split()[-1]) <= time.time():
+                return None  # The limiting window reset since this report.
+            if re.fullmatch(r"ok \d{1,3}(?: \d{1,12})?", text) and time.time() - at < KEEP:
+                # Another caller may have cached this with a higher cutoff.
+                if int(text.split()[1]) >= max_use():
+                    return f"full {int(at) + KEEP}"
+                return text
+            if (re.fullmatch(r"full [1-9]\d*|plan", text) and time.time() - at < KEEP) or (text == "login" and login.stat().st_mtime < at > time.time() - 86400) or (text == "unknown" and login.stat().st_mtime < at > time.time() - 60):
                 return text
     except OSError:
         pass
+
+
+def usage(kind, login):
+    text = cached(kind, login)
+    if text:
+        return text
+    cache = ROOT / f".quota-{slug(kind)}"
     try:
         text = ask_codex(kind, login) if kind.startswith("codex:") else ask_claude(kind)
     except Exception:  # one odd account must not stop the others from being picked
@@ -280,15 +300,38 @@ def busy(kind):
     return n
 
 
+def quota():
+    remaining = {"codex": None, "claude": None}
+    for kind, login in every():
+        if kind == own_account():
+            continue
+        report = cached(kind, login)
+        if not report or not report.startswith(("ok ", "full ")):
+            continue
+        provider = "codex" if kind.startswith("codex:") else "claude"
+        left = 100 - int(report.split()[1]) if report.startswith("ok ") else 0
+        remaining[provider] = max(remaining[provider] or 0, left)
+    return remaining
+
+
+def score(kind, report):
+    # Up to ten points for quota expiring within a day. Never outweigh
+    # an entire active worker (15 points) just because a reset is near.
+    _, used, *reset = report.split()
+    seconds = int(reset[0]) - int(time.time()) if reset else 0
+    bonus = 10 * (1 - seconds / 86400) if 0 < seconds < 86400 else 0
+    return int(used) + 15 * busy(kind) - bonus
+
+
 def pick(kind):
     if kind not in ("claude-auto", "codex:auto"):
         kind, login = resolve(kind)
-        state = usage(kind, login).split()
+        state = usage(kind, login).split()[:2]
         return " ".join([state[0], kind, *state[1:]])
     codex = kind == "codex:auto"
     accounts = [a for a in every(codex=codex, claude=not codex) if codex or a[0] != own_account()]
     states = list(zip([a[0] for a in accounts], ask_all(accounts)))
-    free = [(int(s.split()[1]) + 15 * busy(k), k, s.split()[1]) for k, s in states if s.startswith("ok")]
+    free = [(score(k, s), k, s.split()[1]) for k, s in states if s.startswith("ok")]
     if free:  # most usage left; each worker already on it counts as 15 %, so a swarm spreads out
         _, best, used = min(free)
         return f"ok {best} {used}"
@@ -325,7 +368,7 @@ def overflow():
 
 def show(as_json):
     accounts = every()
-    states = ask_all(accounts)
+    states = [" ".join(s.split()[:2]) for s in ask_all(accounts)]
     rows = [(k, s, k == own_account()) for (k, _), s in zip(accounts, states)]
     rows += [(n, "login", False) for n in claude_names() if not filled(claude_login(n))]
     if as_json:
@@ -343,6 +386,8 @@ def main(argv):
     max_use()
     if cmd == "list":
         show(arg == "--json")
+    elif cmd == "quota":
+        print(json.dumps(quota()))
     elif cmd == "check" and arg:
         if arg == "claude-auto" or arg == "codex:auto":
             if not every(codex=arg[:5] == "codex", claude=arg[:5] != "codex"):

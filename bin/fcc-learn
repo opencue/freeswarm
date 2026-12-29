@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""Suggest a healthy free model from recent results, or defer to cold-start routing."""
+import heapq
+import json
+import os
+import sys
+import time
+from datetime import date, timedelta
+from pathlib import Path
+
+
+def tail(path, limit):
+    if path.is_symlink() or not path.is_file():
+        raise ValueError
+    with path.open("rb") as stream:
+        stream.seek(max(0, os.fstat(stream.fileno()).st_size - limit))
+        return stream.read(limit)
+
+
+def tokens(job):
+    # Use one final usage report, not cumulative streaming snapshots.
+    try:
+        lines = tail(job / "out.json", 16384).splitlines()
+    except (OSError, ValueError):
+        return None
+    for line in reversed(lines):
+        if b'"usage"' not in line:
+            continue
+        try:
+            event = json.loads(line)
+            usage = event.get("usage") or event.get("turn", {}).get("usage")
+            counts = [usage["input_tokens"], usage["output_tokens"], usage.get("cache_read_input_tokens", 0),
+                      usage.get("cache_creation_input_tokens", 0)]
+            if all(type(n) is int and 0 <= n < 10**15 for n in counts):
+                return sum(counts)
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+            continue
+
+
+def prefer(root, task, models, endpoint):
+    # IDs start MMDD-HHMMSS. Bound file reads even with thousands of old jobs;
+    # sort by day offset rather than lexical month across New Year.
+    days = {(date.today() - timedelta(days=i)).strftime("%m%d"): -i for i in range(7)}
+    recent = heapq.nlargest(128, ((days[s[:4]], s) for s in os.listdir(root) if s[:4] in days))
+    samples = {m: [] for m in models if m != "claude" and not m.startswith("codex:")}
+    for _, name in recent:
+        job = root / name
+        if job.is_symlink() or (job / "fcc.json").exists():  # mixed attempts
+            continue
+        try:
+            status = int(tail(job / "exit", 16))
+            if status in (75, 126, 130):
+                continue
+            lines = tail(job / "meta", 16384).decode().splitlines()
+            info = dict(line.split("=", 1) for line in lines if "=" in line)
+            model = info.get("model") or info.get("reserved_model")
+            if (model not in samples or info.get("task_class") != task or info.get("endpoint", "local") != endpoint
+                    or info.get("kind") not in ("lean", "planned") or info.get("phase") == "claude"
+                    or info.get("account") or info.get("planned_route")):
+                continue
+            end = (job / "exit").stat().st_mtime
+            duration = end - (job / "start.mark").stat().st_mtime
+            if duration < 0 or not 0 <= time.time() - end <= 7 * 86400:
+                continue
+            edit_error = info.get("reason") in ("missing-edit", "write-failed", "nowrites")
+            samples[model].append((status == 0, edit_error, duration, tokens(job)))
+        except (OSError, ValueError):
+            continue
+
+    ready = {m: rows for m, rows in samples.items() if len(rows) >= 3}
+    if len(ready) < 2:
+        return ""
+    # Success first, then edit reliability. Charge a small token cost only
+    # when all competing models have usage reports.
+    measured = all(all(r[3] is not None for r in rows) for rows in ready.values())
+
+    def score(model):
+        successes, errors, seconds, counts = zip(*ready[model])
+        n = len(successes)
+        cost = sum(seconds) + (sum(counts) / 1000 if measured else 0)
+        return sum(successes) / n, -sum(errors) / n, -cost / n
+
+    winners = sorted(ready, key=score, reverse=True)
+    return winners[0] if score(winners[0]) > score(winners[1]) else ""
+
+
+if __name__ == "__main__":
+    root = Path(os.environ["FCC_WORKER_DIR"])
+    print(prefer(root, sys.argv[1], sys.argv[2:], os.getenv("FCC_ROUTE_ID", "local")))
