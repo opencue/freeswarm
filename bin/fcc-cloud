@@ -376,13 +376,12 @@ take_test() (  # SHA SECONDS → id
   max=${FCC_CLOUD_TESTS:-25}; [[ $max =~ ^[1-9][0-9]*$ ]] || max=25
   (( $(running_jobs test) < max )) || { echo "[fcc-cloud] no place now: $max tests run already" >&2; exit 75; }
   # Each start costs the plan about 31,000 tokens, so a day has an end: something that starts tests again and again stops here.
+  # Counted before the start and never given back, also when the start fails: the limit cannot be passed.
   day=${FCC_CLOUD_TESTS_DAY:-300} book=$ROOT/.tests-$(date +%F); [[ $day =~ ^[0-9]+$ ]] || day=300
   n=$(touch "$book" && wc -l < "$book") || { echo "[fcc-cloud] cannot count the tests of today in $book" >&2; exit 96; }
-  # Beside those that had a session: those on their way to one.
-  n=$((n + $(cat /dev/null "$ROOT"/*-test-*/job 2>/dev/null | awk '/^kind=/ {n++} /^session=/ {n--} END {print n + 0}')))
   (( n < day )) || { echo "[fcc-cloud] no more tests today: all $day are used up (FCC_CLOUD_TESTS_DAY)" >&2; exit 75; }
   id=$(printf '%s-test-%04x' "$(date +%m%d-%H%M%S)" $((RANDOM * 2 + RANDOM % 2)))
-  mkdir "$ROOT/$id" || exit 96
+  echo "$id" >> "$book" && mkdir "$ROOT/$id" || exit 96
   printf 'kind=test\nname=test\ncaller=%s\nsince=%s\nurl=%s\nstore=%s\ntree=%s\nbase=%s\naccess=read\nmodel=%s\nconfig=%s\ntime=%s\nstarted=%s\n' "$$" "$(since "$$")" "$url" \
     "$store" "$store/fcc-cloud/$id" "$1" "${FCC_CLOUD_TEST_MODEL:-haiku}" "$(profile)" \
     "$2" "$(date +%s)" > "$ROOT/$id/job"
@@ -423,7 +422,6 @@ cmd_test() {
     why_not "$id" >&2; rm -f "$dir/queued"; ( cmd_clean "$id" ) > /dev/null 2>&1
     (( rc == 75 )) && return 75; die "no cloud session was started"
   fi
-  echo "$id" >> "$ROOT/.tests-$(date +%F)"
   SECONDS=0 WATCHED=$id
   echo "[fcc-cloud] ${sha:0:12} runs in https://claude.ai/code/$(get "$id" session)" >&2
   while state=$(refresh "$id"); [[ $state == running && -f $dir/job ]]; do   # its record is gone: somebody cleaned it
