@@ -20,25 +20,26 @@ case $1 in
   swarm) n=$(($(cat "$HOME/n" 2>/dev/null || echo 0) + 1)); echo "$n" > "$HOME/n"
     id=$(printf '1224-1900%02d-%s-00a%s' "$n" "$(cut -d' ' -f1 "$3")" "$n")
     printf '%s\tqueued\t0\t-\tx\n' "$id" >> "$HOME/states"; echo "$id" ;;
-  status) cat "$HOME/states" 2>/dev/null || true ;;
+  status) echo x >> "$HOME/asked"; sleep "$(cat "$HOME/slow" 2>/dev/null || echo 0)"; cat "$HOME/states" 2>/dev/null || true ;;
 esac
 STUB
 
 # Two clones of one repository, written differently in origin, and another repository.
 for r in one two other; do git init -q "$tmp/$r"; mkdir -p "$tmp/$r/api/src"; git -C "$tmp/$r" commit -q --allow-empty -m x; done
-git -C "$tmp/one" remote add origin https://user:secret@example.com/org/shop.git
+git -C "$tmp/one" remote add origin https://user:secret@Example.com/org/shop.git
 git -C "$tmp/two" remote add origin git@example.com:org/shop
 git -C "$tmp/other" remote add origin https://example.com/org/else.git
 git -C "$tmp/two" worktree add -q "$tmp/tree" -b side
 mkdir -p "$tmp/tree/api/src"
 
+shop=$(printf example.com/org/shop | sha256sum | cut -c1-24)
 row() { printf 'cloud | %s | %s | write | OWNS: %s\n' "$1" "$2" "$3" > "$tmp/tasks"; }  # NAME DIR PATHS
 swarm() { FCC_SESSION_ID=${session:-mine} "$worker" swarm -f "$tmp/tasks" "$@" > "$tmp/out" 2> "$tmp/err"; }
 record() {  # ID REPODIR PATH [NAME] [REPO]: a running local worker of another window
   local w=$FCC_WORKER_DIR/$1
   mkdir -p "$w"; sleep 300 & pids+=($!)
   echo $! > "$w/pid"
-  printf 'started=1\nsession=theirs\nname=%s\nowns_repo=example.com/org/shop\nowns=%s\n' "${4:-$1}" "$3" > "$w/meta"
+  printf 'started=1\nsession=theirs\nname=%s\nowns_repo=%s\nowns=%s\n' "${4:-$1}" "$shop" "$3" > "$w/meta"
 }
 
 # A local worker through swarm keeps its paths, relative to the root, and the repository without credentials.
@@ -47,7 +48,7 @@ for f in fcc-accounts fcc-diag fcc-learn; do ln -s "$bin/$f" "$tmp/bin/$f"; done
 printf 'claude | shop-api | %s | write | OWNS: src/x.ts\n' "$tmp/one/api" > "$tmp/tasks"
 PATH="$tmp/bin:$PATH" session=theirs swarm || fail "local start"
 w=$(echo "$FCC_WORKER_DIR"/*shop-api*/)
-grep -qx 'owns_repo=example.com/org/shop' "$w/meta" && grep -qx 'owns=api/src/x.ts' "$w/meta" || fail "meta: $(cat "$w/meta")"
+grep -qx "owns_repo=$shop" "$w/meta" && grep -qx 'owns=api/src/x.ts' "$w/meta" || fail "meta: $(cat "$w/meta")"
 ! grep -q secret "$w/meta" || fail "credentials in the record"
 
 # Named from another worktree of the other clone; a folder against a file inside it. It still starts.
@@ -76,13 +77,36 @@ n=0
 for state in done failed stopped lost; do
   n=$((n + 1)); id=1224-10000$n-old-00a1
   printf 'name=old\nstate=%s\n' "$state" > "$FCC_WORKER_DIR/.server/$id"
-  printf 'owns_repo=example.com/org/shop\nowns=api\n' > "$FCC_WORKER_DIR/.server/.$id.owns"
+  printf 'owns_repo=%s\nowns=api\n' "$shop" > "$FCC_WORKER_DIR/.server/.$id.owns"
 done
 record finished "$tmp/one" api; echo 0 > "$FCC_WORKER_DIR/finished/exit"
 record dead "$tmp/one" api; echo 999999999 > "$FCC_WORKER_DIR/dead/pid"
 row clean "$tmp/two" api/src/x.ts
 swarm --strict-owns && [[ ! -s $tmp/err ]] || fail "a worker that is over was counted"
 echo "ok: finished, stopped and dead ones do not count"
+
+# A launcher that hangs keeps no swarm waiting: a warning asks nobody, --strict-owns only when it would refuse.
+id=1224-200001-slow-00a1
+printf 'script=%s\ndir=%s\nname=slow\nstate=running\nsince=1\n' "$tmp/bin/fcc-cloud" "$tmp/two" > "$FCC_WORKER_DIR/.server/$id"
+printf 'owns_repo=%s\nowns=api\n' "$shop" > "$FCC_WORKER_DIR/.server/.$id.owns"
+echo 20 > "$tmp/slow"; rm -f "$tmp/asked"
+printf 'claude | near | %s | write | OWNS: api/a.ts\n' "$tmp/two" > "$tmp/tasks"
+PATH="$tmp/bin:$PATH" swarm || fail "start beside a hanging launcher"
+grep -q 'running worker slow' "$tmp/err" && [[ ! -e $tmp/asked ]] || fail "a warning asked the server"
+printf 'claude | off | %s | write | OWNS: docs/a.md\n' "$tmp/two" > "$tmp/tasks"
+PATH="$tmp/bin:$PATH" swarm --strict-owns && [[ ! -e $tmp/asked ]] || fail "strict asked without an overlap"
+# With an overlap it asks, and a job the launcher no longer knows is over.
+rm -f "$tmp/slow"; for w in "$FCC_WORKER_DIR"/*-near-*/; do touch "$w/ctl.stop"; echo 130 > "$w/exit"; done
+row over "$tmp/two" api/a.ts
+swarm --strict-owns && [[ -s $tmp/asked ]] || fail "strict refused for a job that is over"
+echo "ok: the server is asked only when it matters"
+
+# A damaged record costs only itself.
+rm -f "$FCC_WORKER_DIR"/.server/.*.owns
+mkdir "$FCC_WORKER_DIR/odd"; printf 'started=\302\262\nowns_repo=z\nowns=z\n' > "$FCC_WORKER_DIR/odd/meta"
+row odd "$tmp/two" z/a.ts
+swarm --strict-owns && [[ ! -s $tmp/err ]] || fail "a damaged record"
+echo "ok: a damaged record"
 
 # Text from a record reaches the terminal without control characters; at most five lines.
 rm -f "$FCC_WORKER_DIR"/.server/.*.owns

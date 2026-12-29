@@ -533,16 +533,17 @@ owns_conflict() {  # stdin: LINE<TAB>ABSPATH; prints the first overlap (earlier 
     END { exit bad }'
 }
 
-# One name for every worktree and clone of a repository: its origin without scheme, credentials and .git, else its common git directory.
+# One name for every worktree and clone of a repository: its origin without scheme, credentials and .git, else its common
+# git directory. As a hash: it is kept in records, only compared, and an odd URL can hold a password anywhere.
 repo_identity() {  # TOPLEVEL
   local url host
   url=$(git -C "$1" remote get-url origin 2>/dev/null) || url=""
-  if [[ $url == *://* ]]; then url=${url#*://}; host=${url%%/*}; url=${host##*@}${url#"$host"}
-  elif [[ $url =~ ^([^/]*@)?([^/:]+):(.*)$ ]]; then url=${BASH_REMATCH[2]}/${BASH_REMATCH[3]#/}
+  if [[ $url == *://* ]]; then url=${url#*://}; host=${url%%/*}; url=${url#"$host"}; host=${host##*@}; host=${host%:22}; url=${host,,}$url
+  elif [[ $url =~ ^([^/]*@)?([^/:]+):(.*)$ ]]; then host=${BASH_REMATCH[2]}; url=${host,,}/${BASH_REMATCH[3]#/}
   elif [[ -n $url ]]; then url=$(cd -- "$1" && realpath -m -- "$url"); fi
   url=${url%/}; url=${url%.git}; url=${url%/}
   [[ -n $url ]] || url=$(cd -- "$1" && realpath -- "$(git rev-parse --git-common-dir)")
-  printf '%s' "${url//[[:cntrl:]]/}"
+  printf '%s' "$url" | sha256sum | cut -c1-24
 }
 
 # The OWNS rows against the write workers of every session that are at work or queued (rule: that of owns_conflict).
@@ -572,7 +573,7 @@ def alive(folder, meta):
             pid = handle.read(32).strip()
     except FileNotFoundError:  # just started: the detached worker has not written it yet
         started = last(meta, "started")
-        return started.isdigit() and time.time() - int(started) < 60
+        return bool(re.fullmatch("[0-9]{1,12}", started)) and 0 <= time.time() - int(started) < 60
     except OSError:
         return False
     if not re.fullmatch(rb"[1-9][0-9]{0,8}", pid):
@@ -3649,11 +3650,20 @@ cmd_swarm() {
   done <<< "$owns_rows"
   if [[ -n $owns_new ]]; then
     # Two swarms at once: the second looks after the first has written its records.
-    exec 6>> "$ROOT/.owns.lock"; flock -w 60 6 || true
-    server_refresh 6>&-  # a job that is over must not count
-    local word=warning
-    (( ! strict_owns )) || word=error
-    owns_others "$word" "$(session_id 2>/dev/null || true)" <<< "${owns_new%$'\n'}" || (( ! strict_owns )) || exit 2
+    exec 6>> "$ROOT/.owns.lock"
+    owns_new=${owns_new%$'\n'}
+    local session; session=$(session_id 2>/dev/null || true)
+    if (( strict_owns )); then
+      flock -w 60 6 || die "another swarm is still starting its workers, so OWNS cannot be checked: try again"
+      # Only what would refuse the swarm is worth asking the server for: that job may be over by now.
+      if ! owns_others error "$session" <<< "$owns_new" 2>/dev/null; then
+        FCC_SERVER_POLL=0 server_refresh 6>&-
+        owns_others error "$session" <<< "$owns_new" || exit 2
+      fi
+    else  # a warning keeps nobody waiting: the last known states do
+      flock -w 5 6 || true
+      owns_others warning "$session" <<< "$owns_new" || true
+    fi
   fi
 
   # Warning: writing rows sharing same DIR without OWNS:
