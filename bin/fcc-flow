@@ -42,7 +42,7 @@ def metadata(folder):
     return dict(line.split("=", 1) for line in (folder / "meta").read_text().splitlines() if "=" in line)
 
 
-def answer(folder):
+def answer(folder, allow_empty=False):
     with (folder / "out.json").open("rb") as stream:
         stream.seek(max(0, os.fstat(stream.fileno()).st_size - 8 * 1024 * 1024))
         lines = stream.read().rstrip().splitlines()
@@ -50,7 +50,7 @@ def answer(folder):
     if not isinstance(event, dict) or event.get("type") != "result" or event.get("is_error"):
         raise ValueError("missing final result")
     text = event.get("result")
-    if not isinstance(text, str) or not text.strip():
+    if not isinstance(text, str) or (not text.strip() and not allow_empty):
         raise ValueError("empty result")
     text.encode("utf-8", errors="strict")
     return text
@@ -60,6 +60,8 @@ def route(spec, job, mode):
     requested = spec["route"]
     if job["step"] == "review" or job.get("replace"):
         policy = "economy" if requested == "free" else mode
+        if policy == "balanced" and job.get("escalate"):
+            policy = "turbo"  # independent subscription reviewer; never a writer
         candidates = [] if policy == "turbo" else subprocess.check_output([WORKER, "_flow_candidates"], text=True).split()
         if job.get("failed_reviewer"):
             # Prefer a new independent free model, retaining the old one as last resort.
@@ -72,6 +74,11 @@ def route(spec, job, mode):
     if mode == "economy":
         return "free"
     if mode == "balanced":
+        if spec.get("supervise"):
+            kind = subprocess.check_output([WORKER, "_flow_classify", spec["access"]],
+                                           input=spec["task"], text=True).strip()
+            return {"quality": "codex", "review-claude": "claude",
+                    "visual": "claude", "simple": "auto"}[kind]
         return "auto"  # existing atomic free-first reservation, then overflow
     # Turbo starts directly on available subscriptions. Keep the existing
     # per-account usage checks, memory gates and provider rotation.
@@ -196,13 +203,17 @@ def launch(path, state, specs, name):
     check_approvals(specs, jobs)
     prompt = spec["task"]
     if step == "review":
-        prompt = quality.review_prompt(prompt) + quality.context({"author": job["note"]})
-        prompt += evidence(spec, job)
+        review = quality.evidence_prompt if job.get("evidence") else quality.review_prompt
+        prompt = review(prompt) + quality.context({"author": job["note"]})
+        if spec["access"] == "write":
+            prompt += evidence(spec, job)
     else:
         if step == "repair":
             evidence(spec, job)
             prompt = quality.repair_prompt(prompt, job["feedback"])
         prompt += quality.context({dep: jobs[dep]["note"] for dep in spec["after"]})
+        if spec.get("supervise") and access == "read":
+            prompt += "\nIf a finding needs more investigation, prefix the answer with NEEDS_REVIEW: and explain why."
         if access == "write":
             prompt += "\nOnly edit these files: " + json.dumps(spec["files"])
     if access == "write":
@@ -276,7 +287,8 @@ def observe(spec, job):
     if code != "0":
         job.update(status="failed", reason="worker exit " + str(int(code)))
         return
-    text = answer(folder)
+    supervised = spec.get("supervise")
+    text = answer(folder, allow_empty=supervised and job["step"] == "work")
     if job["step"] == "review" or job.get("replace"):
         actual = quality.identity(metadata(folder))
         if any(quality.identity(writer) == actual for writer in [job["author"], *job.get("previous", [])]):
@@ -284,22 +296,38 @@ def observe(spec, job):
             job.update(status="failed", reason=reason)
             return
     if job["step"] == "review":
+        if job.get("evidence"):
+            note = quality.verified_note(text)
+            if not note:
+                job.update(status="failed", note="", reason="verified evidence missing")
+                return
+            job["note"] = note
+            if spec["access"] == "read":
+                job.update(status="done")
+                return
         reviewed = snapshot(spec)
         if digest(reviewed) != job["review_hash"]:
             raise ValueError("review target changed")
-        verdict = quality.verdict(text)
+        verdict = "pass" if job.get("evidence") else quality.verdict(text)
         job.pop("replace", None)
         job.pop("failed_reviewer", None)
         if verdict == "pass":
             job["approved"] = {name: digest(value) for name, value in reviewed.items()}
             job.pop("baseline")
             job.update(status="done")
-        elif verdict == "repair" and not job.get("feedback"):
+        elif verdict == "repair" and not supervised and not job.get("feedback"):
             job.update(status="pending", step="repair", feedback=text.strip(" \r\n"))
         else:
             job.update(status="failed", reason="review blocked or repair budget exhausted")
         return
     job["note"] = quality.clean_note(text)
+    if supervised:
+        reading = spec["access"] == "read"
+        weak = quality.needs_review(job["note"]) or quality.needs_review(text[:8192])
+        job.update(evidence=spec["publish"] or reading, escalate=weak or not reading)
+        if reading and (weak or spec["publish"]):
+            job.update(status="pending", step="review", author=author_info(metadata(folder)))
+            return
     if spec["access"] == "write":
         after = snapshot(spec)
         check_targets(spec, folder, [name for name in after if digest(after[name]) != job["before"][name]])
@@ -461,6 +489,7 @@ def main():
     parser.add_argument("file", type=Path)
     parser.add_argument("--mode", choices=["economy", "balanced", "turbo"], default="economy")
     parser.add_argument("--jobs", type=int)
+    parser.add_argument("--supervise", action="store_true", help="verify handoffs and findings without automatic repairs")
     parser.add_argument("--retry-reads", action="store_true", help="on resume, switch eligible failed reads to another model once")
     args = parser.parse_args()
     if not graph.NAME.fullmatch(args.id) or (args.jobs is not None and args.jobs < 1):
@@ -472,7 +501,11 @@ def main():
     specs = graph.validate(json.loads(args.file.read_text()), args.file.resolve().parent)
     table = list(graph.mounts())
     logs = graph.regions(ROOT, table)
+    shared = {dep for spec in specs.values() for dep in spec["after"]}
     for spec in specs.values():
+        if args.supervise:
+            quality.evidence_prompt(spec["task"])
+            spec.update(supervise=True, publish=spec["name"] in shared)
         if spec["access"] == "write":
             if not spec.get("files"):
                 parser.error("write jobs require files for scoped review")

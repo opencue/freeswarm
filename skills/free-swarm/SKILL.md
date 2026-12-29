@@ -17,7 +17,7 @@ For a free-only run pass `--lean` and use only `free` or `codex` rows.
 **Planner routing when the owner authorizes subscription use:** choose the
 route before launch and use `codex-free-swarm --plan tasks.txt` instead of
 the free-only command below. Use `simple` for lookups and mechanical changes
-(free slot first, alternate Codex and Claude if full, models down or FCC offline), `quality` for complex logic, debugging
+(free slot first; rank eligible subscriptions by capacity and task with a 20% reserve on overflow), `quality` for complex logic, debugging
 or review (real Codex immediately), `visual` for design (real Claude, screenshot
 workflow for writes), `auto` for classification by task and access. Do not
 downgrade difficult jobs to fill idle slots. Verify availability; report an
@@ -40,11 +40,14 @@ and only on request. Do not start a batch. Without tmux, use
 `FCC_SESSION_ID="$CODEX_THREAD_ID" fcc-worker hud` for a snapshot.
 Never use `top`, `stop all` or close another session's pane.
 
-For explicitly requested checkpointed dependencies, use the README flow
-format with `fcc-worker flow start ID plan.json` and `fcc-worker board --watch`.
-Keep each writable flow isolated. Default to economy; balanced/turbo require
-subscription authorization. Resume the same ID, manifest and mode rather
-than starting duplicate workers. Inspect uncertain writes manually.
+For dependent jobs, use the README flow format with
+`codex-free-swarm flow start ID plan.json` and `fcc-worker board --watch`.
+Use `--lean` before `flow` unless subscription use is authorized. Keep
+writable flows isolated. Use the same ID, plan and policy with `flow resume`.
+Supervised handoffs require independent evidence; uncertain reads may spawn
+one read-only investigation. Inspect blocked writes manually; never replay.
+If cloud checks cannot start, run `codex-free-swarm doctor` in the target repo;
+never complete onboarding or approve trust on behalf of the owner.
 
 ## Start one without being asked
 

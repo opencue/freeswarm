@@ -588,6 +588,18 @@ task_class() {
   fi
 }
 
+planner_kind() {
+  local acc=$1 task=$2 edits=$3 kind
+  if [[ $acc == read && $task =~ ^REVIEW_OF:[[:space:]]+codex[[:space:]] ]]; then kind=review-claude
+  elif [[ $acc == read && $task =~ ^REVIEW_OF:[[:space:]]+claude[[:space:]] ]]; then kind=quality
+  elif looks_visual "$task"; then kind=visual
+  elif grep -qiE '\b(architect(ure|ural)?|debug(ging)?|security|migrations?|race conditions?|root causes?|refactor(ing)?|audit(s|ing)?|code review|hibakeresés|biztonság)\b' <<< "$task"; then kind=quality
+  elif (( edits )) && [[ $(task_class "$task" "$acc") != translation ]]; then kind=quality
+  else kind=simple
+  fi
+  echo "$kind"
+}
+
 # Accounts authmux manages (Claude profiles, saved Codex logins): bin/fcc-accounts knows them.
 is_account_kind() { [[ -n $1 && $1 != free && $1 != codex && $1 != claude && $1 =~ ^[[:alnum:]][[:alnum:]_.@+:-]*$ ]] &&
   { [[ $1 == codex:* || $1 == claude-auto || $1 =~ ^claude[0-9]+$ || -d ${FCC_CLAUDE_ACCOUNTS:-$HOME/.claude-accounts}/$1 ]]; }; }
@@ -768,8 +780,13 @@ PY
   fi
 
   # Determine model: -m override > healthy cache round-robin > empty
-  local model="" category=""
-  if [[ $kind =~ ^(lean|planned)$ ]]; then category=$(task_class "$prompt" "$allow"); fi
+  local model="" category="" project=""
+  if [[ $kind =~ ^(lean|planned)$ ]]; then
+    category=$(task_class "$prompt" "$allow")
+    # Worktrees of the same Git repository share evidence, unrelated repos never do.
+    project=$(git -C "$dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || project=$dir
+    [[ -n $project && ! $project =~ [[:cntrl:]] ]] || project=$dir
+  fi
   if [ -n "$model_override" ]; then
     model="$model_override"
   else
@@ -807,7 +824,7 @@ if cache.get("endpoint", "local") == os.environ["FCC_ROUTE_ID"] and all(states[m
 PY
         ) || preferred=""
         local learned candidate
-        learned=$(python3 -I "${worker_path%/*}/fcc-learn" "$category" "${arr[@]}" 2>/dev/null) || learned=""
+        learned=$(FCC_PROJECT_DIR="$project" python3 -I "${worker_path%/*}/fcc-learn" "$category" "${arr[@]}" 2>/dev/null) || learned=""
         # History can rank healthy free models, never introduce another route.
         for candidate in "${arr[@]}"; do
           if [[ $candidate == "$learned" ]]; then preferred=$candidate; break; fi
@@ -823,6 +840,7 @@ PY
   if [[ ${FCC_HUD_WAVE:-} =~ ^[0-9]+-[0-9]+$ ]]; then printf 'hud_wave=%s\n' "$FCC_HUD_WAVE" >> "$w/meta"; fi
   meta_set "$w" endpoint "$FCC_ROUTE_ID"
   [[ -z $category ]] || meta_set "$w" task_class "$category"
+  [[ -z $project ]] || meta_set "$w" project "$project"
   printf 'takeover=%s\nkind=%s\nadddir=%s\nengine=%s\n' "$takeover" "$kind" "$adddir" "$engine" >> "$w/meta"
   [ -n "$role" ] && meta_set "$w" role "$role"
   [ -n "$account" ] && meta_set "$w" account "$account"
@@ -912,8 +930,11 @@ cmd_exec() {
     if (( plan_start && reservation == 77 )); then
       [[ ! -e $w/ctl.stop ]] || { echo 130 > "$w/exit"; return; }
       local availability unused
-      read -r availability planned_account unused <<< "$(accounts overflow)" || true
+      local task
+      task=$(meta_get "$w" task_class)
+      read -r availability planned_account unused <<< "$(FCC_OVERFLOW_TASK=${task:-read} accounts overflow)" || true
       if [[ $availability != ok || -z $planned_account ]]; then
+        [[ $availability != reserved ]] || meta_set "$w" capacity_reason reserve
         meta_set "$w" reason no-subscription-capacity
         echo 75 > "$w/exit"; return
       fi
@@ -941,7 +962,8 @@ cmd_exec() {
   # recover from a stall on another free model, after the first child exited.
   plan_start=0
   while [ "$lane" = fcc ] && [ "$tries" -gt 0 ] && { [ "$takeover" != off ] || [ "$kind" = lean ] ||
-        [[ $kind == planned && $reason =~ ^(stalled|thinking|timeout)$ ]]; } &&
+        [[ $kind == planned && $reason =~ ^(stalled|thinking|timeout)$ ]] ||
+        [[ $kind == planned && $reason == notools && $allow =~ ^(Read|Glob|Grep)(,(Read|Glob|Grep))*$ ]]; } &&
         case "$reason" in stalled|thinking|timeout|failed|notools|nowrites|missing-edit|write-failed|check|screenshots) true ;; *) false ;; esac; do
     # A stalled writer may already have changed the checkout. Never start a
     # second free attempt automatically if we saw a write or cannot tell.
@@ -1990,8 +2012,17 @@ mem_wait() {
 yield_slot() {
   local current other d id mine=0 theirs
   # A planned first attempt must not lose a free slot and then spend quota.
-  (( ! ${plan_start:-0} && ! yielded && ${#waiting[@]} && ${#sessions[@]} )) || return 1
+  (( ! ${plan_start:-0} && ! yielded && ${#waiting[@]} )) || return 1
   current=$(meta_get "$w" session)
+  # Prioritize only within our session, for one polling window. Never
+  # bypass another session's fair turn, a memory gate or a provider cap.
+  if [[ ! -f $w/ctl.priority && -n $current ]]; then
+    for d in "${waiting[@]}"; do
+      [[ $d != "$w" && -f $d/ctl.priority && ! -e $d/ctl.stop ]] || continue
+      is_queued "$d" && [[ $(meta_get "$d" session) == "$current" ]] && return 0
+    done
+  fi
+  (( ${#sessions[@]} )) || return 1
   for id in "${sessions[@]}"; do
     [[ $id != "$current" ]] || (( ++mine ))
   done
@@ -2553,11 +2584,22 @@ hud_control() {
       # cmd_stop accepts substring matches and 'all'; the HUD never does.
       (set -C; : > "$w/ctl.stop") 2>/dev/null || die "stop already requested"
       echo "stop requested" ;;
-    retry|retry-read)
+    priority|normal)
+      exec 9< "$ROOT"
+      flock -w 2 9 || die "busy, retry later"
+      is_queued "$w" && [[ ! -e $w/ctl.stop && $(meta_get "$w" phase) != claude ]] ||
+        die "only queued FCC workers can change priority"
+      if [[ $action == priority ]]; then
+        (set -C; : > "$w/ctl.priority") 2>/dev/null || die "already prioritized"
+      else
+        rm -f -- "$w/ctl.priority" || die "cannot reset priority"
+      fi
+      echo "queue priority: $action" ;;
+    retry|retry-read|retry-next)
       [[ $(meta_get "$w" takeover) == off && $(meta_get "$w" kind) != planned-design ]] ||
         die "HUD retries require a free-only retry policy"
       is_running "$w" && die "stop the worker and wait for exit first"
-      if [[ $action == retry-read ]]; then
+      if [[ $action == retry-read || $action == retry-next ]]; then
         [[ $(meta_get "$w" allow) =~ ^(Read|Glob|Grep)(,(Read|Glob|Grep))*$ &&
            -f $w/exit && ! -L $w/exit && $(<"$w/exit") =~ ^[1-9][0-9]*$ ]] &&
           ! has_check "$w" || die "one-click retry requires a failed read-only worker"
@@ -2582,7 +2624,17 @@ hud_control() {
         fi
         die "another task may be active in that directory"
       done
-      cmd_retry "$id" 9<&- ;;
+      if [[ $action == retry-next ]]; then
+        local previous next_model rest
+        previous=$(slot_model "$w")
+        [[ -n $previous ]] || die "previous model unknown"
+        read -r next_model rest <<< "$(candidates "$previous")"
+        [[ -n $next_model && $next_model != "$previous" && $next_model != claude ]] &&
+          ! is_account_kind "$next_model" || die "no other healthy FCC model"
+        cmd_retry "$id" -m "$next_model" 9<&-
+      else
+        cmd_retry "$id" 9<&-
+      fi ;;
     *) die "unknown HUD action" ;;
   esac
 }
@@ -3055,13 +3107,7 @@ cmd_swarm() {
     local edits=0
     if [[ $acc == write || $acc == full ]] || can_edit "$acc"; then edits=1; fi
     if [[ $kind == auto ]]; then
-      if [[ $acc == read && $task =~ ^REVIEW_OF:[[:space:]]+codex[[:space:]] ]]; then kind=review-claude
-      elif [[ $acc == read && $task =~ ^REVIEW_OF:[[:space:]]+claude[[:space:]] ]]; then kind=quality
-      elif looks_visual "$task"; then kind=visual
-      elif grep -qiE '\b(architect(ure|ural)?|debug(ging)?|security|migrations?|race conditions?|root causes?|refactor(ing)?|audit(s|ing)?|code review|hibakeresés|biztonság)\b' <<< "$task"; then kind=quality
-      elif (( edits )) && [[ $(task_class "$task" "$acc") != translation ]]; then kind=quality
-      else kind=simple
-      fi
+      kind=$(planner_kind "$acc" "$task" "$edits")
     fi
     if [[ $kind == visual ]] && (( edits )); then kind=design; design_model=claude-auto; fi
     if [[ $kind == design ]]; then
@@ -3254,6 +3300,9 @@ case "${1:-}" in
   board) shift; exec python3 -I "${worker_path%/*}/fcc_board.py" "$@" ;;
   flow) shift; exec python3 -I -B "${worker_path%/*}/fcc-flow" "$@" ;;
   _flow_candidates) candidates ;;
+  _flow_classify)
+    [[ ${2:-} == read || ${2:-} == write ]] || die "unknown access"
+    planner_kind "$2" "$(cat)" "$([[ $2 == write ]] && echo 1 || echo 0)" ;;
   brief) shift; cmd_brief "$@" ;;
   ""|help|-h|--help) cmd_help ;;
   *) printf 'fcc-worker: unknown command: %s\n\n' "$1" >&2; cmd_help >&2; exit 2 ;;
