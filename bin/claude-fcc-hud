@@ -1508,8 +1508,9 @@ def test_rows():
         if info.get("owner") not in (session, "") and not os.environ.get("FCC_HUD_ALL"):
             continue
         value = r"""(?:"[^"]*"|'[^']*'|\S+)"""
-        act = re.sub(rf"(?i)([\w-]*(?:key|token|secret|passw|pwd)[\w-]*)(=|\s+){value}", r"\1\2…", clean(info.get("cmd", ""), 200))
-        act = re.sub(r"://[^/@\s]+@", "://…@", act) or L("teszt", "test")
+        act = re.sub(rf"(?i)([\w-]*(?:key|token|secret|passw|pwd)[\w-]*=|--[\w-]*(?:key|token|secret|passw|pwd)[\w-]*\s+){value}", r"\1…", info.get("cmd", ""))
+        act = re.sub(r"://[^/@\s]+@", "://…@", act)
+        act = clean(act, 200) or L("teszt", "test")
         if waiting:
             act = L("⏳ szabad tesztgépre vár · ", "⏳ waiting for a test machine · ") + act
         yield (L("teszt", "test"), "Claude · ☁️", "claude", [act], "", 0.0, now - number(info, "started"), "", "", "", "", "", "",

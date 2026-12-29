@@ -365,7 +365,7 @@ close_hosts
 git clone -q "$tmp/hub.git" "$tmp/gone"; touch "$tmp/silent"; "$worker" test -d "$tmp/gone" true > /dev/null 2>&1 & pid=$!
 for _ in $(seq 50); do ! grep -qs '^session=' "$FCC_WORKER_DIR"/.cloud/*-test-*/job || break; sleep .2; done; kill -9 "$pid"; wait "$pid" 2>/dev/null || true
 sed -i "s/^caller=.*/caller=$$/" "$FCC_WORKER_DIR"/.cloud/*-test-*/job   # its number belongs to another program now
-rm "$tmp/silent"; rm -rf "$tmp/gone"; FCC_CLOUD_TEST_WAIT=5 FCC_CLOUD_TESTS=1 run 'echo free'; [[ $rc == 0 ]] && soon 'only_hosts' || fail "a clone that is gone: $rc $(branches) $(cat "$tmp/err")"
+rm "$tmp/silent"; soon 'rm -rf "$tmp/gone"' || fail "a git of the dead caller still writes"; FCC_CLOUD_TEST_WAIT=5 FCC_CLOUD_TESTS=1 run 'echo free'; [[ $rc == 0 ]] && soon 'only_hosts' || fail "a clone that is gone: $rc $(branches) $(cat "$tmp/err")"
 # Killed during the start: its branch may still arrive, so its record stays for a while, without a place.
 early=$FCC_WORKER_DIR/.cloud/0101-000000-test-0001; mkdir -p "$early"
 printf 'kind=test\ncaller=1\nsince=0\nurl=%s\nstore=%s\nstarted=%s\n' "$tmp/hub.git" "$tmp/gone" "$(date +%s)" > "$early/job"

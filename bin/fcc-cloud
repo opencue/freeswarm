@@ -182,12 +182,12 @@ next_round() (  # ID TIP → queued | failed | nothing (another caller has done 
   requeue "$1" "$2" && : > "$dir/more-$2" && touch "$dir/queued" && echo queued
 ) 9>> "$ROOT/$1/.more"
 
-# The state of a job, from its branch. A finished one stays as it is.
 to_page() {  # ID: its pictures go to the picture page, each once; in the background and without the locks of this process
   [[ $(get "$1" kind) == test ]] || ! git --git-dir="$(get "$1" store)" rev-parse -q --verify "refs/fcc-cloud/$1" > /dev/null 2>&1 ||
     setsid -f "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/fcc-gallery" cloud "$1" > /dev/null 2>&1 < /dev/null 7>&- 8>&- 9>&-
 }
 
+# The state of a job, from its branch. A finished one stays as it is.
 refresh() {  # ID → state; 96: no answer
   local id=$1 dir=$ROOT/$1 state="" rc=0 told tip since
   [[ ! -s $dir/state ]] || { cat "$dir/state"; return 0; }
