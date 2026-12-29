@@ -22,7 +22,9 @@ cat > "$tmp/claude" <<'STUB'
 [ ! -e "$FAKE/refuse" ] || { echo "Error: not signed in"; exit 1; }
 [ ! -e "$FAKE/theme" ] || { echo "Choose the text style"; sleep 15; exit 1; }
 [ ! -e "$FAKE/trust" ] || { echo "trust this folder"; sleep 15; exit 1; }
-[ ! -e "$FAKE/full" ] || exit 75
+[ ! -e "$FAKE/full" ] || { echo 'claudeXai/code/session_fake claude.ai/code/session_'; exit 75; }
+[ ! -e "$FAKE/interrupted" ] || exit 143
+[ ! -e "$FAKE/no-receipt" ] || exit 0
 printf '%s\n' "$*" >> "$FAKE/briefs"; echo "${CLAUDE_CONFIG_DIR:-none}" > "$FAKE/profile"
 line=$(grep -m1 '^  cp run.sh /tmp/' <<< "$*")
 if [ ! -e "$FAKE/silent" ]; then
@@ -178,3 +180,47 @@ FCC_CLOUD_TESTS=1 run 'echo free'; [[ $rc == 0 ]] && ! bash "$bin/fcc-cloud" cle
   [[ -d $early ]] || fail "a record of a start is gone too early, or holds a place: $rc"
 echo "started=1" >> "$early/job"; FCC_CLOUD_TESTS=1 run 'echo free'; [[ $rc == 0 ]] && soon '[[ ! -d $early ]]' || fail "an old start stays: $rc"
 echo "ok: a dead caller holds no place"
+
+touch "$tmp/full"; run --detach true
+[[ $rc == 75 && ! -s $tmp/out && -z $(branches) ]] || fail 'detached rejection left a job'
+rm "$tmp/full"
+touch "$tmp/refuse"; run --detach true; rm "$tmp/refuse"
+[[ $rc == 96 && -z $(branches) ]] && grep -q 'not signed in' "$tmp/err" || fail 'detached login refusal retained'
+touch "$tmp/silent"
+rc=0
+"$worker" test --detach true 2>"$tmp/broken" | head -c0 || rc=${PIPESTATUS[0]}
+[[ $rc == 96 ]] && grep -q 'receipt not delivered; inspect' "$tmp/broken" || fail 'lost receipt on closed pipe'
+lost=$(sed -n 's/.*receipt not delivered; inspect \([^ ]*\) before.*/\1/p' "$tmp/broken")
+bash "$bin/fcc-cloud" clean "$lost" || fail 'cannot recover lost receipt'
+run --detach -s "$(git rev-parse HEAD)" 'echo detached'
+read -r mode id head url < "$tmp/out"
+[[ $rc == 0 && $mode == detached && $head == "$(git rev-parse HEAD)" && $url == https://claude.ai/code/session_* ]] || fail 'missing handoff receipt'
+FCC_CLOUD_TESTS=1 run true; [[ $rc == 75 ]] || fail 'detached job lost its slot'
+bash "$bin/fcc-cloud" status | grep -q "^$id[[:space:]]running" || fail 'detached job lost its branch'
+expired=$FCC_WORKER_DIR/.cloud/$id
+sed -i "s/^started=.*/started=$(($(date +%s) - 3600))/" "$expired/job"
+echo 0 > "$expired/.polled"
+rm "$tmp/silent"
+for pair in '0 done' '7 failed'; do
+  read -r code expected <<< "$pair"
+  FCC_CLOUD_TESTS=1 run --detach "exit $code"
+  [[ $rc == 0 ]] || fail "expired detached session holds its slot: $rc"
+  read -r mode id head url < "$tmp/out"
+  soon 'bash "$bin/fcc-cloud" status | grep -q "^$id[[:space:]]$expected"' || fail "missing detached result: $expected"
+  [[ -f $FCC_WORKER_DIR/.cloud/$id/state ]] || fail 'detached result not retained'
+  bash "$bin/fcc-cloud" clean "$id" || fail 'explicit detached cleanup'
+done
+echo "ok: detached sessions outlive the caller and still count toward capacity"
+[[ -f $expired/job ]] || fail 'expired receipt lost before retention ended'
+[[ $(cat "$expired/.polled") == 0 ]] || fail 'expired session was polled again'
+sed -i 's/^started=.*/started=1/' "$expired/job"
+run true
+soon '[[ ! -d $expired ]]' || fail 'old detached receipt never cleaned'
+touch "$tmp/no-receipt"; run --detach true; rm "$tmp/no-receipt"
+[[ $rc == 96 && ! -s $tmp/out && -n $(branches) ]] || fail 'missing receipt discarded a possible launch'
+lost=$(sed -n 's/.*launch uncertain; inspect \([^ ]*\) before.*/\1/p' "$tmp/err")
+FCC_CLOUD_TESTS=1 run true; [[ $rc == 75 ]] || fail 'missing receipt lost its slot'
+bash "$bin/fcc-cloud" clean "$lost" || fail 'cannot recover unconfirmed job'
+touch "$tmp/interrupted"; run --detach true; rm "$tmp/interrupted"
+[[ $rc == 96 && ! -s $tmp/out && -n $(branches) ]] || fail 'uncertain launch was forgotten'
+FCC_CLOUD_TESTS=1 run true; [[ $rc == 75 ]] || fail 'uncertain launch lost its slot'

@@ -4,6 +4,7 @@
 #   fcc-cloud swarm -f FILE   one row `NAME | ACCESS,model=M,time=S | @task.md`, started from the repository in the current folder
 #   fcc-cloud doctor | check | status | result ID | fetch ID | stop ID | clean ID
 #   fcc-cloud test [-s COMMIT] [-t SECONDS] "COMMAND"   run one command there and wait: its output, its exit code
+#   fcc-cloud test --detach [-s COMMIT] [-t SECONDS] "COMMAND"   return a session receipt, not a test result
 #   fcc-cloud test --day [N]   how many tests have started today and how many may; with N this many from now on
 #
 # Real Claude, on the quota of the signed-in account; the machine itself costs nothing extra. A session has its own machine
@@ -90,11 +91,13 @@ pull() {  # ID
 }
 
 # The state of a job, from its branch. A finished one stays as it is.
+detached() { [[ -f $ROOT/$1/detach ]]; }
+
 refresh() {  # ID → state; 96: no answer
   local id=$1 dir=$ROOT/$1 state="" rc=0
   [[ ! -s $dir/state ]] || { cat "$dir/state"; return 0; }
   # A test is watched by its own caller, so that nobody else asks GitHub for it.
-  if [[ $(get "$id" kind) == test && ${WATCHED:-} != "$id" ]]; then alive "$id" && echo running || echo lost; return 0; fi
+  if [[ $(get "$id" kind) == test && ${WATCHED:-} != "$id" ]] && ! detached "$id"; then alive "$id" && echo running || echo lost; return 0; fi
   if [[ -e $dir/queued ]]; then
     if (( $(date +%s) - $(sed -n 's/^started=//p' "$dir/job" | head -n 1) > 43200 )); then rm -f "$dir/queued"; echo lost | tee "$dir/state"; else echo queued; fi
     return 0
@@ -129,8 +132,16 @@ cmd_status() {
 running_jobs() {  # [test]
   local d n=0
   for d in "$ROOT"/*/; do
+    d=${d%/}
     [[ -f $d/job && ! -s $d/state && ! -e $d/queued && $(get "$(basename "$d")" kind) == "${1:-}" ]] || continue
-    [[ ${1:-} != test ]] || alive "$(basename "$d")" || continue   # nobody waits for it any more
+    if [[ ${1:-} == test ]]; then
+      if detached "${d##*/}"; then
+        # Bound the slot even when GitHub is unreachable during every sweep.
+        (( $(date +%s) <= $(get "${d##*/}" started) + $(get "${d##*/}" time) + 900 )) || continue
+      else
+        alive "${d##*/}" || continue
+      fi
+    fi
     n=$((n + 1))
   done
   echo "$n"
@@ -180,11 +191,23 @@ launch() {  # ID → 0 started, 75 later, 1 refused
     done
     wait "$pid"; rc=$?
   fi
-  session=$(grep -aoE 'claude\.ai/code/session_[A-Za-z0-9]+' "$dir/start.log" | head -n 1); session=${session##*/}
-  if [[ -z $session ]]; then
-    [[ $rc == 75 ]] || return 1
-    touch "$dir/queued"; return 75
+  if detached "$1"; then
+    session=$(grep -aoE 'claude\.ai/code/session_[A-Za-z0-9]+([?[:space:]#]|$)' "$dir/start.log" | head -n 1)
+    session=${session##*/}; session=${session%%[?[:space:]#]*}
+  else
+    session=$(grep -aoE 'claude\.ai/code/session_[A-Za-z0-9]+' "$dir/start.log" | head -n 1); session=${session##*/}
   fi
+  if [[ -z $session ]]; then
+    # Distinguish an explicit login/capacity refusal from a lost receipt.
+    if (( rc == 1 )) && grep -aqE 'Error: (not signed in|Cloud sessions need a claude\.ai sign-in)' "$dir/start.log"; then
+      return 1
+    fi
+    if detached "$1" && (( rc != 75 )); then return 96; fi
+    [[ $rc == 75 ]] || return 1
+    [[ $(get "$1" kind) == test ]] || touch "$dir/queued"
+    return 75
+  fi
+  if detached "$1"; then echo "started=$(date +%s)" >> "$dir/job" || return 1; fi
   echo "session=$session" >> "$dir/job"
 }
 why_not() { sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g' "$ROOT/$1/start.log" | LC_ALL=C tr -d '\000-\010\013-\037\177' | grep -v '^[[:space:]]*$' | tail -n 5; }
@@ -434,6 +457,23 @@ sweep_tests() {
   local d id
   for d in "$ROOT"/*/; do
     id=$(basename "$d"); [[ $id =~ $ID && $(get "$id" kind) == test ]] || continue
+    alive "$id" && continue
+    if detached "$id"; then
+      # The remote session owns this branch. Retain the receipt for a day
+      # and never interpret an absent local caller as cancellation.
+      local age=$(( $(date +%s) - $(get "$id" started) ))
+      if (( age <= $(get "$id" time) + 900 )); then
+        [[ -s $d/state ]] || (
+          flock -n 8 || exit
+          last=$(cat "$d/.polled" 2>/dev/null || echo 0)
+          (( $(date +%s) - last >= 30 )) || exit 0
+          date +%s > "$d/.polled"
+          refresh "$id" >/dev/null
+        ) 8>>"$d/.refresh" || :
+        continue
+      fi
+      (( age > 86400 )) || continue
+    fi
     alive "$id" || arriving "$id" || ( cmd_clean "$id" ) > /dev/null 2>&1 ||
       echo lost 2>/dev/null > "$d/state"   # GitHub or the clone does not answer: it holds no place, and is tried again next time
   done
@@ -467,8 +507,10 @@ take_test() (  # SHA SECONDS → id
 ) 9>> "$ROOT/.lock"
 
 cmd_test() {
+  local detach=0
+  if [[ ${1:-} == --detach ]]; then detach=1; shift; fi
   local NO_RESULT=96 want="" secs=1800 url sha id dir job="" state rc told store nap="" begun=""
-  if [[ ${1:-} == --day && $# -le 2 && ${2:-0} =~ ^[0-9]{1,6}$ ]]; then
+  if [[ $detach == 0 && ${1:-} == --day && $# -le 2 && ${2:-0} =~ ^[0-9]{1,6}$ ]]; then
     # Renamed into place: a test that starts meanwhile never reads half a number.
     [[ -z ${2:-} ]] || { mkdir -p "$ROOT" && echo "$2" > "$ROOT/.day.$$" && mv -f "$ROOT/.day.$$" "$ROOT/.day"; } || die "the number could not be kept in $ROOT/.day"
     dir=$ROOT/.tests-$(date +%F) told=0
@@ -501,12 +543,45 @@ cmd_test() {
       else echo lost > "$dir/state"; fi   # it may still stand there: the next test tries again
       die "the job could not be pushed to GitHub"; }
   test_brief "$id" > "$dir/brief"
+  if (( detach )); then
+    trap 'echo "interrupted; inspect $id before resubmitting" >&2; exit 143' INT TERM HUP
+  fi
   # About three starts at a time: each needs 170 MB of this computer for some seconds. What claude leaves running must not
   # hold the place (7>&-).
-  rc=0; ( flock 7; launch "$id" 7>&- ) 7>> "$ROOT/.start$((RANDOM % 3))" || rc=$?
+  rc=0; (
+    flock 7 || exit 1
+    if (( detach )); then
+      # Reserve only after taking the launch lock, before any remote side
+      # effect. A signal during launch leaves a bounded reservation.
+      alive "$id" && echo "started=$(date +%s)" >> "$dir/job" && touch "$dir/detach" || exit 1
+    fi
+    launch "$id" 7>&- || {
+      status=$?
+      # Reconcile a definite refusal here, even if a signal to the parent
+      # is pending until this subshell exits.
+      if (( detach && status != 96 && status < 128 )) &&
+          ! grep -aqE 'claude\.ai/code/session_[A-Za-z0-9]+' "$dir/start.log"; then
+        rm -f "$dir/detach"
+      fi
+      exit "$status"
+    }
+  ) 7>> "$ROOT/.start$((RANDOM % 3))" || rc=$?
   if (( rc )); then
+    if (( detach )) && detached "$id"; then
+      die "launch uncertain; inspect $id before resubmitting"
+    fi
     why_not "$id" >&2; rm -f "$dir/queued"; ( cmd_clean "$id" ) > /dev/null 2>&1
     (( rc == 75 )) && return 75; die "no cloud session was started"
+  fi
+  if (( detach )); then
+    local session
+    session=$(get "$id" session)
+    [[ $session =~ ^session_[A-Za-z0-9]+$ ]] || die "receipt missing; inspect $id before resubmitting"
+    trap '' PIPE
+    printf 'detached %s %s https://claude.ai/code/%s\n' "$id" "$sha" "$session" ||
+      die "receipt not delivered; inspect $id before resubmitting"
+    trap - INT TERM HUP PIPE
+    return 0
   fi
   SECONDS=0 WATCHED=$id
   echo "[fcc-cloud] ${sha:0:12} runs in https://claude.ai/code/$(get "$id" session)" >&2
