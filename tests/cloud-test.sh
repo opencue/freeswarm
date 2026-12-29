@@ -8,7 +8,7 @@ tmp=$(mktemp -d)
 trap 'grep -ohE "/tmp/[0-9]{4}-[0-9]{6}-test-[0-9a-f]{4}" "$tmp/briefs" 2>/dev/null | sort -u | while read -r d; do rm -rf -- "$d" "$d.sh"; done; rm -rf -- "$tmp"' EXIT
 export PATH="$tmp:$(getconf PATH)" HOME=$tmp FCC_WORKER_DIR="$tmp/jobs" FCC_BIN_DIR="$bin" FCC_SESSION_ID=test FAKE=$tmp
 export GIT_CONFIG_GLOBAL="$tmp/gitconfig" FCC_CLAUDE_BIN="$tmp/claude" FCC_CLOUD_ANY_REMOTE=1 FCC_CLOUD_TEST_POLL=1 FCC_CLOUD_TEST_GONE=1
-unset TMUX TMUX_PANE FCC_CLOUD_TESTS FCC_CLOUD_TEST_MODEL CODEX_THREAD_ID CLAUDE_CONFIG_DIR
+unset TMUX TMUX_PANE FCC_CLOUD_TESTS FCC_CLOUD_TESTS_DAY FCC_CLOUD_TEST_MODEL CODEX_THREAD_ID CLAUDE_CONFIG_DIR
 printf '[user]\n name = t\n email = t@t\n[init]\n defaultBranch = main\n' > "$tmp/gitconfig"
 fail() { echo "FAIL: $*"; exit 1; }
 branches() { git ls-remote origin 'refs/heads/fcc-cloud/*'; }
@@ -80,7 +80,9 @@ echo "ok: no result is never a pass"
 "$worker" test "touch $tmp/began; until [ -e $tmp/go-on ]; do sleep .2; done; touch $tmp/ended" > /dev/null 2> "$tmp/began.err" & pid=$!
 for _ in $(seq 100); do [[ ! -e $tmp/began ]] || break; sleep .2; done; [[ -e $tmp/began ]] || fail "it did not begin"
 FCC_CLOUD_TESTS=1 run true; [[ $rc == 75 ]] && grep -q 'no place now: 1 tests' "$tmp/err" || fail "no place: $rc"
-FCC_CLOUD_TESTS=2 run 'echo beside'; [[ $rc == 0 ]] || fail "a second place: $rc"
+used=$(cat "$FCC_WORKER_DIR"/.cloud/.tests-20* | wc -l); starts=$(grep -c -- '--cloud' "$tmp/briefs")
+FCC_CLOUD_TESTS_DAY=$used run true; [[ $rc == 75 && $(grep -c -- '--cloud' "$tmp/briefs") == "$starts" ]] && grep -q "no more tests today: all $used" "$tmp/err" || fail "the end of the day: $rc $(cat "$tmp/err")"
+FCC_CLOUD_TESTS=2 FCC_CLOUD_TESTS_DAY=$((used + 1)) run 'echo beside'; [[ $rc == 0 ]] || fail "a second place: $rc"
 id=$(basename "$(ls -d "$FCC_WORKER_DIR"/.cloud/*-test-*)")
 kill "$pid"; wait "$pid" 2>/dev/null || true
 for _ in $(seq 50); do [[ -n $(ls "$FCC_WORKER_DIR/.cloud") ]] || break; sleep .2; done

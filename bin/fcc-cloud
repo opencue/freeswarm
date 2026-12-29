@@ -10,7 +10,7 @@
 # There is no documented way to read a session's answer from a script, so the worker pushes it: branch fcc-cloud/ID, whose
 # newest commit says `FCC-CLOUD ID done|failed` and holds the report. Nothing of it is applied or merged here.
 #   FCC_CLOUD_MAX    cloud jobs that run at a time (default 6); the rest wait as `queued`, in the order they came
-#   FCC_CLOUD_TESTS  tests that run at a time (default 25), beside those jobs; FCC_CLOUD_TEST_MODEL their model (default haiku)
+#   FCC_CLOUD_TESTS  tests that run at a time (default 25), beside those jobs; FCC_CLOUD_TESTS_DAY  that start in a day (default 300); FCC_CLOUD_TEST_MODEL their model (default haiku)
 #   FCC_CLAUDE_BIN   the claude program (default ~/.local/bin/claude, never a wrapper that rebuilds its login)
 set -uo pipefail
 ROOT=${FCC_WORKER_DIR:-${FCC_HOME:-$HOME/.fcc}/workers}/.cloud
@@ -373,12 +373,16 @@ sweep_tests() {
 take_test() (  # SHA SECONDS → id
   flock 9
   max=${FCC_CLOUD_TESTS:-25}; [[ $max =~ ^[1-9][0-9]*$ ]] || max=25
-  (( $(running_jobs test) < max )) || exit 75
+  (( $(running_jobs test) < max )) || { echo "[fcc-cloud] no place now: $max tests run already" >&2; exit 75; }
+  # Each start costs the plan about 31,000 tokens, so a day has an end: something that starts tests again and again stops here.
+  day=${FCC_CLOUD_TESTS_DAY:-300} book=$ROOT/.tests-$(date +%F); [[ $day =~ ^[0-9]+$ ]] || day=300
+  n=$(grep -c . "$book" 2>/dev/null); (( ${n:-0} < day )) || { echo "[fcc-cloud] no more tests today: all $day are used up (FCC_CLOUD_TESTS_DAY)" >&2; exit 75; }
   id=$(printf '%s-test-%04x' "$(date +%m%d-%H%M%S)" $((RANDOM * 2 + RANDOM % 2)))
   mkdir "$ROOT/$id" || exit 96
   printf 'kind=test\nname=test\ncaller=%s\nsince=%s\nurl=%s\nstore=%s\ntree=%s\nbase=%s\naccess=read\nmodel=%s\nconfig=%s\ntime=%s\nstarted=%s\n' "$$" "$(since "$$")" "$url" \
     "$store" "$store/fcc-cloud/$id" "$1" "${FCC_CLOUD_TEST_MODEL:-haiku}" "$(profile)" \
     "$2" "$(date +%s)" > "$ROOT/$id/job"
+  echo "$id" >> "$book"; find "$ROOT" -maxdepth 1 -name '.tests-20*' -mtime +30 -delete
   echo "$id"
 ) 9>> "$ROOT/.lock"
 
@@ -392,7 +396,7 @@ cmd_test() {
   store=$(git rev-parse --path-format=absolute --git-common-dir)
   mkdir -p "$ROOT"
   sweep_tests > /dev/null 2>&1 < /dev/null &   # beside the test: a GitHub that is slow for others does not hold it up
-  id=$(take_test "$sha" "$secs") || { rc=$?; echo "[fcc-cloud] no place now: ${FCC_CLOUD_TESTS:-25} tests run already" >&2; return "$rc"; }
+  id=$(take_test "$sha" "$secs") || return $?
   dir=$ROOT/$id; export FCC_CLOUD_OWN=$id
   # Stopped: the record and the branch go, which also makes the session push nothing more.
   trap 'trap "" INT TERM HUP; [[ -z $nap ]] || kill "$nap" 2>/dev/null; setsid -f bash -c '"'"'for _ in 1 2 3; do ! bash "$0" clean "$1" || break; sleep 3; done'"'"' "$0" "$id" > /dev/null 2>&1 < /dev/null; exit 143' INT TERM HUP
