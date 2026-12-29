@@ -145,7 +145,7 @@ PY
   # A machine of another version of the program gets no tests of this one.
   sed -i 's/^version=.*/version=old/' "$cloud"/*-host-*/job; run true; [[ $rc == 0 && $(hosts | wc -l) == 2 ]] || fail "a machine of another version was used: $rc"
   # Nor does one of this clone get the tests of another clone: nobody has said yet whether that folder is to be trusted.
-  close_hosts; run true; git clone -q "$tmp/hub.git" "$tmp/second"; run -d "$tmp/second" true
+  close_hosts; run true; git clone -q "$tmp/hub.git" "$tmp/clone2"; run -d "$tmp/clone2" true
   [[ $rc == 0 && $(hosts | wc -l) == 2 ]] || fail "a machine of another clone was used: $rc $(cat "$tmp/err")"
   # Every push of the machine arrives, and none of its answers.
   # (The caller pushes to an address, the machine to `origin`.)
