@@ -4,6 +4,7 @@
 #   fcc-cloud swarm -f FILE   one row `NAME | ACCESS,model=M,time=S | @task.md`, started from the repository in the current folder
 #   fcc-cloud doctor | check | status | result ID | fetch ID | stop ID | clean ID
 #   fcc-cloud test [-s COMMIT] [-t SECONDS] "COMMAND"   run one command there and wait: its output, its exit code
+#   fcc-cloud test --detach [-s COMMIT] [-t SECONDS] "COMMAND"   return once it has begun there: `detached ID SHA URL`, not its result
 #   fcc-cloud test --day [N]   how many tests have started today and how many may; with N this many from now on
 #
 # Real Claude, on the quota of the signed-in account; the machine itself costs nothing extra. A session has its own machine
@@ -23,6 +24,11 @@ get() { sed -n "s/^$2=//p" "$ROOT/$1/job" 2>/dev/null | tail -n 1; }
 # Does the caller of a test still wait? By number and start, for the number may belong to another program by now.
 since() { awk '{ print $22 }' "/proc/$1/stat" 2>/dev/null; }
 alive() { [[ $(get "$1" kind) == host ]] || { kill -0 "$(get "$1" caller)" 2>/dev/null && [[ $(since "$(get "$1" caller)") == "$(get "$1" since)" ]]; }; }
+detached() { [[ -f $ROOT/$1/detach ]]; }
+# Does a test still hold its place? While its caller waits; a detached one until it has a result, or a quarter of an hour after its time.
+active() {  # ID
+  if detached "$1"; then [[ ! -s $ROOT/$1/state ]] && (( $(date +%s) <= $(get "$1" started) + $(get "$1" time) + 900 )); else alive "$1"; fi
+}
 known() { [[ ${1:-} =~ $ID && -f $ROOT/$1/job ]] || die "unknown job: ${1:-}"; }
 # Sets `as`, the start of a claude command on the account the job was queued with. The window that wakes the line may be on
 # another account: its folder is never used instead.
@@ -95,13 +101,27 @@ pull() {  # ID
     timeout 60 git --git-dir="$store" -c gc.auto=0 -c maintenance.auto=false fetch -q --no-tags --no-write-fetch-head "$(get "$1" url)" "+refs/heads/fcc-cloud/$1:refs/fcc-cloud/$1" 2>/dev/null || return 96
 }
 
+# Once for each test, when its result is first seen: what its machine has used so far, and since when it has been free.
+seen_result() {  # ID
+  local told host at secs
+  told=$(git --git-dir="$(get "$1" store)" log -1 --no-show-signature --format='%at%n%b' "refs/fcc-cloud/$1" 2>/dev/null)
+  grep -q '^exit=' <<< "$told" && ( set -C; : > "$ROOT/$1/seen" ) 2>/dev/null || return 0
+  host=$(get "$1" host)
+  grep -xE 'USAGE( [a-z_]+=[0-9]+)+' <<< "$told" |
+    awk -F'[ =]' -v host="$host" '{ for (i = 2; i < NF; i += 2) if ($i != "messages") n += $(i + 1); printf "%s %d\n", host, n }' >> "$ROOT/.tokens-$(date +%F)"
+  [[ -d $ROOT/$host ]] || return 0
+  # The commit is dated at the start of the test, and may have been seen long after its end.
+  secs=$(sed -nE 's/^seconds=([1-9][0-9]*)$/\1/p' <<< "$told") at=$((${told%%$'\n'*} + ${secs:-0}))
+  (( at <= $(stat -c %Y "$ROOT/$host/last" 2>/dev/null || echo 0) )) || touch -d "@$at" "$ROOT/$host/last"
+}
+
 # The state of a job, from its branch. A finished one stays as it is.
 refresh() {  # ID → state; 96: no answer
   local id=$1 dir=$ROOT/$1 state="" rc=0
   [[ ! -s $dir/state ]] || { cat "$dir/state"; return 0; }
   if [[ $(get "$id" kind) == host ]]; then echo running; return 0; fi
   # A test is watched by its own caller, so that nobody else asks GitHub for it.
-  if [[ $(get "$id" kind) == test && ${WATCHED:-} != "$id" ]]; then alive "$id" && echo running || echo lost; return 0; fi
+  if [[ $(get "$id" kind) == test && ${WATCHED:-} != "$id" ]] && ! detached "$id"; then alive "$id" && echo running || echo lost; return 0; fi
   if [[ -e $dir/queued ]]; then
     if (( $(date +%s) - $(sed -n 's/^started=//p' "$dir/job" | head -n 1) > 43200 )); then rm -f "$dir/queued"; echo lost | tee "$dir/state"; else echo queued; fi
     return 0
@@ -113,7 +133,7 @@ refresh() {  # ID → state; 96: no answer
   # A quarter of an hour after its time without an answer nothing more is expected, also when GitHub cannot be asked:
   # a job of a repository that is gone must not hold its place for ever. `result` still looks once more.
   if [[ -z $state ]] && (( $(date +%s) - $(get "$id" started) > $(get "$id" time) + 900 )); then state=lost; fi
-  [[ -z $state ]] || { echo "$state" | tee "$dir/state"; return 0; }
+  [[ -z $state ]] || { ! detached "$id" || seen_result "$id"; echo "$state" | tee "$dir/state"; return 0; }
   echo running; return "$rc"
 }
 
@@ -123,7 +143,7 @@ cmd_status() {
   for d in "$ROOT"/*/; do
     id=$(basename "$d"); [[ $id =~ $ID && -f $d/job ]] || continue
     [[ $(get "$id" kind) != host ]] || continue
-    rc=0 open=1; [[ ! -s $d/state && $(get "$id" kind) != test ]] || open=0   # GitHub is asked about the open jobs only
+    rc=0 open=1; [[ ! -s $d/state ]] && { [[ $(get "$id" kind) != test ]] || detached "$id"; } || open=0   # GitHub is asked about the open jobs only
     asked=$((asked + open))
     state=$(refresh "$id") || rc=$?
     (( rc )) || answered=$((answered + open))
@@ -137,8 +157,9 @@ cmd_status() {
 running_jobs() {  # [test]
   local d n=0
   for d in "$ROOT"/*/; do
+    d=${d%/}
     [[ -f $d/job && ! -s $d/state && ! -e $d/queued && $(get "$(basename "$d")" kind) == "${1:-}" ]] || continue
-    [[ ${1:-} != test ]] || alive "$(basename "$d")" || continue   # nobody waits for it any more
+    [[ ${1:-} != test ]] || active "${d##*/}" || continue   # nobody waits for it any more
     n=$((n + 1))
   done
   echo "$n"
@@ -618,7 +639,7 @@ look() {
   local d id h now
   now=$(date +%s) open=0 tests=0
   for d in "$ROOT"/*-test-*/; do
-    id=$(basename "$d"); [[ $id =~ $ID && $(get "$id" kind) == test ]] && alive "$id" || continue
+    id=$(basename "$d"); [[ $id =~ $ID && $(get "$id" kind) == test ]] && active "$id" || continue
     h=$(get "$id" host); [[ -z $h ]] || load[$h]=$(( ${load[$h]:-0} + 1 ))
     [[ -s $d/state ]] || tests=$((tests + 1))
   done
@@ -637,8 +658,19 @@ sweep_tests() {
   for d in "$ROOT"/*/; do
     id=$(basename "$d"); [[ $id =~ $ID ]] || continue
     case $(get "$id" kind) in
-      test) alive "$id" || arriving "$id" || ( cmd_clean "$id" ) > /dev/null 2>&1 ||
-        echo lost 2>/dev/null > "$d/state" ;;   # GitHub or the clone does not answer: it holds no place, and is tried again next time
+      test)
+        if detached "$id"; then
+          # It has no caller: GitHub is asked for it here, and its record is kept for a day.
+          if (( $(date +%s) - $(get "$id" started) > 86400 )); then ( cmd_clean "$id" ) > /dev/null 2>&1
+          elif active "$id"; then
+            ( flock -n 8 || exit 0
+              (( $(date +%s) - $(cat "$d/.polled" 2>/dev/null || echo 0) >= 30 )) || exit 0
+              date +%s > "$d/.polled"; refresh "$id" ) > /dev/null 2>&1 8>> "$d/.refresh"
+          fi
+        else
+          alive "$id" || arriving "$id" || ( cmd_clean "$id" ) > /dev/null 2>&1 ||
+            echo lost 2>/dev/null > "$d/state"   # GitHub or the clone does not answer: it holds no place, and is tried again next time
+        fi ;;
       host) [[ ! -s $d/state ]] || ( cmd_clean "$id" ) > /dev/null 2>&1 ;;
     esac
   done
@@ -728,7 +760,7 @@ busy_elsewhere() {
   local f other
   for f in "$ROOT"/*-test-*-${host##*-}/begun; do
     other=${f%/*}
-    [[ -f $f && $other != "$dir" && ! -s $other/state ]] && alive "${other##*/}" && return 0
+    [[ -f $f && $other != "$dir" && ! -s $other/state ]] && active "${other##*/}" && return 0
   done
   return 1
 }
@@ -747,6 +779,8 @@ day_tokens() {
 }
 
 cmd_test() {
+  local detach=0
+  if [[ ${1:-} == --detach ]]; then detach=1; shift; fi
   local NO_RESULT=96 want="" secs=1800 url sha id dir job="" state rc told store nap="" begun=""
   local -A load=()
   local -a machines=()
@@ -756,7 +790,7 @@ cmd_test() {
   [[ $beat =~ ^[1-9][0-9]*$ ]] || beat=120
   [[ $per =~ ^[1-9][0-9]*$ ]] || per=5
   [[ $limit =~ ^[1-9][0-9]*$ ]] || limit=5
-  if [[ ${1:-} == --day && $# -le 2 && ${2:-0} =~ ^[0-9]{1,6}$ ]]; then
+  if [[ $detach == 0 && ${1:-} == --day && $# -le 2 && ${2:-0} =~ ^[0-9]{1,6}$ ]]; then
     # Renamed into place: a test that starts meanwhile never reads half a number.
     [[ -z ${2:-} ]] || { mkdir -p "$ROOT" && echo "$2" > "$ROOT/.day.$$" && mv -f "$ROOT/.day.$$" "$ROOT/.day"; } || die "the number could not be kept in $ROOT/.day"
     dir=$ROOT/.tests-$(date +%F) told=0
@@ -774,7 +808,7 @@ cmd_test() {
     if [[ $1 == -s ]]; then want=$2; else secs=$2; fi; shift 2
   done
   # No command begins with a dash: `test --help` must not start a session.
-  [[ $# == 1 && -n $1 && $1 != -* && $secs =~ ^[1-9][0-9]{0,5}$ ]] || die 'usage: fcc-cloud test [-s COMMIT] [-t SECONDS] "COMMAND" | --day [N]'
+  [[ $# == 1 && -n $1 && $1 != -* && $secs =~ ^[1-9][0-9]{0,5}$ ]] || die 'usage: fcc-cloud test [--detach] [-s COMMIT] [-t SECONDS] "COMMAND" | --day [N]'
   cmd_check "$want"
   store=$(git rev-parse --path-format=absolute --git-common-dir)
   mkdir -p "$ROOT"
@@ -783,7 +817,8 @@ cmd_test() {
   notes=$(profile 2>&1)
   config=${notes##*$'\n'}; notes=${notes%"$config"} account=$(whose "$config")
   for attempt in 0 1 2 3; do
-    choice=$(take_test "$attempt") || return $?
+    # A detached test that is over may still hold the place nobody got: the next caller finds it free.
+    choice=$(take_test "$attempt") || { rc=$?; (( rc != 75 )) || sweep_tests > /dev/null 2>&1 < /dev/null & return "$rc"; }
     read -r id host new <<< "$choice"
     # Beside the test: a GitHub that is slow for others does not hold it up. A new machine may have taken the place of another.
     (( attempt && ! new )) || sweep_tests > /dev/null 2>&1 < /dev/null &
@@ -819,6 +854,16 @@ cmd_test() {
         ! git --git-dir="$store" log -2 --no-show-signature --format=%b "refs/fcc-cloud/$id" | grep -qx alone=1 || echo lost > "$ROOT/$host/state"
         echo "[fcc-cloud] ${sha:0:12} has begun there" >&2
       fi
+      if (( detach )) && [[ -n $begun && $state =~ ^(running|done|failed)$ ]]; then
+        # From here on it goes on without its caller: a signal ends the wait for the receipt, not the test.
+        trap 'echo "interrupted; inspect $id before resubmitting" >&2; exit 143' INT TERM HUP
+        touch "$dir/detach" && echo "started=$(date +%s)" >> "$dir/job" || die "the test could not be let go"
+        seen_result "$id"   # it may be over already
+        trap '' PIPE
+        printf 'detached %s %s https://claude.ai/code/%s\n' "$id" "$sha" "$session" || die "receipt not delivered; inspect $id before resubmitting"
+        trap - INT TERM HUP PIPE
+        return 0
+      fi
       [[ $state == running ]] || break 2
       # A machine without a sign of life for minutes is gone, and its tests with it.
       if [[ -n $begun ]] && (( SECONDS - asked >= beat / 2 )); then
@@ -848,8 +893,7 @@ cmd_test() {
   done
   told=$(git --git-dir="$store" log -1 --no-show-signature --format=%b "refs/fcc-cloud/$id" 2>/dev/null)
   rc=$(sed -nE 's/^exit=(0|[1-9][0-9]{0,2})$/\1/p' <<< "$told")
-  grep -xE 'USAGE( [a-z_]+=[0-9]+)+' <<< "$told" |
-    awk -F'[ =]' -v host="$host" '{ for (i = 2; i < NF; i += 2) if ($i != "messages") n += $(i + 1); printf "%s %d\n", host, n }' >> "$ROOT/.tokens-$(date +%F)"
+  seen_result "$id"
   if [[ $rc =~ ^[0-9]+$ && $state == $( (( rc )) && echo failed || echo done) ]] && (( rc < 256 )) && [[ $(sed -n 's/^head=//p' <<< "$told") == "$sha" ]] &&
     [[ $(git --git-dir="$store" log -1 --no-show-signature --format='%P %s' "refs/fcc-cloud/$id~1") == "$job FCC-CLOUD $id started" ]] &&
     git --git-dir="$store" cat-file blob "refs/fcc-cloud/$id:log" > "$dir/log" 2>/dev/null; then
@@ -868,9 +912,11 @@ cmd_test() {
 cmd_result() {
   known "$1"
   local store; store=$(get "$1" store)
-  case $(cat "$ROOT/$1/state" 2>/dev/null) in lost|stopped) pull "$1" ;; esac   # it may have answered after all
+  ! detached "$1" || refresh "$1" > /dev/null   # nobody else may have asked yet
+  case $(cat "$ROOT/$1/state" 2>/dev/null) in lost|stopped) pull "$1"; ! detached "$1" || seen_result "$1" ;; esac   # it may have answered after all
   git --git-dir="$store" log -1 --no-show-signature --format=%b "refs/fcc-cloud/$1" 2>/dev/null | LC_ALL=C tr -d '\000-\010\013-\037\177'
   (( ! PIPESTATUS[0] )) || { echo "(no answer came back)"; [[ -n $(get "$1" session) || ! -f $ROOT/$1/start.log ]] || why_not "$1"; }
+  ! detached "$1" || git --git-dir="$store" cat-file blob "refs/fcc-cloud/$1:log" 2>/dev/null | LC_ALL=C tr -d '\000-\010\013-\037\177'   # its output
   [[ -z $(get "$1" session) ]] || echo "session: https://claude.ai/code/$(get "$1" session)"
 }
 
@@ -924,7 +970,7 @@ cmd_clean() {
   if [[ $(get "$1" kind) == host && ${FCC_CLOUD_OWN:-} != "$1" ]]; then
     for d in "$ROOT"/*-test-*-${1##*-}; do
       id=${d##*/}
-      [[ -f $d/job && $(get "$id" host) == "$1" ]] && alive "$id" && die "$1 still runs a test" 1
+      [[ -f $d/job && $(get "$id" host) == "$1" ]] && active "$id" && die "$1 still runs a test" 1
     done
   fi
   store=$(get "$1" store)

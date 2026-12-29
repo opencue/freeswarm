@@ -56,6 +56,7 @@ cat > "$tmp/claude" <<'STUB'
 [ ! -e "$FAKE/theme" ] || { echo "Choose the text style"; sleep 15; exit 1; }
 [ ! -e "$FAKE/trust" ] || { echo "trust this folder"; sleep 15; exit 1; }
 [ ! -e "$FAKE/full" ] || exit 75
+[ ! -e "$FAKE/no-receipt" ] || exit 0
 printf '%s %s %s %s\n' "$1" "$2" "$3" "$(basename "$(git branch --show-current)")" >> "$FAKE/briefs"; echo "${CLAUDE_CONFIG_DIR:-none}" > "$FAKE/profile"
 line=$(grep -m1 '^  bash run.sh$' <<< "$*")
 if [ ! -e "$FAKE/silent" ]; then
@@ -356,3 +357,60 @@ host=$(basename "$(ls -d "$cloud"/*-host-*)")
 soon '[[ -e /fcc-cloud/$host/end ]]' || fail "idle machine stayed"
 run --day; [[ $rc == 0 && -z $(branches) && ! -d $cloud/$host && $(git worktree list | wc -l) == 1 ]] || fail "idle record stayed"
 echo "ok: idle machine ends and is cleaned"
+
+# --detach: until the test has begun it is a test like any other.
+nothing() { [[ -z $(branches) && -z $(ls "$cloud") ]]; }
+touch "$tmp/full"; run --detach true; rm "$tmp/full"
+[[ $rc == 75 && ! -s $tmp/out ]] && nothing || fail "detached rejection left a job: $rc $(cat "$tmp/err")"
+touch "$tmp/refuse"; run --detach true; rm "$tmp/refuse"
+[[ $rc == 96 && ! -s $tmp/out ]] && nothing && grep -q 'not signed in' "$tmp/err" || fail "detached login refusal: $rc $(cat "$tmp/err")"
+touch "$tmp/no-receipt"; run --detach true; rm "$tmp/no-receipt"
+[[ $rc == 96 && ! -s $tmp/out && -z $(tests) ]] && nothing || fail "a session that never confirms left something: $rc $(cat "$tmp/err")"
+rc=0; "$worker" test --detach 'sleep 30' 2> "$tmp/broken" | head -c0 || rc=${PIPESTATUS[0]}
+[[ $rc == 96 ]] && grep -q 'receipt not delivered; inspect' "$tmp/broken" || fail "lost receipt on a closed pipe: $rc $(cat "$tmp/broken")"
+lost=$(sed -n 's/.*receipt not delivered; inspect \([^ ]*\) before.*/\1/p' "$tmp/broken")
+[[ -f $cloud/$lost/detach && -n $(tests) ]] || fail "the test with the lost receipt is gone"
+bash "$bin/fcc-cloud" clean "$lost" || fail "cannot clean after a lost receipt"
+close_hosts
+# It shares its machine, holds its place, and the machine stays while only it runs.
+run --detach -s "$(git rev-parse HEAD)" "until [ -e $tmp/d-go ]; do sleep .2; done; echo detached"
+read -r mode id head url < "$tmp/out"
+[[ $rc == 0 && $(wc -l < "$tmp/out") == 1 && $mode == detached && $head == "$(git rev-parse HEAD)" && $url == https://claude.ai/code/session_* ]] || fail "no receipt: $rc $(cat "$tmp/out" "$tmp/err")"
+host=$(basename "$(ls -d "$cloud"/*-host-*)") starts=$(wc -l < "$tmp/briefs")
+counted() { grep -c "^$host " "$cloud/.tokens-$(date +%F)" 2> /dev/null || true; }
+before=$(counted)
+FCC_CLOUD_TESTS=1 run true; [[ $rc == 75 ]] || fail "a detached test lost its place: $rc"
+bash "$bin/fcc-cloud" status | grep -q "^$id[[:space:]]running" || fail "a detached test is not running"
+run 'echo beside'; [[ $rc == 0 && $(hosts | wc -l) == 1 && $(wc -l < "$tmp/briefs") == "$starts" ]] || fail "no shared machine: $rc $(cat "$tmp/err")"
+sed -i 's/^idle=.*/idle=1/' "$cloud/$host/job"; touch -d '1 minute ago' "$cloud/$host/last"
+run --day; grep -qx '1 machines open, 1 tests on them' "$tmp/out" && [[ ! -s $cloud/$host/state ]] || fail "the machine of a detached test was closed: $(cat "$tmp/out")"
+! bash "$bin/fcc-cloud" clean "$host" 2> /dev/null || fail "the machine of a detached test was cleaned"
+sed -i 's/^idle=.*/idle=600/' "$cloud/$host/job"; touch "$cloud/$host/last"
+touch "$tmp/d-go"
+soon 'bash "$bin/fcc-cloud" status | grep -q "^$id[[:space:]]done"' || fail "missing detached result"
+for _ in 1 2; do bash "$bin/fcc-cloud" result "$id" > "$tmp/out"; done
+grep -qx 'exit=0' "$tmp/out" && grep -qx detached "$tmp/out" || fail "result of a detached test: $(cat "$tmp/out")"
+[[ $(counted) == $((before + 2)) ]] || fail "its tokens count once: $before, then $(counted)"
+FCC_CLOUD_TESTS=1 run true; [[ $rc == 0 && -f $cloud/$id/state ]] || fail "a finished detached test holds its place, or is gone: $rc"
+bash "$bin/fcc-cloud" clean "$id" || fail "cleaning a detached test"
+for pair in '0 done' '7 failed'; do
+  read -r code expected <<< "$pair"
+  run --detach "echo said; exit $code"; [[ $rc == 0 ]] || fail "detached exit $code: $rc $(cat "$tmp/err")"
+  read -r mode id head url < "$tmp/out"
+  soon 'bash "$bin/fcc-cloud" status | grep -q "^$id[[:space:]]$expected"' || fail "missing detached result: $expected"
+  bash "$bin/fcc-cloud" result "$id" > "$tmp/out"
+  grep -qx "exit=$code" "$tmp/out" && grep -qx said "$tmp/out" || fail "result $code: $(cat "$tmp/out")"
+  run true; [[ -f $cloud/$id/state ]] || fail "a detached result is not kept"
+  bash "$bin/fcc-cloud" clean "$id" && [[ ! -d $cloud/$id ]] || fail "cleaning a detached result"
+done
+run --detach 'sleep 60'; [[ $rc == 0 ]] || fail "detached: $rc $(cat "$tmp/err")"
+read -r mode id head url < "$tmp/out"
+expired=$cloud/$id
+sed -i "s/^started=.*/started=$(($(date +%s) - 3600))/" "$expired/job"; echo 0 > "$expired/.polled"
+FCC_CLOUD_TESTS=1 run true; [[ $rc == 0 ]] || fail "an expired detached test holds its place: $rc $(cat "$tmp/err")"
+[[ -f $expired/job && $(cat "$expired/.polled") == 0 ]] || fail "an expired detached test is gone before a day, or still asked for"
+sed -i 's/^started=.*/started=1/' "$expired/job"
+run true; soon '[[ ! -d $expired ]]' || fail "a detached test stays after a day"
+soon only_hosts || fail "a detached test left something"
+close_hosts
+echo "ok: detached tests go on without their caller"
