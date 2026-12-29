@@ -578,6 +578,7 @@ cmd_doctor() {
   git rev-parse --verify HEAD >/dev/null 2>&1 && git diff-index --quiet HEAD -- ||
     { echo "commit tracked changes first"; rc=1; }
   config=$(profile 2>/dev/null)
+  [[ -z $config || -d $config ]] || { echo "the account folder of this job is gone: $config"; return 1; }
   python3 -I - "${store%/.git}" "$config" <<'PY' || rc=1
 import json, pathlib, sys
 repo, config = sys.argv[1:]
@@ -1224,6 +1225,13 @@ cmd_test() {
 }
 
 # The text comes from another machine: without control characters, which a terminal would obey.
+# 0 = the branch of the job holds changes of its worker; nothing is asked of GitHub.
+partial() {  # ID
+  local rc=0
+  git --git-dir="$(get "$1" store)" diff --quiet "$(get "$1" base)" "refs/fcc-cloud/$1" -- 2>/dev/null || rc=$?
+  (( rc == 1 ))
+}
+
 cmd_result() {
   known "$1"
   local store; store=$(get "$1" store)
@@ -1234,6 +1242,8 @@ cmd_result() {
   git --git-dir="$store" log -1 --no-show-signature --format=%b "refs/fcc-cloud/$1" 2>/dev/null | LC_ALL=C tr -d '\000-\010\013-\037\177'
   (( ! PIPESTATUS[0] )) || { echo "(no answer came back)"; [[ -n $(get "$1" session) || ! -f $ROOT/$1/start.log ]] || why_not "$1"; }
   ! detached "$1" || git --git-dir="$store" cat-file blob "refs/fcc-cloud/$1:log" 2>/dev/null | LC_ALL=C tr -d '\000-\010\013-\037\177'   # its output
+  [[ $(cat "$ROOT/$1/state" 2>/dev/null) != lost || -n $(get "$1" kind) ]] || ! partial "$1" ||
+    printf 'partial work is on the branch fcc-cloud/%s; fetch it with: git fetch origin fcc-cloud/%s\n' "$1" "$1"
   [[ -z $(get "$1" session) ]] || echo "session: https://claude.ai/code/$(get "$1" session)"
   to_page "$1"   # again: a late answer, or a store that was full
 }
@@ -1364,5 +1374,6 @@ case ${1:-} in
   check) cmd_check ;;
   doctor) cmd_doctor ;;
   status) cmd_status ;;
+  partial) known "${2:-}"; partial "$2" ;;
   *) sed -n '2,26p' "$0"; exit 2 ;;
 esac; exit   # read at once: the file may be replaced while a test runs

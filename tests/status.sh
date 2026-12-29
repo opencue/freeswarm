@@ -48,3 +48,13 @@ again=$(status)
 [[ $again == *"b "*"running "* ]] || fail "restarted worker ignored: $again"
 [[ $again == *"thing a"* && $again != *half* ]] || fail "half-written line used: $again"
 echo "ok: changes"
+
+# Held back by the memory gate (exit 75): not a failure, and it can be retried.
+worker held 75
+printf 'session=test\nwaiting_reason=low memory: 500 MiB free, needs 3072\n' >>"$FCC_WORKER_DIR/held/meta"
+[[ $(FCC_LANG=en status) == *"held "*"no-memory (low memory: 500 MiB free, needs 3072; held back for lack of memory, can be retried)"* ]] ||
+  fail "held back in status: $(status)"
+rm -r "$FCC_WORKER_DIR"/{a,b,c,d}
+hud=$(echo '{"session_id":"test"}' | FCC_LANG=en NO_COLOR=1 COLUMNS=160 bin/claude-fcc-hud)
+[[ $hud == *"1 held back: low memory"* && $hud == *"held back: low memory, can be retried"* && $hud != *failed* ]] || fail "held back in the HUD: $hud"
+echo "ok: held back for memory"
