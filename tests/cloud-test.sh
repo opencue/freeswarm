@@ -86,13 +86,14 @@ used=$(cat "$FCC_WORKER_DIR"/.cloud/.tests-20* | wc -l); starts=$(grep -c -- '--
 FCC_CLOUD_TESTS_DAY=$used run true; [[ $rc == 75 && $(grep -c -- '--cloud' "$tmp/briefs") == "$starts" ]] && grep -q "no more tests today: all $used" "$tmp/err" || fail "the end of the day: $rc $(cat "$tmp/err")"
 FCC_CLOUD_TESTS=2 FCC_CLOUD_TESTS_DAY=$((used + 1)) run 'echo beside'; [[ $rc == 0 ]] || fail "a second place: $rc"
 id=$(basename "$(ls -d "$FCC_WORKER_DIR"/.cloud/*-test-*)")
+for _ in $(seq 100); do ! grep -q 'has begun there$' "$tmp/began.err" || break; sleep .2; done
+grep -q 'has begun there$' "$tmp/began.err" || fail "nobody was told that it began"
 kill "$pid"; wait "$pid" 2>/dev/null || true
 for _ in $(seq 50); do [[ -n $(ls "$FCC_WORKER_DIR/.cloud") ]] || break; sleep .2; done
 [[ -z $(branches) && -z $(ls "$FCC_WORKER_DIR/.cloud") ]] || fail "a stopped test left something"
 for _ in $(seq 50); do ! grep -qs 'stopped: nobody waits' "/tmp/$id/end" || break; sleep .2; done
 grep -q 'stopped: nobody waits' "/tmp/$id/end" || fail "it goes on in the cloud"
 touch "$tmp/go-on"; sleep 1; [[ ! -e $tmp/ended && -z $(branches) ]] || fail "the session brought the branch back, or the command went on"
-grep -q 'has begun there$' "$tmp/began.err" || fail "nobody was told that it began"
 echo "ok: places, and a stopped test"
 
 # Its branch is deleted by somebody: nothing can come any more, so the caller does not wait until its time is over.
