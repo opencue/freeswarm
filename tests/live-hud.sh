@@ -6,6 +6,26 @@ trap 'rm -rf -- "$tmp"' EXIT
 export HOME="$tmp" FCC_WORKER_DIR="$tmp/workers" FCC_LANG=en NO_COLOR=1 COLUMNS=110
 export FCC_HUD_INPUT_USD_PER_M=2 FCC_HUD_OUTPUT_USD_PER_M=4 CODEX_THREAD_ID=s
 unset FCC_SESSION_ID FCC_HOME FCC_HUD_ALL FCC_HUD_FORCE_ALIVE TMUX TMUX_PANE
+[[ $(bin/codex-free-swarm planner status) == *"planner: disabled"* ]]
+mkdir -p "$HOME/.config/freeswarm"
+echo enabled > "$HOME/.config/freeswarm/planner"
+[[ $(bin/codex-free-swarm planner status) == *"planner: enabled"* ]]
+[[ $(bin/codex-free-swarm --lean planner status) == *"planner: disabled"* ]]
+# Under planner mode, an explicit free row must fail offline without
+# consulting accounts or silently trying a subscription.
+(
+  export PATH="$tmp/offline:$PATH" FCC_BIN_DIR="$tmp/offline"
+  mkdir "$FCC_BIN_DIR"
+  for cmd in systemctl curl; do ln -s /bin/false "$FCC_BIN_DIR/$cmd"; done
+  ln -s /bin/true "$FCC_BIN_DIR/claude"
+  export FCC_CLAUDE_BIN="$FCC_BIN_DIR/claude"
+  echo 'import os; open(os.path.join(os.environ["HOME"], "unexpected-account"), "w").close()' > "$FCC_BIN_DIR/fcc-accounts"
+  echo "free | pinned | $tmp | read | Find the heading" > "$tmp/pinned"
+  if bin/codex-free-swarm "$tmp/pinned" > "$tmp/pin.log" 2>&1; then exit 1; fi
+  grep -q 'fcc-server is not running' "$tmp/pin.log"
+  [[ ! -e $tmp/unexpected-account ]]
+)
+rm "$HOME/.config/freeswarm/planner"
 epoch=$(date +%s)
 wave=777-$epoch
 w=$FCC_WORKER_DIR/abc
@@ -28,6 +48,30 @@ cp "$w/out.json" "$FCC_WORKER_DIR/other/"
 [[ $(bin/codex-free-swarm hud history) == *"1/1 ok"* ]]
 [[ $(bin/codex-free-swarm hud stats) == *"Worker abc · 1/1 ok"* ]]
 [[ $(bin/codex-free-swarm hud usage) == *'Last 7 days: 3,000 tok · 1/1 reported · ≈$0.010 saved'* ]]
+paid=$FCC_WORKER_DIR/overflow
+mkdir "$paid"
+sed 's/kind=lean/kind=planned/' "$w/meta" > "$paid/meta"
+echo $$ > "$paid/pid"
+FCC_HUD_FOCUS=overflow frame | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+assert "Routing" in d["card"]["head"] and "gpt-oss" not in d["card"]["head"], d'
+cp "$w/exit" "$w/out.json" "$paid/"
+printf 'phase=claude\nplanned_route=codex\n' >> "$paid/meta"
+FCC_HUD_FOCUS=overflow frame | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+assert "Codex" in d["card"]["head"] and "subscription" in str(d["card"]["fields"]), d'
+usage=$(bin/codex-free-swarm hud usage)
+[[ $usage == *"6,000 tok · 2/2 reported · ≈\$0.010 saved"* && $usage == *"Codex: 3,000"* ]]
+[[ $(bin/codex-free-swarm hud stats) == *"Model Codex"* ]]
+sed -i 's/planned_route=codex/planned_route=claude/' "$paid/meta"
+[[ $(bin/codex-free-swarm hud usage) == *"Claude: 3,000"* ]]
+mv "$w/exit" "$w/exit.bak"
+usage=$(bin/codex-free-swarm hud usage)
+[[ $usage == *"Claude: 3,000"* && $usage != *"saved"* ]]
+mv "$w/exit.bak" "$w/exit"
+rm -r "$paid"
 mkdir "$FCC_WORKER_DIR/running"
 cp "$w/meta" "$FCC_WORKER_DIR/running/"
 echo $$ > "$FCC_WORKER_DIR/running/pid"

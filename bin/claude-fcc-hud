@@ -1023,6 +1023,18 @@ def hud_savings(inp, out):
         return (inp * rates[0] + out * rates[1]) / 1_000_000
 
 
+def worker_route(info):
+    """The CLI engine alone says nothing about whose quota a worker uses."""
+    if info.get("reason") in ("no-codex-capacity", "no-subscription-capacity"):
+        return "Unavailable"
+    if info.get("planned_route") == "codex" or info.get("account", "").startswith("codex:"):
+        return "Codex"
+    if (info.get("planned_route") == "claude" or info.get("phase") == "claude"
+            or info.get("model") == "claude" or info.get("kind") == "planned-design"):
+        return "Claude"
+    return "FCC"
+
+
 def history(root, scope, mode):
     """Same-session records, ordered by start time, never by the worker ID."""
     from datetime import date
@@ -1047,6 +1059,9 @@ def history(root, scope, mode):
         except (KeyError, ValueError, OSError, OverflowError):
             continue
         name, model = clean(info.get("name", job.name)), clean(info.get("model") or "auto", 100)
+        route = worker_route(info)
+        if route != "FCC":
+            model = route
         if mode in ("history", "duration"):
             waves.setdefault(clean(batch), []).append((start, name, model, ok, duration))
         elif mode == "stats":
@@ -1054,9 +1069,9 @@ def history(root, scope, mode):
                 group.setdefault(key, []).append((ok, duration))
         elif 0 <= age < 7:
             usage = None if (job / "out.json").is_symlink() else hud_usage(job)
-            periods["Last 7 days"].append(usage)
+            periods["Last 7 days"].append((route, usage))
             if age == 0:
-                periods["Today"].append(usage)
+                periods["Today"].append((route, usage))
     lines = []
     if mode == "duration":
         from statistics import median
@@ -1076,12 +1091,27 @@ def history(root, scope, mode):
                 lines.append(f"{title} {key} · {sum(ok for ok, _ in jobs)}/{len(jobs)} ok · avg {timer(avg)}")
     else:
         for label, jobs in periods.items():
-            measured = [u for u in jobs if u]
+            measured = [u for _, u in jobs if u]
             inp, out, partial = map(sum, zip(*measured)) if measured else (0, 0, 0)
             mark = "+" if partial or len(measured) != len(jobs) else ""
-            savings = hud_savings(inp, out)
-            estimate = f" · ≈${savings:.3f} saved" if savings is not None and measured else ""
+            savings, breakdown = None, []
+            for route in ("FCC", "Codex", "Claude"):
+                reports = [u for r, u in jobs if r == route]
+                if not reports:
+                    continue
+                known = [u for u in reports if u]
+                if not known:
+                    breakdown.append(f"{route}: —")
+                    continue
+                inputs, outputs, snapshots = map(sum, zip(*known))
+                suffix = "+" if snapshots or len(known) < len(reports) else ""
+                breakdown.append(f"{route}: {inputs + outputs:,}{suffix} tok")
+                if route == "FCC":
+                    savings = hud_savings(inputs, outputs)
+            estimate = f" · ≈${savings:.3f} saved" if savings is not None else ""
             lines.append(f"{label}: {inp + out:,}{mark} tok · {len(measured)}/{len(jobs)} reported{estimate}")
+            if breakdown:
+                lines.append("  " + " · ".join(breakdown))
     return lines or ["No completed workers in this session"]
 
 
@@ -1231,10 +1261,30 @@ for worker, info, done, _ in found_workers:
                  else "Codex · " + info["account"][6:] if info.get("account", "").startswith("codex:")
                  else f"{who} · {info['account']}" if info.get("account")
                  else who if who != "Claude" else f"Claude · {os.environ.get('FCC_CLAUDE_MODEL', 'sonnet')}")
-        if info.get("planned_route") == "codex":
-            model = "Codex · " + L("nincs hely", "overflow")
     elif info.get("engine") == "codex":
         model = f"Codex · {model}" if model else "Codex"
+    route = worker_route(info)
+    route_note = ""
+    if wave:
+        if route == "Unavailable":
+            model = L("Nincs hely", "Unavailable")
+            route_note = L("Nincs szabad előfizetéses hely", "No subscription capacity")
+        elif route in ("Codex", "Claude"):
+            if info.get("planned_route") in ("codex", "claude"):
+                model = route + " · " + L("nincs FCC-hely", "overflow")
+                reason = L("FCC nem elérhető", "FCC unavailable")
+            else:
+                model = route
+                reason = L("Feladattípus", "Task type")
+            route_note = reason + " · " + route + L("-előfizetés", " subscription")
+        elif (info.get("kind") == "planned" and not done
+              and not any((worker / f).exists() for f in ("active", "start.mark", "out.json"))):
+            model = L("Útvonalválasztás", "Routing")
+            route_note = L("Szabad hely keresése", "Checking capacity")
+        else:
+            model = "FCC · " + (alias(model_raw) or "auto")
+            route_note = (L("FCC · csak ingyenes", "FCC · free only") if info.get("kind") == "lean"
+                          else L("FCC · szabad hely", "FCC · free slot"))
     think = text = ""
     focus = {}
     if (worker / "queued").exists():
@@ -1260,7 +1310,7 @@ for worker, info, done, _ in found_workers:
     rows.append((shown_name(info.get("name") or worker.name, info.get("dir", "")), model, phase, act, label, quiet,
                  (done[1] if done else time.time()) - started, diag_label(info), think, text, model_raw, sent, info.get("endpoint", "local"),
                  {"done": done and done[0], "claude": who if claude else "", "short": short, "task": task_line(worker), "ago": time.time() - done[1] if done else 0,
-                  "worker": worker, "started": started, "batch": info.get("hud_wave"),
+                  "worker": worker, "started": started, "batch": info.get("hud_wave"), "route": route_note,
                   "file": focus.get("file"), "part": part, "queued": (worker / "queued").exists(),
                   "read_only": bool(re.fullmatch(r"(Read|Glob|Grep)(,(Read|Glob|Grep))*", allow))
                                and info.get("check") != "1" and bool(done and re.fullmatch(r"[1-9]\d*", done[0])),
@@ -1526,6 +1576,7 @@ if wave:
                 fields.append((L("Eredmény", "Result"), details["answer"]))
             else:
                 fields.append((L("Állapot", "Activity"), current))
+            fields.append((L("Útvonal", "Route"), details["route"]))
             task = re.split(r"\s+OWNS:", re.sub(r"^GOAL:\s*", "", details["task"]), maxsplit=1)[0]
             if task:
                 fields.append((L("Feladat", "Task"), task))
