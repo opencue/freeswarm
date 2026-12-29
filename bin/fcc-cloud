@@ -39,17 +39,14 @@ profile() {
   found=$(python3 -I - "${store%/.git}" "$now" "${FCC_CLAUDE_PROFILES:-$HOME/.config/cue/runtime/*/claude}" 2>/dev/null <<'PY'
 import glob, json, os, sys
 repo, now, others = sys.argv[1:]
-up = [repo]
-while os.path.dirname(up[-1]) != up[-1]:
-    up.append(os.path.dirname(up[-1]))
 
 def look(folder):
-    """The account signed in there, and whether its owner trusts the repository."""
+    """The account signed in there, and whether its owner trusts the repository: for claude a folder above it is not enough."""
     try:
         with open(os.path.join(folder or os.path.expanduser("~"), ".claude.json")) as f:
             d = json.load(f)
         a, known = d.get("oauthAccount") or {}, d.get("projects") or {}
-        return (a.get("accountUuid"), a.get("organizationUuid")), any((known.get(p) or {}).get("hasTrustDialogAccepted") is True for p in up)
+        return (a.get("accountUuid"), a.get("organizationUuid")), (known.get(repo) or {}).get("hasTrustDialogAccepted") is True
     except (OSError, ValueError, AttributeError):
         return (None, None), False
 

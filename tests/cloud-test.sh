@@ -102,11 +102,11 @@ echo "ok: a deleted branch ends the test"
 profile() { mkdir -p "$tmp/p/$1/claude"; touch "$tmp/p/$1/claude/.credentials.json"
   printf '{"oauthAccount": {"accountUuid": "%s", "organizationUuid": "o"}, "projects": {"%s": {"hasTrustDialogAccepted": %s}}}' "$2" "$3" "$4" > "$tmp/p/$1/claude/.claude.json"; }
 export FCC_CLAUDE_PROFILES="$tmp/p/*/claude"
-profile a other "$repo" true; profile b me "$repo" false; profile c me "$tmp/elsewhere" true; profile now me "$repo" false
+profile a other "$repo" true; profile b me "$repo" false; profile c me "$tmp" true; profile now me "$repo" false
 CLAUDE_CONFIG_DIR=$tmp/p/now/claude run true; [[ $rc == 0 && $(cat "$tmp/profile") == "$tmp/p/now/claude" ]] && ! grep -q 'does not know' "$tmp/err" || fail "nobody said yes: $(cat "$tmp/profile")"
 profile d me "$repo" true
 CLAUDE_CONFIG_DIR=$tmp/p/now/claude run true; [[ $rc == 0 && $(cat "$tmp/profile") == "$tmp/p/d/claude" ]] && grep -q 'does not know' "$tmp/err" || fail "the same account: $(cat "$tmp/profile" "$tmp/err")"
-profile b me "$tmp" true   # a folder above it counts too
+profile b me "$repo" true
 CLAUDE_CONFIG_DIR=$tmp/p/b/claude run true; [[ $rc == 0 && $(cat "$tmp/profile") == "$tmp/p/b/claude" ]] || fail "its own yes: $(cat "$tmp/profile")"
 run true; [[ $rc == 0 && $(cat "$tmp/profile") == none ]] || fail "no profile: $(cat "$tmp/profile")"
 echo "ok: the profile that knows the repository"
