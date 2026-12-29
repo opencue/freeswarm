@@ -1255,14 +1255,15 @@ for worker, info, done, _ in found_workers:
     route = worker_route(info)
     overflow = info.get("planned_route") in ("codex", "claude")
     claude, who, why = False, "", ""
-    if overflow and route != "Unavailable":
-        model = route + " · " + L("nincs FCC-hely", "overflow")
-    elif phase == "claude":
+    if route == "Unavailable":
+        model = L("Nincs hely", "Unavailable")
+    elif phase == "claude" or overflow:
         why = info.get("takeover_reason", "")
-        claude = not info.get("account", "").startswith("codex:")
-        who = claude_name(worker / "out.json")
+        claude = route == "Claude"
+        who = claude_name(worker / "out.json") if claude else "Codex"
         model = (L(f"{who} átvette ({REASONS.get(why, why)})", f"{who} took over ({tr(REASONS.get(why, why))})") if why
                  else "Codex · " + info["account"][6:] if info.get("account", "").startswith("codex:")
+                 else "Codex · " + L("nincs FCC-hely", "overflow") if route == "Codex" and overflow
                  else f"{who} · {info['account']}" if info.get("account")
                  else who if who != "Claude" else f"Claude · {os.environ.get('FCC_CLAUDE_MODEL', 'sonnet')}")
     elif info.get("engine") == "codex":
@@ -1270,13 +1271,15 @@ for worker, info, done, _ in found_workers:
     route_note = ""
     if wave:
         if route == "Unavailable":
-            model = L("Nincs hely", "Unavailable")
             route_note = L("Nincs szabad előfizetéses hely", "No subscription capacity")
         elif route in ("Codex", "Claude"):
-            if overflow:
+            model = route
+            if why:
+                reason = L("Átvétel", "Takeover") + ": " + clean(tr(REASONS.get(why, why)))
+            elif overflow:
+                model += " · " + L("nincs FCC-hely", "overflow")
                 reason = L("FCC nem elérhető", "FCC unavailable")
             else:
-                model = route
                 reason = L("Feladattípus", "Task type")
             route_note = reason + " · " + route + L("-előfizetés", " subscription")
             if info.get("account"):

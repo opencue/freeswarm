@@ -68,6 +68,7 @@ usage=$(bin/codex-free-swarm hud usage)
 [[ $(bin/codex-free-swarm hud stats) == *"Model Codex"* ]]
 sed -i 's/planned_route=codex/planned_route=claude/' "$paid/meta"
 [[ $(bin/codex-free-swarm hud usage) == *"Claude: 3,000"* ]]
+[[ $(bin/claude-fcc-hud <<< '{"session_id":"s"}') == *"Claude · "* ]]
 mv "$w/exit" "$w/exit.bak"
 usage=$(bin/codex-free-swarm hud usage)
 [[ $usage == *"Claude: 3,000"* && $usage != *"saved"* ]]
@@ -82,6 +83,7 @@ rm "$paid/out.json"
 for reason in no-codex-capacity no-subscription-capacity; do
   echo "reason=$reason" >> "$paid/meta"
   [[ $(bin/codex-free-swarm hud stats) == *"Model Unavailable"* ]]
+  [[ $(bin/claude-fcc-hud <<< '{"session_id":"s"}') == *"Unavailable"* ]]
   [[ $(bin/codex-free-swarm hud usage) == *"Unavailable: —"* ]]
 done
 rm -r "$paid"
