@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="hu">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <meta name="referrer" content="no-referrer">
+  <title>Rajnapló</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/mark.svg">
+  <link rel="stylesheet" href="/dashboard.css">
+  <meta name="theme-color" content="#171717">
+  <style>
+    :root {
+      --ink:#171717; --muted:#666; --edge:#e5e5e5; --paper:#fafafa;
+      --mono:"SFMono-Regular",Consolas,"Liberation Mono",monospace;
+      font:14px/1.5 Geist,Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;
+      color:var(--ink); background:var(--paper); font-variant-numeric:tabular-nums;
+      -webkit-font-smoothing:antialiased
+    }
+    * { box-sizing:border-box }
+    [hidden] { display:none!important }
+    body,h1,h2,h3,p { margin:0 }
+    h1,h2,h3,.brand { font-weight:600; letter-spacing:-.04em; line-height:1.2 }
+    h1 { font-size:clamp(28px,3vw,34px); overflow-wrap:anywhere }
+    h2 { font-size:19px; display:flex; align-items:center; gap:9px }
+    button,select,input { font:inherit; color:inherit; min-width:0 }
+    button,select,a,summary { cursor:pointer }
+    button,select,.search {
+      min-height:34px; border:1px solid #dedede; border-radius:7px; background:white;
+      font-size:13px; font-weight:500; padding:6px 11px; box-shadow:0 1px 2px #00000008
+    }
+    button,.search,.brand,.actions,.status,a,.legend span,.top,.toolbar,.line,.identity,.sync,#notice,.tools,.legend,.eyebrow {
+      display:flex; align-items:center; gap:8px
+    }
+    .top,.toolbar,.line,#notice { justify-content:space-between }
+    button { justify-content:center; transition:background .15s }
+    button:hover,select:hover { background:#f4f4f4 }
+    button:disabled { opacity:.65; cursor:progress }
+    :focus-visible,.search:focus-within { outline:2px solid #0070f3; outline-offset:3px }
+    svg { flex:none; display:block }
+    header { background:white; border-bottom:1px solid var(--edge) }
+    .wrap { max-width:1200px; padding-inline:clamp(18px,4vw,48px); margin:auto }
+    .top { min-height:64px; gap:12px }
+    .brand { gap:12px; font-size:18px; letter-spacing:-.055em; color:black }
+    .actions { min-width:0; gap:8px }
+    .sync { font-size:12px; color:var(--muted); margin-right:12px }
+    .sync::before,.legend span::before { content:""; height:7px; width:7px; border-radius:50%; background:var(--dot,#16a34a); flex:none }
+    .sync::before { box-shadow:0 0 0 3px #e6f9ed }
+    #refresh { padding:7px 8px }
+    #run { max-width:min(38vw,320px); font-weight:500; margin-right:auto; border-color:transparent; box-shadow:none; text-overflow:ellipsis }
+    .divider { height:21px; width:1px; background:#ddd; transform:rotate(21deg); margin:0 3px }
+    .eyebrow,.column { font-size:13px; font-weight:500; color:var(--muted) }
+    .eyebrow { margin-bottom:10px; gap:6px }
+    #loading { padding-block:10vh; color:var(--muted) }
+    #notice { background:#fff0f0; padding:12px 18px; border-radius:8px; margin-top:24px; color:#b02020 }
+    #login { display:grid; grid-template-columns:1.15fr 1fr; gap:7vw; align-items:center; min-height:calc(100dvh - 65px); padding-block:40px }
+    #login>div,.summary>div,.task>* { min-width:0 }
+    #login h1 { margin-bottom:16px; font-size:clamp(30px,4vw,46px); letter-spacing:-.06em }
+    #login p:not(.eyebrow) { color:var(--muted); max-width:46ch; font-size:16px }
+    .primary { background:#171717; color:white; border:0; padding:11px 18px; margin-top:24px; font-weight:600 }
+    .primary:hover { background:#373737 }
+    #command { font:13px/1.65 var(--mono); overflow-wrap:anywhere; display:block; background:#111; color:white; border-radius:8px; padding:16px; margin-block:20px 10px; user-select:all }
+    #pairState { margin-top:14px }
+    .motif { width:100%; max-height:430px; filter:grayscale(1) }
+    .summary { display:grid; grid-template-columns:1fr minmax(340px,42%); align-items:center; gap:5vw; padding:36px 0 32px }
+    .line { color:var(--muted); font-size:13px }
+    .metric { font:600 16px var(--mono); color:var(--ink); letter-spacing:-.035em }
+    #progress { display:flex; height:18px; background:#eee; border-radius:2px; overflow:hidden; margin:9px 0 10px;
+      mask-image:repeating-linear-gradient(90deg,black 0 4px,transparent 4px 7px) }
+    #progress span { background:var(--dot); min-width:2px }
+    .legend { flex-wrap:wrap; gap:8px 18px; font-size:12px; color:var(--muted) }
+    .legend span { gap:6px }
+    .legend b { color:var(--ink); font-weight:600 }
+    .done { --dot:#10ad73; --fg:#087a50; --bg:#e6f9ef }
+    .running { --dot:#0070f3; --fg:#0060ce; --bg:#eaf3ff }
+    .review { --dot:#f59e0b; --fg:#985100; --bg:#fff3dd }
+    .blocked { --dot:#e5484d; --fg:#b42328; --bg:#ffebeb }
+    .queued { --dot:#aaa; --fg:#555; --bg:#f2f2f2 }
+    .toolbar { flex-wrap:wrap; gap:15px; padding:22px 0 15px; border-top:1px solid var(--edge) }
+    #count { font:12px var(--mono); letter-spacing:0; color:#525252; background:#ededed; border-radius:12px; padding:3px 7px }
+    .tools { max-width:100% }
+    .search { color:var(--muted); min-width:0; flex:1 1 270px; font-weight:400 }
+    .search input { width:100%; border:0; padding:0; outline:0; background:transparent; color:var(--ink) }
+    .tools select { flex:0 0 auto }
+    .panel { border:1px solid #dfdfdf; border-radius:12px; background:white; overflow:hidden; box-shadow:0 2px 3px #00000003 }
+    .row { display:grid; grid-template-columns:minmax(0,2.4fr) minmax(128px,1fr) 135px 100px 72px; align-items:center; gap:14px; padding:14px 20px }
+    .column { background:#fafafa; padding-block:10px; font-size:12px }
+    .row>:last-child { justify-self:end }
+    .task { border-top:1px solid #ebebeb; overflow-wrap:anywhere }
+    .task:hover { background:#fafafa }
+    .task h3 { font-size:14px; line-height:1.45; letter-spacing:-.018em }
+    .task p { color:var(--muted); font-size:13px; margin-top:3px; white-space:pre-line }
+    .identity { font-size:13px }
+    .avatar { display:grid; place-items:center; width:25px; height:25px; flex:none; background:#f5f5f5; color:#444;
+      box-shadow:inset 0 0 0 1px #0000000c; border-radius:50%; font:600 10px var(--mono) }
+    .status { background:var(--bg); color:var(--fg); padding:4px 9px; font-size:12px; font-weight:500; border-radius:20px; width:fit-content; gap:6px }
+    .status svg { width:14px; height:14px; stroke-width:2.3 }
+    .task time,.nolink { color:var(--muted); font:12px var(--mono) }
+    .task a { display:inline-flex; gap:4px; font:500 13px var(--mono); text-decoration:none; color:var(--ink); padding-block:8px }
+    .task a svg { color:#888; width:13px }
+    .task a:hover { color:#0070f3; text-decoration:underline }
+    #empty { padding:50px 20px; text-align:center; color:var(--muted) }
+    #reset { margin:15px auto 0 }
+    footer { display:flex; gap:10px 24px; flex-wrap:wrap; justify-content:space-between; padding:16px 0 32px; font-size:12px; color:var(--muted) }
+    @media (prefers-reduced-motion:no-preference) {
+      .status.review svg { animation:scan 2.2s ease-in-out infinite }
+      .status.running svg { animation:pulse 1.7s ease-in-out infinite }
+      .arrived { animation:highlight 1.65s ease-out }
+      .arrived .done svg { animation:pop .55s cubic-bezier(.16,1,.3,1) }
+      .arrived .done path { stroke-dasharray:28; animation:draw .55s ease-out both }
+    }
+    @keyframes scan {
+      0%,100% { transform:translate(-1px,1px) rotate(-12deg) }
+      35% { transform:translate(1px,-1.5px) rotate(12deg) }
+      65% { transform:translate(1.5px,1px) rotate(-4deg) }
+    }
+    @keyframes pulse { 50% { opacity:.45 } }
+    @keyframes highlight { from { background:#dafbe9 } to { background:transparent } }
+    @keyframes pop { 0% { transform:scale(.5) } 60% { transform:scale(1.26) } 100% { transform:scale(1) } }
+    @keyframes draw { from { stroke-dashoffset:28 } to { stroke-dashoffset:0 } }
+    @media(max-width:930px) {
+      .row { grid-template-columns:minmax(0,2fr) minmax(100px,1fr) 115px 80px 70px; gap:10px; padding-inline:14px }
+      .sync { display:none }
+    }
+    @media(max-width:760px) {
+      .summary,#login { grid-template-columns:1fr; gap:20px }
+      .summary { padding:24px 0 }
+      .motif,.column,.divider { display:none }
+      .top { min-height:58px; flex-wrap:wrap; gap:6px; padding-block:12px }
+      .brand { font-size:17px; gap:8px; margin-right:auto }
+      #run { order:3; max-width:100%; width:100%; border:1px solid var(--edge); margin-top:6px; font-size:14px }
+      .task { grid-template-columns:minmax(0,1fr) auto; gap:10px 14px; padding:15px }
+      .task:first-child { border:0 }
+      .task>div:first-child { grid-column:1/-1 }
+      .task .status { justify-self:end }
+      .task a { margin-block:-6px }
+      .toolbar,.tools { width:100% }
+      .task time::before { content:"Frissítve: " }
+      .task h3 { font-size:15px }
+      .tools .search { flex:1 1 0 }
+      .tools select { max-width:45% }
+      button,select,.search { min-height:38px }
+      .search input { font-size:16px }
+      .search input::placeholder { font-size:13px }
+    }
+  </style>
+</head>
+<body>
+<header>
+  <div class="top wrap">
+    <div class="brand">
+      <svg width="28" height="28" viewBox="0 0 32 32" fill="currentColor" aria-hidden="true">
+        <path d="M16 1 31 28H20L10.5 11Z M9 14 17 28H1Z"/>
+      </svg>Rajnapló
+    </div>
+    <span class="divider" hidden id="divider"></span>
+    <select id="run" aria-label="Futás kiválasztása" hidden></select>
+    <div class="actions" id="actions" hidden>
+      <span class="sync" id="sync"></span>
+      <button id="refresh" aria-label="Frissítés" title="Frissítés">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2 6M20 4v7h-7"/></svg>
+      </button>
+      <button id="logout">Kilépés</button>
+    </div>
+  </div>
+</header>
+<main class="wrap">
+  <div id="notice" role="alert" hidden><span id="error"></span><button id="retry">Újra</button></div>
+  <p id="loading" role="status">A feladatok betöltése…</p>
+  <section id="login" hidden>
+    <div>
+      <p class="eyebrow">Privát munkatér</p>
+      <h1>Böngésző párosítása</h1>
+      <p>Indítsd el a párosítást, majd futtasd a megjelenő parancsot azon a gépen, ahol a raj dolgozik. Csak a saját böngésződ kérését hagyd jóvá.</p>
+      <button id="pair" class="primary">Párosítás indítása</button>
+      <div id="approval" hidden>
+        <code id="command"></code>
+        <button id="copy">Parancs másolása</button>
+      </div>
+      <p id="pairState" role="status"></p>
+    </div>
+    <svg class="motif" viewBox="0 0 420 420" fill="none" aria-hidden="true">
+      <defs><pattern id="grid" width="18" height="18" patternUnits="userSpaceOnUse"><circle cx="9" cy="9" r="1.25" fill="#bbc8bf"/></pattern></defs>
+      <circle cx="210" cy="210" r="201" fill="url(#grid)"/>
+      <g transform="rotate(-28 210 210)" stroke-width="1.5">
+        <rect x="55" y="126" width="310" height="168" rx="84" stroke="#71998a"/>
+        <rect x="126" y="55" width="168" height="310" rx="84" stroke="#71998a"/>
+        <circle cx="210" cy="210" r="115" stroke="#71998a" stroke-dasharray="3 7"/>
+        <path fill="#0b7268" d="M132 202q0-76 85-76 0 76-85 76Z"/>
+        <path fill="#ff886c" d="M203 294q0-76 85-76 0 76-85 76Z"/>
+        <circle cx="259" cy="169" r="25" fill="#192a26"/><circle cx="161" cy="251" r="25" fill="#192a26"/>
+        <circle cx="210" cy="55" r="8" fill="#ff886c"/><circle cx="55" cy="210" r="8" fill="#0b7268"/><circle cx="365" cy="210" r="8" fill="#192a26"/>
+      </g>
+    </svg>
+  </section>
+  <section id="board" hidden>
+    <div class="topline">
+      <select id="project" aria-label="Projekt"></select>
+      <div class="actions-board"><span class="mono" id="access"></span>
+        <button id="notify" hidden>Értesítések</button><button id="add" hidden>+ Új feladat</button>
+      </div>
+    </div>
+    <p id="feedback" role="status"></p>
+    <div class="summary">
+      <div>
+        <p class="eyebrow"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg> Futás áttekintése</p>
+        <h1 id="runTitle"></h1>
+      </div>
+      <div id="summary">
+        <div class="line"><span id="completed"></span><strong id="percent" class="metric"></strong></div>
+        <div id="progress" aria-hidden="true"></div>
+        <div class="legend" id="legend"></div>
+      </div>
+    </div>
+    <div id="flags" class="flags"></div>
+    <nav id="tabs" aria-label="Nézet" class="tabs">
+      <button data-view="tasks" aria-pressed="true">Feladatok</button>
+      <button data-view="graph" aria-pressed="false">Kapcsolatok</button>
+      <button data-view="timeline" aria-pressed="false">Idővonal</button>
+      <button data-view="replay" aria-pressed="false">Visszajátszás</button>
+      <button data-view="stats" aria-pressed="false">Összegzés</button>
+    </nav>
+    <div id="report"></div>
+    <div id="table">
+    <div class="toolbar">
+      <h2>Feladatok <span id="count" aria-live="polite"></span></h2>
+      <div class="tools">
+        <label class="search">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+          <input type="search" id="search" aria-label="Keresés a feladatok között" placeholder="Keresés…">
+        </label>
+        <select id="filter" aria-label="Szűrés állapot szerint"><option value="">Minden állapot</option></select>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="row column" aria-hidden="true"><span>Feladat</span><span>Ügynök</span><span>Állapot</span><span>Frissítve</span><span>PR</span></div>
+      <div id="list"></div>
+      <div id="empty" hidden><p id="emptyText"></p><button id="reset">Szűrők törlése</button></div>
+    </div>
+    </div>
+    <footer><span>FreeSwarm · Rajnapló</span><span>Aktív futásnál 5 másodpercenként frissül</span></footer>
+  </section>
+</main>
+<dialog id="dialog" aria-labelledby="operation">
+  <form id="form">
+    <h2 id="operation"></h2><p id="context"></p>
+    <input id="field" autocomplete="off">
+    <div class="choice"><button type="button" id="cancel" autofocus>Mégse</button>
+      <button class="primary" type="submit">Megerősítés</button></div>
+  </form>
+</dialog>
+<script type="module" src="/app.js"></script>
+</body>
+</html>
