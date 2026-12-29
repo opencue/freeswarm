@@ -274,7 +274,8 @@ def put(root, data, meta):
         return None
     sha = hashlib.sha256(data).hexdigest()
     same = twins(root, meta)
-    if any(name.endswith(f"-{sha[:16]}.json") for name in same):
+    # Only the newest take counts: a page that went back to an earlier look is news again.
+    if same and same[-1].endswith(f"-{sha[:16]}.json"):
         return "known"
     if not make_room(root, len(data)):
         leave_out(root, sha)
@@ -453,9 +454,10 @@ def cmd_cloud(args):
                     continue
                 # Two folders may hold the same file name; the folder then belongs to the title.
                 title = stem if stems.count(stem) == 1 else f"{os.path.basename(os.path.dirname(path))}/{stem}"
+                which = hashlib.sha256(path.encode()).hexdigest()[:12]   # a/shots/home.png and b/shots/home.png are two things
                 meta = dict(source="cloud", session=session, job=args.id, model=clean(job.get("model"), 40),
                             group=clean(job.get("name") or args.id, 80), title=clean(title), name=clean(path, 300),
-                            url="", before_url="", after_url="", variant="")
+                            url="", before_url="", after_url="", variant=which)
                 if int(git("cat-file", "-s", blob)) > MAX_FILE:
                     say(L("20 MB-nál nagyobb, kihagyva: ", "larger than 20 MB, skipped: ") + meta["title"])
                     result = None
@@ -1060,8 +1062,12 @@ else {
   catch { task = await createTaskSpace((name = "Képek (fcc)")); }
 }
 let page = mine && (await task.pages()).find((p) => p.targetId === saved.tab);
-if (!page) page = await task.newPage();
-if (!String(await page.url()).startsWith(url)) await page.goto(url);
+// Our tab at another address: the owner went on in it, so it is theirs now.
+if (page && !String(await page.url()).startsWith(url)) page = null;
+if (!page) {
+  page = await task.newPage();
+  await page.goto(url);
+}
 console.log("FCC_GALLERY " + JSON.stringify({ space: task.spaceId, name, tab: page.targetId }));
 await task.handOff();
 }

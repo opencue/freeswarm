@@ -38,6 +38,10 @@ done
 [ "$(ls "$tmp/takes/items"/*.json | wc -l)" = 20 ] || fail "more than 20 unseen takes of one thing"
 last=$(sha256sum "$tmp/pics/take.png" | cut -c1-16)
 ls "$tmp/takes/items" | grep -q "$first" && ls "$tmp/takes/items" | grep -q "$last" || fail "the first or the newest take went"
+for look in home other home home; do
+  cp "$tmp/pics/$look.png" "$tmp/pics/again.png"; FCC_GALLERY_DIR="$tmp/back" "$gallery" add --title one "$tmp/pics/again.png"
+done
+[ "$(ls "$tmp/back/items"/*.json | wc -l)" = 3 ] || fail "a page that went back to its earlier look is not the newest take"
 echo "ok: add, keep both, cap in the middle"
 
 mkdir -m 700 "$tmp/fcc-shots-$(id -u)"
@@ -83,6 +87,10 @@ echo 'session=cloudowner' > jobs/.server/job1
 status 'cloudowner  3 new, 0 seen' "the job's session"
 "$gallery" cloud job1 > "$tmp/out"; [ ! -s "$tmp/out" ] || fail "the same commit again"
 ! grep -q '"title": "[^"]*\\n' "$tmp/store/items"/*.json || fail "a newline in a title"
+cd "$repo"; mkdir -p a/shots b/shots; cp "$tmp/pics/home.png" a/shots/page.png; cp "$tmp/pics/other.png" b/shots/page.png
+git add -A; git commit -qm deep; git update-ref refs/fcc-cloud/job2 HEAD; cd "$tmp"; cp -r jobs/.cloud/job1 jobs/.cloud/job2
+FCC_GALLERY_DIR="$tmp/deep" "$gallery" cloud job2 > /dev/null
+[ "$(ls "$tmp/deep/items" | grep 'json$' | cut -d- -f2 | sort -u | wc -l)" = 5 ] || fail "two folders with the same names became one card"
 echo "ok: cloud job from git, once, hostile names"
 [ ! -e "$tmp/store/items/orphan.png" ] || fail "a picture without a card stayed"
 
