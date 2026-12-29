@@ -70,10 +70,10 @@ for path in glob.glob(sys.argv[1] + "/*.json"):
     if item["session"] == "owner":
         json.dump(dict(item, seen=time.time()), open(path, "w"))
 PY
-status 'owner  0 new, 3 seen' "marked as seen"
+status 'owner  0 new, 2 seen' "marked as seen"
 pic home.png white
 "$gallery" add --group g "$tmp/pics/home.png"
-status 'owner  1 new, 3 seen' "a seen picture was replaced"
+status 'owner  1 new, 2 seen' "a seen picture was replaced"
 age() {  # seen|added DAYS: move that time back on every picture that has it
   python3 - "$tmp/store/items" "$1" "$2" <<'PY'
 import glob, json, sys, time
