@@ -1171,8 +1171,9 @@ forget() {  # ID: what a job left on this computer
       git --git-dir="$store" worktree remove --force "$store/fcc-cloud/$1" 2>/dev/null
       git --git-dir="$store" update-ref -d "refs/heads/fcc-cloud/$1" "$(get "$1" job)" 2>/dev/null
     fi
-    git --git-dir="$store" update-ref -d "refs/remotes/origin/fcc-cloud/$1"
   fi
+  # An ordinary fetch may have brought it; its branch is gone now.
+  git --git-dir="$store" update-ref -d "refs/remotes/origin/fcc-cloud/$1" 2>/dev/null
   rm -rf -- "${ROOT:?}/$1"
 }
 
