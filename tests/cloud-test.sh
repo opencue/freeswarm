@@ -107,7 +107,7 @@ done; rm "$tmp/silent"
 echo "ok: a deleted branch ends the test"
 
 # A profile that does not know the repository: another one of the same account starts it, never one of another account.
-profile() { mkdir -p "$tmp/p/$1/claude"; touch "$tmp/p/$1/claude/.credentials.json"
+profile() { mkdir -p "$tmp/p/$1/claude"; echo x > "$tmp/p/$1/claude/.credentials.json"
   printf '{"oauthAccount": {"accountUuid": "%s", "organizationUuid": "o"}, "projects": {"%s": {"hasTrustDialogAccepted": %s}}}' "$2" "$3" "$4" > "$tmp/p/$1/claude/.claude.json"; }
 export FCC_CLAUDE_PROFILES="$tmp/p/*/claude"
 profile a other "$repo" true; profile b me "$repo" false; profile c me "$tmp" true; profile now me "$repo" false
@@ -120,12 +120,14 @@ run true; [[ $rc == 0 && $(cat "$tmp/profile") == none ]] || fail "no profile: $
 echo "ok: the profile that knows the repository"
 
 # Codex names no account: the one with which authmux opened Claude Code last, if possible in a session that still runs.
-account() { mkdir -p "$tmp/.claude-accounts/$1" "$tmp/.claude-accounts-sessions/$1/$3"; touch "$tmp/.claude-accounts/$1/.credentials.json"
+account() { mkdir -p "$tmp/.claude-accounts/$1" "$tmp/.claude-accounts-sessions/$1/$3"; echo x > "$tmp/.claude-accounts/$1/.credentials.json"
   printf '{"oauthAccount": {"accountUuid": "%s", "organizationUuid": "o"}}' "$2" > "$tmp/.claude-accounts/$1/.claude.json"; }
 sleep 100 & running=$!; ( : ) & over=$!; wait "$over"
-account one other "20261229T080000000Z-$running"; account two me "20261229T090000000Z-$over"
+at() { date -u -d "$1" +%Y%m%dT%H%M%S000Z; }
+account one other "$(at '1 minute')-$running"; account two me "$(at '2 minutes')-$over"
+account two me "$(at '3 hours ago')-$running"   # its number belongs to another program by now
 run true; [[ $rc == 0 && $(cat "$tmp/profile") == "$tmp/p/a/claude" ]] && grep -q 'on the account one,' "$tmp/err" || fail "a running session first: $(cat "$tmp/profile" "$tmp/err")"
-account two me "20261229T100000000Z-$running"
+account two me "$(at '3 minutes')-$running"
 run true; [[ $rc == 0 && $(cat "$tmp/profile") == "$tmp/p/b/claude" ]] && grep -q 'on the account two,' "$tmp/err" || fail "the last one opened: $(cat "$tmp/profile" "$tmp/err")"
 CLAUDE_CONFIG_DIR=$tmp/p/a/claude run true; [[ $(cat "$tmp/profile") == "$tmp/p/a/claude" ]] || fail "a Claude session keeps its own account: $(cat "$tmp/profile")"
 kill "$running"; rm -rf "$tmp/.claude-accounts" "$tmp/.claude-accounts-sessions"

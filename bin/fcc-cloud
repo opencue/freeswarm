@@ -34,10 +34,12 @@ account_of() {  # ID
 # Nobody named an account (Codex, a script): the one with which authmux opened Claude Code last, a running session before
 # one that is over. authmux keeps a folder ~/.claude-accounts-sessions/ACCOUNT/TIME-PID for each.
 opened_last() {
-  local d pid live
+  local d pid live at age
   for d in "$HOME"/.claude-accounts-sessions/*/*-*/; do
-    d=${d%/} pid=${d##*-}; [[ -f $HOME/.claude-accounts/$(basename "${d%/*}")/.credentials.json && $pid =~ ^[0-9]+$ ]] || continue
-    live=0; ! kill -0 "$pid" 2>/dev/null || live=1
+    d=${d%/} pid=${d##*-}; [[ -s $HOME/.claude-accounts/$(basename "${d%/*}")/.credentials.json && $pid =~ ^[0-9]+$ ]] || continue
+    # A program that is younger than the folder only got the number of a session that is over.
+    at=${d##*/} live=0 age=$(ps -o etimes= -p "$pid" 2>/dev/null)
+    at=$(date -u -d "${at:0:8} ${at:9:2}:${at:11:2}:${at:13:2}" +%s 2>/dev/null) && [[ -n $age ]] && (( $(date +%s) - age <= at + 5 )) && live=1
     echo "$live ${d##*/} $HOME/.claude-accounts/$(basename "${d%/*}")"
   done | LC_ALL=C sort | tail -n 1 | cut -d' ' -f3-
 }
@@ -64,7 +66,7 @@ def look(folder):
 
 me, yes = look(now)
 if not yes and all(me):
-    now = next((f for f in sorted(glob.glob(others)) if os.path.exists(f + "/.credentials.json") and look(f) == (me, True)), now)
+    now = next((f for f in sorted(glob.glob(others)) if os.path.isfile(f + "/.credentials.json") and os.path.getsize(f + "/.credentials.json") and look(f) == (me, True)), now)
     now = now and os.path.abspath(now)
 print(now)
 PY
