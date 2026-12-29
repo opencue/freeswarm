@@ -17,7 +17,7 @@ For a free-only run pass `--lean` and use only `free` or `codex` rows.
 **Planner routing when the owner authorizes subscription use:** choose the
 route before launch and use `codex-free-swarm --plan tasks.txt` instead of
 the free-only command below. Use `simple` for lookups and mechanical changes
-(free slot first, real Codex if full), `quality` for complex logic, debugging
+(free slot first, real Codex if full, models down or FCC offline), `quality` for complex logic, debugging
 or review (real Codex immediately), `visual` for design (real Claude, screenshot
 workflow for writes), `auto` for classification by task and access. Do not
 downgrade difficult jobs to fill idle slots. Verify availability; report an

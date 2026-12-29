@@ -1462,9 +1462,22 @@ if wave:
         samples = [r[6] for r in rows if r[-1]["done"] == "0" and r[6] > 0]
         if re.fullmatch(r"[1-9]\d{0,8}", typical):
             samples.append(int(typical))
-        # Parallel jobs finish with the slowest remaining job, not their sum.
-        remaining = max((median(samples) - (0 if r[-1]["queued"] else r[6])
-                         for r in running), default=0) if samples else 0
+        # Queue behind the next available observed free worker. Paid jobs
+        # finishing do not release an FCC slot. No active slot means unknown.
+        import heapq
+        typical_seconds = median(samples) if samples else 0
+        active = [r for r in running if not r[-1]["queued"]]
+        queued = len(running) - len(active)
+        remaining = max((typical_seconds - r[6] for r in active), default=0)
+        if queued:
+            slots = [max(0, typical_seconds - r[6]) for r in active if r[2] != "claude"]
+            if slots:
+                heapq.heapify(slots)
+                for _ in range(queued):
+                    heapq.heapreplace(slots, slots[0] + typical_seconds)
+                remaining = max(remaining, max(slots))
+            else:
+                remaining = 0
         eta = " · ETA " + ("~" + timer(remaining) if remaining >= 1 else "—")
     if finished == total:
         alert = f" · {ended} " + L("kész", "ok") + alert
