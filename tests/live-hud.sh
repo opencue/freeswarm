@@ -65,26 +65,44 @@ d = json.load(sys.stdin)
 assert "Codex" in d["card"]["head"] and "subscription" in str(d["card"]["fields"]), d'
 usage=$(bin/codex-free-swarm hud usage)
 [[ $usage == *"6,000 tok · 2/2 reported · ≈\$0.010 saved"* && $usage == *"Codex: 3,000"* ]]
+[[ $usage == *"FCC overflow: 1/2 jobs · 3,000 tok"* ]]
+[[ $(bin/codex-free-swarm hud history) == *"overflow · Codex · FCC overflow"* ]]
 [[ $(bin/codex-free-swarm hud stats) == *"Model Codex"* ]]
 sed -i 's/planned_route=codex/planned_route=claude/' "$paid/meta"
 [[ $(bin/codex-free-swarm hud usage) == *"Claude: 3,000"* ]]
 [[ $(bin/claude-fcc-hud <<< '{"session_id":"s"}') == *"Claude · "* ]]
+echo 'planned_account=claude4' >> "$paid/meta"
+echo '{"type":"system","subtype":"init","model":"claude-sonnet-5-6"}' >> "$paid/out.json"
+FCC_HUD_FOCUS=overflow frame | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+assert "Claude Sonnet 5.6" in d["card"]["head"], d
+assert "FCC unavailable · Claude subscription · claude4" in str(d["card"]["fields"]), d'
 mv "$w/exit" "$w/exit.bak"
 usage=$(bin/codex-free-swarm hud usage)
 [[ $usage == *"Claude: 3,000"* && $usage != *"saved"* ]]
+[[ $usage == *"FCC overflow: 1/1 jobs · 3,000 tok"* ]]
 mv "$w/exit.bak" "$w/exit"
-sed -i '/^planned_route=/d' "$paid/meta"
+mv "$paid/out.json" "$paid/out.bak"
+[[ $(bin/codex-free-swarm hud usage) == *"FCC overflow: 1/2 jobs · —"* ]]
+echo '{"type":"assistant","message":{"usage":{"input_tokens":10,"output_tokens":5}}}' > "$paid/out.json"
+[[ $(bin/codex-free-swarm hud usage) == *"FCC overflow: 1/2 jobs · 15+ tok"* ]]
+mv "$paid/out.bak" "$paid/out.json"
+sed -i '/^planned_route=/d; /^planned_account=/d' "$paid/meta"
 echo 'account=codex:work' >> "$paid/meta"
+[[ $(bin/codex-free-swarm hud usage) != *"FCC overflow:"* ]]
 FCC_HUD_FOCUS=overflow frame | python3 -c '
 import json, sys
 assert "Codex subscription · work" in str(json.load(sys.stdin)["card"]["fields"])'
 echo 75 > "$paid/exit"
 rm "$paid/out.json"
+echo 'planned_route=codex' >> "$paid/meta"
 for reason in no-codex-capacity no-subscription-capacity; do
   echo "reason=$reason" >> "$paid/meta"
   [[ $(bin/codex-free-swarm hud stats) == *"Model Unavailable"* ]]
   [[ $(bin/claude-fcc-hud <<< '{"session_id":"s"}') == *"Unavailable"* ]]
   [[ $(bin/codex-free-swarm hud usage) == *"Unavailable: —"* ]]
+  [[ $(bin/codex-free-swarm hud usage) != *"FCC overflow:"* ]]
 done
 rm -r "$paid"
 mkdir "$FCC_WORKER_DIR/running"
