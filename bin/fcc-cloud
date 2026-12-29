@@ -1117,7 +1117,7 @@ day_tokens() {
 cmd_test() {
   local detach=0
   if [[ ${1:-} == --detach ]]; then detach=1; shift; fi
-  local NO_RESULT=96 want="" secs=1800 url sha id dir job="" state rc told store nap="" begun=""
+  local NO_RESULT=96 want="" secs=1800 url sha id dir job="" state rc told store nap="" begun="" red=""
   local -A load=()
   local -a machines=()
   local host new choice attempt session config account asked seen sign model=${FCC_CLOUD_TEST_MODEL:-haiku} idle=${FCC_CLOUD_MACHINE_IDLE:-1200} life=${FCC_CLOUD_MACHINE_LIFE:-10800} beat=${FCC_CLOUD_MACHINE_BEAT:-120} per=${FCC_CLOUD_PER_MACHINE:-5} limit=${FCC_CLOUD_MACHINES:-5} avoid="" warm=${FCC_CLOUD_TEST_WARM:-45}
@@ -1236,12 +1236,15 @@ cmd_test() {
     git --git-dir="$store" cat-file blob "refs/fcc-cloud/$id:log" > "$dir/log" 2>/dev/null; then
     < "$dir/log" LC_ALL=C tr -d '\000-\010\013-\037\177'
     echo "[fcc-cloud] ${sha:0:12} exit=$rc ($(sed -nE 's/^seconds=([0-9]+)$/\1/p' <<< "$told") s in the cloud, test $(sed -nE 's/^number=([0-9]+)$/\1/p' <<< "$told") of this machine, $(grep -xE 'USAGE( [a-z_]+=[0-9]+)+' <<< "$told"))" >&2
+    red=$(mktemp) && cp "$dir/log" "$red" || red=""
   else
     git --git-dir="$store" cat-file blob "refs/fcc-cloud/$id:log" 2>/dev/null | LC_ALL=C tr -d '\000-\010\013-\037\177'
     rc=96; echo "[fcc-cloud] no answer from https://claude.ai/code/$(get "$id" session): no result" >&2
   fi
   [[ ! -d $ROOT/$host ]] || touch "$ROOT/$host/last"
   ( cmd_clean "$id" ) > /dev/null   # what could not be deleted is said, and the next test tries again
+  trap - INT TERM HUP
+  [[ -z $red ]] || { python3 -I "${0%/*}/fcc-red" "$rc" "$sha" "$red" "$1" < /dev/null >&2 || true; rm -f -- "$red"; }
   return "$rc"
 }
 
