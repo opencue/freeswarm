@@ -1495,14 +1495,23 @@ $task" > "$w/out.json" 2>> "$w/stderr.log" &
       # Only whole new lines are scanned (no overlap, no half-written event).
       size=$(stat -c %s "$w/out.json" 2>/dev/null || echo 0)
       if [ "$size" -gt "$off" ]; then
-        read -r off hit think < <(python3 -I -c 'import re,sys
+        read -r off hit think < <(python3 -I -c 'import json,re,sys
 f=open(sys.argv[1],"rb"); o=int(sys.argv[2]); f.seek(o); b=f.read(); i=b.rfind(b"\n")+1; b=b[:i]
+if sys.argv[3] == "1":
+    # A CLI may echo the task before the first model response.
+    def output(line):
+        try:
+            event=json.loads(line)
+            return isinstance(event,dict) and event.get("type") in ("assistant","stream_event","result")
+        except (ValueError,RecursionError):
+            return False
+    b=b"\n".join(line for line in b.splitlines() if output(line))
 hit=re.search(rb"\"type\"\s*:\s*\"(input_json_delta|tool_use|tool_result|user|result)\"", b)
 if not hit:
     hit=any(re.search(rb"\"type\"\s*:\s*\"text(?:_delta)?\"", line) and
             re.search(rb"\"text\"\s*:\s*\"[^\"]", line) for line in b.splitlines())
 think=re.search(rb"\"thinking_delta\"|\"type\":\"thinking\"", b)
-print(o+i, 1 if hit else 0, 1 if think else 0)' "$w/out.json" "$off" 2>/dev/null || echo "$off 0 0")
+print(o+i, 1 if hit else 0, 1 if think else 0)' "$w/out.json" "$off" "$fast" 2>/dev/null || echo "$off 0 0")
         if [ "$hit" = 1 ]; then progress=$now; think_at=0; fast=0; elif [ "$think" = 1 ]; then think_at=$now; fi
       fi
       # Reasoning seen since the last progress and still arriving (last 30 s): a reasoning loop.
@@ -2013,9 +2022,8 @@ wait_on_load() {
   local w=$1 max=${FCC_LOAD_WAIT_MAX:-600}
   [[ $load_wait_since != done ]] || return 1
   if ! host_busy; then
-    if [[ -n $load_wait_since ]]; then
+    if [[ -n $load_wait_since && $(meta_get "$w" waiting_reason) == host-load ]]; then
       meta_set "$w" waiting_reason "" 2>/dev/null || true
-      load_wait_since=""
     fi
     return 1
   fi

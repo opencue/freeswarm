@@ -168,6 +168,13 @@ print("ok claude7 30" if provider == "claude" or task == "translation" else "ok 
     recovered = json.loads((root/".flows/max/state.json").read_text())["jobs"]["x"]
     assert recovered["rescue"] and len(recovered["attempts"]) == 2
     assert (root/"calls").read_text().splitlines()[-2:] == ["read a/one", "read codex:team"]
+    selector = accounts.read_text()
+    accounts.write_text('print("reserved overflow")')
+    run("start", "pause", "--mode", "turbo-max", "--capacity-wait", "0", paid="yes", rc=1)
+    accounts.write_text(selector)
+    run("resume", "pause", "--mode", "turbo-max", paid="yes")
+    assert len(json.loads((root/".flows/pause/state.json").read_text())["jobs"]["x"]["attempts"]) == 2
+    assert (root/"calls").read_text().splitlines()[-2:] == ["read a/one", "read codex:team"]
     manifest(dict(name="x", task="repeat"))
     run("start", "repeat", "--mode", "turbo-max", paid="yes", rc=1)
     assert len(json.loads((root/".flows/repeat/state.json").read_text())["jobs"]["x"]["attempts"]) == 2

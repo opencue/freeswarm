@@ -22,7 +22,8 @@ cat >"$tmp/model" <<'STUB'
 #!/usr/bin/env bash
 read -r task
 if [[ $PWD == */silent ]]; then
-  echo '{"type":"content_block_start","content_block":{"type":"text","text":""}}'
+  echo '{"type":"user","message":{"content":[{"type":"text","text":"inspect"}]}}'
+  echo '{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"text","text":""}}}'
   sleep 60
   exit 1
 fi
