@@ -142,6 +142,7 @@ grep -q ' done check=- | read ok' "$tmp/summary"
 # failed attempt and must never enqueue or start the free client first.
 (
   export FCC_CODEX_BIN="$tmp/paid-codex"
+  export FCC_WORKER_DIR="$tmp/planner-workers"
   cat > "$tmp/fcc-accounts" <<'PY'
 import os, sys
 if sys.argv[1:] == ["overflow"]:
@@ -173,6 +174,9 @@ FAKE
   if bin/fcc-worker swarm --lean -f "$tmp/planned"; then exit 1; fi
   if bin/fcc-worker swarm --plan -F off -f "$tmp/planned"; then exit 1; fi
   bin/codex-free-swarm --plan "$tmp/planned"
+  echo "simple | parts | $tmp/read | read | @split [\"Find callers\",\"Find tests\"]" > "$tmp/planned"
+  bin/codex-free-swarm --plan "$tmp/planned"
+  for i in 1 2; do grep -qx task_class=read "$FCC_WORKER_DIR"/*-parts-"$i"-*/meta; done
   [[ ! -e $HOME/paid-starts ]]
   mkdir -p "$HOME/.config/freeswarm"
   echo enabled > "$HOME/.config/freeswarm/planner"
@@ -224,6 +228,10 @@ FAKE
   grep -qx kind=planned-design "$FCC_WORKER_DIR"/*-designui-*/meta
   grep -qx kind=planned "$FCC_WORKER_DIR"/*-inspectui-*/meta
   [[ $(wc -l < "$HOME/visual-starts") == 3 && $(wc -l < "$HOME/paid-starts") == 3 ]]
+  printf 'auto | reviewcx | %s | read | REVIEW_OF: codex inspect changes\nauto | reviewcl | %s | read | REVIEW_OF: claude inspect changes\n' "$tmp/read" "$tmp/read" > "$tmp/planned"
+  if bin/codex-free-swarm --plan "$tmp/planned"; then exit 1; fi
+  grep -qx account=claude2 "$FCC_WORKER_DIR"/*-reviewcx-*/meta
+  grep -qx account=codex:fake "$FCC_WORKER_DIR"/*-reviewcl-*/meta
 )
 bin/fcc-worker swarm -F off -w -f "$HOME/tasks" > "$tmp/summary"
 [[ -e $HOME/regular-read ]]
@@ -364,6 +372,12 @@ done
 terminal stallchanged 125 1
 grep -qx 'retry_blocked=possible edits' "$FCC_WORKER_DIR"/*-stallchanged-*/meta
 terminal stallclean 125 2
+for job in stallchanged stallclean; do
+  echo "simple | plan-$job | $tmp/$job | write | edit marker" > "$tmp/stall-task"
+  if FCC_STALL=3 bin/fcc-worker swarm --plan -f "$tmp/stall-task" > "$tmp/summary"; then exit 1; fi
+done
+terminal plan-stallchanged 125 1
+terminal plan-stallclean 125 2
 for d in "$FCC_WORKER_DIR"/*-*/; do
   grep -qx 'takeover=off' "$d/meta"
   [[ ! -e $d/active && ! -e $d/queued ]]

@@ -1,0 +1,49 @@
+"""Offline ranking fixtures; only caller-supplied free candidates may win."""
+import json
+import os
+import runpy
+import tempfile
+import time
+from pathlib import Path
+
+prefer = runpy.run_path(str(Path(__file__).resolve().parents[1] / "bin/fcc-learn"))["prefer"]
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    now = int(time.time())
+    prefix = time.strftime("%m%d-%H%M%S")
+
+    def job(model, code=0, duration=10, count=100, extra=""):
+        folder = root / f"{prefix}-job-{len(list(root.iterdir()))}"
+        folder.mkdir()
+        (folder / "meta").write_text(f"kind=planned\ntask_class=write\nmodel={model}\n{extra}")
+        (folder / "exit").write_text(str(code))
+        (folder / "start.mark").touch()
+        os.utime(folder / "exit", (now, now))
+        os.utime(folder / "start.mark", (now - duration, now - duration))
+        usage = {"input_tokens": count, "output_tokens": 10}
+        (folder / "out.json").write_text(json.dumps({"usage": usage}))
+        return folder
+
+    def pick():
+        return prefer(root, "write", ["a", "b"], "local")
+
+    for _ in range(3):
+        job("a", duration=20)
+        job("b", duration=1, extra="phase=claude")
+        job("b", duration=1, extra="endpoint=elsewhere")
+        job("b", duration=1, extra="task_class=read")
+        job("b", duration=1, extra="planned_route=codex")
+        job("b", duration=1, code=130)
+        (job("b", duration=1) / "fcc.json").touch()
+    assert pick() == ""
+    for _ in range(3):
+        job("b", duration=20, count=200)
+    assert pick() == "a"
+    job("b", duration=1)
+    assert pick() == "b"
+    job("b", code=1, extra="reason=missing-edit")
+    assert pick() == "a"
+    job("a", code=1)
+    job("a", duration=20)
+    assert pick() == "a"  # same success rate; fewer failed edits
+    assert prefer(root, "write", ["a", "unknown"], "local") == ""

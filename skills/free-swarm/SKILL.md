@@ -25,6 +25,12 @@ unavailable account rather than selecting another login. Do not replay a failed
 write. Without authorization or for explicit free-only requests, use the lean
 instructions below. Explicit `free` and `codex` rows always stay on FCC.
 
+Under the authorized planner, split large independent lookups before launch:
+`simple | audit | . | read | @split ["Find callers", "Find tests"]`.
+Group 2–16 independent inline questions; never split dependent steps or writes.
+For independent review use an `auto` read row beginning with `REVIEW_OF: codex `
+or `REVIEW_OF: claude ` to send it to the other provider.
+
 **FCC Swarm HUD:** Do not open a "waiting for workers" pane at Codex startup.
 Let the first FCC swarm launch open its HUD automatically below this Codex.
 

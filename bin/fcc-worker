@@ -579,6 +579,15 @@ lean_access() {
 # Match whole file-editing tools, never the Write suffix of TodoWrite.
 can_edit() { [[ ,$1, =~ ,(Write|Edit|MultiEdit|NotebookEdit)[,\(] ]]; }
 
+task_class() {
+  if grep -qiE '^[[:space:]]*(translate (the )?(labels|strings|messages|text|captions|copy)|fordíts(d)? (le )?((a|az) )?(szöveg(ek)?et|címkéket|üzeneteket))\b' <<< "$1"; then echo translation
+  elif grep -qiE '\b(debug(ging)?|root causes?|hibakeresés|race conditions?)\b' <<< "$1"; then echo debug
+  elif grep -qiE '\b(review|audit|ellenőrzés)\b' <<< "$1"; then echo review
+  elif [[ $2 == write ]] || can_edit "$2"; then echo write
+  else echo read
+  fi
+}
+
 # Accounts authmux manages (Claude profiles, saved Codex logins): bin/fcc-accounts knows them.
 is_account_kind() { [[ -n $1 && $1 != free && $1 != codex && $1 != claude && $1 =~ ^[[:alnum:]][[:alnum:]_.@+:-]*$ ]] &&
   { [[ $1 == codex:* || $1 == claude-auto || $1 =~ ^claude[0-9]+$ || -d ${FCC_CLAUDE_ACCOUNTS:-$HOME/.claude-accounts}/$1 ]]; }; }
@@ -759,7 +768,8 @@ PY
   fi
 
   # Determine model: -m override > healthy cache round-robin > empty
-  local model=""
+  local model="" category=""
+  if [[ $kind =~ ^(lean|planned)$ ]]; then category=$(task_class "$prompt" "$allow"); fi
   if [ -n "$model_override" ]; then
     model="$model_override"
   else
@@ -796,6 +806,12 @@ if cache.get("endpoint", "local") == os.environ["FCC_ROUTE_ID"] and all(states[m
             print(min(timed, key=lambda m: states[m]["seconds"]))
 PY
         ) || preferred=""
+        local learned candidate
+        learned=$(python3 -I "${worker_path%/*}/fcc-learn" "$category" "${arr[@]}" 2>/dev/null) || learned=""
+        # History can rank healthy free models, never introduce another route.
+        for candidate in "${arr[@]}"; do
+          if [[ $candidate == "$learned" ]]; then preferred=$candidate; break; fi
+        done
         [[ -z $preferred ]] || model=$preferred
       fi
     fi
@@ -806,6 +822,7 @@ PY
   [ -n "$model_override" ] && echo "pinned=1" >> "$w/meta"
   if [[ ${FCC_HUD_WAVE:-} =~ ^[0-9]+-[0-9]+$ ]]; then printf 'hud_wave=%s\n' "$FCC_HUD_WAVE" >> "$w/meta"; fi
   meta_set "$w" endpoint "$FCC_ROUTE_ID"
+  [[ -z $category ]] || meta_set "$w" task_class "$category"
   printf 'takeover=%s\nkind=%s\nadddir=%s\nengine=%s\n' "$takeover" "$kind" "$adddir" "$engine" >> "$w/meta"
   [ -n "$role" ] && meta_set "$w" role "$role"
   [ -n "$account" ] && meta_set "$w" account "$account"
@@ -902,6 +919,7 @@ cmd_exec() {
       fi
       [[ ! -e $w/ctl.stop ]] || { echo 130 > "$w/exit"; return; }
       lane=claude
+      meta_set "$w" planned_account "$planned_account"
       if [[ $planned_account == codex:* ]]; then meta_set "$w" planned_route codex
       else meta_set "$w" planned_route claude
       fi
@@ -919,11 +937,15 @@ cmd_exec() {
   local tries=${FCC_FREE_RETRIES:-1} tried=("$(slot_model "$w")") next
   [[ "$tries" =~ ^[0-9]+$ ]] || tries=1
   [ "$(meta_get "$w" pinned)" = 1 ] && tries=0
-  while [ "$lane" = fcc ] && [ "$tries" -gt 0 ] && { [ "$takeover" != off ] || [ "$kind" = lean ]; } &&
+  # Never turn a retry into subscription overflow. Planned jobs can only
+  # recover from a stall on another free model, after the first child exited.
+  plan_start=0
+  while [ "$lane" = fcc ] && [ "$tries" -gt 0 ] && { [ "$takeover" != off ] || [ "$kind" = lean ] ||
+        [[ $kind == planned && $reason =~ ^(stalled|thinking|timeout)$ ]]; } &&
         case "$reason" in stalled|thinking|timeout|failed|notools|nowrites|missing-edit|write-failed|check|screenshots) true ;; *) false ;; esac; do
     # A stalled writer may already have changed the checkout. Never start a
     # second free attempt automatically if we saw a write or cannot tell.
-    if [[ $kind == lean && $reason =~ ^(stalled|thinking|timeout)$ ]] && can_edit "$allow"; then
+    if [[ $kind =~ ^(lean|planned)$ && $reason =~ ^(stalled|thinking|timeout)$ ]] && can_edit "$allow"; then
       if ! safe_stall_retry "$w"; then
         meta_set "$w" retry_blocked "possible edits"
         break
@@ -1956,11 +1978,35 @@ mem_wait() {
   done
 }
 
+# Called under the reservation lock. Give a less represented session one
+# polling window, not a permanent reservation for a blocked or pinned job.
+yield_slot() {
+  local current other d id mine=0 theirs
+  # A planned first attempt must not lose a free slot and then spend quota.
+  (( ! ${plan_start:-0} && ! yielded && ${#waiting[@]} && ${#sessions[@]} )) || return 1
+  current=$(meta_get "$w" session)
+  for id in "${sessions[@]}"; do
+    [[ $id != "$current" ]] || (( ++mine ))
+  done
+  (( mine )) || return 1
+  for d in "${waiting[@]}"; do
+    [[ $d != "$w" && ! -f $d/ctl.stop ]] && is_running "$d" || continue
+    other=$(meta_get "$d" session)
+    [[ $other != "$current" && $(meta_get "$d" phase) != claude ]] || continue
+    theirs=0
+    for id in "${sessions[@]}"; do
+      [[ $id != "$other" ]] || (( ++theirs ))
+    done
+    (( theirs < mine )) && return 0
+  done
+  return 1
+}
+
 # Per-provider slots under a per-root cap (FCC_MAX_ACTIVE, default 6): the per-provider caps add
 # up to far more than the free tiers bear at once. May switch to a model on a provider with
 # room. Only capacity contention is retryable; lock and I/O errors fail closed.
 claim_slot() {
-  local w=$1 max total_max d m p cands c orig caps load_wait_since=""
+  local w=$1 max total_max d m p cands c orig caps load_wait_since="" yielded=0
   max=$(max_workers)
   total_max=${FCC_MAX_ACTIVE:-6}
   [[ "$total_max" =~ ^[1-9][0-9]*$ ]] || total_max=6
@@ -2012,23 +2058,30 @@ claim_slot() {
       exec 9< "$ROOT" || exit 2
       flock -w 10 9 || exit 2
       declare -A used=() cap=()
+      local waiting=() sessions=()
       for kv in $caps; do cap[${kv%%=*}]=${kv#*=}; done
       total=0
       for d in "$ROOT"/*/; do
         d=${d%/}
+        [[ ! -f $d/queued ]] || waiting+=("$d")
         [ -f "$d/active" ] && is_running "$d" || continue
         total=$((total + 1))
+        sessions+=("$(meta_get "$d" session)")
         endpoint=$(meta_get "$d" endpoint)
         [[ ${endpoint:-local} == "$FCC_ROUTE_ID" ]] || continue
         p=$(slot_model "$d"); p=${p%%/*}; [ -n "$p" ] && used[$p]=$(( ${used[$p]:-0} + 1 ))
       done
       [ "$total" -lt "$total_max" ] || exit 75
       # Only a genuinely unknown server default uses just the global cap.
-      if (( ! ${#cands[@]} )); then mem_start || exit 76; touch "$w/active"; exit $?; fi
+      if (( ! ${#cands[@]} )); then
+        yield_slot && exit 78
+        mem_start || exit 76; touch "$w/active"; exit $?
+      fi
       for c in "${cands[@]}"; do
         p=${c%%/*}
         [[ -n $p ]] || exit 2
         if [ "${used[$p]:-0}" -lt "${cap[$p]:-$max}" ]; then
+          yield_slot && exit 78
           mem_start || exit 76
           # Publish the actual provider before making the reservation visible.
           if [[ -z $orig && $c == "$m" ]]; then
@@ -2050,6 +2103,7 @@ claim_slot() {
         75) (( plan_start )) && return 77   # distinct from memory timeout (75)
             MEM_SINCE="" ;;   # held back by the slots now, not by memory
         76) ;;                # another waiter started first
+        78) yielded=1 ;;      # bounded fairness: try again after the other session
         *) echo 'Could not reserve a provider slot' >&2; return 2 ;;
       esac
     fi
@@ -2908,10 +2962,17 @@ cmd_swarm() {
   takeover=${takeover:-on}
   [[ $timeout =~ ^[1-9][0-9]*$ ]] || die "-t must be a positive number of seconds"
   [ -f "$file" ] || die "usage: fcc-worker swarm -f FILE [--lean] [--no-rules] [-F off] [-t SECONDS] [-w|--wait] [-c CMD]"
+  local rows
+  if (( plan )); then
+    rows=$(python3 -I "${worker_path%/*}/fcc-split" --numbered < "$file") || die "invalid planner tasks"
+  else
+    rows=$(cat -- "$file") || die "cannot read tasks"
+  fi
   local kinds=() names=() dirs=() access=() tasks=() line kind name d acc task n=0
   local checks=() dir_ids=() linenos=() row_check engine dir_id design_model=claude here=0 there="" there_of="" cloudy
   while IFS= read -r line || [ -n "$line" ]; do
-    n=$((n + 1))
+    if (( plan )); then n=${line%%$'\t'*}; line=${line#*$'\t'}
+    else n=$((n + 1)); fi
     [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
     IFS='|' read -r kind name d acc task <<< "$line"
     kind=$(trim "$kind"); name=$(trim "$name"); d=$(trim "$d"); acc=$(trim "$acc"); task=$(trim "$task")
@@ -2985,8 +3046,11 @@ cmd_swarm() {
     local edits=0
     if [[ $acc == write || $acc == full ]] || can_edit "$acc"; then edits=1; fi
     if [[ $kind == auto ]]; then
-      if looks_visual "$task"; then kind=visual
-      elif (( edits )) || grep -qiE '\b(architect(ure|ural)?|debug(ging)?|security|migrations?|race conditions?|root causes?|refactor(ing)?|audit(s|ing)?|code review|hibakeresés|biztonság)\b' <<< "$task"; then kind=quality
+      if [[ $acc == read && $task =~ ^REVIEW_OF:[[:space:]]+codex[[:space:]] ]]; then kind=review-claude
+      elif [[ $acc == read && $task =~ ^REVIEW_OF:[[:space:]]+claude[[:space:]] ]]; then kind=quality
+      elif looks_visual "$task"; then kind=visual
+      elif grep -qiE '\b(architect(ure|ural)?|debug(ging)?|security|migrations?|race conditions?|root causes?|refactor(ing)?|audit(s|ing)?|code review|hibakeresés|biztonság)\b' <<< "$task"; then kind=quality
+      elif (( edits )) && [[ $(task_class "$task" "$acc") != translation ]]; then kind=quality
       else kind=simple
       fi
     fi
@@ -3010,7 +3074,7 @@ cmd_swarm() {
       echo "warning: line $n: this looks like visual work; consider KIND design (paid real Claude)" >&2
     fi
     kinds+=("$kind"); names+=("$name"); dirs+=("$d"); access+=("$acc"); tasks+=("$task"); linenos+=("$n")
-  done < "$file"
+  done <<< "$rows"
   [ ${#kinds[@]} -gt 0 ] || die "no tasks in $file"
 
   # B. OWNS overlap check — before any worker starts
@@ -3102,7 +3166,7 @@ ${tasks[$i]}"
       case "${kinds[$i]}" in
         simple)  extra=(-k planned); row_policy=on ;;
         quality) extra=(-k planned -m codex:auto); row_policy=on ;;
-        visual)  extra=(-k planned -m claude-auto); row_policy=on ;;
+        visual|review-claude) extra=(-k planned -m claude-auto); row_policy=on ;;
         design)  extra=(-k planned-design -m claude-auto); row_policy=on ;;
         *) extra+=(-k lean) ;;
       esac

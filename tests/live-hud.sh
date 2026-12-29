@@ -232,6 +232,8 @@ control=888-$epoch
 id=$(FCC_HUD_READY=1 FCC_HUD_WAVE="$control" bin/fcc-worker run -F off -k lean -n control -d "$tmp/task" -a read inspect)
 pane=$(FCC_HUD_WAVE="$control" bin/codex-free-swarm hud)
 wait_for 'control'
+wait_for 'Codex 0'
+wait_for 'Claude 0'
 for _ in {1..100}; do [[ -f $tmp/task/started ]] && break; sleep .1; done
 [[ -f $tmp/task/started ]]
 tmux send-keys -t "$pane" 1
