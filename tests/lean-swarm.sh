@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Real scheduler, fake model. No credentials, real service or network calls.
 set -euo pipefail
+export LC_ALL=C.UTF-8  # Count the summary's ellipsis as one character, not three bytes.
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
