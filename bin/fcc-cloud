@@ -440,7 +440,7 @@ if [ -z "${4:-}" ]; then   # DIR COMMAND NUMBER
   unshare --net sleep infinity & space=$!
   slot=$(($3 % 250 + 1)); while grep -q "fcc$net\.$slot:" /proc/net/dev; do slot=$((slot % 250 + 1)); done
   python3 "${0%/*}/net.py" "$space" "$net" "$slot" || { kill "$space"; exit 96; }
-  nsenter --net="/proc/$space/ns/net" unshare --mount --ipc --pid --fork --kill-child --mount-proc bash "$0" "$@" "$slot"
+  nsenter --net="/proc/$space/ns/net" unshare --mount --ipc --uts --pid --fork --kill-child --mount-proc bash "$0" "$@" "$slot"
   rc=$?; kill "$space"; exit "$rc"
 fi
 if [ -n "$proxy" ]; then
@@ -697,10 +697,12 @@ take_test() (  # attempt → test host new
 ) 9>> "$ROOT/.lock"
 
 publish() {  # ID [SHA COMMAND SECONDS]
-  local ref=refs/heads/fcc-cloud/$1
+  local ref=refs/heads/fcc-cloud/$1 tip
   job=$(test_commit "$@") && echo "job=$job" >> "$ROOT/$1/job" &&
-    { timeout 60 git push -q --no-verify --force-with-lease="$ref:" "$url" "$job:$ref" ||
-      [[ -n $(timeout 30 git ls-remote "$url" "$ref" 2> /dev/null) ]]; }   # it had arrived, and may run already: only the answer was lost
+    { timeout 60 git push -q --no-verify --force-with-lease="$ref:" "$url" "$job:$ref" || {
+      # Had it arrived, and only the answer was lost? Then it may run already, and the branch has gone on from it.
+      tip=$(timeout 30 git ls-remote "$url" "$ref" | cut -f1) && [[ -n $tip ]] && { [[ $tip == "$job" ]] ||
+        { timeout 30 git fetch -q --no-tags --no-write-fetch-head "$url" "$ref" && git merge-base --is-ancestor "$job" "$tip"; }; }; }; }
 }
 
 start_host() (
