@@ -50,7 +50,7 @@ ONE_LINE = [re.compile(p) for p in (
 
 
 # What pnpm and turbo put before each line of a package: "packages/web test: ", "web:test: ".
-PACKAGE = re.compile(r"^(?!FAIL|ERROR|not )(?:[\w@./-]+ [\w:-]+|[\w@./-]+:[\w.-]+): ?")
+PACKAGE = re.compile(r"^(?!FAIL|ERROR|not )[\w@.](?:[\w@./-]* [\w:-]+|[\w@./-]*:[\w.-]+): ?")
 NO_TEST = re.compile(r"Console$|(?:Validation|Deprecation) Warning|Cannot log after tests are done")
 
 

@@ -93,7 +93,8 @@ grep -q -- '--model haiku --cloud' "$tmp/briefs" && grep -q 'exit=0 (.* s in the
 only_hosts && [[ $(hosts | wc -l) == 1 && $(git worktree list | wc -l) == 2 && -z $(git for-each-ref | grep -- -test-) &&
   $(ls .git/fcc-cloud | wc -l) == 1 && -z $(bash "$bin/fcc-cloud" status) ]] || fail "only the machine should stay"
 run 'echo no >&2; exit 7'; [[ $rc == 7 && $(cat "$tmp/out") == no ]] || fail "its own exit code: $rc"
-git checkout -qb red; run 'echo "FAILED t.py::one"; exit 1'; git checkout -q main; git branch -qD red
+git checkout -qb red; git commit -q --allow-empty -m "of the branch itself"; git push -q origin red; run 'echo "FAILED t.py::one"; exit 1'
+git checkout -q main; git branch -qD red; git push -q origin :red
 [[ $rc == 1 && $(cat "$tmp/out") == "FAILED t.py::one" ]] && grep -q '^\[fcc-red\] 1 test(s) red for the first time on red' "$tmp/err" || fail "the red test was not counted: $rc $(cat "$tmp/err")"
 [[ $(wc -l < "$tmp/briefs") == 1 ]] && grep -q 'test 3 of this machine, USAGE' "$tmp/err" || fail "no reuse: $(wc -l < "$tmp/briefs") machines, $(cat "$tmp/err")"
 # What the session has used counts once for all tests of its machine.
