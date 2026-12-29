@@ -86,6 +86,10 @@ FCC_SITES_DNS=on "$sites" add no-such-name-fcc.invalidtld 2> "$tmp/out" || fail 
 ! "$sites" add '*.com' 2> /dev/null || fail "a wildcard"
 seq -f 'n%g.com' 100 | xargs "$sites" add 2> /dev/null && fail "a hundred at once"
 
+# A text for `add` counts like a row: an address in it is not added.
+n=$(calls); echo 'see https://quoted.com/x' | "$sites" add 2> /dev/null || fail "add with a text"
+[ "$(calls)" = "$n" ] && ! grep -q quoted.com "$copy" || fail "add took an address from a text"
+
 # Rows that are not in the cloud ask nothing.
 printf 'SITES: elsewhere.com' | FCC_CLOUD_SITES=off "$sites" _swarm || fail "off"
 # An installed copy has the helper too.

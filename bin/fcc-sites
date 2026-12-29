@@ -290,7 +290,7 @@ def main(args):
                 return 2
             named.append(name)
         if what == "add":
-            return ensure([*named, *met])
+            return ensure(named, met)
         left = missing([*named, *met], known())
         print("\n".join(left) if left else "nothing is missing")
         return 1 if left else 0
