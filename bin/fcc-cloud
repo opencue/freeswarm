@@ -299,7 +299,7 @@ test_script() {  # ID SHA COMMAND SECONDS
   printf '#!/usr/bin/env bash\nid=%q sha=%q cmd=%q secs=%q every=%q\n' "$1" "$2" "$3" "$4" "${FCC_CLOUD_TEST_GONE:-30}"
   cat <<'SCRIPT'
 work=$PWD
-number=$1 isolated=$2 last=$3 repo=$4
+number=$1 apart=$2 last=$3 repo=$4
 cd tree || exit 1
 export GIT_AUTHOR_NAME=fcc-cloud GIT_AUTHOR_EMAIL=fcc-cloud@localhost GIT_COMMITTER_NAME=fcc-cloud GIT_COMMITTER_EMAIL=fcc-cloud@localhost
 branch=refs/heads/fcc-cloud/$id rc=none   # not a code of the command: no result
@@ -311,8 +311,8 @@ say() {  # STATE FILE TEXT: the newest commit of the branch. With the lease noth
     timeout 120 git push -q --no-verify --force-with-lease="$branch:$last" origin "$new:$branch" 2> "$work/push" && last=$new
 }
 # Nothing runs before the caller can see that it does: he may have gone meanwhile, and asked somewhere else.
-echo > "$work/none"
-say started "$work/none" "" || { sleep 10; say started "$work/none" ""; } || { sleep 20; say started "$work/none" ""; } ||
+echo > "$work/none"; text=; [ -n "$apart" ] || text=alone=1   # no other test may come to this machine
+say started "$work/none" "$text" || { sleep 10; say started "$work/none" "$text"; } || { sleep 20; say started "$work/none" "$text"; } ||
   exit 1
 gone() { local there t=$((${end:-SECONDS + 15} - SECONDS)); (( t > 0 && t < 15 )) || t=15; there=$(timeout "$t" git ls-remote origin "$branch" 2>/dev/null) && [ -z "$there" ] && touch "$work/gone"; }
 # Into the clone of the session, whose objects this one borrows: the next test of this machine has them already.
@@ -320,14 +320,8 @@ if timeout 600 flock "$repo/fcc-cloud.lock" git --git-dir="$repo" -c gc.auto=0 -
      origin "+$sha:refs/fcc-cloud/$sha" && git checkout -q --detach "$sha"; then
   ! gone || exit 1
   end=$((SECONDS + secs))
-  if (( isolated )); then
-    # /etc of its own: two tests that make the same user at once do not meet, and the next test begins with the machine as it was.
-    # Process numbers of its own: programs name their temporary files by them, also in folders that the tests share (/home).
-    runner=(unshare --mount --pid --fork --kill-child --mount-proc bash -c '
-      cp -a /etc "$1/etc" && mount --bind "$1/etc" /etc && mount --bind "$1/tmp" /tmp && export TMPDIR=/tmp || exit 96
-      { echo $(($3 * 20000 % $(cat /proc/sys/kernel/pid_max))) > /proc/sys/kernel/ns_last_pid; } 2> /dev/null
-      bash -c "$2"; exit $?' bash "$work" "$cmd" "$number")
-  else runner=(bash -c "$cmd"); fi
+  if [ -n "$apart" ]; then runner=(unshare --mount --pid --fork --kill-child --mount-proc bash "$apart" "$work" "$cmd" "$number")
+  else runner=(bash -c "$cmd"); touch "$work/ready"; fi
   setsid "${runner[@]}" < /dev/null & run=$!
   ( while :; do   # its time is over, or the caller has gone and taken the branch with him
       (( SECONDS < end )) || { touch "$work/late"; break; }
@@ -338,6 +332,7 @@ if timeout 600 flock "$repo/fcc-cloud.lock" git --git-dir="$repo" -c gc.auto=0 -
   wait "$run"; rc=$?
   kill "$watch" 2>/dev/null; kill -KILL -- "-$run" 2>/dev/null   # nothing of it stays behind
   [ ! -e "$work/gone" ] || exit 1
+  [ -e "$work/ready" ] || { echo "[fcc-cloud] it could not be kept apart from the other tests, so it did not run: no result"; rc=none; }
   (( SECONDS <= end )) && [ ! -e "$work/late" ] || { echo "[fcc-cloud] stopped after $secs s: no result"; rc=none; }
 else echo "[fcc-cloud] the commit could not be checked out: no result"; fi
 state=failed; [ "$rc" != 0 ] || state=done
@@ -372,8 +367,23 @@ fi
 trap 'touch "$home/end"' EXIT
 printf '%s\n' "$pub" > "$home/pub"
 repo=$(git rev-parse --absolute-git-dir) || exit 1
-isolated=0
-unshare --mount --pid --fork --kill-child --mount-proc true && isolated=1
+# Each test begins with the machine as it was, and what it changes goes with it: settings, users, home folders, installed programs.
+# /var is shared: the folders of the tests lie there, and a project may keep a cache in it. Process numbers differ, for programs
+# name their temporary files by them.
+cat > "$home/apart" <<'APART'
+for d in etc home root usr opt; do   # DIR COMMAND NUMBER
+  [ -d "/$d" ] || continue
+  mkdir -p "$1/over/$d" "$1/over/.$d" && chmod --reference="/$d" "$1/over/$d" && chown --reference="/$d" "$1/over/$d" &&
+    mount -t overlay overlay -o "lowerdir=/$d,upperdir=$1/over/$d,workdir=$1/over/.$d" "/$d" || exit 96
+done
+mount --bind "$1/tmp" /tmp && export TMPDIR=/tmp || exit 96
+{ echo $(($3 * 20000 % $(cat /proc/sys/kernel/pid_max))) > /proc/sys/kernel/ns_last_pid; } 2> /dev/null
+touch "$1/ready"
+bash -c "$2"; exit $?
+APART
+mkdir -p "$home/try/tmp"; apart=
+unshare --mount --pid --fork --kill-child --mount-proc bash "$home/apart" "$home/try" true 1 && apart=$home/apart
+rm -rf "$home/try"
 declare -A seen jobs
 count=0 last=0 start=0 beat=0 own=$(git rev-parse HEAD)
 # The callers see by a new commit on this branch that the machine is still there.
@@ -401,7 +411,7 @@ while :; do
     kill -0 "${jobs[$id]}" 2>/dev/null || { unset 'jobs[$id]'; last=$SECONDS; }
   done
   busy=${#jobs[@]}
-  (( isolated || ! count )) || life=0   # its files and programs could reach the next test: one test, then another machine
+  [[ -n $apart ]] || (( ! count )) || life=0   # its files and programs could reach the next test: one test, then another machine
   (( SECONDS - beat < every )) || pulse
   (( busy || (SECONDS < life && SECONDS - last < idle) )) || break
   refs=$(timeout 30 git ls-remote origin "refs/heads/fcc-cloud/$host" "refs/heads/fcc-cloud/*-test-*-${host##*-}") || { sleep 3; continue; }
@@ -416,7 +426,7 @@ while :; do
       (( SECONDS < life )) || { rm -rf -- "$work"; break; }
       seen[$id]=1 start=$SECONDS
       ((++count))
-      ( cd "$work" && bash run.sh "$count" "$isolated" "$tip" "$repo" > log 2>&1; rm -rf -- "$work" ) &
+      ( cd "$work" && bash run.sh "$count" "$apart" "$tip" "$repo" > log 2>&1; rm -rf -- "$work" ) &
       jobs[$id]=$!
       break
     else
@@ -662,7 +672,9 @@ cmd_test() {
       state=$(refresh "$id")
       [[ -f $dir/job ]] || return 96
       if [[ -z $begun && -n $(git --git-dir="$store" log -1 --no-show-signature --format=%P "refs/fcc-cloud/$id" 2>/dev/null) ]]; then
-        begun=1; touch "$dir/begun" "$ROOT/$host/up"; echo "[fcc-cloud] ${sha:0:12} has begun there" >&2
+        begun=1; touch "$dir/begun" "$ROOT/$host/up"
+        ! git --git-dir="$store" log -2 --no-show-signature --format=%b "refs/fcc-cloud/$id" | grep -qx alone=1 || echo lost > "$ROOT/$host/state"
+        echo "[fcc-cloud] ${sha:0:12} has begun there" >&2
       fi
       [[ $state == running ]] || break 2
       # A machine without a sign of life for minutes is gone, and its tests with it.
@@ -671,7 +683,7 @@ cmd_test() {
         if told=$(timeout 30 git ls-remote "$url" "refs/heads/fcc-cloud/$host" 2>/dev/null) && [[ $told != "$sign" ]]; then sign=$told seen=$SECONDS; fi
         (( SECONDS - seen < 4 * beat )) || { state=lost; echo lost > "$ROOT/$host/state"; break 2; }
       fi
-      if [[ -z $begun ]] && { (( SECONDS >= ${FCC_CLOUD_TEST_WAIT:-420} )) ||
+      if [[ -z $begun ]] && { (( SECONDS >= ${FCC_CLOUD_TEST_WAIT:-420} )) || [[ -s $ROOT/$host/state ]] ||
           { [[ -e $ROOT/$host/up ]] && (( SECONDS >= ${FCC_CLOUD_TEST_WARM:-45} )) && ! busy_elsewhere; }; }; then
         # The lease and the machine's started push race. Only one can win.
         if withdraw; then
@@ -731,6 +743,8 @@ cmd_fetch() {
 # A script cannot end a session: it gets a message, which it reads after the command it is running.
 cmd_stop() {
   known "$1"
+  # A test shares its session: without its branch the machine ends this one alone. A machine goes the same way, when it is idle.
+  if [[ -n $(get "$1" kind) ]]; then cmd_clean "$1"; return; fi
   if ( flock 9; [[ -e $ROOT/$1/queued ]] && echo stopped > "$ROOT/$1/state" && rm -f "$ROOT/$1/queued" ) 9>> "$ROOT/.lock"; then return 0; fi
   # `lost` only means that nothing is expected any more: the session may still be at work.
   case $(refresh "$1") in done|failed|stopped) return 0 ;; esac

@@ -86,11 +86,14 @@ echo "ok: output, exit code, reuse and signatures"
   [[ $rc == 0 ]] || fail "private tmp"
   run "test ! -e /tmp/$host && ! pgrep -f '^daemon-$host '"
   [[ $rc == 0 && ! -e /tmp/$host ]] && ! pgrep -f "^daemon-$host " > /dev/null || fail "a file or process stayed"
-  # The settings of the machine are each test's own, and no two have the same process numbers.
-  run "test ! -e /etc/$host && touch /etc/$host && echo \$\$"; first=$(cat "$tmp/out")
-  [[ $rc == 0 && ! -e /etc/$host ]] || fail "private /etc: $rc $(cat "$tmp/out" "$tmp/err")"
-  run "test ! -e /etc/$host && echo \$\$"
-  (( rc == 0 && $(cat "$tmp/out") > first + 10000 )) || fail "a setting stayed, or the same process numbers: $rc $first $(cat "$tmp/out" "$tmp/err")"
+  # Settings, home folders and programs of the machine are as they were for each test, and no two have the same process numbers.
+  first=0
+  for _ in 1 2; do
+    run "for d in etc home root usr opt; do test ! -e /\$d/$host && touch /\$d/$host || exit 9; done; stat -c %a /root >&2; echo \$\$"
+    [[ $rc == 0 && -z $(ls -d /{etc,home,root,usr,opt}/"$host" 2>/dev/null) ]] && grep -qx "$(stat -c %a /root)" "$tmp/out" &&
+      (( $(tail -n1 "$tmp/out") > first + 10000 )) || fail "a change stayed, or the same process numbers: $rc $first $(cat "$tmp/out" "$tmp/err")"
+    first=$(tail -n1 "$tmp/out")
+  done
 
 echo two > file; run true; [[ $rc == 96 ]] && grep -q 'commit first' "$tmp/err" || fail "uncommitted: $rc"
 git commit -qam second; run true; [[ $rc == 96 ]] && grep -q 'push first' "$tmp/err" || fail "unpushed: $rc"
@@ -173,7 +176,27 @@ kill "$pid"; wait "$pid" 2>/dev/null || true
 soon 'only_hosts' || fail "a stopped test left something"
 soon '[[ ! -d /var/tmp/fcc-cloud/$id ]]' || fail "it goes on in the cloud"
 touch "$tmp/go-on"; sleep 1; [[ ! -e $tmp/ended && -z $(tests) ]] || fail "the session brought the branch back, or the command went on"
+# Stopped by name: only this test ends, its machine takes the next one.
+starts=$(wc -l < "$tmp/briefs"); "$worker" test 'sleep 60' > /dev/null 2> "$tmp/err" & pid=$!
+soon 'grep -q "has begun there" "$tmp/err"' || fail "it did not start: $(cat "$tmp/err")"
+bash "$bin/fcc-cloud" stop "$(basename "$(ls -d "$cloud"/*-test-*)")" || fail "stop"
+rc=0; wait "$pid" || rc=$?; [[ $rc == 96 ]] || fail "stopped: $rc"
+run true; [[ $rc == 0 && $(wc -l < "$tmp/briefs") == "$starts" ]] || fail "the machine was stopped with its test: $rc"
 echo "ok: places, and a stopped test"
+
+# A test that could not be kept apart did not run. A machine that never can takes one test, and nobody waits for a second.
+close_hosts; run true; host=$(basename "$(ls -d "$cloud"/*-host-*)")
+mv "/var/tmp/fcc-cloud/$host/apart" "$tmp/apart"; run true; mv "$tmp/apart" "/var/tmp/fcc-cloud/$host/apart"
+[[ $rc == 96 ]] && grep -q 'did not run' "$tmp/out" && ! grep -q 'exit=' "$tmp/err" || fail "not kept apart: $rc $(cat "$tmp/out" "$tmp/err")"
+close_hosts; printf '#!/bin/sh\nexit 1\n' > "$tmp/unshare"; chmod +x "$tmp/unshare"
+starts=$(wc -l < "$tmp/briefs") before=$SECONDS
+"$worker" test 'sleep 2' > /dev/null 2> "$tmp/err1" & pid=$!
+"$worker" test 'sleep 2' > /dev/null 2> "$tmp/err2" & second=$!
+wait "$pid" && wait "$second" || fail "without unshare: $(cat "$tmp/err1" "$tmp/err2")"
+[[ $(wc -l < "$tmp/briefs") == $((starts + 2)) && $(cat "$tmp"/err[12] | grep -c 'test 1 of this machine') == 2 ]] && (( SECONDS - before < 24 )) ||
+  fail "two tests on a machine that cannot keep them apart: $((SECONDS - before)) s $(cat "$tmp/err1" "$tmp/err2")"
+rm "$tmp/unshare"; close_hosts
+echo "ok: tests kept apart, or alone"
 
 # The machine of a running test is gone: its caller does not wait until the time of the test is over.
 close_hosts
