@@ -159,7 +159,7 @@ async function refresh() {
         revision=current
       }else{
         $('sync').textContent='Frissítve '+currentTime.format(new Date())
-        if(view==='tasks')report(view,visibleTasks().filter(t=>t.run===$('run').value),states)
+        if (view!=='replay') report(view,visibleTasks().filter(t=>t.run===$('run').value),states)
       }
     }
     else throw Error();
@@ -182,6 +182,18 @@ $('logout').onclick = async function logout() {
     if (!res.ok && res.status !== 401) throw Error();
     login();
     $('notice').hidden = true;
+    if ('serviceWorker' in navigator) {
+      const registration=await navigator.serviceWorker.getRegistration().catch(()=>null)
+      const sub=await registration?.pushManager?.getSubscription().catch(()=>null)
+      if (sub && !await sub.unsubscribe().catch(()=>false)) {
+        $('error').textContent='Kiléptél, de az értesítéseket a böngésző beállításaiban kell kikapcsolnod.'
+        $('notice').hidden=false
+        $('retry').onclick=logout
+        return
+      }
+      $('notify').dataset.active='0'
+      $('notify').textContent='Értesítések'
+    }
   } catch {
     $('error').textContent = 'Nem sikerült kilépni. Próbáld újra.';
     $('notice').hidden = false;
@@ -237,6 +249,14 @@ $('copy').onclick = async () => {
 let controlEnabled=false
 let pushKey=''
 let view='tasks'
+document.addEventListener('keydown', event => {
+  if (!(event.metaKey || event.ctrlKey) || event.altKey || event.key.toLowerCase() !== 'k') return;
+  if (!$('login').hidden || $('dialog').open) return;
+  event.preventDefault();
+  $('tabs').querySelector('[data-view="tasks"]').click();
+  $('search').focus();
+  $('search').select();
+});
 let revision=''
 const names={pause:'Szünet',resume:'Folytatás',message:'Üzenet',retry:'Újraindítás',approve:'Jóváhagyás',reject:'Elutasítás',add:'Új feladat'}
 const visibleTasks=()=>tasks.filter(t=>!$('project').value||(t.project||'Egyéb')===$('project').value)
@@ -286,10 +306,10 @@ $('cancel').onclick=()=>$('dialog').close()
 $('add').onclick=()=>confirmAction('add')
 function actionLine(t,text){
   if(t.files?.length)text.append(node('span',t.files.join(' · '),'files'))
-  const details=[t.model,t.inputTokens!=null?(t.inputTokens+t.outputTokens).toLocaleString('hu-HU')+' token':null]
+  const details=[t.model,t.inputTokens!=null||t.outputTokens!=null?((t.inputTokens??0)+(t.outputTokens??0)).toLocaleString('hu-HU')+' token':null]
   if(t.approval)details.push(t.approval,t.decision==='approve'?'Jóváhagyva':t.decision==='reject'?'Elutasítva':'Döntésre vár')
-  if(t.pending) details.push('Küldésre vár')
-  else if(t.receipt)details.push(({accepted:'Átvéve',done:'Végrehajtva',failed:'Sikertelen'})[t.receipt])
+  if(t.pending) details.push(t.receipt==='accepted'?'Végrehajtás folyamatban':'Küldésre vár')
+  else if(t.receipt)details.push(({accepted:'Nincs visszaigazolás',done:'Végrehajtva',failed:'Sikertelen'})[t.receipt])
   if(details.some(Boolean))text.append(node('div',details.filter(Boolean).join(' · '),'mono'))
   if(!controlEnabled||t.pending)return
   const actions=t.approval&&!t.decision?['approve','reject']:(t.controls||[])
@@ -307,15 +327,17 @@ $('notify').onclick=async()=>{
   try{
     const registration=await navigator.serviceWorker.ready
     const existing=await registration.pushManager.getSubscription()
-    if(existing){
+    if(existing && $('notify').dataset.active==='1'){
       if(!(await api({action:'subscribe',subscription:null})).ok)throw Error()
       await existing.unsubscribe()
+      $('notify').dataset.active='0'
       $('notify').textContent='Értesítések'
       $('feedback').textContent='Értesítések kikapcsolva.'
       return
     }
-    const sub=await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:pushKey})
-    if(!(await api({action:'subscribe',subscription:sub})).ok){await sub.unsubscribe();throw Error()}
+    const sub=existing||await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:pushKey})
+    if(!(await api({action:'subscribe',subscription:sub})).ok){if(!existing)await sub.unsubscribe();throw Error()}
+    $('notify').dataset.active='1'
     $('notify').textContent='Értesítések ki'
     $('feedback').textContent='Értesítések bekapcsolva.'
   }catch{ $('feedback').textContent='Az értesítést nem sikerült engedélyezni ebben a böngészőben.' }
@@ -329,8 +351,13 @@ async function start(){
     }
   }
   if('serviceWorker' in navigator){
+    navigator.serviceWorker.addEventListener('message',()=>{if(!document.hidden)refresh()})
     navigator.serviceWorker.register('/sw.js').then(async reg=>{
-      if(reg.pushManager&&await reg.pushManager.getSubscription())$('notify').textContent='Értesítések ki'
+      const sub=await reg.pushManager?.getSubscription()
+      if(sub && (await api({action:'subscribe',subscription:sub})).ok){
+        $('notify').dataset.active='1'
+        $('notify').textContent='Értesítések ki'
+      }
     }).catch(()=>{})
   }
   document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()})

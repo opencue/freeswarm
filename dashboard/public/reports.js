@@ -16,14 +16,17 @@ let activeRun
 function badge(key,states) { return el('span',states[key][0],'status '+key) }
 
 export function report(mode,tasks,states) {
-  clearTimeout(timer)
   const root=document.getElementById('report')
   const flags=document.getElementById('flags')
   const {stalled,conflicts,agents,inputTokens,outputTokens,costUsd,savingsUsd}=analyze(tasks)
-  root.replaceChildren()
+
   flags.replaceChildren()
   for (const t of tasks.filter(t=>stalled.includes(t.id))) flags.append(el('span',t.agent+' · 10 perce nincs új aktivitás'))
   for (const c of conflicts) flags.append(el('span',c.file+' · '+c.ids.length+' ügynök dolgozik rajta'))
+  const resume=tasks.length && mode==='replay' && Boolean(timer) && activeRun===tasks[0].run
+  clearTimeout(timer)
+  timer=null
+  root.replaceChildren()
   if (mode!=='replay'||activeRun!==tasks[0]?.run) replayAt=null
   activeRun=tasks[0]?.run
   if (mode==='tasks'||!tasks.length) return
@@ -39,7 +42,7 @@ export function report(mode,tasks,states) {
       chart.append(row)
     }
   } else if (mode==='timeline') {
-    const start=Math.min(...tasks.map(t=>Date.parse(t.startedAt||events(t)[0].at)))
+    const start=Math.min(...tasks.map(t=>Date.parse(events(t)[0].at)))
     const end=Math.max(start+1000,...tasks.map(t=>['running','queued','paused','review'].includes(t.status)?Date.now():Date.parse(t.updatedAt)))
     chart.append(el('h2','Idővonal'),el('p',stamp(start)+' → '+stamp(end),'mono'))
     for (const t of tasks) {
@@ -47,7 +50,7 @@ export function report(mode,tasks,states) {
       const track=el('div','','track')
       const history=events(t)
       for (const [i,e] of history.entries()) {
-        const a=Date.parse(i===0?t.startedAt||e.at:e.at)
+        const a=Date.parse(e.at)
         const b=history[i+1]?Date.parse(history[i+1].at):['done','blocked'].includes(t.status)?Date.parse(t.updatedAt):end
         const part=el('i','',e.status)
         part.title=t.title+' · '+states[e.status][0]+' · '+stamp(a)+' – '+stamp(b)
@@ -83,7 +86,7 @@ export function report(mode,tasks,states) {
         list.append(row)
       }
     }
-    function stop() { clearTimeout(timer);playing=false;play.textContent='Lejátszás' }
+    function stop() { clearTimeout(timer);timer=null;playing=false;play.textContent='Lejátszás' }
     function step() {
       paint()
       replayAt=Number(slider.value)
@@ -100,6 +103,7 @@ export function report(mode,tasks,states) {
     }
     chart.append(el('h2','Visszajátszás'),caption,slider,play,list)
     paint()
+    if(resume && Number(slider.value)<frames.length-1) play.click()
   } else {
     chart.append(el('h2','Futásösszegzés'))
     const n=s=>tasks.filter(t=>t.status===s).length

@@ -26,10 +26,21 @@ const sign = text => createHmac('sha256', key).update(text).digest('hex')
 const equal = (value, expected) => hex.test(value) && timingSafeEqual(Buffer.from(value), Buffer.from(expected))
 const seconds = () => Math.floor(Date.now()/1000)
 
+export function issueGrant(hash,role) {
+  const until=seconds()+180
+  return {until,role,proof:sign(`grant:${hash}:${role}:${until}`)}
+}
+export function validGrant(hash,grant) {
+  if (!grant || grant.used || !Number.isSafeInteger(grant.until) || grant.until<=seconds()) return false
+  if (grant.role!=='read' && grant.role!=='control') return false
+  return typeof grant.proof==='string' && equal(grant.proof,sign(`grant:${hash}:${grant.role}:${grant.until}`))
+}
+
 const digest=s=>createHash('sha256').update(s).digest('hex')
 const setSession=(res,ttl,role='read')=>{
   const end=seconds()+ttl
-  res.setHeader('Set-Cookie',cookie+'='+end+'.'+sign(role+':'+end)+'.'+role+'; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age='+ttl)
+  const nonce=randomBytes(16).toString('hex')
+  res.setHeader('Set-Cookie',cookie+'='+end+'.'+sign(role+':'+end+':'+nonce)+'.'+role+'.'+nonce+'; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age='+ttl)
 }
 
 export default async function handler(req,res) {
@@ -45,8 +56,8 @@ export default async function handler(req,res) {
   const token = req.headers.authorization?.match(/^Bearer (bridge|[a-f0-9]{24})\.(\d{10})\.([a-f0-9]{64})$/)
   const owner = token && Math.abs(seconds()-Number(token[2]))<=90 &&
     equal(token[3],sign(token[1]+':'+token[2])) ? token[1] : null
-  const [expires,mac='',role='read']=(req.cookies?.[cookie]??'').split('.')
-  const viewer=['read','control'].includes(role)&&Number(expires)>seconds()&&equal(mac,sign(role+':'+expires))
+  const [expires,mac='',role='read',nonce='']=(req.cookies?.[cookie]??'').split('.')
+  const viewer=['read','control'].includes(role)&&Number(expires)>seconds()&&equal(mac,sign(role+':'+expires+(nonce?':'+nonce:'')))
   const controller=viewer&&role==='control'
   const origin='https://'+req.headers.host
   try {
@@ -54,7 +65,7 @@ export default async function handler(req,res) {
       if (!owner&&!viewer) return respond(401)
       const board=await read(path)||[]
       const tasks=board.map(({owner:source,command,receipt,...task})=>({
-        ...task,pending:command?.until>Date.now(),receipt:receipt?.status,
+        ...task,pending:command?.until>Date.now() || (receipt?.status==='accepted' && receipt.until>Date.now()),receipt:receipt?.status,
         ...(owner==='bridge'&&command?.until>Date.now()?{nonce:command.nonce}:{})
       }))
       return respond(200,{tasks,controller,publicKey})
@@ -68,7 +79,7 @@ export default async function handler(req,res) {
       if (typeof verifier!=='string'||!hex.test(verifier)) return respond(400)
       if (!allowPair(req)) return respond(429)
       const grant=await change('pair/'+digest(verifier)+'.json',current=>{
-        if (!current || current.until<seconds() || current.used) return {result:null}
+        if (!validGrant(digest(verifier),current)) return {result:null}
         return {value:{used:true},result:current}
       })
       if (!grant) return respond(401)
@@ -90,11 +101,12 @@ export default async function handler(req,res) {
         const hash=invite?digest(invite):code
         if (typeof hash!=='string'||!hex.test(hash)) return respond(400)
         const level=!invite&&req.body.control===true?'control':'read'
-        await put('pair/'+hash+'.json',JSON.stringify({until:seconds()+180,role:level}),{access:'private',allowOverwrite:true})
+        await put('pair/'+hash+'.json',JSON.stringify(issueGrant(hash,level)),{access:'private',allowOverwrite:true})
         return respond(200,invite?{qr:await QRCode.toString(origin+'/#invite='+invite,{type:'terminal',small:true})}:{})
       }
       if (['consume','receipt','take','finish'].includes(action)) {
         const result=await bridge(req.body)
+        if (result.events) await notify(result.events,origin).catch(()=>console.error("Push delivery failed"))
         return respond(result.status,result.data)
       }
     }
