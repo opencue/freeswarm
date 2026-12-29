@@ -38,7 +38,7 @@ push() {  # ID SUBJECT [BODY]: what the worker in the cloud does
 
 a=$(start talk); d=$root/$a
 grep -q 'A message that arrives during the work' "$tmp/briefs" && grep -qF "FCC-CLOUD $a asks" "$tmp/briefs" && grep -q 'never widens the RULES' "$tmp/briefs" &&
-  ! grep -q 'or answers questions' "$tmp/briefs" || fail "the brief"
+  ! grep -q 'or answers questions' "$tmp/briefs" && ! grep -q 'git push --no-verify' "$tmp/briefs" || fail "the brief"
 
 text=$'-x "quoted" \'single\' $(touch '"$tmp"$'/evil) `id`\nsecond \e[31mline'
 msg "$a" --from 'my window' <<< "$text"
@@ -56,8 +56,10 @@ msg "$a" <<< $' \n\t'; [[ $rc == 2 && $(wc -l < "$d/messages") == "$n" ]] || fai
 echo "ok: a text arrives as written, on one line"
 
 touch "$tmp/deaf"; msg "$a" <<< hello
-[[ $rc == 1 && $(tail -n 1 "$d/messages") == *'"state":"failed"'* ]] && grep -q 'did not arrive.*gone' "$tmp/err" && ! grep -q $'\e' "$tmp/err" || fail "claude without ok: $rc $(cat -v "$tmp/err")"
+[[ $rc == 1 && $(tail -n 1 "$d/messages") == *'"state":"failed"'* ]] && grep -q 'not confirmed.*gone' "$tmp/err" && ! grep -q $'\e' "$tmp/err" || fail "claude without ok: $rc $(cat -v "$tmp/err")"
 rm "$tmp/deaf"
+touch "$tmp/slow"; FCC_CLOUD_SAY=0.3 msg "$a" <<< hello; rm "$tmp/slow"
+[[ $rc == 1 ]] && grep -q 'may have arrived' "$tmp/err" || fail "a receipt that comes too late: $rc $(cat "$tmp/err")"
 mkdir "$tmp/acc"; echo "config=$tmp/acc" >> "$d/job"; msg "$a" <<< hello
 [[ $rc == 0 && $(cat "$tmp/account") == "$tmp/acc" ]] || fail "not on the account of the job"
 rmdir "$tmp/acc"; msg "$a" <<< hello
@@ -108,7 +110,8 @@ before=$(stat -c %i "$d/question"); push "$a" "some work"
 for i in $(seq 50); do [[ ! -s $tmp/told ]] || break; sleep 0.2; done
 grep -q "^Question: Which one" "$tmp/told" 2> /dev/null && [[ $(wc -l < "$tmp/tells") == 1 ]] || fail "the window that started the job is not asked once"
 touch "$tmp/deaf"; msg "$a" <<< a; [[ $rc == 1 && -s $d/question ]] || fail "an answer that did not arrive took it away"
-rm "$tmp/deaf"; msg "$a" <<< a; [[ $rc == 0 && ! -e $d/question ]] || fail "an answer does not remove it"
+rm "$tmp/deaf"; msg "$a" <<< "also run the linter"; [[ $rc == 0 && -s $d/question ]] || fail "a message that is no answer takes the question away"
+rm "$d/question"   # what fcc-worker answer does
 [[ $(state "$a") == running && ! -e $d/question ]] || fail "an answered question comes back"
 push "$a" "more work"; [[ $(state "$a") == running && ! -e $d/question ]] || fail "work brings an answered question back"
 echo "ok: a question is shown once, until it is answered"

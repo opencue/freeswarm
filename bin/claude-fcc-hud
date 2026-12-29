@@ -23,6 +23,7 @@ import math
 import json
 import os
 import re
+import shlex
 import stat
 import sys
 import time
@@ -1665,7 +1666,9 @@ rows.sort(key=asked_first)  # so a question is not among the rows a low pane hid
 question = next((row[-1] for row in rows if row[-1].get("ask")), None)
 answer_hint = ""
 if question:
-    answer_hint = f'fcc-worker answer {clean(question["id"], 80)} "…"'
+    answer_hint = f'fcc-worker answer {shlex.quote(clean(question["id"], 80))} "…"'
+    if cells(answer_hint) > width:
+        answer_hint = "fcc-worker questions"
     if cells(L("válasz: ", "answer: ") + answer_hint) <= width:  # in a narrow pane the command alone
         answer_hint = L("válasz: ", "answer: ") + answer_hint
 logo, logo_w = ("🐝", 2) if "NO_COLOR" not in os.environ else ("●", 1)  # assets/FreeSwarmMark.ttf draws the FreeSwarm logo in its place

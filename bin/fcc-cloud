@@ -145,16 +145,15 @@ else:
 ' "$@"
 }
 
-question_id() { sed -nE 's/^\{"id":"([0-9a-f]{8})".*/\1/p' "$ROOT/$1/question" 2>/dev/null; }
-
 # Keeps D/question true to what is known here of the job's branch; GitHub is not asked. Each asking commit is shown once
-# (.asked): work that is pushed after it does not hide it, and once answered it does not come back.
-question() (  # ID [ID OF THE QUESTION THAT IS ANSWERED]
+# (.asked): work that is pushed after it does not hide it, and once answered it does not come back. `fcc-worker answer` takes
+# it away; any other message leaves it open.
+question() (  # ID
   flock 7
   dir=$ROOT/$1 now=$(date +%s)
   until=$(sed -nE 's/.*"until":([0-9]+)\}$/\1/p' "$dir/question" 2>/dev/null)
-  if [[ -s $dir/state ]] || (( now >= ${until:-0} )) || [[ -n ${2:-} && $(question_id "$1") == "$2" ]]; then rm -f "$dir/question"; fi
-  [[ ! -s $dir/state && -z ${2:-} && -z $(get "$1" kind) ]] || exit 0
+  if [[ -s $dir/state ]] || (( now >= ${until:-0} )); then rm -f "$dir/question"; fi
+  [[ ! -s $dir/state && -z $(get "$1" kind) ]] || exit 0
   store=$(get "$1" store) started=$(get "$1" started)
   read -r sha at what < <(git --git-dir="$store" log --topo-order --no-show-signature --format='%H %ct %s' "$(get "$1" base)..refs/fcc-cloud/$1" 2>/dev/null |
     awk -v id="$1" 'NF == 5 && $3 == "FCC-CLOUD" && $4 == id && $5 ~ /^(asks|done|failed)$/ { print $1, $2, $5; exit }')
@@ -369,7 +368,7 @@ A QUESTION. Decide yourself whenever a sensible default exists. Only when a wron
 - Make an empty commit whose first line is exactly
   FCC-CLOUD $1 asks
   then an empty line, then the question, complete in itself, with the choices you see. git commit --allow-empty --only --no-verify leaves staged files out of it.
-- git push --no-verify origin HEAD:refs/heads/fcc-cloud/$1
+- git push origin HEAD:refs/heads/fcc-cloud/$1 (it takes your other commits along, so never past a hook: if one refuses, do not ask, take the safest reading)
 - Go on with the parts that do not depend on it. Then wait in short sleeps of at most 30 seconds, each a call of its own, 5 minutes in all, counted from the question. The answer arrives as a message.
 - Without an answer take the safest reading, go on, and say so in the report.
 
@@ -1042,18 +1041,19 @@ cmd_fetch() {
 
 # On the account in `as`, which account_of has set.
 say() {  # ID TEXT FILE: the answer of claude
-  "${as[@]}" timeout 60 "$CLAUDE" -p "$2" --cloud "$(get "$1" session)" --output-format json < /dev/null > "$3" 2>&1 &&
-    grep -q '"ok": *true' "$3"
+  local rc=0
+  "${as[@]}" timeout "${FCC_CLOUD_SAY:-60}" "$CLAUDE" -p "$2" --cloud "$(get "$1" session)" --output-format json < /dev/null > "$3" 2>&1 || rc=$?
+  [[ $rc != 124 ]] || echo "no answer in time, it may have arrived all the same" > "$3"
+  [[ $rc == 0 ]] && grep -q '"ok": *true' "$3"
 }
 
 cmd_msg() {  # ID [--from LABEL] < text
   known "${1:-}"
   [[ $# == 1 || ( $# == 3 && $2 == --from ) ]] || die "usage: fcc-cloud msg ID [--from LABEL] < TEXT"
   [[ -z $(get "$1" kind) ]] || die "$1 is a test or its machine: it reads no messages"
-  local dir=$ROOT/$1 text from mid open as why=""
+  local dir=$ROOT/$1 text from mid as why=""
   text=$(notes clean 2000); [[ -n $text ]] || die "the message is empty"
   from=$(printf '%s' "${3:-}" | notes clean 80 2>/dev/null)
-  open=$(question_id "$1")   # a question that comes from now on is not the one this text answers
   case $(refresh "$1") in
     running) ;;
     queued) die "$1 waits in the line, try again when it runs" 75 ;;
@@ -1065,7 +1065,7 @@ cmd_msg() {  # ID [--from LABEL] < text
   [[ $text != -* ]] || text=" $text"
   if ! account_of "$1" > "$dir/.said.$mid" || ! say "$1" "$text" "$dir/.said.$mid"; then
     why=$(notes clean 300 < "$dir/.said.$mid" 2>/dev/null)
-    why="the message did not arrive${why:+: $why}"
+    why="not confirmed that the message arrived${why:+: $why}"
   fi
   rm -f "$dir/.said.$mid"
   if [[ -n $why ]]; then
@@ -1073,7 +1073,6 @@ cmd_msg() {  # ID [--from LABEL] < text
     die "$why; write to it at https://claude.ai/code/$(get "$1" session)" 1
   fi
   notes message "$dir" "$mid" arrived "${from:-owner}" || echo "fcc-cloud: the message arrived, but that could not be kept in $dir" >&2
-  [[ -z $open ]] || question "$1" "$open"
   return 0
 }
 

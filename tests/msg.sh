@@ -29,12 +29,16 @@ cat > "$tmp/bin/claude" <<'STUB'
 # Reads its task, then every message until END or the end of the input.
 import json, sys
 w = json.loads(sys.stdin.readline())["message"]["content"]
+def result(): print(json.dumps({"type": "result", "is_error": False, "result": "ok", "num_turns": 1}, separators=(",", ":")), flush=True)
+if ".late " in w:  # it has its result, and the process still takes a while to end
+    import time
+    result(); sys.stdin.read(); time.sleep(8); sys.exit()
 print(json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t", "name": "Read", "input": {}}]}}), flush=True)
 for line in sys.stdin:
     text = json.loads(line)["message"]["content"]
     open(w.split()[0], "a").write(text + "\n")
     if text == "END": break
-print(json.dumps({"type": "result", "is_error": False, "result": "ok", "num_turns": 1}), flush=True)
+result()
 STUB
 chmod +x "$tmp/bin/"{claude,fcc-cloud}
 
@@ -88,6 +92,14 @@ for _ in $(seq 20); do [[ ! -e $jobs/$one/question ]] && break; sleep .1; done
 run msg "$one" late; want 2 "a finished worker"; [[ $out == *"not running any more"*"(done)"* ]] || fail "$out"
 echo "ok: two at once, old lines, answer, end"
 
+# The model has its result, but the worker still runs: nobody promises that the message gets there.
+late=$(start late); for _ in $(seq 100); do [[ -e $jobs/$late/inbox.closed ]] && break; sleep .1; done
+FCC_MSG_WAIT=1 run msg late "do not deploy"; want 1 "a model that has finished"
+[[ $out == *"waiting → $late (late): its model has finished"* && $out != *"by itself"* ]] || fail "$out"
+for _ in $(seq 150); do [[ -f $jobs/$late/exit && $(last_state "$jobs/$late") == failed ]] && break; sleep .1; done
+[[ $(cat "$jobs/$late/exit") == 0 && $(last_state "$jobs/$late") == failed ]] || fail "a message nobody read: $(cat "$jobs/$late/messages")"
+echo "ok: a message that comes too late is not called arrived"
+
 # A worker that ends in between, and one that does not take it in time.
 export FCC_MSG_WAIT=8
 local_worker 1229-100000-gone-1 gone mine
@@ -100,13 +112,20 @@ printf '{"id":"cut o' > "$jobs/1229-100000-busy-2/messages"
 run msg busy hello; want 1 waiting; [[ $out == *"waiting → 1229-100000-busy-2 (busy): in its inbox"* ]] || fail "$out"
 [[ $(last_state "$jobs/1229-100000-busy-2") == sent && $(cat "$jobs/1229-100000-busy-2/inbox") == hello ]] || fail "a line that was cut off"
 run msg busy $' \n\t'; want 2 "an empty text"
-run msg busy "$(printf 'ő%.0s' $(seq 2500))"; [[ $(tail -n 1 "$jobs/1229-100000-busy-2/inbox" | python3 -c 'import sys; print(len(sys.stdin.buffer.read().decode().strip()))') == 2000 ]] || fail "length"
+run msg busy "$(printf 'x%.0s' $(seq 2000))"; [[ $out != *"at most 2000"* ]] || fail "exactly 2000 is not too long"
+run msg busy "$(printf 'ő%.0s' $(seq 2500))"; [[ $out == *"at most 2000"* ]] || fail "no word about the cut"
+ [[ $(tail -n 1 "$jobs/1229-100000-busy-2/inbox" | python3 -c 'import sys; print(len(sys.stdin.buffer.read().decode().strip()))') == 2000 ]] || fail "length"
 echo "ok: ended, waiting, broken line, empty and long text"
 
 # Names: this session first; several need an id.
 local_worker 1229-100000-twin-3 twin mine; local_worker 1229-100000-twin-4 twin other
 run msg twin hi; [[ $out == *"-twin-3"* && $out != *"-twin-4"* && ! -e $jobs/1229-100000-twin-4/inbox ]] || fail "this session first: $out"
 FCC_SESSION_ID=third run msg twin hi; want 2 "two of others"; [[ $out == *"-twin-3"*"-twin-4"* ]] || fail "$out"
+local_worker 1229-100000-alone-7 alone other
+run msg alone hi; want 2 "only another session has it"; [[ $out == *"another session"*"1229-100000-alone-7"* && ! -e $jobs/1229-100000-alone-7/inbox ]] || fail "$out"
+run msg --swarm alone hi; want 2 "a swarm of another session"; [[ ! -e $jobs/1229-100000-alone-7/inbox ]] || fail "$out"
+run msg alone-7 hi; want 2 "a part of a foreign id"
+run msg 1229-100000-alone-7 hi; [[ $out == *"waiting → 1229-100000-alone-7"* ]] || fail "its whole id: $out"
 FCC_SESSION_ID=third run msg --swarm twin hi; want 2 "two foreign swarms"
 FCC_SESSION_ID=third run msg 1229-100000-twin-4 hi; [[ $out == *"waiting → 1229-100000-twin-4"* ]] || fail "by id: $out"
 local_worker 1229-100000-twin-5 twin mine
@@ -139,9 +158,9 @@ run msg blue-7 hi; want 2 "a cloud job that is over"
 run msg 1229-110000-blue-7-0007 hi; want 2 "the same by id"; [[ $out == *"not running any more"* ]] || fail "$out"
 echo "ok: cloud jobs"
 
-ask "$jobs/.cloud/1229-110000-blue-1-0001" 'Red \u001b[31m or $(id)?'; ask "$jobs/.cloud/1229-110000-blue-x-bbbb" "Other?"
+ask "$jobs/.cloud/1229-110000-blue-1-0001" 'Red \u001b[31m\u202e or $(id)?'; ask "$jobs/.cloud/1229-110000-blue-x-bbbb" "Other?"
 ask "$jobs/1229-100000-busy-2" "Too late?" 100 -5; echo '{"id": 3' > "$jobs/.cloud/1229-110000-blue-2-0002/question"
-run questions; want 0 questions; [[ $out == '❓ blue-1 (1229-110000-blue-1-0001) 2m: Red  [31m or $(id)?' ]] || fail "questions: $out"
+run questions; want 0 questions; [[ $out == '❓ blue-1 (1229-110000-blue-1-0001) 2m: Red  [31m  or $(id)?' ]] || fail "questions: $out"
 run questions --all; [[ $out == *"Other?"* && $out != *late* ]] || fail "all questions: $out"
 run status; [[ $(grep -c '❓$' <<< "$out") == 2 ]] && grep -q '^1229-110000-blue-1-0001 .*blue-1 ❓$' <<< "$out" || fail "status: $out"
 ask "$jobs/1229-100000-twin-3" "Me?"; run status; grep -q '^1229-100000-twin-3 .*❓$' <<< "$out" || fail "status here: $out"

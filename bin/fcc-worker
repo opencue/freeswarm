@@ -1284,8 +1284,9 @@ import fcntl, json, os, secrets, sys, time, unicodedata
 do, args = sys.argv[1], sys.argv[2:]
 folder = args[0] if args else ""
 
-def clean(text, limit=2000):
-    return "".join(" " if unicodedata.category(c) in ("Cc", "Cs", "Zl", "Zp") else c for c in text).strip()[:limit].strip()
+def clean(text, limit=2000):   # also without the marks that turn the direction of a line
+    turns = "\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
+    return "".join(" " if c in turns or unicodedata.category(c) in ("Cc", "Cs", "Zl", "Zp") else c for c in text).strip()[:limit].strip()
 
 def stdin():
     return sys.stdin.buffer.read().decode("utf-8", "replace")
@@ -1582,7 +1583,7 @@ $task" > "$w/out.json" 2>> "$w/stderr.log" &
     # Writer end of the stdin fifo (read-write open never blocks); the task is the first user message.
     exec 7<>"$w/in.fifo"
     printf '%s' "$task" | json_user_msg >&7 || true
-    fd7=open
+    rm -f "$w/inbox.closed"; fd7=open
   fi
   echo "$child" > "$w/child"
   start=$(date +%s)
@@ -1677,6 +1678,7 @@ print(o+i, 1 if hit else 0, 1 if think else 0)' "$w/out.json" "$off" "$fast" 2>/
       if [ -s "$w/inbox" ]; then
         inbox_deliver "$w"
       elif grep -aq '"type":"result"' "$w/out.json" 2>/dev/null; then
+        : > "$w/inbox.closed"   # `msg` says so: checks and reviews may still follow, but nobody reads any more
         exec 7>&-; fd7=closed   # turn finished and nothing queued: let claude exit
       fi
     fi
@@ -1686,6 +1688,7 @@ print(o+i, 1 if hit else 0, 1 if think else 0)' "$w/out.json" "$off" "$fast" 2>/
     fi
   done
   wait "$child" 2>/dev/null; ATTEMPT_CODE=$?
+  : > "$w/inbox.closed"
   [ "$fd7" = open ] && exec 7>&-
   rm -f "$w/in.fifo"
   # Codex events → one Claude-style result line, so result/status/review/retry read it unchanged.
@@ -2728,10 +2731,10 @@ running_rows() {
 row_dir() { [[ $1 == cloud ]] && printf '%s\n' "$ROOT/.cloud/$2" || printf '%s\n' "$ROOT/$2"; }  # PLACE ID
 
 # Sets MATCH, the rows TARGET means: an id, else a name, else a part of one id. With `swarm`: all that are called WORD or
-# WORD-…. A name in several sessions means the worker of this session.
+# WORD-…. Inside a session only its own workers are meant; one of another session needs its whole id.
 MATCH=()
 find_running() {  # TARGET [swarm]
-  local target=$1 mode=${2:-one} scope row place id session name part=() mine=() sessions=" " ids=""
+  local target=$1 mode=${2:-one} scope row place id session name part=() own=() mine=() foreign=0 sessions=" " ids=""
   scope=$(session_id) || return 2
   [[ -n $target ]] || die "$(t "hiányzik a worker neve vagy azonosítója" "the name or id of a worker is missing")"
   MATCH=()
@@ -2741,15 +2744,17 @@ find_running() {  # TARGET [swarm]
       [[ $name == "$target" || $name == "$target"-* ]] || continue
     elif [[ $id == "$target" ]]; then MATCH=("$row"); return 0
     elif [[ $name != "$target" ]]; then
-      [[ $id != *"$target"* ]] || part+=("$row")
+      [[ $id != *"$target"* ]] || { part+=("$row"); [[ -z $scope || $session != "$scope" ]] || own+=("$row"); }
       continue
     fi
     MATCH+=("$row")
     [[ $sessions == *" $session "* ]] || sessions+="$session "
     [[ -z $scope || $session != "$scope" ]] || mine+=("$row")
   done < <(running_rows)
-  (( ! ${#mine[@]} )) || { MATCH=("${mine[@]}"); sessions=" one "; }
-  (( ${#MATCH[@]} )) || MATCH=(${part[@]+"${part[@]}"})
+  if [[ -z $scope ]]; then (( ${#MATCH[@]} )) || MATCH=(${part[@]+"${part[@]}"})
+  elif (( ${#mine[@]} )); then MATCH=("${mine[@]}"); sessions=" one "
+  elif (( ${#own[@]} )); then MATCH=("${own[@]}")
+  else MATCH+=(${part[@]+"${part[@]}"}); foreign=${#MATCH[@]}; fi
   if (( ! ${#MATCH[@]} )); then
     local st=""
     if is_server_job "$target"; then st=$(server_get "$target" state); ! server_open "$st" || st=$(cat "$ROOT/.cloud/$target/state" 2>/dev/null) || st=""
@@ -2758,7 +2763,9 @@ find_running() {  # TARGET [swarm]
     die "$(t "nincs ilyen futó worker" "no running worker matches"): '$target'"
   fi
   for row in "${MATCH[@]}"; do IFS=$'\x1f' read -r place id session name <<< "$row"; ids+=$'\n'"  $id  $name"; done
-  if [[ $mode == swarm ]]; then
+  if (( foreign )); then
+    die "'$target': $(t "másik munkamenetben fut, a teljes azonosító kell" "runs in another session, give the whole id"):$ids"
+  elif [[ $mode == swarm ]]; then
     [[ $sessions != *" "*" "*" "* ]] || die "'$target': $(t "több munkamenetben is fut ilyen, az azonosító kell" "runs in several sessions, give the id"):$ids"
   elif (( ${#MATCH[@]} > 1 )); then
     die "'$target': $(t "több futó workerre illik, az azonosító kell" "fits several running workers, give the id"):$ids"
@@ -2838,7 +2845,8 @@ message_matches() {  # TEXT
         *) state[i]=failed ;;
       esac
     elif [[ ${state[i]} == sent ]]; then
-      why=$(t "a postaládájában van, magától megkapja, ha tovább tud lépni" "in its inbox, it gets it by itself; do not send it again")
+      if [[ -e $ROOT/$id/inbox.closed ]]; then why=$(t "a modellje már végzett: csak akkor kapja meg, ha lesz újabb próbálkozás" "its model has finished: it gets this only if there is another attempt")
+      else why=$(t "a postaládájában van, magától megkapja, ha tovább tud lépni" "in its inbox, it gets it by itself; do not send it again"); fi
     fi
     id="$id${name:+ ($name)}"
     case ${state[i]} in
@@ -2854,9 +2862,9 @@ message_matches() {  # TEXT
 }
 
 message_text() {  # WORD... → the text as it is sent
-  local text
-  text=$(printf '%s' "$*" | msg_tool clean) || die "$(t "üres üzenet" "the message is empty")"
-  (( ${#text} < 2000 )) || echo "fcc-worker: $(t "legfeljebb 2000 karakter megy el" "at most 2000 characters are sent")" >&2
+  local text all="$*"
+  text=$(printf '%s' "$all" | msg_tool clean) || die "$(t "üres üzenet" "the message is empty")"
+  (( ${#text} < 2000 || ${#all} <= 2000 )) || echo "fcc-worker: $(t "legfeljebb 2000 karakter megy el" "at most 2000 characters are sent")" >&2
   printf '%s' "$text"
 }
 
@@ -2884,6 +2892,7 @@ cmd_questions() {
   local all=0 scope row place id session name q age text n=0
   case ${1:-} in --all) all=1 ;; "") ;; *) die "usage: fcc-worker questions [--all]" ;; esac
   scope=$(session_id) || return 2
+  server_refresh   # a question on GitHub is seen only by asking; at most once a minute
   while IFS= read -r row; do
     IFS=$'\x1f' read -r place id session name <<< "$row"
     # A plain terminal has no session of its own: it sees them all.
@@ -2901,6 +2910,7 @@ cmd_answer() {
   local text place id session name dir q
   [ $# -ge 2 ] || die "usage: fcc-worker answer ID|NAME \"text\""
   text=$(message_text "${@:2}") || return 2
+  server_refresh
   find_running "$1"
   IFS=$'\x1f' read -r place id session name <<< "${MATCH[0]}"
   dir=$(row_dir "$place" "$id")

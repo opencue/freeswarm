@@ -81,7 +81,7 @@ out=$(FCC_HUD_ROWS=4 hud); has '❓ Older?'; has 'fcc-worker answer four'
 [[ $(wc -l <<< "$out") -le 4 ]]
 # Narrow panes and double-width text.
 ask "$w/four" '漢字の質問です、どのポートを使いますか。長い長い長い長い長い長い長い長い長い長い長い長い' 300 50
-for COLUMNS in 34 60 80 120; do export COLUMNS; out=$(hud); has '❓'; fits "$COLUMNS"; done
+for COLUMNS in 34 60 80 120; do export COLUMNS; out=$(hud); has '❓'; has 'fcc-worker '; fits "$COLUMNS"; done
 export COLUMNS=34; out=$(hud); has '❓ 漢字'; has '✗ not'
 rm "$w"/{two,three,five}/meta
 for COLUMNS in 34 60 120; do export COLUMNS; out=$(hud); has '❓ 漢字'; fits "$COLUMNS"; done
