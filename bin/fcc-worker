@@ -1709,13 +1709,14 @@ print(o+i, 1 if hit else 0, 1 if think else 0)' "$w/out.json" "$off" "$fast" 2>/
     if [ "$rc" -eq 2 ] && [ "$(meta_get "$w" kind)" = review ] && grep -aqE 'VERDICT: (CLEAN|BLOCKED)' "$w/out.json"; then rc=0; fi
     # BugHunter reviews the diff in its prompt and is told to use no tools: zero calls is correct.
     case "$(meta_get "$w" role)" in bughunter*) [ "$rc" -eq 3 ] && rc=0 ;; esac
-    # A task with the line `TOOLS: none` asks for an answer alone: no tool call and no changed file is right.
-    local limit_hit=0 reads_only=0 answered=0 asked_none=0
-    read -r limit_hit reads_only answered < <(result_facts "$w/out.json")
-    if [[ $rc == 3 && $answered == 1 ]] && grep -Eqx 'TOOLS: none[[:space:]]*' <<< "$trusted_prompt"; then rc=0 asked_none=1; fi
-    # The turn limit is its own reason. A refused Read, Glob or Grep alone does not undo a good lean result.
+    # A task whose last line is `TOOLS: none` asks for an answer alone: no tool call and no changed file is right.
+    local limit_hit=0 reads_only=0 answered=0 worked=0 asked_none=0
+    read -r limit_hit reads_only answered worked < <(result_facts "$w/out.json")
+    if [[ $rc == 3 && $answered == 1 ]] && [[ $(grep '[^[:space:]]' <<< "$trusted_prompt" | tail -n 1) =~ ^TOOLS:\ none[[:space:]]*$ ]]; then rc=0 asked_none=1; fi
+    # The turn limit is its own reason. A refused Read, Glob or Grep alone does not undo a good lean
+    # result: one that has an answer and at least one tool call that worked.
     if [[ -n $lean_prompt && $limit_hit == 1 && $reads_only == 1 ]]; then ATTEMPT_REASON=max-turns
-    elif [[ -n $lean_prompt && ( $rc == 4 || ( $rc == 2 && $reads_only != 1 ) ) ]]; then ATTEMPT_REASON=denied
+    elif [[ -n $lean_prompt && ( $rc == 4 || ( $rc == 2 && $reads_only$answered$worked != 111 ) ) ]]; then ATTEMPT_REASON=denied
     elif [ "$ATTEMPT_CODE" -ne 0 ] || [ "$rc" -eq 1 ] || [ "$rc" -eq 4 ]; then ATTEMPT_REASON=failed
     elif (( watch_edits && failures )); then ATTEMPT_REASON=missing-edit
     elif (( watch_edits )) && [[ $writes == failed ]]; then ATTEMPT_REASON=write-failed
@@ -1932,14 +1933,18 @@ calls+=d.get("tool_calls") or 0   # -e codex: counted by codex_result
 sys.exit(3 if calls==0 else 0)' "$1" 2>/dev/null
 }
 
-# Of the result in $1: ended at the turn limit, no tool but Read, Glob or Grep was refused, has an answer (each 0/1).
+# Of the result in $1: ended at the turn limit, no tool but Read, Glob or Grep was refused, has an answer,
+# a tool call that worked (each 0/1).
 result_facts() {
   python3 -I -c 'import json,sys
-d=json.loads([l for l in open(sys.argv[1],errors="replace").read().splitlines() if l.strip()][-1])
+lines=[json.loads(l) for l in open(sys.argv[1],errors="replace").read().splitlines() if l.strip()]
+d=lines[-1]
 denied=d.get("permission_denials") or []
 print(int(d.get("subtype")=="error_max_turns"),
       int(all(isinstance(x,dict) and x.get("tool_name") in ("Read","Glob","Grep") for x in denied)),
-      int(bool(str(d.get("result") or "").strip())))' "$1" 2>/dev/null || echo 0 0 0
+      int(bool(str(d.get("result") or "").strip())),
+      int(any(b.get("type")=="tool_result" and not b.get("is_error") for e in lines if e.get("type")=="user"
+              for b in [(e.get("message") or {}).get("content")] if isinstance(b,list) for b in b if isinstance(b,dict))))' "$1" 2>/dev/null || echo 0 0 0 0
 }
 
 safe_stall_retry() {

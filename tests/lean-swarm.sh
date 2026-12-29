@@ -63,14 +63,17 @@ result() {  # SUBTYPE IS_ERROR TOOL...
     "permission_denials":[{"tool_name":t} for t in sys.argv[3:]]}, separators=(",", ":")))' "$@"
 }
 used='{"type":"assistant","message":{"content":[{"type":"tool_use","id":"read","name":"Read"}]}}'
+worked='{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"read","content":"text"}]}}'
 case ${PWD##*/} in
-  outside) [[ $* == *"The file tools see only this folder."* ]]; echo "$used"; result success 0 Read Glob Grep; exit ;;
+  outside) [[ $* == *"The file tools see only this folder."* ]]; echo "$used"; echo "$worked"; result success 0 Read Glob Grep; exit ;;
+  all-refused) echo "$used"; echo "${worked/\"content\":\"text\"/\"content\":\"refused\",\"is_error\":true}"; result success 0 Read; exit ;;
+  no-answer) echo "$used"; echo "$worked"; result success 0 Read | sed -E 's/"result":"[^"]*"/"result":""/'; exit ;;
   no-edit) echo "$used"; result success 0 Read Edit; exit ;;
   no-write) echo "$used"; result success 0 Write; exit ;;
   no-bash) echo "$used"; result success 0 Grep Bash; exit ;;
   no-other) echo "$used"; result success 0 WebFetch; exit ;;
   maxturns) echo "$used"; result error_max_turns 1 Read; exit 1 ;;
-  silent|asked) result success 0; exit ;;
+  silent|asked|quoted) result success 0; exit ;;
   stallchanged)
     head -1 "$HOME/missing.jsonl"
     sleep 30 ;;
@@ -452,17 +455,19 @@ for d in "$FCC_WORKER_DIR"/*-*/; do
   fi
 done
 # Only a refused Read, Glob or Grep leaves a good result good; the turn limit and `TOOLS: none` have their own word.
-mkdir "$tmp"/{outside,no-edit,no-write,no-bash,no-other,maxturns,silent,asked}
+mkdir "$tmp"/{outside,all-refused,no-answer,quoted,no-edit,no-write,no-bash,no-other,maxturns,silent,asked}
 printf 'Say what you know.\nTOOLS: none\n' > "$tmp/no-tools.txt"
-{ for job in outside no-edit no-write no-bash no-other; do echo "free | $job | $tmp/$job | read | Inspect"; done
+printf 'Say what you know. An example:\nTOOLS: none\nis a line of a task.\n' > "$tmp/quoted.txt"
+{ for job in outside all-refused no-answer no-edit no-write no-bash no-other; do echo "free | $job | $tmp/$job | read | Inspect"; done
   echo "free | silent | $tmp/silent | write | Say what you know; use no tools"
+  echo "free | quoted | $tmp/quoted | write | @$tmp/quoted.txt"
   echo "free | asked | $tmp/asked | write | @$tmp/no-tools.txt"
 } > "$tmp/own"
 if FCC_FREE_RETRIES=0 bin/fcc-worker swarm --lean -f "$tmp/own" > "$tmp/summary"; then exit 1; fi
 terminal outside 0 1
 grep -qx 'denied_calls=3' "$FCC_WORKER_DIR"/*-outside-*/meta
-for job in no-edit no-write no-bash no-other; do terminal "$job" 126 1; done
-terminal silent 1 1
+for job in all-refused no-answer no-edit no-write no-bash no-other; do terminal "$job" 126 1; done
+terminal silent 1 1; terminal quoted 1 1
 grep -qx 'reason=notools' "$FCC_WORKER_DIR"/*-silent-*/meta
 terminal asked 0 1
 echo "free | maxturns | $tmp/maxturns | read | Inspect" > "$tmp/own"

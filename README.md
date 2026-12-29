@@ -298,7 +298,7 @@ A lean worker's file tools see only the folder it is in. A good result stands wh
 the only refused calls were Read, Glob or Grep (`denied_calls` in the worker's
 `meta` counts them); a refused Edit, Write, Bash or any other tool ends it as
 `denied` (exit 126). An answer without a single tool call counts as `notools`,
-unless the task has a line of its own that says `TOOLS: none`.
+unless the last line of the task is `TOOLS: none`.
 
 - Let the main model decide scope and review the combined diff. Put independent
   work in separate directories or worktrees. Give each worker a short task,
@@ -649,7 +649,7 @@ Write. Give writers separate worktrees. Workers are instructed not to commit or 
 **Cooldown:** a model that is itself at fault sits out for 10 minutes. A provider-wide 429 storm
 lowers that provider's slots instead. The last two usable models are never cooled.
 **Budget:** brief size, enabled tools and model output all affect provider usage.
-The default lean limit is 12 Claude Code turns per attempt.
+The default lean limit is 24 Claude Code turns per attempt.
 </details>
 
 <details>
