@@ -144,7 +144,9 @@ accounts. Keep the same five columns, choosing a route for each independent job:
 The planner checks account availability before use. If no eligible account
 is available the row fails, never silently using the current login. Load and
 memory limits still apply. A failed free attempt does not authorize paid replay.
-Without `--plan` the launcher remains free-only.
+The default is free-only unless the owner puts `enabled` in
+`~/.config/freeswarm/planner`. Remove that file to opt out or pass `--lean`
+for a single free-only run. Explicit free rows never spend account quota.
 
 ## Lean mode: no paid takeover
 

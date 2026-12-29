@@ -646,7 +646,7 @@ cmd_run() {
   if [[ $kind == lean || $kind == planned ]]; then
     if [[ $kind == lean ]]; then takeover=off
     else
-      [[ $takeover == on && ( -z $model_override || $model_override == codex:auto || $model_override == claude-auto || $model_override == codex:* ) ]] ||
+      [[ $takeover == on && ( -z $model_override || $model_override == codex:* || $model_override == claude-auto || $model_override =~ ^claude[0-9]+$ ) ]] ||
         die "invalid planned launch"
       strict_account=1
       [[ -n $model_override ]] || takeover=off
@@ -890,7 +890,8 @@ cmd_exec() {
     if (( plan_start )) && [[ -z $(candidates) ]] && free_all_down; then reservation=77
     else claim_slot "$w" || reservation=$?
     fi
-    if (( plan_start && reservation == 77 )) && [[ ! -e $w/ctl.stop ]]; then
+    if (( plan_start && reservation == 77 )); then
+      [[ ! -e $w/ctl.stop ]] || { echo 130 > "$w/exit"; return; }
       local availability unused
       read -r availability planned_account unused <<< "$(accounts pick codex:auto)" || true
       if [[ $availability != ok || $planned_account != codex:* ]]; then
@@ -2892,7 +2893,6 @@ cmd_swarm() {
   [[ $# == 0 ]] || die "unexpected swarm argument: $1"
   if (( plan )); then
     [[ $lean == 0 && -z $takeover ]] || die "--plan conflicts with --lean and -F"
-    [[ $FCC_ROUTE_ID == local ]] || die "--plan needs the local FCC endpoint"
     lean=1  # same validation, wait and compact results; only planner rows may use accounts
   fi
   if (( lean )); then
@@ -2913,7 +2913,8 @@ cmd_swarm() {
     case "$kind" in
       free|codex) ;;
       auto|simple|quality|visual)
-        (( plan )) || die "line $n: $kind requires --plan" ;;
+        (( plan )) || die "line $n: $kind requires --plan"
+        [[ $FCC_ROUTE_ID == local ]] || die "line $n: planner routes require the local FCC endpoint" ;;
       claude) paid=1 ;;
       any|server|server:*|cloud|cloud:*) paid=1
         (( ! lean )) || die "line $n: $kind is paid Claude, not for --lean"
@@ -2979,7 +2980,7 @@ cmd_swarm() {
     if [[ $acc == write || $acc == full ]] || can_edit "$acc"; then edits=1; fi
     if [[ $kind == auto ]]; then
       if looks_visual "$task"; then kind=visual
-      elif (( edits )) || grep -qiE '\b(architect(ure)?|debug|security|migration|race condition|root cause|refactor|audit|hibakeresés|biztonság)\b' <<< "$task"; then kind=quality
+      elif (( edits )) || grep -qiE '\b(architect(ure|ural)?|debug(ging)?|security|migrations?|race conditions?|root causes?|refactor(ing)?|audit(s|ing)?|code review|hibakeresés|biztonság)\b' <<< "$task"; then kind=quality
       else kind=simple
       fi
     fi

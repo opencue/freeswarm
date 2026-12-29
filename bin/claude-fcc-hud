@@ -240,7 +240,7 @@ def watch_live():
             elif mode:
                 title = f"FCC · {mode} · q back · ↑ ↓"
                 entries = [part for entry in snapshot for part in wrap_cells(entry, width)] or ["—"]
-                detail_height = max(2, len(entries) + 1)
+                detail_height = min(12, max(2, len(entries) + 1))
                 offset = min(offset, max(0, len(entries) - height + 1))
                 end = len(entries) - offset
                 lines = [title, *entries[max(0, end-height+1):end]]
@@ -1230,10 +1230,8 @@ for worker, info, done, _ in found_workers:
                  else "Codex · " + info["account"][6:] if info.get("account", "").startswith("codex:")
                  else f"{who} · {info['account']}" if info.get("account")
                  else who if who != "Claude" else f"Claude · {os.environ.get('FCC_CLAUDE_MODEL', 'sonnet')}")
-        if info.get("planned_route") == "codex" or info.get("account", "").startswith("codex:"):
-            model = "Codex · " + os.getenv("FCC_CODEX_MODEL", "plan")
-        elif info.get("kind") in ("planned", "planned-design"):
-            model = "Claude · " + os.getenv("FCC_CLAUDE_MODEL", "sonnet")
+        if info.get("planned_route") == "codex":
+            model = "Codex · " + L("nincs hely", "overflow")
     elif info.get("engine") == "codex":
         model = f"Codex · {model}" if model else "Codex"
     think = text = ""
@@ -1263,7 +1261,8 @@ for worker, info, done, _ in found_workers:
                  {"done": done and done[0], "claude": who if claude else "", "short": short, "task": task_line(worker), "ago": time.time() - done[1] if done else 0,
                   "worker": worker, "started": started, "batch": info.get("hud_wave"),
                   "file": focus.get("file"), "part": part, "queued": (worker / "queued").exists(),
-                  "read_only": bool(allow) and not re.search(r"\b(Edit|Write|Bash)\b", allow),
+                  "read_only": bool(re.fullmatch(r"(Read|Glob|Grep)(,(Read|Glob|Grep))*", allow))
+                               and info.get("check") != "1" and bool(done and re.fullmatch(r"[1-9]\d*", done[0])),
                   "controls": info.get("kind") in ("lean", "planned") and info.get("takeover", "off") == "off",
                   "retry": info.get("switched_from"), "blocked": info.get("retry_blocked"),
                   "answer": answer_line(worker / "out.json") if done else "",

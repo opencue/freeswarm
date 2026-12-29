@@ -170,8 +170,12 @@ FAKE
   if bin/fcc-worker swarm --plan -F off -f "$tmp/planned"; then exit 1; fi
   bin/codex-free-swarm --plan "$tmp/planned"
   [[ ! -e $HOME/paid-starts ]]
-  echo "auto | hard | $tmp/read | read | Debug a race condition" > "$tmp/planned"
-  bin/codex-free-swarm --plan "$tmp/planned"
+  mkdir -p "$HOME/.config/freeswarm"
+  echo enabled > "$HOME/.config/freeswarm/planner"
+  echo "auto | hard | $tmp/read | read | Investigate race conditions" > "$tmp/planned"
+  if bin/codex-free-swarm --lean "$tmp/planned"; then exit 1; fi
+  bin/codex-free-swarm "$tmp/planned"
+  rm "$HOME/.config/freeswarm/planner"
   [[ $(wc -l < "$HOME/paid-starts") == 1 ]]
   mkdir "$FCC_WORKER_DIR/busy"
   echo $$ > "$FCC_WORKER_DIR/busy/pid"

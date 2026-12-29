@@ -9,6 +9,11 @@ Use `codex-free-swarm`, not OMX Team, native subagents or plain `fcc-worker swar
 (which permits paid takeover). Codex owns planning, integration and verification.
 Offload the implementation and evidence gathering, not the decisions.
 
+**At startup:** if the owner enabled `~/.config/freeswarm/planner` (content
+`enabled`), use the planner for ordinary swarm requests. Honor free-only
+instructions, explicit tool choices and narrower restrictions first.
+For a free-only run pass `--lean` and use only `free` or `codex` rows.
+
 **Planner routing when the owner authorizes subscription use:** choose the
 route before launch and use `codex-free-swarm --plan tasks.txt` instead of
 the free-only command below. Use `simple` for lookups and mechanical changes
