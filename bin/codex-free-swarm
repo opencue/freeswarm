@@ -87,7 +87,11 @@ hud() (
         outcomes=$(tmux display-message -pt "$pane" '#{@fcc_outcome}') || return 1
         # Keep concurrent launches together until all launchers have exited.
         for prior in ${waves//+/ }; do
-          if [[ ,$outcomes != *",$prior:"* ]]; then next="$waves+$next"; break; fi
+          if [[ ,$outcomes != *",$prior:"* && $prior =~ ^[1-9][0-9]*-[0-9]+$ ]] &&
+             kill -0 "${prior%%-*}" 2>/dev/null; then
+            next="$waves+$next"
+            break
+          fi
         done
         if [[ $next == "$FCC_HUD_WAVE" ]]; then tmux set-option -pu -t "$pane" @fcc_outcome || return 1; fi
         tmux set-option -p -t "$pane" @fcc_wave "$next" || return 1
