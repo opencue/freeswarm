@@ -193,10 +193,12 @@ launch() {  # ID → 0 started, 75 later, 1 refused
   fi
   session=$(grep -aoE 'claude\.ai/code/session_[A-Za-z0-9]+' "$dir/start.log" | head -n 1); session=${session##*/}
   if [[ -z $session ]]; then
+    if detached "$1" && (( rc == 124 || rc >= 128 )); then return "$rc"; fi
     [[ $rc == 75 ]] || return 1
     [[ $(get "$1" kind) == test ]] || touch "$dir/queued"
     return 75
   fi
+  if detached "$1"; then echo "started=$(date +%s)" >> "$dir/job" || return 1; fi
   echo "session=$session" >> "$dir/job"
 }
 why_not() { sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g' "$ROOT/$1/start.log" | LC_ALL=C tr -d '\000-\010\013-\037\177' | grep -v '^[[:space:]]*$' | tail -n 5; }
@@ -532,7 +534,7 @@ cmd_test() {
       die "the job could not be pushed to GitHub"; }
   test_brief "$id" > "$dir/brief"
   if (( detach )); then
-    trap 'exit 143' INT TERM HUP
+    trap 'echo "interrupted; inspect $id before resubmitting" >&2; exit 143' INT TERM HUP
   fi
   # About three starts at a time: each needs 170 MB of this computer for some seconds. What claude leaves running must not
   # hold the place (7>&-).
@@ -541,13 +543,13 @@ cmd_test() {
     if (( detach )); then
       # Reserve only after taking the launch lock, before any remote side
       # effect. A signal during launch leaves a bounded reservation.
-      alive "$id" && touch "$dir/detach" || exit 1
+      alive "$id" && echo "started=$(date +%s)" >> "$dir/job" && touch "$dir/detach" || exit 1
     fi
     launch "$id" 7>&-
   ) 7>> "$ROOT/.start$((RANDOM % 3))" || rc=$?
   if (( rc )); then
     if (( detach )) && detached "$id"; then
-      if (( rc >= 128 )) || grep -aq 'claude.ai/code/session_' "$dir/start.log"; then
+      if (( rc == 124 || rc >= 128 )) || grep -aq 'claude.ai/code/session_' "$dir/start.log"; then
         die "launch uncertain; inspect $id before resubmitting"
       fi
       rm -f "$dir/detach"

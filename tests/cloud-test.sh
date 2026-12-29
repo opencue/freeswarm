@@ -23,6 +23,7 @@ cat > "$tmp/claude" <<'STUB'
 [ ! -e "$FAKE/theme" ] || { echo "Choose the text style"; sleep 15; exit 1; }
 [ ! -e "$FAKE/trust" ] || { echo "trust this folder"; sleep 15; exit 1; }
 [ ! -e "$FAKE/full" ] || exit 75
+[ ! -e "$FAKE/interrupted" ] || exit 143
 printf '%s\n' "$*" >> "$FAKE/briefs"; echo "${CLAUDE_CONFIG_DIR:-none}" > "$FAKE/profile"
 line=$(grep -m1 '^  cp run.sh /tmp/' <<< "$*")
 if [ ! -e "$FAKE/silent" ]; then
@@ -207,3 +208,6 @@ echo "ok: detached sessions outlive the caller and still count toward capacity"
 sed -i 's/^started=.*/started=1/' "$expired/job"
 run true
 soon '[[ ! -d $expired ]]' || fail 'old detached receipt never cleaned'
+touch "$tmp/interrupted"; run --detach true; rm "$tmp/interrupted"
+[[ $rc == 96 && ! -s $tmp/out && -n $(branches) ]] || fail 'uncertain launch was forgotten'
+FCC_CLOUD_TESTS=1 run true; [[ $rc == 75 ]] || fail 'uncertain launch lost its slot'
