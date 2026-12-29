@@ -1548,19 +1548,71 @@ for worker, info, done, _ in found_workers:
                   # A running command is quiet by nature; a silent model is not.
                   "stuck": not done and not note.get("ask") and quiet >= QUIET_WARN and not act[-1].startswith(("végrehajtja: ", "⏳", "befejezi"))}))
 
-def cloud_tokens(job):
-    """What a finished cloud job has used, all its sessions, from the lines fcc-cloud keeps in .cloud/ID/usage."""
+def cloud_total(job):
+    """What a cloud job has used, all its reported sessions, from the lines fcc-cloud keeps in .cloud/ID/usage."""
     if not re.fullmatch(r"[0-9]{4}-[0-9]{6}-[a-z0-9][a-z0-9-]{0,30}-[0-9a-f]{4}", job):
-        return ""
+        return 0
     try:
         with open(ROOT / ".cloud" / job / "usage", "rb", opener=lambda path, flags: os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as handle:
             data = handle.read(4096) or b""
     except OSError:
-        return ""
-    total = sum(map(int, re.findall(rb" (?:output|input|cache_write|cache_read)=([0-9]{1,12})(?![0-9])", data)))
+        return 0
+    return sum(map(int, re.findall(rb" (?:output|input|cache_write|cache_read)=([0-9]{1,12})(?![0-9])", data)))
+
+
+def cloud_tokens(job):
+    total = cloud_total(job)
     if not total:
         return ""
     return (f"{total / 1e6:.1f}M" if total >= 1e6 else f"{total / 1e3:.0f}k" if total >= 1e3 else str(total)) + " tok"
+
+
+def usual():
+    """{"model access": [jobs, median tokens, median seconds]} of the cloud jobs finished in the last seven days. Read
+    from their records at most every ten minutes, kept in .cloud/.usual."""
+    cache, now = ROOT / ".cloud" / ".usual", time.time()
+    try:
+        if now - cache.stat().st_mtime < 600:
+            return json.loads(cache.read_text())
+    except (OSError, ValueError):
+        pass
+    from statistics import median
+    seen = {}
+    for state in (ROOT / ".cloud").glob("*/state"):
+        job = state.parent
+        try:
+            if now - state.stat().st_mtime >= 7 * 86400:
+                continue
+            info = meta(job / "job")
+            tokens = cloud_total(job.name)
+            if info.get("kind") or not tokens:  # tests and their machines are no jobs
+                continue
+            secs = max(f.stat().st_mtime for f in job.glob("used-*")) - int(info["started"])
+        except (OSError, ValueError, KeyError):
+            continue
+        seen.setdefault(f"{info.get('model')} {info.get('access')}", []).append((tokens, secs))
+    out = {k: [len(v), median(t for t, _ in v), median(s for _, s in v)] for k, v in seen.items()}
+    try:
+        part = cache.with_name(f".usual.{os.getpid()}")
+        part.write_text(json.dumps(out))
+        os.replace(part, cache)
+    except OSError:
+        pass
+    return out
+
+
+def unusual(job, info, secs):
+    """The note of a running cloud job far above what such jobs take: by tokens when it has reported any (only a
+    job that has handed over has), else by its time at work."""
+    jobs, tokens, seconds = usual().get(f"{info.get('model')} {info.get('access')}") or (0, 0, 0)
+    if jobs < 10:
+        return ""
+    used = cloud_total(job)
+    if used:
+        times = used / tokens
+        return L(f"{int(times)}× a szokásos token", f"{int(times)}× the usual tokens") if times > 5 else ""
+    times = secs / seconds if seconds > 0 else 0
+    return L(f"{int(times)}× a szokásos idő", f"{int(times)}× the usual time") if times >= 3 else ""
 
 
 def server_rows():
@@ -1595,6 +1647,10 @@ def server_rows():
             act += L(f" · {timer(now - int(seen))} óta nincs válasz", f" · no answer for {timer(now - int(seen))}")
         model = "Claude " + clean(info.get("model", "") or "sonnet", 20).capitalize() + (" · ☁️" if cloud else L(" · szerver", " · server"))
         note = notes(ROOT / ".cloud" / record.name) if cloud and is_open else {}
+        if cloud and state == "running" and not note.get("ask") and not note.get("mark"):
+            far = unusual(record.name, info, now - since)
+            if far:
+                note["mark"] = (far, "33")
         yield (clean(info.get("name", "") or record.name), model, "claude", [act], part, 0.0, now - since if is_open else 0, "", "", "", "", "", "",
                {**note, "id": record.name, "done": None if is_open else "0" if state == "done" else clean(state, 12), "claude": "", "short": "", "stuck": False,
                 "server": True, "waits": state == "queued", "cloud": cloud, "ago": 0 if is_open else now - since,
