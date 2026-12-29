@@ -1,0 +1,227 @@
+b02159f4e59b501cfd28f6295b1bb400201e3b45
+ok: rows start sessions
+ok: status, limit and HUD
+ok: the third waits and starts by itself
+Applied patch to 'file' cleanly.
+ok: answer and patch come back, nothing is applied by itself
+ok: refusals
+ok: stop and clean
+ok: silence ends as lost, a late answer is still found
+ok: one unreachable repository does not hide the others
+ok: a full computer only delays the start
+ok: every job runs on its own account
+ok: cloud-max changes the line that already waits
+ok: a lean job hands over, within its limits
+ok: a job started directly is on the HUD
+ok: any takes the cloud first
+== cloud-kind exit=0
+ok: output, exit code, reuse and signatures
+ok: only commits that are on GitHub
+ok: no result is never a pass
+ok: places, and a stopped test
+ok: the last place for another repository, and packing
+ok: tests kept apart, or alone
+ok: a machine without a sign of life
+ok: a deleted branch ends the test
+ok: the profile that knows the repository
+ok: the account with which authmux opened Claude Code
+ok: a dead caller holds no place
+ok: idle machine ends and is cleaned
+ok: detached tests go on without their caller
+== cloud-test exit=0
+HUD look checks passed
+== hud-look exit=0
+ok: rows reach the launcher
+ok: status, result and HUD
+ok: stop and clean
+ok: any goes to the server on low memory, -w waits for it
+ok: lost worktree and silent server
+ok: refusals
+== server-kind exit=0
+ok: swarm_rules default
+ok: swarm_rules override
+ok: swarm_rules fallback
+ok: owns_conflict equal path
+ok: owns_conflict dir prefix
+ok: owns_conflict reverse dir prefix
+ok: owns_conflict disjoint
+ok: owns_conflict first conflict
+ok: brief default
+ok: brief custom name
+ok: CLI brief
+ok: host_busy high load
+ok: memory gate
+ok: host_busy disabled
+ok: host_busy unreadable
+ok: host_busy normal
+ok: owns_conflict same row
+ok: swarm e2e OWNS parsing
+ok: load gate wait cap
+ok: no login
+ok: path
+ok: unknown account
+ok: ambiguous account
+ok: usage left
+ok: asked on that account, without the session's token
+ok: asked once
+ok: auto takes the least used
+ok: auto leaves out the session's own
+ok: weekly window used up
+ok: 5-hour window refused
+ok: auto with none left
+ok: damaged cache ignored
+ok: no report
+ok: unreadable is asked again
+ok: claude login expired
+ok: subscription ended
+ok: codex by part of the name
+ok: a replaced login is handed back
+ok: only the model is taken over
+ok: codex login expired
+ok: the live login stands for its account
+ok: other logins keep their copy
+ok: a login is never written over another one
+ok: it goes back to its own saved copy
+ok: unknown live login: no Codex accounts
+ok: codex auto
+ok: used again after a new login
+ok: swarm rejects accounts it cannot use
+ok: design runs as claude-auto
+ok: design rules only on design rows
+ok: design rules override
+ok: design --no-rules
+ok: design without accounts runs as claude
+ok: design rejected with -F off and --lean
+ok swarm-guards
+== swarm-guards exit=0
+eca70742280930fb5966f2fe3db0e01efd74af31
+TAP version 13
+# (node:12772) ExperimentalWarning: The MockTimers API is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: screenshot sink
+    # Subtest: is off when told so, and silent in tests and CI unless named
+    ok 1 - is off when told so, and silent in tests and CI unless named
+      ---
+      duration_ms: 5.755733
+      type: 'test'
+      ...
+    # Subtest: names the page without its query and keeps hostile titles as values
+    ok 2 - names the page without its query and keeps hostile titles as values
+      ---
+      duration_ms: 1.490991
+      type: 'test'
+      ...
+    # Subtest: tells two queries of one address apart without storing them
+    ok 3 - tells two queries of one address apart without storing them
+      ---
+      duration_ms: 0.271048
+      type: 'test'
+      ...
+    # Subtest: hands over a copy of its own and sweeps old ones
+    ok 4 - hands over a copy of its own and sweeps old ones
+      ---
+      duration_ms: 3.259517
+      type: 'test'
+      ...
+    # Subtest: falls back to the host, and tells cut-outs apart
+    ok 5 - falls back to the host, and tells cut-outs apart
+      ---
+      duration_ms: 0.236474
+      type: 'test'
+      ...
+    # Subtest: starts the gallery detached, also for a page that cannot answer
+    ok 6 - starts the gallery detached, also for a page that cannot answer
+      ---
+      duration_ms: 6.31703
+      type: 'test'
+      ...
+    # Subtest: never throws into the screenshot
+    ok 7 - never throws into the screenshot
+      ---
+      duration_ms: 0.43969
+      type: 'test'
+      ...
+    1..7
+ok 1 - screenshot sink
+  ---
+  duration_ms: 18.724453
+  type: 'suite'
+  ...
+# Subtest: v2 extension installer
+    # Subtest: keeps the prelude on one line so script line numbers do not move
+    ok 1 - keeps the prelude on one line so script line numbers do not move
+      ---
+      duration_ms: 0.685187
+      type: 'test'
+      ...
+    # Subtest: runs beforeStatus when the script settles, without moving its lines
+    ok 2 - runs beforeStatus when the script settles, without moving its lines
+      ---
+      duration_ms: 2.636502
+      type: 'test'
+      ...
+    # Subtest: gives scripts require, and leaves an existing one alone
+    ok 3 - gives scripts require, and leaves an existing one alone
+      ---
+      duration_ms: 0.320291
+      type: 'test'
+      ...
+    # Subtest: sets the viewport through the page's own CDP session
+    ok 4 - sets the viewport through the page's own CDP session
+      ---
+      duration_ms: 0.602883
+      type: 'test'
+      ...
+    # Subtest: cleans up before finish() reports kept Pages, only for keep: all
+    ok 5 - cleans up before finish() reports kept Pages, only for keep: all
+      ---
+      duration_ms: 0.350089
+      type: 'test'
+      ...
+    # Subtest: extends TaskSpace and every Page it hands out, once per prototype
+    ok 6 - extends TaskSpace and every Page it hands out, once per prototype
+      ---
+      duration_ms: 0.319646
+      type: 'test'
+      ...
+    # Subtest: never shadows a method the v2 runtime already has
+    ok 7 - never shadows a method the v2 runtime already has
+      ---
+      duration_ms: 0.16293
+      type: 'test'
+      ...
+    # Subtest: passes non-object results through untouched
+    ok 8 - passes non-object results through untouched
+      ---
+      duration_ms: 0.11896
+      type: 'test'
+      ...
+    1..8
+ok 2 - v2 extension installer
+  ---
+  duration_ms: 5.869853
+  type: 'suite'
+  ...
+# Subtest: screenshot hook
+    # Subtest: tells the host after the screenshot, and its failure changes nothing
+    ok 1 - tells the host after the screenshot, and its failure changes nothing
+      ---
+      duration_ms: 0.28893
+      type: 'test'
+      ...
+    1..1
+ok 3 - screenshot hook
+  ---
+  duration_ms: 0.486826
+  type: 'suite'
+  ...
+1..3
+# tests 16
+# suites 3
+# pass 16
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 73.253547
+== sink exit=0
