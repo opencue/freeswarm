@@ -131,7 +131,14 @@ running_jobs() {  # [test]
   local d n=0
   for d in "$ROOT"/*/; do
     [[ -f $d/job && ! -s $d/state && ! -e $d/queued && $(get "$(basename "$d")" kind) == "${1:-}" ]] || continue
-    [[ ${1:-} != test || -e $d/detached ]] || alive "$(basename "$d")" || continue
+    if [[ ${1:-} == test ]]; then
+      if [[ -e $d/detached ]]; then
+        # Bound the slot even when GitHub is unreachable during every sweep.
+        (( $(date +%s) <= $(get "${d##*/}" started) + $(get "${d##*/}" time) + 900 )) || continue
+      else
+        alive "${d##*/}" || continue
+      fi
+    fi
     n=$((n + 1))
   done
   echo "$n"
@@ -510,6 +517,10 @@ cmd_test() {
       else echo lost > "$dir/state"; fi   # it may still stand there: the next test tries again
       die "the job could not be pushed to GitHub"; }
   test_brief "$id" > "$dir/brief"
+  if (( detach )); then
+    touch "$dir/detached" || { ( cmd_clean "$id" ) > /dev/null; die "cannot retain $id"; }
+    trap - INT TERM HUP
+  fi
   # About three starts at a time: each needs 170 MB of this computer for some seconds. What claude leaves running must not
   # hold the place (7>&-).
   rc=0; ( flock 7; launch "$id" 7>&- ) 7>> "$ROOT/.start$((RANDOM % 3))" || rc=$?
@@ -518,9 +529,8 @@ cmd_test() {
     (( rc == 75 )) && return 75; die "no cloud session was started"
   fi
   if (( detach )); then
-    touch "$dir/detached" || die "cannot retain $id; check the session before retrying"
-    trap - INT TERM HUP
-    printf 'detached %s %s https://claude.ai/code/%s\n' "$id" "$sha" "$(get "$id" session)"
+    printf 'detached %s %s https://claude.ai/code/%s\n' "$id" "$sha" "$(get "$id" session)" ||
+      die "receipt not delivered; inspect $id before resubmitting"
     return 0
   fi
   SECONDS=0 WATCHED=$id

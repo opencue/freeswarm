@@ -185,6 +185,15 @@ read -r mode id head url < "$tmp/out"
 [[ $rc == 0 && $mode == detached && $head == "$(git rev-parse HEAD)" && $url == https://claude.ai/code/session_* ]] || fail 'missing handoff receipt'
 FCC_CLOUD_TESTS=1 run true; [[ $rc == 75 ]] || fail 'detached job lost its slot'
 bash "$bin/fcc-cloud" status | grep -q "^$id[[:space:]]running" || fail 'detached job lost its branch'
-bash "$bin/fcc-cloud" clean "$id" || fail 'explicit detached cleanup'
+sed -i 's/^started=.*/started=1/' "$FCC_WORKER_DIR/.cloud/$id/job"
 rm "$tmp/silent"
+for pair in '0 done' '7 failed'; do
+  read -r code expected <<< "$pair"
+  FCC_CLOUD_TESTS=1 run --detach "exit $code"
+  [[ $rc == 0 ]] || fail "expired detached session holds its slot: $rc"
+  read -r mode id head url < "$tmp/out"
+  soon 'bash "$bin/fcc-cloud" status | grep -q "^$id[[:space:]]$expected"' || fail "missing detached result: $expected"
+  [[ -f $FCC_WORKER_DIR/.cloud/$id/state ]] || fail 'detached result not retained'
+  bash "$bin/fcc-cloud" clean "$id" || fail 'explicit detached cleanup'
+done
 echo "ok: detached sessions outlive the caller and still count toward capacity"
