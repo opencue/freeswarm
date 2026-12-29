@@ -1,0 +1,190 @@
+#!/usr/bin/env bash
+# fcc-gather — `fcc-worker gather`: the finished write jobs of one swarm that ran in the Claude cloud, as one new branch
+# with one commit for each job, and one pull request. Nothing is merged, and no branch that exists is pushed to.
+#   fcc-gather ID|NAME|WORD ... [-b BRANCH] [-t TITLE] [--no-pr]   (in a clone or worktree of the repository)
+#     ID a whole id; WORD the jobs of this session called WORD or WORD-... (a whole NAME is such a word too)
+#     --partial   go on while some of them still run or are queued
+#     --no-pr     push nothing, leave the branch here
+# A job is taken once (.cloud/ID/gathered); its whole id takes it again. The hooks of the repository do not run for the
+# commits: a relative core.hooksPath would run what a job has just changed.
+# Exit: 0 all taken, 1 some left out or nothing to take (also: the push or the pull request failed), 2 wrong use,
+#   75 some still run or are queued.
+set -uo pipefail
+here=$(dirname "$(readlink -f "$0")")
+W=${FCC_WORKER_DIR:-${FCC_HOME:-$HOME/.fcc}/workers}
+ROOT=$W/.cloud
+ID='^[0-9]{4}-[0-9]{6}-[a-z0-9][a-z0-9-]{0,30}-[0-9a-f]{4}$'
+usage='usage: fcc-worker gather ID|NAME|WORD ... [-b BRANCH] [-t TITLE] [--no-pr] [--partial]'
+die() { echo "fcc-gather: $1" >&2; exit "${2:-2}"; }
+get() { sed -n "s/^$2=//p" "$ROOT/$1/job" 2>/dev/null | tail -n 1; }
+# Reports are written by a model: the first line of one, without control characters and direction marks, cut.
+clean() {
+  python3 -I -c '
+import re, sys
+for l in sys.stdin.buffer.read().decode("utf-8", "replace").split("\n"):
+    l = re.sub("[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]", " ", l).strip()
+    if l and not l.startswith("session: https://claude.ai/"):
+        sys.stdout.buffer.write(l[:200].encode()); break'
+}
+repo_of() { sed -E 's#/+$##; s#\.git$##; s#^.*[/:]([^/:]+)/([^/:]+)$#\1/\2#' <<< "$1"; }  # URL → OWNER/NAME
+
+targets=() branch="" title="" pr=1 partial=0
+while (( $# )); do
+  case $1 in
+    -b) [[ $# -ge 2 && -n $2 ]] || die "$usage"; branch=$2; shift ;;
+    -t) [[ $# -ge 2 && -n $2 ]] || die "$usage"; title=$2; shift ;;
+    --no-pr) pr=0 ;;
+    --partial) partial=1 ;;
+    -*|"") die "$usage" ;;
+    *) targets+=("$1") ;;
+  esac
+  shift
+done
+(( ${#targets[@]} )) || die "$usage"
+top=$(git rev-parse --show-toplevel 2>/dev/null) || die "run it in a clone or worktree of the repository"
+url=$(git remote get-url origin 2>/dev/null) || die "no origin in $PWD"
+repo=$(repo_of "$url")
+mkdir -p "$ROOT" && exec 9>> "$ROOT/.gather.lock" && flock 9 || die "no lock in $ROOT" 1  # two at once take no job twice
+
+# The same rule as `msg --swarm WORD`, for jobs that need not run any more.
+scope=${FCC_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-${CODEX_THREAD_ID:-}}}
+declare -A seen=() whole=()
+ids=()
+for target in "${targets[@]}"; do
+  if [[ $target =~ $ID && -f $ROOT/$target/job ]]; then
+    whole[$target]=1; match=("$target")
+  else
+    match=() mine=() sessions=()
+    for d in "$ROOT"/*/; do
+      id=$(basename "$d"); [[ $id =~ $ID && -f $d/job && -z $(get "$id" kind) ]] || continue
+      name=$(get "$id" name); [[ $name == "$target" || $name == "$target"-* ]] || continue
+      session=$(sed -n 's/^session=//p' "$W/.server/$id" 2>/dev/null | tail -n 1)
+      match+=("$id"); sessions+=("$session")
+      [[ -z $scope || $session != "$scope" ]] || mine+=("$id")
+    done
+    (( ${#match[@]} )) || die "no cloud job has this name or id: '$target'" 1
+    if (( ${#mine[@]} )); then match=("${mine[@]}")
+    elif [[ -n $scope ]]; then die "'$target': of another session, give the whole id:$(printf '\n  %s' "${match[@]}")"
+    elif (( $(printf '%s\n' "${sessions[@]}" | sort -u | wc -l) > 1 )); then
+      die "'$target': of several sessions, give the whole id:$(printf '\n  %s' "${match[@]}")"
+    fi
+  fi
+  for id in "${match[@]}"; do [[ -n ${seen[$id]:-} ]] || ids+=("$id"); seen[$id]=1; done
+done
+# In the order they were started.
+mapfile -t ids < <(for id in "${ids[@]}"; do printf '%s %s\n' "$(sed -n 's/^started=//p' "$ROOT/$id/job" | head -n 1)" "$id"; done | sort -k1,1n -k2 | cut -d' ' -f2)
+
+left=() take=() busy=0
+leave() { left+=("\`$(get "$1" name | clean)\` (\`$1\`): $2"); echo "left out: $(get "$1" name | clean) ($1): $2"; }  # ID WHY
+for id in "${ids[@]}"; do
+  state=$(cat "$ROOT/$id/state" 2>/dev/null)
+  if [[ -n $(get "$id" kind) ]]; then leave "$id" "a test, it changes nothing"
+  elif other=$(repo_of "$(get "$id" url)"); [[ ${other,,} != "${repo,,}" ]]; then leave "$id" "another repository"
+  elif [[ -z $state ]]; then
+    busy=1; if [[ -e $ROOT/$id/queued ]]; then leave "$id" "still queued"; else leave "$id" "still running"; fi
+  elif [[ $state != done ]]; then leave "$id" "$(clean <<< "$state")"
+  elif [[ $(get "$id" access) != write ]]; then leave "$id" "read only"
+  elif [[ -z ${whole[$id]:-} && -f $ROOT/$id/gathered ]]; then
+    leave "$id" "already gathered into $(sed -n 's/^branch=//p' "$ROOT/$id/gathered") $(sed -n 's/^link=//p' "$ROOT/$id/gathered")"
+  else take+=("$id"); fi
+done
+if (( busy && ! partial )); then
+  die "some still run or are queued, nothing was created (\`fcc-worker status\` asks GitHub; --partial goes on without them)" 75
+fi
+(( ${#take[@]} )) || die "nothing to take" 1
+
+word=${targets[0]}; [[ ! $word =~ $ID ]] || word=$(get "$word" name)
+[[ -n $branch ]] || branch=swarm/$word-$(date +%m%d-%H%M)
+[[ $(git check-ref-format --branch "$branch" 2>/dev/null) == "$branch" ]] || die "not a branch name: $branch"
+free() {  # on origin
+  local there
+  there=$(git ls-remote origin "refs/heads/$branch") || die "origin did not answer" 1
+  [[ -z $there ]] || die "the branch exists on origin: $branch"
+}
+! git show-ref --verify -q "refs/heads/$branch" || die "the branch exists here: $branch"
+free
+def=$(git ls-remote --symref origin HEAD | sed -n 's#^ref: refs/heads/\(.*\)\tHEAD$#\1#p')
+[[ -n $def ]] && git fetch -q --no-tags origin "refs/heads/$def" && base=$(git rev-parse FETCH_HEAD) || die "the default branch of origin could not be fetched" 1
+
+tmp="" keep=0
+cleanup() {
+  [[ -n $tmp ]] || return 0
+  cd "$top" 2>/dev/null
+  git worktree remove --force "$tmp/tree" 2>/dev/null
+  rm -rf -- "$tmp"; git worktree prune
+  (( keep )) || git branch -q -D "$branch" 2>/dev/null
+  tmp=""
+}
+trap cleanup EXIT
+trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
+tmp=$(mktemp -d) || die "no temporary folder" 1
+git worktree add -q -b "$branch" "$tmp/tree" "$base" > /dev/null || { keep=1; die "no worktree for $branch" 1; }
+
+# Fetch every patch first: the files that several jobs changed are named before any is applied.
+declare -A who=() several=()
+got=()
+for id in "${take[@]}"; do
+  rm -f "$ROOT/$id/patch"
+  if ! bash "$here/fcc-cloud" fetch "$id" > "$tmp/fetch" 2>&1 < /dev/null; then
+    leave "$id" "could not be fetched: $(tail -n 1 "$tmp/fetch" | clean)"
+  elif [[ ! -s $ROOT/$id/patch ]]; then leave "$id" "changed nothing"
+  else
+    got+=("$id")
+    while IFS= read -r file; do
+      [[ -n $file ]] || continue
+      [[ -z ${who[$file]:-} ]] || several[$file]=1
+      who[$file]+="${who[$file]:+, }$(get "$id" name | clean)"
+    done < <({ git apply --numstat -z "$ROOT/$id/patch" 2>/dev/null | tr '\n\0' ' \n' | cut -f3-
+               sed -n 's/^rename from //p' "$ROOT/$id/patch"; } | sort -u)
+  fi
+done
+shared=()
+for file in "${!several[@]}"; do
+  shared+=("\`$(tr '`' "'" <<< "$file" | clean)\`: ${who[$file]}")
+  echo "changed by several jobs: $(clean <<< "$file") (${who[$file]})"
+done
+
+cd "$tmp/tree" || die "no worktree for $branch" 1
+taken=() lines=()
+undo() { git reset -q --hard HEAD && git clean -q -ffd || die "the temporary worktree could not be cleaned" 1; }
+for id in "${got[@]}"; do
+  name=$(get "$id" name | clean) report=$(clean < "$ROOT/$id/answer.md")
+  if ! git apply --3way --index --whitespace=nowarn "$ROOT/$id/patch" > "$tmp/apply" 2>&1; then
+    files=$(git apply --numstat -z "$ROOT/$id/patch" 2>/dev/null | tr '\n\0' ' \n' | cut -f3- | paste -sd' ' | clean)
+    undo; leave "$id" "the patch does not apply: ${files//\`/\'}"; continue
+  fi
+  if git diff --cached --quiet; then undo; leave "$id" "changed nothing that is not there yet"; continue; fi
+  printf '%s\n\nJob: %s\n%s\n' "$name" "$id" "$report" > "$tmp/msg"
+  git -c core.hooksPath=/dev/null commit -q --cleanup=verbatim -F "$tmp/msg" || { undo; leave "$id" "git refused the commit"; continue; }
+  taken+=("$id")
+  # As code in the pull request: a name after @ calls nobody there, and "closes #1" closes nothing.
+  lines+=("\`$name\` (\`$id\`): \`$(tr '`' "'" <<< "${report:-no report}")\`")
+  echo "taken: $name ($id)"
+done
+cd "$top" || exit 1
+(( ${#taken[@]} )) || die "nothing to take" 1
+
+mark() { local id; for id in "${taken[@]}"; do printf 'branch=%s\nlink=%s\n' "$branch" "$1" > "$ROOT/$id/gathered"; done; }  # LINK
+rc=0; (( ! ${#left[@]} )) || rc=1
+if (( ! pr )); then
+  keep=1; mark ""; echo "branch: $branch (not pushed)"; exit "$rc"
+fi
+[[ -n $title ]] || title="swarm $word: ${#taken[@]} job(s)"
+body=$ROOT/${taken[0]}/pr-body.md
+{ printf '## Jobs\n\n'; printf -- '- %s\n' "${lines[@]}"
+  (( ! ${#shared[@]} )) || { printf '\n## Changed by several jobs\n\n'; printf -- '- %s\n' "${shared[@]}"; }
+  (( ! ${#left[@]} )) || { printf '\n## Left out\n\n'; printf -- '- %s\n' "${left[@]}"; }
+} > "$body"
+create=(gh --repo "$repo" pr create --head "$branch" --base "$def" --title "$title" --body-file "$body")
+free   # again: it may have appeared meanwhile
+keep=1; mark ""
+again=$(printf '%q ' "${create[@]}")
+# From the user's own folder: a pre-push hook is then theirs, not one a job has changed.
+git push -q origin "refs/heads/$branch:refs/heads/$branch" ||
+  die "the push failed. The branch $branch stays here; go on with: git push origin $(printf '%q' "$branch") && $again" 1
+link=$("${create[@]}") || die "the branch $branch is pushed, but no pull request was opened; go on with: $again" 1
+link=$(grep -Eo 'https://[^[:space:]]+' <<< "$link" | tail -n 1)
+mark "$link"
+echo "branch: $branch"
+echo "pull request: $link"
+exit "$rc"
