@@ -121,9 +121,9 @@ def watch_live():
                         offset += 1
                     elif key in (b"j", b"\x1b[B"):
                         offset = max(0, offset - 1)
-                elif key in (b"k", b"[A"):
+                elif key in (b"k", b"\x1b[A"):
                     first = max(0, first - 1)
-                elif key in (b"j", b"[B"):
+                elif key in (b"j", b"\x1b[B"):
                     first += 1
                 elif click or re.fullmatch(rb"[1-9]", key):
                     index = int(click[1])-2 if click else int(key)-1
