@@ -326,6 +326,8 @@ sweep_tests() {
   local d id
   for d in "$ROOT"/*/; do
     id=$(basename "$d"); [[ $id =~ $ID && $(get "$id" kind) == test ]] || continue
+    # Its branch may still be on its way to GitHub (a push takes 60 seconds at most): deleted too early, it would come back.
+    [[ -n $(get "$id" session) ]] || (( $(date +%s) - $(get "$id" started) > 90 )) || continue
     alive "$id" || ( cmd_clean "$id" ) > /dev/null 2>&1 ||
       echo lost 2>/dev/null > "$d/state"   # GitHub or the clone does not answer: it holds no place, and is tried again next time
   done
@@ -345,7 +347,7 @@ take_test() (  # SHA SECONDS → id
 ) 9>> "$ROOT/.lock"
 
 cmd_test() {
-  local NO_RESULT=96 want="" secs=1800 url sha id dir job="" state rc told store nap="" begun=""
+  local NO_RESULT=96 want="" secs=1800 url sha id dir job="" state rc told store nap="" begun="" sweep
   while [[ ${1:-} == -[st] && -n ${2:-} ]]; do
     if [[ $1 == -s ]]; then want=$2; else secs=$2; fi; shift 2
   done
@@ -353,7 +355,7 @@ cmd_test() {
   cmd_check "$want"
   store=$(git rev-parse --path-format=absolute --git-common-dir)
   mkdir -p "$ROOT"
-  sweep_tests
+  sweep_tests > /dev/null 2>&1 < /dev/null & sweep=$!   # beside the test: a GitHub that is slow for others does not hold it up
   id=$(take_test "$sha" "$secs") || { rc=$?; echo "[fcc-cloud] no place now: ${FCC_CLOUD_TESTS:-6} tests run already" >&2; return "$rc"; }
   dir=$ROOT/$id
   # Stopped: the record and the branch go, which also makes the session push nothing more.
@@ -399,6 +401,7 @@ cmd_test() {
     rc=96; echo "[fcc-cloud] no answer from https://claude.ai/code/$(get "$id" session): no result" >&2
   fi
   ( cmd_clean "$id" ) > /dev/null   # what could not be deleted is said, and the next test tries again
+  wait "$sweep" || true
   return "$rc"
 }
 

@@ -93,10 +93,15 @@ echo "ok: places, and a stopped test"
 
 # The caller was killed without a chance to clean up: the next test does it.
 touch "$tmp/silent"; "$worker" test true > /dev/null 2>&1 & pid=$!
-for _ in $(seq 50); do [[ -z $(branches) ]] || break; sleep .2; done; sleep 1; kill -9 "$pid"; wait "$pid" 2>/dev/null || true
+for _ in $(seq 50); do ! grep -qs '^session=' "$FCC_WORKER_DIR"/.cloud/*/job || break; sleep .2; done; kill -9 "$pid"; wait "$pid" 2>/dev/null || true
 rm "$tmp/silent"; FCC_CLOUD_TESTS=1 run 'echo free'; [[ $rc == 0 && -z $(branches) ]] || fail "a dead caller holds its place: $rc $(cat "$tmp/err")"
 git clone -q "$tmp/hub.git" "$tmp/gone"; touch "$tmp/silent"; "$worker" test -d "$tmp/gone" true > /dev/null 2>&1 & pid=$!
-for _ in $(seq 50); do [[ -z $(branches) ]] || break; sleep .2; done; sleep 1; kill -9 "$pid"; wait "$pid" 2>/dev/null || true
+for _ in $(seq 50); do ! grep -qs '^session=' "$FCC_WORKER_DIR"/.cloud/*/job || break; sleep .2; done; kill -9 "$pid"; wait "$pid" 2>/dev/null || true
 sed -i "s/^caller=.*/caller=$$/" "$FCC_WORKER_DIR"/.cloud/*/job   # its number belongs to another program now
 rm "$tmp/silent"; rm -rf "$tmp/gone"; FCC_CLOUD_TESTS=1 run 'echo free'; [[ $rc == 0 && -z $(branches) ]] || fail "a clone that is gone: $rc $(branches) $(cat "$tmp/err")"
+# Killed during the start: its branch may still arrive, so its record stays for a while, without a place.
+early=$FCC_WORKER_DIR/.cloud/0101-000000-test-0001; mkdir -p "$early"
+printf 'kind=test\ncaller=1\nsince=0\nurl=%s\nstore=%s\nstarted=%s\n' "$tmp/hub.git" "$tmp/gone" "$(date +%s)" > "$early/job"
+FCC_CLOUD_TESTS=1 run 'echo free'; [[ $rc == 0 && -d $early ]] || fail "a record of a start is gone too early, or holds a place: $rc"
+echo "started=1" >> "$early/job"; FCC_CLOUD_TESTS=1 run 'echo free'; [[ $rc == 0 && ! -d $early ]] || fail "an old start stays: $rc"
 echo "ok: a dead caller holds no place"
