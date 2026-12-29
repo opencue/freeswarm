@@ -8,7 +8,7 @@ tmp=$(mktemp -d)
 trap 'grep -ohE "/tmp/[0-9]{4}-[0-9]{6}-test-[0-9a-f]{4}" "$tmp/briefs" 2>/dev/null | sort -u | while read -r d; do rm -rf -- "$d" "$d.sh"; done; rm -rf -- "$tmp"' EXIT
 export PATH="$tmp:$(getconf PATH)" HOME=$tmp FCC_WORKER_DIR="$tmp/jobs" FCC_BIN_DIR="$bin" FCC_SESSION_ID=test FAKE=$tmp
 export GIT_CONFIG_GLOBAL="$tmp/gitconfig" FCC_CLAUDE_BIN="$tmp/claude" FCC_CLOUD_ANY_REMOTE=1 FCC_CLOUD_TEST_POLL=1 FCC_CLOUD_TEST_GONE=1
-unset TMUX TMUX_PANE FCC_CLOUD_TESTS FCC_CLOUD_TEST_MODEL CODEX_THREAD_ID CLAUDE_CONFIG_DIR
+unset TMUX TMUX_PANE FCC_CLOUD_TESTS FCC_CLOUD_TESTS_DAY FCC_CLOUD_TEST_MODEL CODEX_THREAD_ID CLAUDE_CONFIG_DIR
 printf '[user]\n name = t\n email = t@t\n[init]\n defaultBranch = main\n' > "$tmp/gitconfig"
 fail() { echo "FAIL: $*"; exit 1; }
 branches() { git ls-remote origin 'refs/heads/fcc-cloud/*'; }
@@ -21,7 +21,7 @@ cat > "$tmp/claude" <<'STUB'
 #!/usr/bin/env bash
 [ ! -e "$FAKE/refuse" ] || { echo "Error: not signed in"; exit 1; }
 [ ! -e "$FAKE/full" ] || exit 75
-printf '%s\n' "$*" >> "$FAKE/briefs"
+printf '%s\n' "$*" >> "$FAKE/briefs"; echo "${CLAUDE_CONFIG_DIR:-none}" > "$FAKE/profile"
 line=$(grep -m1 '^  cp run.sh /tmp/' <<< "$*")
 if [ ! -e "$FAKE/silent" ]; then
   trap '' HUP   # the end of this terminal
@@ -54,6 +54,8 @@ echo "ok: only commits that are on GitHub"
 
 touch "$tmp/refuse"; run true; [[ $rc == 96 ]] && grep -q 'not signed in' "$tmp/err" || fail "refused: $rc"; rm "$tmp/refuse"
 touch "$tmp/full"; run true; [[ $rc == 75 ]] || fail "no memory for the start: $rc"; rm "$tmp/full"
+book=$(ls "$FCC_WORKER_DIR"/.cloud/.tests-20*); mv "$book" "$tmp/book"; mkdir "$book"; run true; rmdir "$book"; mv "$tmp/book" "$book"
+[[ $rc == 96 ]] && grep -q 'cannot count' "$tmp/err" || fail "the day's count cannot be read: $rc $(cat "$tmp/err")"
 before=$SECONDS; run -t 2 'echo begun; sleep 60'; [[ $rc == 96 && $(cat "$tmp/out") == begun*"stopped after 2 s"* ]] && ! grep -q 'exit=' "$tmp/err" && (( SECONDS - before < 40 )) || fail "over its time: $rc $(cat "$tmp/out")"
 run 'head -c 5000100 /dev/zero | tr "\0" x; echo'; [[ $rc == 0 && $(head -n 1 "$tmp/out") == "[fcc-cloud] the first 101 bytes of the output are left out" ]] || fail "a long output: $rc $(head -c 200 "$tmp/out")"
 run 'exit 124'; [[ $rc == 124 ]] || fail "a 124 of its own: $rc"
@@ -80,16 +82,57 @@ echo "ok: no result is never a pass"
 "$worker" test "touch $tmp/began; until [ -e $tmp/go-on ]; do sleep .2; done; touch $tmp/ended" > /dev/null 2> "$tmp/began.err" & pid=$!
 for _ in $(seq 100); do [[ ! -e $tmp/began ]] || break; sleep .2; done; [[ -e $tmp/began ]] || fail "it did not begin"
 FCC_CLOUD_TESTS=1 run true; [[ $rc == 75 ]] && grep -q 'no place now: 1 tests' "$tmp/err" || fail "no place: $rc"
-FCC_CLOUD_TESTS=2 run 'echo beside'; [[ $rc == 0 ]] || fail "a second place: $rc"
+used=$(cat "$FCC_WORKER_DIR"/.cloud/.tests-20* | wc -l); starts=$(grep -c -- '--cloud' "$tmp/briefs")
+FCC_CLOUD_TESTS_DAY=$used run true; [[ $rc == 75 && $(grep -c -- '--cloud' "$tmp/briefs") == "$starts" ]] && grep -q "no more tests today: all $used" "$tmp/err" || fail "the end of the day: $rc $(cat "$tmp/err")"
+FCC_CLOUD_TESTS=2 FCC_CLOUD_TESTS_DAY=$((used + 1)) run 'echo beside'; [[ $rc == 0 ]] || fail "a second place: $rc"
 id=$(basename "$(ls -d "$FCC_WORKER_DIR"/.cloud/*-test-*)")
+for _ in $(seq 100); do ! grep -q 'has begun there$' "$tmp/began.err" || break; sleep .2; done
+grep -q 'has begun there$' "$tmp/began.err" || fail "nobody was told that it began"
 kill "$pid"; wait "$pid" 2>/dev/null || true
 for _ in $(seq 50); do [[ -n $(ls "$FCC_WORKER_DIR/.cloud") ]] || break; sleep .2; done
 [[ -z $(branches) && -z $(ls "$FCC_WORKER_DIR/.cloud") ]] || fail "a stopped test left something"
 for _ in $(seq 50); do ! grep -qs 'stopped: nobody waits' "/tmp/$id/end" || break; sleep .2; done
 grep -q 'stopped: nobody waits' "/tmp/$id/end" || fail "it goes on in the cloud"
 touch "$tmp/go-on"; sleep 1; [[ ! -e $tmp/ended && -z $(branches) ]] || fail "the session brought the branch back, or the command went on"
-grep -q 'has begun there$' "$tmp/began.err" || fail "nobody was told that it began"
 echo "ok: places, and a stopped test"
+
+# Its branch is deleted by somebody: nothing can come any more, so the caller does not wait until its time is over.
+for word in 'has begun there' 'runs in https'; do   # also before anything was heard from it
+  : > "$tmp/gone.err"; "$worker" test 'sleep 60' > /dev/null 2> "$tmp/gone.err" & pid=$!
+  for _ in $(seq 150); do ! grep -q "$word" "$tmp/gone.err" || break; sleep .2; done
+  grep -q "$word" "$tmp/gone.err" && [[ -n $(branches) ]] || fail "it did not start: $(cat "$tmp/gone.err")"
+  before=$SECONDS; git push -q origin ":$(branches | cut -f2)"; rc=0; wait "$pid" || rc=$?
+  [[ $rc == 96 ]] && (( SECONDS - before < 20 )) || fail "a branch that is gone: $rc after $((SECONDS - before)) s"
+  touch "$tmp/silent"
+done; rm "$tmp/silent"
+echo "ok: a deleted branch ends the test"
+
+# A profile that does not know the repository: another one of the same account starts it, never one of another account.
+profile() { mkdir -p "$tmp/p/$1/claude"; echo x > "$tmp/p/$1/claude/.credentials.json"
+  printf '{"oauthAccount": {"accountUuid": "%s", "organizationUuid": "o"}, "projects": {"%s": {"hasTrustDialogAccepted": %s}}}' "$2" "$3" "$4" > "$tmp/p/$1/claude/.claude.json"; }
+export FCC_CLAUDE_PROFILES="$tmp/p/*/claude"
+profile a other "$repo" true; profile b me "$repo" false; profile c me "$tmp" true; profile now me "$repo" false
+CLAUDE_CONFIG_DIR=$tmp/p/now/claude run true; [[ $rc == 0 && $(cat "$tmp/profile") == "$tmp/p/now/claude" ]] && ! grep -q 'does not know' "$tmp/err" || fail "nobody said yes: $(cat "$tmp/profile")"
+profile d me "$repo" true
+CLAUDE_CONFIG_DIR=$tmp/p/now/claude run true; [[ $rc == 0 && $(cat "$tmp/profile") == "$tmp/p/d/claude" ]] && grep -q 'does not know' "$tmp/err" || fail "the same account: $(cat "$tmp/profile" "$tmp/err")"
+profile b me "$repo" true
+CLAUDE_CONFIG_DIR=$tmp/p/b/claude run true; [[ $rc == 0 && $(cat "$tmp/profile") == "$tmp/p/b/claude" ]] || fail "its own yes: $(cat "$tmp/profile")"
+run true; [[ $rc == 0 && $(cat "$tmp/profile") == none ]] || fail "no profile: $(cat "$tmp/profile")"
+echo "ok: the profile that knows the repository"
+
+# Codex names no account: the one with which authmux opened Claude Code last, if possible in a session that still runs.
+account() { mkdir -p "$tmp/.claude-accounts/$1" "$tmp/.claude-accounts-sessions/$1/$3"; echo x > "$tmp/.claude-accounts/$1/.credentials.json"
+  printf '{"oauthAccount": {"accountUuid": "%s", "organizationUuid": "o"}}' "$2" > "$tmp/.claude-accounts/$1/.claude.json"; }
+sleep 100 & running=$!; ( : ) & over=$!; wait "$over"
+at() { date -u -d "$1" +%Y%m%dT%H%M%S000Z; }
+account one other "$(at '1 minute')-$running"; account two me "$(at '2 minutes')-$over"
+account two me "$(at '3 hours ago')-$running"   # its number belongs to another program by now
+run true; [[ $rc == 0 && $(cat "$tmp/profile") == "$tmp/p/a/claude" ]] && grep -q 'on the account one,' "$tmp/err" || fail "a running session first: $(cat "$tmp/profile" "$tmp/err")"
+account two me "$(at '3 minutes')-$running"
+run true; [[ $rc == 0 && $(cat "$tmp/profile") == "$tmp/p/b/claude" ]] && grep -q 'on the account two,' "$tmp/err" || fail "the last one opened: $(cat "$tmp/profile" "$tmp/err")"
+CLAUDE_CONFIG_DIR=$tmp/p/a/claude run true; [[ $(cat "$tmp/profile") == "$tmp/p/a/claude" ]] || fail "a Claude session keeps its own account: $(cat "$tmp/profile")"
+kill "$running"; rm -rf "$tmp/.claude-accounts" "$tmp/.claude-accounts-sessions"
+echo "ok: the account with which authmux opened Claude Code"
 
 soon() { for _ in $(seq 50); do ! eval "$1" || return 0; sleep .2; done; return 1; }   # it is cleaned beside the next test
 # The caller was killed without a chance to clean up: the next test does it.
