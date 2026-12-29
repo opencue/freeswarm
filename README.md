@@ -345,6 +345,8 @@ GOAL: <one sentence: what must be true when you are done>
 OWNS: <files this worker may edit, comma separated>
 DO NOT TOUCH: <files or areas other workers own>
 DONE WHEN: <the exact check command and its expected result>
+LIKE THIS: <a file of the repository that already does something similar well>
+EDGE CASES: <empty, wrong or double input, errors, rights: what must happen then>
 NOTES: <context, links, gotchas>
 ```
 
@@ -413,7 +415,9 @@ nothing. `echo hu > ~/.fcc/gallery/lang` sets its language. Needs ImageMagick.
 | 🧭 **Smart routing** | health probes, per-provider slots, queue, model cooldown |
 | 🛟 **Recovery** | stall diagnosis → next free model → optional paid takeover in mixed mode |
 | 👀 **Live HUD** | Thread-scoped Codex pane, Claude Code status line and `tmux` (`prefix + F`): model, last steps, provider 429s |
-| 💬 **Steer while it runs** | `fcc-worker msg <id> "also update the tests"` |
+| 💬 **Steer while it runs** | `fcc-worker msg <id\|name> "also update the tests"`, in the cloud too; `msg --swarm WORD "…"` reaches all workers called `WORD` or `WORD-…`. The HUD shows whether the text arrived (not that the model has read it) |
+| ❓ **Workers can ask** | A cloud worker that cannot go on sensibly asks and waits up to five minutes. The question stands in the HUD and in `fcc-worker questions`, and goes to the Claude window that started the job when [cue](https://github.com/opencue/cuecards) opened that window (`cue launch`; an idle window starts a turn for it). `fcc-worker answer <name> "…"` replies; without an answer the worker takes the safest reading |
+| 🪟 **Write to an open window** | `fcc-worker windows` lists the Claude windows with a mailbox of cue, `fcc-worker tell WORD "…"` writes to one of them |
 | 🔍 **Free code review** | `fcc-worker review -b origin/main`, ends with `VERDICT: CLEAN\|BLOCKED` |
 | 🧩 **Skills** | `$free-swarm` in Codex, *"free swarm: …"* in Claude Code |
 
@@ -541,7 +545,12 @@ fcc-worker hud [--watch|--open]       # --open: split below Codex, separate wind
 fcc-worker swarm -f tasks.txt [-t SEC] [-w]   # mixed swarm; -w waits, exit 0 only if all done
 fcc-worker top                     # live view, all sessions (tmux: prefix + F)
 fcc-worker status | result ID | log ID
-fcc-worker msg ID|all "text"       # steer a running worker
+fcc-worker msg ID|NAME|all "text"  # steer a running worker (all: those on this computer)
+fcc-worker msg --swarm WORD "text" # every running worker called WORD or WORD-..., in the cloud too
+fcc-worker questions [--all]       # what workers ask
+fcc-worker answer ID|NAME "text"
+fcc-worker windows                 # open Claude windows that take messages (needs cue)
+fcc-worker tell WINDOW "text"
 fcc-worker stop ID|all             # stop, no takeover
 fcc-worker takeover ID|all         # hand to Claude now
 fcc-worker retry ID [-m claude]
