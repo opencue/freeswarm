@@ -191,10 +191,13 @@ launch() {  # ID → 0 started, 75 later, 1 refused
     done
     wait "$pid"; rc=$?
   fi
-  session=$(grep -aoE 'claude\.ai/code/session_[A-Za-z0-9]+' "$dir/start.log" | head -n 1); session=${session##*/}
+  session=$(grep -aoE 'claude\.ai/code/session_[A-Za-z0-9]+([?[:space:]#]|$)' "$dir/start.log" | head -n 1)
+  session=${session##*/}; session=${session%%[?[:space:]#]*}
   if [[ -z $session ]]; then
-    # No receipt is not a rejection. Only an explicit capacity refusal
-    # proves that a detached launch did not reach the service.
+    # Distinguish an explicit login/capacity refusal from a lost receipt.
+    if (( rc == 1 )) && grep -aqE 'Error: (not signed in|Cloud sessions need a claude\.ai sign-in)' "$dir/start.log"; then
+      return 1
+    fi
     if detached "$1" && (( rc != 75 )); then return 96; fi
     [[ $rc == 75 ]] || return 1
     [[ $(get "$1" kind) == test ]] || touch "$dir/queued"

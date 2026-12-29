@@ -184,6 +184,8 @@ echo "ok: a dead caller holds no place"
 touch "$tmp/full"; run --detach true
 [[ $rc == 75 && ! -s $tmp/out && -z $(branches) ]] || fail 'detached rejection left a job'
 rm "$tmp/full"
+touch "$tmp/refuse"; run --detach true; rm "$tmp/refuse"
+[[ $rc == 96 && -z $(branches) ]] && grep -q 'not signed in' "$tmp/err" || fail 'detached login refusal retained'
 touch "$tmp/silent"
 rc=0
 "$worker" test --detach true 2>"$tmp/broken" | head -c0 || rc=${PIPESTATUS[0]}
@@ -217,6 +219,7 @@ soon '[[ ! -d $expired ]]' || fail 'old detached receipt never cleaned'
 touch "$tmp/no-receipt"; run --detach true; rm "$tmp/no-receipt"
 [[ $rc == 96 && ! -s $tmp/out && -n $(branches) ]] || fail 'missing receipt discarded a possible launch'
 lost=$(sed -n 's/.*launch uncertain; inspect \([^ ]*\) before.*/\1/p' "$tmp/err")
+FCC_CLOUD_TESTS=1 run true; [[ $rc == 75 ]] || fail 'missing receipt lost its slot'
 bash "$bin/fcc-cloud" clean "$lost" || fail 'cannot recover unconfirmed job'
 touch "$tmp/interrupted"; run --detach true; rm "$tmp/interrupted"
 [[ $rc == 96 && ! -s $tmp/out && -n $(branches) ]] || fail 'uncertain launch was forgotten'
