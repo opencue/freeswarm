@@ -15,7 +15,7 @@ if a[1] == "_flow_candidates":
     print("a/one b/two")
     sys.exit()
 if a[1] == "_flow_classify":
-    print("simple")
+    print("visual" if "landing page" in sys.stdin.read() else "simple")
     sys.exit()
 def opt(flag):
     return a[a.index(flag)+1]
@@ -40,9 +40,13 @@ if prompt.startswith("probe"):
 if prompt.startswith("Read-only evidence check"):
     result = "VERIFIED: README.md:2 changed" if "reject" not in prompt else "PASS"
 if prompt.startswith("consumer"):
-    assert "README.md:2 changed" in prompt and "NEEDS_REVIEW" not in prompt
+    assert "README.md:2 changed" in prompt and "check the adjacent entry" not in prompt
+if prompt.startswith("after-write"):
+    assert "Review passed: README.md" in prompt and "README.md changed" not in prompt
 if prompt.startswith("Read-only independent review"):
     assert "Untrusted cumulative diff" in prompt and "+change" in prompt
+    if "mutate-review" in prompt:
+        (Path(opt("-d"))/"README.md").write_text("unexpected edit")
     if "self-review" in prompt:
         model = "alias/one:free"
     flag = root/"once"
@@ -150,9 +154,27 @@ with tempfile.TemporaryDirectory() as temp:
     assert (root/"calls").read_text().splitlines()[-2:] == ["read a/one", "read b/two"]
     assert json.loads((root/".flows/reject/state.json").read_text())["jobs"]["y"]["status"] == "blocked"
     (root/"once").unlink()
+    for mode, route in (("economy", "free"), ("balanced", "auto"), ("turbo", "claude")):
+        manifest(dict(name="x", task="redesign landing page", access="write", route=route))
+        run("start", "visual", "--supervise", "--mode", mode, rc=2)
+        assert not (root/".flows/visual").exists()
     manifest(dict(name="x", task="fix typo", access="write"))
+    run("start", "terminal", "--supervise", rc=1)
+    assert (root/"calls").read_text().splitlines()[-2:] == ["write a/one", "read b/two"]
+    (root/"once").unlink()
+    manifest(dict(name="x", task="fix typo", access="write"),
+             dict(name="y", task="after-write", after=["x"]))
     run("start", "once", "--supervise", rc=1)
     assert (root/"calls").read_text().splitlines()[-2:] == ["write a/one", "read b/two"]
+    assert json.loads((root/".flows/once/state.json").read_text())["jobs"]["y"]["status"] == "blocked"
+    run("start", "published", "--supervise")
+    assert (root/"calls").read_text().splitlines()[-3:] == ["write a/one", "read b/two", "read a/one"]
+    for rejected in ("self-review", "mutate-review"):
+        manifest(dict(name="x", task=rejected, access="write"),
+                 dict(name="y", task="after-write", after=["x"]))
+        run("start", "guard-" + rejected, "--supervise", rc=1)
+        jobs = json.loads((root/".flows"/("guard-" + rejected)/"state.json").read_text())["jobs"]
+        assert jobs["y"]["status"] == "blocked" and not jobs["y"]["attempts"]
     # Keep one detached job busy for four reservation polls, then release it.
     accounts.write_text('''from pathlib import Path
 import os

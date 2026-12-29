@@ -72,6 +72,10 @@ with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, FCC_CLAUDE_MAX
         for name in ("b", "codex:b"):
             cache(name, "plan")
         cache("a", "ok 30")
+        cache("codex:a", "ok 30")
+        assert overflow("read") == "ok codex:a 30"
+        assert overflow("write") == "ok codex:a 30"
+        assert overflow("read") == "ok a 30"
         cache("codex:a", "ok 33")
         assert overflow("write") == "ok codex:a 33"
         assert overflow("translation") == "ok a 30"

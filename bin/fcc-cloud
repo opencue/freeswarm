@@ -254,6 +254,11 @@ BRIEF
   cat
 }
 
+cloud_origin() {
+  local github='^((https?|ssh|git)://([a-zA-Z0-9._-]+@)?github\.com(:[0-9]+)?/|ssh://git@ssh\.github\.com:443/|git@github\.com:)[a-zA-Z0-9_-]+/[a-zA-Z0-9._-]+/?$'
+  [[ -n $1 && ( $1 =~ $github || -n ${FCC_CLOUD_ANY_REMOTE:-} ) ]]
+}
+
 # Local preflight only. Never open Claude, accept trust or print account data.
 cmd_doctor() {
   local store config url rc=0
@@ -261,7 +266,7 @@ cmd_doctor() {
   command -v script >/dev/null || { echo "missing script (util-linux)"; rc=1; }
   command -v "$CLAUDE" >/dev/null || { echo "Claude CLI missing"; rc=1; }
   url=$(git remote get-url origin 2>/dev/null)
-  [[ $url =~ github\.com[:/] || ( -n $url && -n ${FCC_CLOUD_ANY_REMOTE:-} ) ]] || { echo "GitHub origin required"; rc=1; }
+  cloud_origin "$url" || { echo "GitHub origin required"; rc=1; }
   git rev-parse --verify HEAD >/dev/null 2>&1 && git diff-index --quiet HEAD -- ||
     { echo "commit tracked changes first"; rc=1; }
   config=$(profile 2>/dev/null)
@@ -292,7 +297,7 @@ PY
 cmd_check() {  # [COMMIT]
   command -v script > /dev/null || die "needs the program script (package util-linux)"
   url=$(git remote get-url origin 2>/dev/null) || die "no origin in $PWD"
-  [[ $url =~ github\.com[:/] || -n ${FCC_CLOUD_ANY_REMOTE:-} ]] || die "a cloud session needs a repository on GitHub"
+  cloud_origin "$url" || die "a cloud session needs a repository on GitHub"
   [[ -n ${1:-} || -z $(git status --porcelain --untracked-files=no) ]] || die "commit first: a cloud session only sees what is on GitHub"
   sha=$(git rev-parse -q --verify "${1:-HEAD}^{commit}") || die "no such commit: ${1:-HEAD}"
   on_github "$url" "$sha" || die "push first: ${sha:0:12} is not on GitHub"

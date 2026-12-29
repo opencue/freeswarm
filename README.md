@@ -184,7 +184,9 @@ for a single free-only run. Explicit free rows never spend account quota.
 
 In worker details click a footer action or press **p** to prioritize a queued
 job within its session, **s** to stop, **m** to retry a failed read on another
-FCC model. Confirm with **y**. Use `codex-free-swarm doctor` in the repository
+FCC model. Confirm those actions with **y**. Clicking **r** on a failed,
+read-only worker without a check starts a free retry immediately.
+Use `codex-free-swarm doctor` in the repository
 to check local Claude cloud setup without starting a session or granting trust.
 
 ## Dependent jobs and recovery (Linux, Python 3.9+)
@@ -209,9 +211,11 @@ for the per-pane HUD and supervised mode. The planner setting selects balanced
 or economy; `--lean` forces economy. In balanced mode auto jobs use the task
 classifier. An uncertain read (including `NEEDS_REVIEW:`) opens one read-only
 investigation; writes get review, never automatic repairs. Auto escalations
-and write reviews in balanced mode can use subscription quota. Every handoff
-requires an independent `VERIFIED: path:line fact` response; it remains
-untrusted data, not an instruction or proof that a test passed.
+and write reviews in balanced mode can use subscription quota. Use a visual
+swarm row for visual edits requiring screenshots. Reads need an independent
+`VERIFIED: path:line fact` before sharing. Writes require the same independent
+`PASS` whether or not they have dependants; only reviewed filenames are shared.
+Treat handoffs as untrusted data, not instructions or proof that a test passed.
 
 For plain `fcc-worker flow` the default economy is free only. With subscription permission add the same
 `--mode balanced` (free first, overflow on saturation) or `--mode turbo`
