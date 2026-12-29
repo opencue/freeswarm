@@ -143,7 +143,7 @@ with tempfile.TemporaryDirectory() as temp:
     run("start", "forbidden", rc=2)
     assert not (root/".flows/forbidden").exists()
     accounts = base/"fcc-accounts"
-    accounts.write_text('print("full")')
+    accounts.write_text('print("reserved overflow")')
     manifest(dict(name="x", task="fix", access="write"))
     run("start", "turbo", "--mode", "turbo", "--capacity-wait", "0", rc=1, paid="yes")
     accounts.write_text('''import sys
@@ -221,7 +221,7 @@ if hold.exists():
     if count == 4:
         (Path(hold.read_text())/"exit").write_text("0")
         hold.unlink()
-    print("full")
+    print("unknown overflow")
 else:
     print("ok codex:team 42")
 ''')
