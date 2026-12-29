@@ -5,6 +5,11 @@ import tempfile
 
 graph = runpy.run_path(str(Path(__file__).resolve().parents[1] / "bin/fcc_graph.py"))
 validate, ready, blocked = (graph[k] for k in ("validate", "ready", "blocked"))
+table = [("1:1", Path("/"), Path("/")), ("1:1", Path("/work/lib"), Path("/mirror/lib"))]
+regions = graph["regions"]
+assert graph["overlaps"](regions(Path("/work"), table), regions(Path("/mirror/lib/src"), table))
+assert graph["overlaps"](regions(Path("/work/lib"), table), regions(Path("/mirror"), table))
+assert not graph["overlaps"](regions(Path("/work/docs"), table), regions(Path("/mirror"), table))
 
 
 def job(name, **options):

@@ -109,9 +109,12 @@ def launch(path, state, spec):
     job.update(status="starting", label=label, started=time.time(), boot=BOOT)
     job.pop("worker", None)
     save(path, state)
+    env = {**os.environ, "FCC_EXPECT_DIR_ID": spec["identity"]}
+    if access == "write":
+        env["FCC_FREE_RETRIES"] = "0"  # only reviewed repairs may start another writer
     result = subprocess.run([WORKER, "run", *args, "-n", label, "-d", spec["dir"], "-a", access, "-P", "-"],
                             input=prompt, text=True, stdout=subprocess.PIPE,
-                            env={**os.environ, "FCC_EXPECT_DIR_ID": spec["identity"]})
+                            env=env)
     worker = result.stdout.strip()
     if result.returncode or not matches(worker, label):
         job.update(status="uncertain", reason="launch not confirmed")
@@ -182,6 +185,8 @@ def observe(spec, job):
         return
     job["note"] = quality.clean_note(text)
     if spec["access"] == "write":
+        if (folder / "attempts.log").read_text().count(" lane=") != 1:
+            raise ValueError("cannot attribute writer attempts")
         meta = metadata(folder)
         if "author" in job:
             job.setdefault("previous", []).append(job["author"])
@@ -223,10 +228,16 @@ def retry_reads(specs, jobs):
                 continue
         elif job["boot"] == BOOT:
             continue
+        try:
+            meta = metadata(folder)
+            quality.identity(meta)
+        except (OSError, ValueError):
+            job.update(status="uncertain", reason="missing retry identity")
+            continue
         if not review:
-            job["author"] = author_info(metadata(folder))
+            job["author"] = author_info(meta)
         else:
-            job["failed_reviewer"] = metadata(folder).get("model")
+            job["failed_reviewer"] = meta.get("model")
         job.update(status="pending", replace=True)
         job.pop("reason", None)
 
@@ -303,13 +314,15 @@ def main():
     if args.mode != "economy" and os.getenv("FCC_ROUTE_ID", "local") != "local":
         parser.error("subscription flows require local FCC")
     specs = graph.validate(json.loads(args.file.read_text()), args.file.resolve().parent)
+    table = list(graph.mounts())
+    logs = graph.regions(ROOT, table)
     for spec in specs.values():
         if spec["access"] == "write":
             quality.review_prompt(spec["task"])  # reject unreviewable input before dispatch
         if args.mode == "economy" and spec["route"] in ("codex", "claude"):
             parser.error("economy forbids subscription routes")
         directory = Path(spec["dir"])
-        if ROOT == directory or directory in ROOT.parents or ROOT in directory.parents:
+        if graph.overlaps(logs, graph.regions(directory, table)):
             parser.error("worker logs and job directories must be disjoint")
         stat = directory.stat()
         spec["identity"] = f"{stat.st_dev}:{stat.st_ino}"

@@ -22,6 +22,9 @@ assert opt("-k") == ("planned" if paid else "lean")
 root = Path(os.environ["FCC_WORKER_DIR"])
 w = root / ("0101-000000-" + opt("-n") + "-1")
 w.mkdir()
+if opt("-a") == "write":
+    assert os.getenv("FCC_FREE_RETRIES") == "0"
+(w/"attempts.log").write_text("12:00 lane=fcc reason=ok code=0")
 model = opt("-m") if "-m" in a else "a/one"
 prompt = sys.stdin.read()
 with (root/"calls").open("a") as out:

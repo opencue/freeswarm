@@ -150,7 +150,9 @@ def snapshot(root):
         if not meta:
             continue
         session = hashlib.sha256(meta.get("session", "").encode()).hexdigest()[:8]
-        project = label(Path(meta.get("dir", "")).name)
+        directory = meta.get("dir", "")
+        project = label(Path(directory).name)
+        session += "-" + hashlib.sha256(directory.encode()).hexdigest()[:8]
         state = status(job)
         groups[project, session][state] += 1
         total[state] += 1

@@ -23,6 +23,28 @@ def default_priority(task):
     return 1
 
 
+def mounts():
+    def decode(value):
+        return Path(re.sub(r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)), value))
+    for row in Path("/proc/self/mountinfo").read_text().splitlines():
+        device, source, target = row.split()[2:5]
+        yield device, decode(source), decode(target)
+
+
+def regions(path, table):
+    # Bind mounts can expose a subtree under unrelated directory names.
+    # Include nested mounts and map the containing mount to filesystem coordinates.
+    containing = [m for m in table if path.is_relative_to(m[2])]
+    device, source, target = max(containing, key=lambda m: len(m[2].parts))
+    return [(device, source / path.relative_to(target))] + [
+        (dev, src) for dev, src, dst in table if path in dst.parents]
+
+
+def overlaps(left, right):
+    return any(d == e and (a.is_relative_to(b) or b.is_relative_to(a))
+               for d, a in left for e, b in right)
+
+
 def validate(manifest: dict, base: Path) -> dict:
     if not isinstance(manifest, dict) or manifest.keys() != {"jobs"}:
         raise ValueError("manifest must contain only jobs")
@@ -30,6 +52,7 @@ def validate(manifest: dict, base: Path) -> dict:
         raise ValueError("jobs must be a non-empty list")
     specs = {}
     paths = {}
+    table = list(mounts())
     for index, row in enumerate(manifest["jobs"], 1):
         if not isinstance(row, dict) or row.keys() - FIELDS:
             raise ValueError(f"job {index}: expected job object with supported fields")
@@ -58,7 +81,7 @@ def validate(manifest: dict, base: Path) -> dict:
             raise ValueError(f"{name}: priority must be an integer from 0 to 3")
         if not isinstance(after, list) or not all(isinstance(dep, str) for dep in after) or len(set(after)) != len(after):
             raise ValueError(f"{name}: after must list distinct job names")
-        paths[name] = path
+        paths[name] = regions(path, table)
         specs[name] = dict(name=name, dir=str(path), task=task, access=access,
                            after=after.copy(), priority=priority, route=route)
 
@@ -76,7 +99,7 @@ def validate(manifest: dict, base: Path) -> dict:
             if other in before or job["access"] == specs[other]["access"] == "read":
                 continue
             a, b = paths[name], paths[other]
-            if a == b or a in b.parents or b in a.parents:
+            if overlaps(a, b):
                 raise ValueError(f"{name} and {other}: overlapping directories require an explicit dependency")
         ancestors[name] = before
     return specs
