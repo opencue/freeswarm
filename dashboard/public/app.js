@@ -180,13 +180,13 @@ $('logout').onclick = async function logout() {
   try {
     const res = await api({ action: 'logout' });
     if (!res.ok && res.status !== 401) throw Error();
-    if ('serviceWorker' in navigator) {
-      const registration=await navigator.serviceWorker.getRegistration()
-      const sub=await registration?.pushManager?.getSubscription()
-      await sub?.unsubscribe().catch(()=>{})
-    }
     login();
     $('notice').hidden = true;
+    if ('serviceWorker' in navigator) {
+      const registration=await navigator.serviceWorker.getRegistration().catch(()=>null)
+      const sub=await registration?.pushManager?.getSubscription().catch(()=>null)
+      await sub?.unsubscribe().catch(()=>{})
+    }
   } catch {
     $('error').textContent = 'Nem sikerült kilépni. Próbáld újra.';
     $('notice').hidden = false;
@@ -321,7 +321,7 @@ $('notify').onclick=async()=>{
       return
     }
     const sub=existing||await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:pushKey})
-    if(!(await api({action:'subscribe',subscription:sub})).ok){await sub.unsubscribe();throw Error()}
+    if(!(await api({action:'subscribe',subscription:sub})).ok){if(!existing)await sub.unsubscribe();throw Error()}
     $('notify').dataset.active='1'
     $('notify').textContent='Értesítések ki'
     $('feedback').textContent='Értesítések bekapcsolva.'

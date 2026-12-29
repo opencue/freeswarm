@@ -158,7 +158,7 @@ def worker_rows(previous: dict[str, Row], since: int) -> list[Row]:
     return rows
 
 
-def publish(rows: list[Row]) -> None:
+def publish(rows: list[Row]) -> list[Row]:
     result = subprocess.run(
         [CLI, "publish"],
         input=json.dumps(rows).encode(),
@@ -166,15 +166,14 @@ def publish(rows: list[Row]) -> None:
         timeout=20,
     )
     if not result.returncode:
-        return
+        return rows
     if b"HTTP 400" not in result.stderr:
         raise RuntimeError("Board write failed; retrying on next tick")
     if len(rows) == 1:
-        print("Rejected malformed task metadata", file=sys.stderr)
-        return
+        print("Rejected malformed task metadata; will retry", file=sys.stderr)
+        return []
     middle = len(rows) // 2
-    publish(rows[:middle])
-    publish(rows[middle:])
+    return publish(rows[:middle]) + publish(rows[middle:])
 
 
 def main() -> None:
@@ -201,12 +200,18 @@ def main() -> None:
     except OSError:
         print("A helyi FreeSwarm-állapot nem elérhető.", file=sys.stderr)
         rows.extend(row for key, row in previous.items() if key.startswith("fcc-"))
-    dispatch(targets)
     changed = [row for row in rows if previous.get(row["id"]) != row]
-    if changed:
-        publish(changed[:40])
-    if len(changed) > 40:
-        previous.update({row["id"]: row for row in changed[:40]})
+    changed.sort(
+        key=lambda row: (
+            row["id"] not in targets,
+            row["id"] in state.get("rejected", []),
+        )
+    )
+    batch = changed[:40]
+    confirmed = publish(batch) if batch else []
+    previous.update({row["id"]: row for row in confirmed})
+    state["rejected"] = [row["id"] for row in batch if row not in confirmed]
+    if state["rejected"] or len(changed) > 40:
         state.update(rows=previous, since=since, github=0)
     else:
         saved = {k: row for k, row in previous.items() if k.startswith("pr-")}
@@ -215,6 +220,14 @@ def main() -> None:
     tmp = CACHE.with_suffix(".tmp")
     tmp.write_text(json.dumps(state))
     tmp.replace(CACHE)
+    # Never consume work against the previous generation or stale capabilities.
+    dispatch(
+        {
+            r["id"]: targets[r["id"]]
+            for r in rows
+            if r["id"] in targets and previous.get(r["id"]) == r
+        }
+    )
 
 
 if __name__ == "__main__":

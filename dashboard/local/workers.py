@@ -203,9 +203,24 @@ def execute(path: Path, op: str, message: str) -> bool:
             subprocess.run(
                 ["systemctl", "--user", "thaw", scope], check=True, timeout=5
             )
-            subprocess.run(["systemctl", "--user", "stop", timer + ".timer"], timeout=5)
+            subprocess.run(
+                ["systemctl", "--user", "stop", timer + ".timer"], check=True, timeout=5
+            )
             return True
-        cmd = ["systemctl", "--user", "freeze", scope]
+        try:
+            subprocess.run(
+                ["systemctl", "--user", "freeze", scope], check=True, timeout=5
+            )
+        except subprocess.SubprocessError:
+            # Leave the safety timer in place unless we confirmed a thaw.
+            subprocess.run(
+                ["systemctl", "--user", "thaw", scope], check=True, timeout=5
+            )
+            subprocess.run(
+                ["systemctl", "--user", "stop", timer + ".timer"], check=True, timeout=5
+            )
+            return False
+        return True
     elif (
         op == "retry"
         and metadata(path / "exit").strip().isdigit()
@@ -247,10 +262,8 @@ def dispatch(targets: dict[str, tuple[Path, list[str]]]) -> None:
     if not targets:
         return
     pending = json.loads(subprocess.check_output([CLI, "commands"], timeout=18))
-    for request in pending[:16]:
+    for request in [r for r in pending if r["id"] in targets][:16]:
         task = request["id"]
-        if task not in targets:
-            continue
         path, allowed = targets[task]
         try:
             action = rpc("consume", task, {"nonce": request["nonce"]})
@@ -260,5 +273,7 @@ def dispatch(targets: dict[str, tuple[Path, list[str]]]) -> None:
         try:
             if action["op"] in allowed:
                 ok = execute(path, action["op"], action.get("message", ""))
+        except (OSError, subprocess.SubprocessError):
+            ok = False
         finally:
             rpc("receipt", task, {"nonce": request["nonce"], "ok": ok})

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {queue,deliver} from '../lib/tasks.js'
+import {queue,deliver,retain} from '../lib/tasks.js'
 
 function context(){
   const worker={id:'fcc-a',owner:'bridge',status:'blocked',controls:['retry'],updatedAt:'2026-01-01T00:00:00Z'}
@@ -35,4 +35,18 @@ test('inbox claims and completion are one-shot, never execute a command',()=>{
   const finish={...body,action:'finish',note:'Reviewed',status:'done'}
   assert.deepEqual(deliver(tasks,finish).result.events,['done'])
   assert.equal(deliver(tasks,finish).result.status,409)
+})
+
+test('a live retry lease survives pruning; late acknowledgements cannot finish its replacement',()=>{
+  const {tasks,send,consume}=context()
+  deliver(tasks,consume)
+  const rows=Array.from({length:450},(_,i)=>({id:'other-'+i,status:'done',updatedAt:'2099-01-01'}))
+  assert.ok(retain([...rows,...tasks]).includes(tasks[0]))
+  tasks[0].receipt.until=Date.now()-1
+  assert.equal(send(),200)
+  const replacement={...consume,nonce:tasks[0].command.nonce}
+  assert.equal(deliver(tasks,replacement).result.status,200)
+  assert.equal(deliver(tasks,{...consume,action:'receipt',ok:true}).result.status,409)
+  assert.equal(deliver(tasks,{...replacement,action:'receipt',ok:false}).result.status,200)
+  assert.equal(tasks[0].receipt.status,'failed')
 })

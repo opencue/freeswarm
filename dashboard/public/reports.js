@@ -23,7 +23,7 @@ export function report(mode,tasks,states) {
   flags.replaceChildren()
   for (const t of tasks.filter(t=>stalled.includes(t.id))) flags.append(el('span',t.agent+' · 10 perce nincs új aktivitás'))
   for (const c of conflicts) flags.append(el('span',c.file+' · '+c.ids.length+' ügynök dolgozik rajta'))
-  if (tasks.length && mode==='replay' && timer && activeRun===tasks[0].run) return
+  const resume=tasks.length && mode==='replay' && Boolean(timer) && activeRun===tasks[0].run
   clearTimeout(timer)
   timer=null
   root.replaceChildren()
@@ -103,6 +103,7 @@ export function report(mode,tasks,states) {
     }
     chart.append(el('h2','Visszajátszás'),caption,slider,play,list)
     paint()
+    if(resume && Number(slider.value)<frames.length-1) play.click()
   } else {
     chart.append(el('h2','Futásösszegzés'))
     const n=s=>tasks.filter(t=>t.status===s).length

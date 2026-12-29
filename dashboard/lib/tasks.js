@@ -45,12 +45,17 @@ export function publish(rows,owner) {
       if (old?.receipt) next.receipt=old.receipt
       tasks.set(row.id,next)
     }
-    let history=0, pinned=0
-    const value=[...tasks.values()].sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt))
-      .filter(t=>(t.pr&&++pinned<=100)||t.command?.until>Date.now()||['queued','running','paused','review'].includes(t.status)||
-        ++history<=400)
+    const value=retain([...tasks.values()])
     return {value,result:{status:200,events}}
   })
+}
+
+export function retain(rows) {
+    let history=0, pinned=0
+    return rows.sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt))
+      .filter(t=>(t.receipt?.status==='accepted'&&t.receipt.until>Date.now())||
+        (t.status==='blocked'&&!t.id.startsWith('fcc-'))||(t.pr&&++pinned<=100)||t.command?.until>Date.now()||['queued','running','paused','review'].includes(t.status)||
+        ++history<=400)
 }
 
 // A mobile session may queue work or decisions, but can never supply shell commands.
@@ -97,12 +102,12 @@ export function deliver(current,body) {
       Object.assign(task,transition(task,{...task,status:body.status,note:body.note}))
       return {value:tasks,result:{status:200,events:[body.status]}}
     }
-    if (body.action==='receipt' && task.receipt?.nonce===body.nonce && task.receipt.status==='accepted') {
+    if (body.action==='receipt' && task.receipt?.nonce===body.nonce && task.receipt.status==='accepted' && task.receipt.until>Date.now()) {
       task.receipt.status=body.ok===true?'done':'failed'
       return {value:tasks,result:{status:200}}
     }
     const cmd=task.command
-    if (body.action!=='consume'||!cmd||cmd.nonce!==body.nonce||cmd.state!==task.status||cmd.start!==task.startedAt||cmd.until<Date.now()||!task.controls?.includes(cmd.op)) return {result:{status:409}}
+    if (body.action!=='consume'||!cmd||cmd.nonce!==body.nonce||cmd.state!==task.status||cmd.start!==task.startedAt||cmd.until<=Date.now()||!task.controls?.includes(cmd.op)) return {result:{status:409}}
     delete task.command
     task.receipt={nonce:cmd.nonce,status:'accepted',until:Date.now()+90000}
     return {value:tasks,result:{status:200,data:cmd}}
