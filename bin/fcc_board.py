@@ -12,7 +12,7 @@ import subprocess
 import sys
 import time
 
-ROOT = Path(os.getenv("FCC_WORKER_DIR") or Path.home() / ".fcc/workers")
+ROOT = Path(os.getenv("FCC_WORKER_DIR") or Path.home() / ".fcc/workers").resolve()
 STATES = ("pending", "starting", "running", "done", "failed", "blocked", "uncertain")
 
 

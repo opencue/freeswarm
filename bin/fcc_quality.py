@@ -4,9 +4,7 @@ import json
 import re
 
 
-def reviewer(mode, meta, candidates):
-    if mode not in ("economy", "balanced", "turbo"):
-        raise ValueError("unknown review mode")
+def identity(meta):
     # The CLI engine can also run free models; only the actual route counts.
     model = meta.get("model") or meta.get("reserved_model") or ""
     account = meta.get("planned_account") or meta.get("account") or ""
@@ -20,9 +18,17 @@ def reviewer(mode, meta, candidates):
             author = "free"
     if author not in ("codex", "claude", "free"):
         raise ValueError("cannot identify author for independent review")
+    if author == "free" and not model:
+        raise ValueError("missing free model")
+    return author, model.rsplit("/", 1)[-1].lower().removesuffix(":free") if author == "free" else ""
+
+
+def reviewer(mode, meta, candidates):
+    if mode not in ("economy", "balanced", "turbo"):
+        raise ValueError("unknown review mode")
+    author, original = identity(meta)
     if mode != "turbo":
         # Multiple FCC providers can serve the same underlying model.
-        original = model.rsplit("/", 1)[-1].lower().removesuffix(":free")
         for candidate in candidates:
             if not re.fullmatch(r"[a-zA-Z0-9][\w.-]*(?:/[\w.+-]+)+(?::[\w.-]+)?", candidate):
                 continue
@@ -85,7 +91,7 @@ def verdict(answer):
     line = answer.strip(" \r\n")
     if line == "PASS":
         return "pass"
-    if (line.startswith("REPAIR: ") and line.isprintable() and len(line[8:]) <= 512
+    if (re.fullmatch(r"REPAIR: \S+:[1-9][0-9]* +\S.*", line) and line.isprintable() and len(line[8:]) <= 512
             and clean_note(line[8:]) and not re.search(r"\b(PASS|BLOCKED|REPAIR)\b", line[8:])):
         return "repair"
     return "blocked"

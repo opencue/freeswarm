@@ -28,6 +28,8 @@ with (root/"calls").open("a") as out:
     print(opt("-a"), model, file=out)
 result = "README.md changed"
 if prompt.startswith("Read-only independent review"):
+    if "self-review" in prompt:
+        model = "alias/one:free"
     flag = root/"once"
     result = "PASS" if flag.exists() else "REPAIR: README.md:2 fix typo"
     flag.touch()
@@ -112,3 +114,6 @@ else:
     manifest(dict(name="first", task="hold"), dict(name="next", task="map"))
     run("start", "pressure", "--mode", "turbo", paid="yes")
     assert (root/"polls").read_text() == "4"
+    manifest(dict(name="x", task="self-review", access="write"))
+    run("start", "self", rc=1)
+    assert json.loads((root/".flows/self/state.json").read_text())["jobs"]["x"]["reason"] == "reviewer not independent"

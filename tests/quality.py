@@ -5,10 +5,13 @@ from pathlib import Path
 from unittest import TestCase
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bin"))
-from fcc_quality import clean_note, context, repair_prompt, review_prompt, reviewer, verdict
+from fcc_quality import clean_note, context, identity, repair_prompt, review_prompt, reviewer, verdict
 
 check = TestCase()
 author = {"engine": "codex", "model": "a/first"}
+assert identity(author) == identity({"model": "alias/first:free"})
+assert identity(author) != identity({"model": "a/second"})
+assert verdict("REPAIR: x") == "blocked"
 assert reviewer("economy", author, ["b/first:free", "a/second"]) == "free:a/second"
 assert reviewer("balanced", author, []) == "codex"
 assert reviewer("turbo", {"model": "claude", "account": "codex:test"}, ["a/first"]) == "claude"

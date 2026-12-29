@@ -57,11 +57,11 @@ def answer(folder):
 def route(spec, job, mode):
     requested = spec["route"]
     if job["step"] == "review" or job.get("replace"):
-        candidates = subprocess.check_output([WORKER, "_flow_candidates"], text=True).split()
+        policy = "economy" if requested == "free" else mode
+        candidates = [] if policy == "turbo" else subprocess.check_output([WORKER, "_flow_candidates"], text=True).split()
         if job.get("failed_reviewer"):
             # Prefer a new independent free model, retaining the old one as last resort.
             candidates.sort(key=lambda model: model == job["failed_reviewer"])
-        policy = "economy" if requested == "free" else mode
         return quality.reviewer(policy, job["author"], candidates)
     if requested != "auto":
         return requested
@@ -121,7 +121,7 @@ def matches(worker, label):
     return WORKER_ID.fullmatch(worker) and worker[12:].rsplit("-", 1)[0] == label
 
 
-def observe(spec, job):
+def recover_receipt(job):
     if job["status"] == "starting":
         # A detached worker can outlive the dispatcher. Recover only a unique receipt.
         found = [p.name for p in ROOT.iterdir() if matches(p.name, job["label"])]
@@ -130,6 +130,12 @@ def observe(spec, job):
             return
         job.update(worker=found[0], status="running")
         job["attempts"].append(found[0])
+
+
+def observe(spec, job):
+    recover_receipt(job)
+    if job["status"] != "running":
+        return
     if not matches(job["worker"], job["label"]):
         raise ValueError("invalid worker receipt")
     folder = ROOT / job["worker"]
@@ -155,13 +161,16 @@ def observe(spec, job):
         return
     text = answer(folder)
     if job["step"] == "review":
+        if quality.identity(metadata(folder)) == quality.identity(job["author"]):
+            job.update(status="failed", reason="reviewer not independent")
+            return
         verdict = quality.verdict(text)
         job.pop("replace", None)
         job.pop("failed_reviewer", None)
         if verdict == "pass":
             job.update(status="done")
         elif verdict == "repair" and not job.get("feedback"):
-            job.update(status="pending", step="repair", feedback=quality.clean_note(text))
+            job.update(status="pending", step="repair", feedback=text.strip(" \r\n"))
         else:
             job.update(status="failed", reason="review blocked or repair budget exhausted")
         return
@@ -191,6 +200,7 @@ def retry_reads(specs, jobs):
             continue
         if job.get("replace"):
             continue
+        recover_receipt(job)
         if job["status"] not in ("failed", "uncertain", "running") or not job.get("worker"):
             continue
         if not matches(job["worker"], job["label"]):
