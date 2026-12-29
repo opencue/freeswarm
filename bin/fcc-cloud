@@ -340,7 +340,7 @@ cmd_test() {
   store=$(git rev-parse --path-format=absolute --git-common-dir)
   mkdir -p "$ROOT"
   sweep_tests
-  id=$(take_test "$sha" "$secs") || return $?
+  id=$(take_test "$sha" "$secs") || { rc=$?; echo "[fcc-cloud] no place now: ${FCC_CLOUD_TESTS:-6} tests run already" >&2; return "$rc"; }
   dir=$ROOT/$id
   # Stopped: the record and the branch go, which also makes the session push nothing more.
   trap 'trap "" INT TERM HUP; [[ -z $nap ]] || kill "$nap" 2>/dev/null; setsid -f bash "$0" clean "$id" > /dev/null 2>&1 < /dev/null; exit 143' INT TERM HUP

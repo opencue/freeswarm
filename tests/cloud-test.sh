@@ -61,7 +61,7 @@ touch "$tmp/silent"; FCC_CLOUD_TEST_WAIT=2 run true; [[ $rc == 96 ]] && grep -q 
 [[ -z $(branches) && -z $(ls "$FCC_WORKER_DIR/.cloud") ]] || fail "a test without a result left something"
 "$worker" test true > "$tmp/out" 2> "$tmp/err" & pid=$!
 for _ in $(seq 50); do id=$(ls "$FCC_WORKER_DIR/.cloud" 2>/dev/null | head -n 1); [[ -n $id && -n $(branches) ]] && grep -q '^session=' "$FCC_WORKER_DIR/.cloud/$id/job" && break; sleep .2; done
-"$worker" clean "$id" > /dev/null 2>&1 || true; rc=0; wait "$pid" || rc=$?; [[ $rc == 96 && -z $(branches) ]] || fail "cleaned by somebody else: $rc $(cat "$tmp/err")"
+bash "$bin/fcc-cloud" clean "$id" || fail "clean"; rc=0; wait "$pid" || rc=$?; [[ $rc == 96 && -z $(branches) ]] || fail "cleaned by somebody else: $rc $(cat "$tmp/err")"
 # An answer that the script did not write, or that contradicts itself, counts for nothing.
 sha=$(git rev-parse HEAD) good="done:exit=0"$'\n'"head=$(git rev-parse HEAD)" n=0
 log=$(printf '100644 blob %s\tlog\n' "$(echo said | git hash-object -w --stdin)" | git mktree)
@@ -79,7 +79,7 @@ echo "ok: no result is never a pass"
 
 "$worker" test "touch $tmp/began; until [ -e $tmp/go-on ]; do sleep .2; done; touch $tmp/ended" > /dev/null 2> "$tmp/began.err" & pid=$!
 for _ in $(seq 100); do [[ ! -e $tmp/began ]] || break; sleep .2; done; [[ -e $tmp/began ]] || fail "it did not begin"
-FCC_CLOUD_TESTS=1 run true; [[ $rc == 75 ]] || fail "no place: $rc"
+FCC_CLOUD_TESTS=1 run true; [[ $rc == 75 ]] && grep -q 'no place now: 1 tests' "$tmp/err" || fail "no place: $rc"
 FCC_CLOUD_TESTS=2 run 'echo beside'; [[ $rc == 0 ]] || fail "a second place: $rc"
 id=$(basename "$(ls -d "$FCC_WORKER_DIR"/.cloud/*-test-*)")
 kill "$pid"; wait "$pid" 2>/dev/null || true
