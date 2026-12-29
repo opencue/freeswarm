@@ -49,7 +49,9 @@ Set both `FCC_HUD_INPUT_USD_PER_M` and `FCC_HUD_OUTPUT_USD_PER_M` to comparison
 prices per million tokens to estimate savings, not actual billing. The input
 rate is flat, including cache reads and writes; no cache discounts are applied.
 Click a worker (tmux mouse forwarding) or focus the panel and press 1–9
-to see its log. Scroll with ↑/↓; click or press q to return.
+to open its overview with the current status, result and task. Click the
+tabs or press **o** (overview), **l** (log), **d** (diff). Scroll with ↑/↓;
+click outside the tabs or press **q** to return.
 Success closes after 10 seconds (`FCC_HUD_CLOSE_SECONDS`); failures stay open.
 In the focused live pane, **c** toggles a one-line summary (`FCC_HUD_COMPACT=1`
 starts collapsed). **h** shows history, **m** model/worker success counts and
@@ -60,7 +62,7 @@ lists the last 30 waves. Token figures use the latest report of the final attemp
 ETA uses recent successful durations or wave throughput; — means not enough
 data. tmux signals completion or failure (`FCC_HUD_NOTIFY=0` disables it).
 
-Select a worker, then **d** switches between its log and recorded edits (not a
+Select a worker, then **d** shows its recorded edits (not a
 checkout-wide git diff). **s** requests a stop, **r** relaunches an exited
 worker with its original policy and inputs. A lost worker without an exit
 record must be at least one minute old with no live child. Shell-level routing
