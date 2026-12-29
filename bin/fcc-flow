@@ -91,8 +91,10 @@ def turbo_account(spec, job, provider):
         raise ValueError("invalid task class")
     picked = subprocess.check_output(
         [sys.executable, "-I", HERE / "fcc-accounts", "overflow", task, provider], text=True).split()
-    if len(picked) != 3 or picked[0] != "ok":
-        raise ValueError("no subscription capacity")
+    if picked in (["reserved", "overflow"], ["unknown", "overflow"]):
+        raise RouteUnavailable
+    if len(picked) != 3 or picked[0] != "ok" or not re.fullmatch(r"[0-9]{1,2}", picked[2]):
+        raise ValueError("invalid subscription response")
     account = picked[1]
     actual = "codex" if account.startswith("codex:") else "claude"
     if (provider not in ("auto", actual) or account in ("claude-auto", "codex:auto", "free", "claude", "codex")
@@ -215,6 +217,11 @@ def launch(path, state, specs, name):
         else:
             args = launch_args(provider, state["mode"])
     except (ValueError, subprocess.CalledProcessError) as error:
+        if isinstance(error, ValueError) and state["mode"] == "turbo" and spec["route"] != "free":
+            job.pop("route_misses", None)
+            job.update(status="failed", reason="invalid subscription routing")
+            print(name, step, job["reason"], flush=True)
+            return
         raise RouteUnavailable from error
     before = snapshot(spec) if access == "write" else None
     check_approvals(specs, jobs)
@@ -511,7 +518,8 @@ def dispatch(path, specs, state, slots, capacity_wait):
                     if now < deadline:
                         delay = min(15, 2 ** min(job["route_misses"] - 1, 4))
                         waiting[name] = (deadline, min(deadline, now + delay))
-                        print(name, "waiting for subscription capacity", flush=True)
+                        print(name, "waiting for subscription capacity; retry in",
+                              f"{waiting[name][1] - now:.1f}s", flush=True)
                         continue
                 elif job["route_misses"] < 3:
                     continue
@@ -538,7 +546,9 @@ def main():
     parser.add_argument("--supervise", action="store_true", help="verify handoffs and findings without automatic repairs")
     parser.add_argument("--retry-reads", action="store_true", help="on resume, switch eligible failed reads to another model once")
     args = parser.parse_args()
-    if not graph.NAME.fullmatch(args.id) or (args.jobs is not None and args.jobs < 1) or not 0 <= args.capacity_wait <= 86400:
+    if not 0 <= args.capacity_wait <= 86400:
+        parser.error("--capacity-wait must be between 0 and 86400 seconds")
+    if not graph.NAME.fullmatch(args.id) or (args.jobs is not None and args.jobs < 1):
         parser.error("invalid ID or concurrency")
     if args.retry_reads and args.action != "resume":
         parser.error("--retry-reads requires resume")
