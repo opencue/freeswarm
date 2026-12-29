@@ -89,7 +89,7 @@ grep -q -- '--model haiku --cloud' "$tmp/briefs" && grep -q 'exit=0 (.* s in the
 only_hosts && [[ $(hosts | wc -l) == 1 && $(git worktree list | wc -l) == 2 && -z $(git for-each-ref | grep -- -test-) &&
   $(ls .git/fcc-cloud | wc -l) == 1 && -z $(bash "$bin/fcc-cloud" status) ]] || fail "only the machine should stay"
 run 'echo no >&2; exit 7'; [[ $rc == 7 && $(cat "$tmp/out") == no ]] || fail "its own exit code: $rc"
-[[ $(wc -l < "$tmp/briefs") == 1 ]] && grep -q 'test 2 of this machine, USAGE' "$tmp/err" || fail "no reuse"
+[[ $(wc -l < "$tmp/briefs") == 1 ]] && grep -q 'test 2 of this machine, USAGE' "$tmp/err" || fail "no reuse: $(wc -l < "$tmp/briefs") machines, $(cat "$tmp/err")"
 # What the session has used counts once for all tests of its machine.
 mkdir -p "$HOME/.claude/projects/p"
 echo '{"message": {"id": "m1", "usage": {"input_tokens": 2, "output_tokens": 77, "cache_creation_input_tokens": 1000, "cache_read_input_tokens": 500}}}' > "$HOME/.claude/projects/p/s.jsonl"
