@@ -7,6 +7,11 @@ case ${1:-} in
   turbo) policy=--turbo-max; shift ;;
   board) shift; exec "$here/fcc-worker" board "$@" ;;
 esac
+case ${1:-} in
+  -h|--help) echo 'usage: fcc [turbo] [--preview] "goal" | board'; exit 0 ;;
+  --preview) ;;
+  -*) echo 'unknown option' >&2; exit 2 ;;
+esac
 (( $# )) || { echo 'usage: fcc [turbo] [--preview] "goal" | board' >&2; exit 2; }
 export FCC_SESSION_ID=${FCC_SESSION_ID:-auto-$$}
 exec "$here/codex-free-swarm" "$policy" auto "$@"

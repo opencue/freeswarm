@@ -71,15 +71,15 @@ with tempfile.TemporaryDirectory() as tmp:
         job("failed", code=1, extra="project=alpha\nfirst_progress=3")
     assert startup(root, "write", "failed", "local", "alpha") == 25
     job("fast", code=1, extra="project=alpha\nreason=stalled\nstartup_limit=15")
-    assert startup(root, "write", "fast", "local", "alpha") == 23
+    assert startup(root, "write", "fast", "local", "alpha") == 25
     for i in range(90):
         job("burst", extra="project=alpha\nfirst_progress=3")
     assert startup(root, "write", "burst", "local", "alpha") == 15
     job("burst", code=1, extra="project=alpha\nreason=stalled\nstartup_limit=15").rename(root/f"{prefix}-zz-stall")
-    assert startup(root, "write", "burst", "local", "alpha") == 23
+    assert startup(root, "write", "burst", "local", "alpha") == 25
     for i in range(6):
         job("burst", extra="project=alpha").rename(root/f"{prefix}-zz-unmeasured-{i}")
-    assert startup(root, "write", "burst", "local", "alpha") == 23
+    assert startup(root, "write", "burst", "local", "alpha") == 25
     for i in range(6):
         job("burst", duration=20, extra="project=alpha\nfirst_progress=18").rename(root/f"{prefix}-zzz-{i}")
         assert startup(root, "write", "burst", "local", "alpha") > 18

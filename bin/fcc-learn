@@ -88,7 +88,8 @@ def startup(root, task, model, endpoint, project_dir):
     # replaces backoff before the timeout leaves the five latest attempts.
     timings = sorted(r[4] for r in rows[:20] if r[4] is not None)
     # Recent timeouts must raise the limit even after a long fast history.
-    backoff = max((r[5] for r in rows[:5]), default=0) + 8
+    stalled = max((r[5] for r in rows[:5]), default=0)
+    backoff = max(25, stalled + 8) if stalled else 0
     baseline = 25 if len(timings) < 3 else timings[(9 * len(timings) - 1) // 10] + 8
     return min(30, max(15, baseline, backoff))
 

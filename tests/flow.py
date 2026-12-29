@@ -49,6 +49,10 @@ if prompt.startswith("probe"):
     result = "NEEDS_REVIEW: check the adjacent entry"
 if prompt.startswith("Read-only evidence check"):
     result = "VERIFIED: README.md:2 changed" if "reject" not in prompt else "PASS"
+    if "one disputed" in prompt and "Find existing regression coverage" in prompt:
+        result = "PASS"
+if os.getenv("EXACT_GOAL") and not prompt.startswith("Read-only"):
+    assert json.dumps(os.environ["EXACT_GOAL"], ensure_ascii=False) in prompt
 if prompt.startswith("consumer"):
     assert "README.md:2 changed" in prompt and "check the adjacent entry" not in prompt
 if prompt.startswith("after-write"):
@@ -352,8 +356,22 @@ else:
     failed_id = json.loads(failed.stdout.splitlines()[0])["id"]
     jobs = json.loads((root/".flows"/failed_id/"state.json").read_text())["jobs"]
     assert set(jobs) == {"trace", "checks"} and all(j["status"] == "failed" for j in jobs.values())
+    for opts in (["--help"], ["turbo", "--help"]):
+        assert b"usage:" in subprocess.check_output([cli, *opts], cwd=base/"work", env=env, timeout=5)
+    start = len((root/"calls").read_text())
+    special = """What's "slow"?
+$(touch injected); `touch injected` | &"""
+    for task in auto_plan(special)["jobs"]:
+        assert task["task"].endswith(json.dumps(special, ensure_ascii=False))
+    subprocess.check_output([cli, special], cwd=base/"work", env={**env, "EXACT_GOAL": special}, timeout=25)
+    assert not (base/"work/injected").exists()
+    assert sorted((root/"calls").read_text()[start:].splitlines()) == ["read a/one"]*2 + ["read b/two"]*2
+    disputed = subprocess.run([cli, "one disputed"], cwd=base/"work", env=env, capture_output=True, text=True, timeout=25)
+    assert disputed.returncode == 1 and disputed.stdout.count("README.md:2 changed") == 1
+    assert '["trace",' in disputed.stdout and '["checks",' not in disputed.stdout
+    start = len((root/"calls").read_text())
     paid = subprocess.check_output([cli, "turbo", goal], cwd=base/"work", env={**env, "FLOW_TEST_PAID": "yes"},
                                    text=True, timeout=25)
     assert json.loads(paid.splitlines()[0])["mode"] == "turbo-max"
-    assert sorted((root/"calls").read_text().splitlines()[-4:]) == ["read a/one"]*2 + ["read codex:team"]*2
+    assert sorted((root/"calls").read_text()[start:].splitlines()) == ["read a/one"]*2 + ["read codex:team"]*2
     assert paid.count("README.md:2 changed") == 2 and "README.md changed" not in paid
