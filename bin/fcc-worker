@@ -84,6 +84,7 @@
 #                    `no-memory` (exit 75). Running workers are never stopped.
 #   FCC_SERVER_WORKER  the launcher `server` rows use (default: scripts/server-worker.sh of DIR's repository)
 #   FCC_SERVER_MODEL   its model when the row names none (default sonnet)
+#   FCC_OPUS_REASON    0: a cloud:opus row that writes needs no `MODEL: opus, because <reason>` in its task
 #   FCC_CLOUD_MODEL    the model of `cloud` rows that name none (default sonnet); FCC_CLOUD_MAX: how many run at a time (default 15, or `cloud-max N|auto`; the variable only decides whether a new row starts at once)
 #   FCC_MAX_ACTIVE   free attempts across providers and sessions in one FCC_WORKER_DIR (default 6);
 #                    the rest wait as `queued`. Claude workers do not count.
@@ -2511,6 +2512,7 @@ server_ask() {  # the same in the background, when it is due and a job is open
 server_result() {  # ID
   local script
   FCC_SERVER_POLL=0 server_refresh
+  [[ -z $(server_get "$1" reason) ]] || printf 'model: opus, because %s\n' "$(server_get "$1" reason)"
   if server_open "$(server_get "$1" state)"; then echo "(no output yet: $(server_get "$1" state) $(on_place "$1"))"; return 0; fi
   script=$(server_launcher "$1") || { echo "(the launcher of this job is gone)"; return 1; }
   # A failed job may still have an answer. `fetch` saves answer and patch and prints both paths; it applies nothing.
@@ -2568,6 +2570,7 @@ cmd_status() {
       [[ ! -f $ROOT/.cloud/${f##*/}/question || $(server_place "${f##*/}") != cloud ]] ||
         ! msg_tool question "$ROOT/.cloud/${f##*/}" >/dev/null 2>&1 || why+=" ❓"
     fi
+    [[ -z $(server_get "${f##*/}" reason) ]] || why+=" (opus: $(server_get "${f##*/}" reason))"
     printf '%-34s %-11s[%s] %s%s\n' "${f##*/}" "$st" "$(server_place "${f##*/}")" "$(server_get "${f##*/}" name)" "$why"
   done
   [ $any = 1 ] || echo "no workers"
@@ -3090,6 +3093,8 @@ DONE WHEN: <the exact check command and its expected result>
 LIKE THIS: <a file of the repository that already does something similar well>
 EDGE CASES: <empty, wrong or double input, errors, rights: what must happen then>
 NOTES: <context, links, gotchas>
+MODEL: <sonnet; a cloud:opus row that writes needs "MODEL: opus, because <reason>": security, money, data migrations, concurrency, a design decision across several parts, or a bug Sonnet failed on>
+SIZE: <one goal; a task that needs more than about 40 steps or touches unrelated parts is several rows>
 EOF
 }
 
@@ -3369,6 +3374,18 @@ print(summary if len(summary) <= 240 else summary[:239] + "…")
 PY
 }
 
+# Why a row writes with Opus: `MODEL: opus, because <reason>`, a line of a brief file, anywhere in an inline task up to
+# the next full stop. Empty when there is none.
+opus_reason() {  # INLINE TASK
+  local r mark='MODEL: opus, because[[:space:]]+(.*)'
+  if (( $1 )); then
+    [[ $2 =~ $mark ]] || return 0
+    r=${BASH_REMATCH[1]}; r=${r%%.[[:space:]]*}; r=${r%.}
+  else r=$(sed -nE "s/^[[:space:]]*$mark/\1/p" <<< "$2" | head -n 1)
+  fi
+  r=$(trim "${r//[[:cntrl:]]/}"); printf '%s' "${r:0:300}"
+}
+
 # Mixed swarm from a task file. Every line is validated first, so a typo launches nothing.
 cmd_swarm() {
   local plan=0
@@ -3410,7 +3427,7 @@ cmd_swarm() {
     rows=$(cat -- "$file") || die "cannot read tasks"
   fi
   local kinds=() names=() dirs=() access=() tasks=() line kind name d acc task n=0
-  local checks=() dir_ids=() linenos=() row_check engine dir_id design_model=claude here=0
+  local checks=() dir_ids=() linenos=() row_check engine dir_id design_model=claude here=0 reasons=() reason inline
   while IFS= read -r line || [ -n "$line" ]; do
     if (( plan )); then n=${line%%$'\t'*}; line=${line#*$'\t'}
     else n=$((n + 1)); fi
@@ -3464,8 +3481,6 @@ cmd_swarm() {
     elif [[ $kind == cloud* ]]; then
       (cd -- "$d" && bash "$HELPERS/fcc-cloud" check < /dev/null) || die "line $n: $d cannot go to the cloud"
       [[ -z $check ]] || echo "note: line $n: -c is not used in the cloud, name the check in the task" >&2
-      # Said, not refused: the owner may have a reason.
-      [[ $kind != cloud:*opus* ]] || printf 'note: line %s: %s\n' "$n" "$(t "kódolni alapból a Sonnet szokott; az Opus biztonságra, pénzre és olyan hibára való, amin a Sonnet elakadt" "Sonnet is the default for coding; Opus is for security, money and bugs Sonnet failed on")" >&2
       row_check=""
     fi
     engine=claude
@@ -3475,7 +3490,9 @@ cmd_swarm() {
     dir_ids+=("$dir_id")
     validate_launch "$name" "$d" "$engine" "$row_check"
     checks+=("$row_check")
+    inline=1
     if [ "${task:0:1}" = @ ]; then
+      inline=0
       local bf="${task:1}"; bf="${bf/#\~/$HOME}"
       [ -f "$bf" ] || die "line $n: no such brief file: $bf"
       task=$(cat "$bf")
@@ -3483,6 +3500,11 @@ cmd_swarm() {
     [ -n "$task" ] || die "line $n: missing TASK"
     local edits=0
     if [[ $acc == write || $acc == full ]] || can_edit "$acc"; then edits=1; fi
+    reason=""
+    if [[ $kind == cloud:*opus* ]] && (( edits )) && [[ ${FCC_OPUS_REASON:-1} != 0 ]]; then
+      reason=$(opus_reason "$inline" "$task")
+      [[ $reason == *[[:alnum:]]* && $reason != '<'* ]] || die "line $n: $(t "cloud:opus csak indoklással ír kódot: írd a feladatba, hogy 'MODEL: opus, because <ok>'. Opus kell biztonsághoz, pénzhez, adatmigrációhoz, párhuzamossághoz, több részt érintő tervezési döntéshez vagy olyan hibához, amin a Sonnet elakadt; különben cloud:sonnet" "cloud:opus writes code only with a reason: add 'MODEL: opus, because <reason>' to the task. Use opus for security, money, data migrations, concurrency, a design decision across several parts, or a bug Sonnet failed on; else cloud:sonnet")"
+    fi
     if [[ $kind == auto ]]; then
       kind=$(planner_kind "$acc" "$task" "$edits")
     fi
@@ -3505,7 +3527,7 @@ cmd_swarm() {
     elif [[ $kind == free || $kind == codex ]] && (( edits )) && looks_visual "$task"; then
       echo "warning: line $n: this looks like visual work; consider KIND design (paid real Claude)" >&2
     fi
-    kinds+=("$kind"); names+=("$name"); dirs+=("$d"); access+=("$acc"); tasks+=("$task"); linenos+=("$n")
+    kinds+=("$kind"); names+=("$name"); dirs+=("$d"); access+=("$acc"); tasks+=("$task"); linenos+=("$n"); reasons+=("$reason")
   done <<< "$rows"
   [ ${#kinds[@]} -gt 0 ] || die "no tasks in $file"
 
@@ -3588,6 +3610,7 @@ ${tasks[$i]}"
       [[ ${kinds[$i]} != *:* ]] || model=${kinds[$i]#*:}
       id=$(server_start "${names[$i]}" "${dirs[$i]}" "${access[$i]}" "$timeout" "$model" "$launcher" <<< "${tasks[$i]}") ||
         { failed=1; echo "${kinds[$i]} ${names[$i]} FAILED-TO-START (if the connection broke, it may run there: $hint)" >&2; continue; }
+      [[ -z ${reasons[$i]} ]] || ( flock 8; printf 'reason=%s\n' "${reasons[$i]}" >> "$ROOT/.server/$id" ) 8>> "$ROOT/.server/.write"
       printf '%-12s %-20s %s\n' "${kinds[$i]}" "${names[$i]}" "$id"
       ids+=("$id"); labels+=("${kinds[$i]} ${names[$i]}")
       continue
