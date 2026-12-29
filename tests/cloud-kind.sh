@@ -7,7 +7,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 export PATH="$tmp:$(getconf PATH)" HOME=$tmp FCC_WORKER_DIR="$tmp/jobs" FCC_BIN_DIR="$bin" FCC_SESSION_ID=test FCC_SERVER_POLL=0
 export GIT_CONFIG_GLOBAL="$tmp/gitconfig" FCC_CLAUDE_BIN="$tmp/claude" FCC_CLOUD_ANY_REMOTE=1 FCC_CLOUD_PUMP=1 FAKE=$tmp ANTHROPIC_API_KEY=must-not-reach-it
-unset TMUX TMUX_PANE FCC_CLOUD_MAX FCC_CLOUD_MODEL CODEX_THREAD_ID
+unset TMUX TMUX_PANE FCC_CLOUD_MODEL CODEX_THREAD_ID; export FCC_CLOUD_MAX=2
 printf '[user]\n name = t\n email = t@t\n[init]\n defaultBranch = main\n' > "$tmp/gitconfig"
 fail() { echo "FAIL: $*"; exit 1; }
 # Into a file first: grep -q ends early, and pipefail would take the broken pipe for a failure.
@@ -98,7 +98,7 @@ c=$("$worker" swarm -t 60 -f "$tmp/one" | grep -oE '[0-9]{4}-[0-9]{6}-third-[0-9
 "$worker" stop "$w" > /dev/null; [[ $(wc -l < "$tmp/messages") == 1 && ! -e $FCC_WORKER_DIR/.cloud/$w/queued ]] || fail "stop of a waiting job"
 sed -i 's/^started=.*/started=1000/' "$FCC_WORKER_DIR/.cloud/$c/job"
 "$worker" stop "$c" > /dev/null; [[ $(wc -l < "$tmp/messages") == 2 ]] || fail "stop of an overdue job sent nothing"
-unset FCC_CLOUD_MAX
+export FCC_CLOUD_MAX=2
 "$worker" clean --days 0 > /dev/null
 [[ $("$worker" status) == "no workers" && -z $(git ls-remote origin 'refs/heads/fcc-cloud/*') && -z $(git for-each-ref refs/fcc-cloud) ]] || fail "clean left something"
 [[ -n $(git ls-remote origin refs/heads/main) ]] || fail "clean went too far"

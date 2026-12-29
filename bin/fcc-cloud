@@ -9,8 +9,8 @@
 # (about 4 cores, 16 GB) and its own clone, so its tests run there. It only sees what is on GitHub.
 # There is no documented way to read a session's answer from a script, so the worker pushes it: branch fcc-cloud/ID, whose
 # newest commit says `FCC-CLOUD ID done|failed` and holds the report. Nothing of it is applied or merged here.
-#   FCC_CLOUD_MAX    cloud jobs that run at a time (default 2); the rest wait as `queued`, in the order they came
-#   FCC_CLOUD_TESTS  tests that run at a time (default 6), beside those jobs; FCC_CLOUD_TEST_MODEL their model (default haiku)
+#   FCC_CLOUD_MAX    cloud jobs that run at a time (default 6); the rest wait as `queued`, in the order they came
+#   FCC_CLOUD_TESTS  tests that run at a time (default 25), beside those jobs; FCC_CLOUD_TEST_MODEL their model (default haiku)
 #   FCC_CLAUDE_BIN   the claude program (default ~/.local/bin/claude, never a wrapper that rebuilds its login)
 set -uo pipefail
 ROOT=${FCC_WORKER_DIR:-${FCC_HOME:-$HOME/.fcc}/workers}/.cloud
@@ -31,6 +31,37 @@ account_of() {  # ID
   [[ -d $config ]] || { echo "the account folder of this job is gone: $config"; return 1; }
   as+=("CLAUDE_CONFIG_DIR=$config")
 }
+# The profile a session is started with. In a repository that its owner has not opened with this one yet, claude would only ask
+# him; another profile of the same account in which he has said yes to it already is taken then. Without one it still asks him.
+profile() {
+  local now=${CLAUDE_CONFIG_DIR:-} store found
+  store=$(git rev-parse --path-format=absolute --git-common-dir)
+  found=$(python3 -I - "${store%/.git}" "$now" "${FCC_CLAUDE_PROFILES:-$HOME/.config/cue/runtime/*/claude}" 2>/dev/null <<'PY'
+import glob, json, os, sys
+repo, now, others = sys.argv[1:]
+up = [repo]
+while os.path.dirname(up[-1]) != up[-1]:
+    up.append(os.path.dirname(up[-1]))
+
+def look(folder):
+    """The account signed in there, and whether its owner trusts the repository."""
+    try:
+        with open(os.path.join(folder or os.path.expanduser("~"), ".claude.json")) as f:
+            d = json.load(f)
+        a, known = d.get("oauthAccount") or {}, d.get("projects") or {}
+        return (a.get("accountUuid"), a.get("organizationUuid")), any((known.get(p) or {}).get("hasTrustDialogAccepted") is True for p in up)
+    except (OSError, ValueError, AttributeError):
+        return (None, None), False
+
+me, yes = look(now)
+if not yes and all(me):
+    now = next((f for f in sorted(glob.glob(others)) if os.path.exists(f + "/.credentials.json") and look(f) == (me, True)), now)
+print(now)
+PY
+  ) || found=$now
+  [[ $found == "$now" ]] || echo "[fcc-cloud] this Claude profile does not know the folder yet: the same account starts it with $found" >&2
+  printf '%s' "$found"
+}
 export GIT_TERMINAL_PROMPT=0
 umask 077   # an address of a repository can hold a token
 
@@ -38,6 +69,8 @@ umask 077   # an address of a repository can hold a token
 pull() {  # ID
   local head store; store=$(get "$1" store)
   head=$(timeout 30 git ls-remote "$(get "$1" url)" "refs/heads/fcc-cloud/$1" 2>/dev/null) || return 96
+  # A test that had begun and has no branch any more: its result cannot come.
+  [[ -n $head || $(get "$1" kind) != test ]] || ! git --git-dir="$store" rev-parse -q --verify "refs/fcc-cloud/$1" > /dev/null || echo lost > "$ROOT/$1/state"
   [[ -z $head ]] ||
     timeout 60 git --git-dir="$store" -c gc.auto=0 -c maintenance.auto=false fetch -q --no-tags --no-write-fetch-head "$(get "$1" url)" "+refs/heads/fcc-cloud/$1:refs/fcc-cloud/$1" 2>/dev/null || return 96
 }
@@ -53,6 +86,7 @@ refresh() {  # ID → state; 96: no answer
     return 0
   fi
   pull "$id" || rc=96
+  [[ ! -s $dir/state ]] || { cat "$dir/state"; return 0; }
   state=$(git --git-dir="$(get "$id" store)" log -1 --no-show-signature --format=%s "refs/fcc-cloud/$id" 2>/dev/null |
     sed -nE "s/^FCC-CLOUD $id (done|failed)\$/\1/p")
   # A quarter of an hour after its time without an answer nothing more is expected, also when GitHub cannot be asked:
@@ -96,7 +130,7 @@ next_job() {  # the one that has waited longest; a test does not wait here
 # Take a free place for a job, one caller at a time. Only the first of those that wait gets one.
 take() (  # ID
   flock 9
-  max=${FCC_CLOUD_MAX:-2}; [[ $max =~ ^[1-9][0-9]*$ ]] || max=2
+  max=${FCC_CLOUD_MAX:-6}; [[ $max =~ ^[1-9][0-9]*$ ]] || max=6
   [[ $(next_job) == "$1" ]] && (( $(running_jobs) < max )) || exit 1
   echo "started=$(date +%s)" >> "$ROOT/$1/job"; rm -f "$ROOT/$1/queued"
 ) 9>> "$ROOT/.lock"
@@ -223,7 +257,7 @@ cmd_swarm() {
   dir=$ROOT/$id; mkdir "$dir" || exit 1
   brief "$id" "$sha" "$access" "${secs:-1800}" < "$task" > "$dir/brief"
   printf 'name=%s\nurl=%s\nstore=%s\ntree=%s\nbase=%s\naccess=%s\nmodel=%s\nconfig=%s\ntime=%s\nstarted=%s\n' "$name" "$url" \
-    "$(git rev-parse --path-format=absolute --git-common-dir)" "$PWD" "$sha" "$access" "${model:-sonnet}" "${CLAUDE_CONFIG_DIR:-}" \
+    "$(git rev-parse --path-format=absolute --git-common-dir)" "$PWD" "$sha" "$access" "${model:-sonnet}" "$(profile)" \
     "${secs:-1800}" "$(date +%s)" > "$dir/job.new"
   touch "$dir/queued"; mv "$dir/job.new" "$dir/job"   # only whole jobs are seen by the loop
   # With a free place it starts at once, so that a refusal (not signed in, no access) is seen here.
@@ -258,14 +292,14 @@ say() {  # STATE FILE TEXT: the newest commit of the branch. With the lease noth
   local tree new
   tree=$(printf '100644 blob %s\tlog\n' "$(git hash-object -w "$2")" | git mktree) &&
     new=$(git commit-tree "$tree" -p "$last" -m "FCC-CLOUD $id $1" -m "$3") &&
-    git push -q --no-verify --force-with-lease="$branch:$last" origin "$new:$branch" 2> "$work/push" && last=$new
+    timeout 120 git push -q --no-verify --force-with-lease="$branch:$last" origin "$new:$branch" 2> "$work/push" && last=$new
 }
 # Nothing runs before the caller can see that it does: he may have gone meanwhile, and asked somewhere else.
 echo > "$work/none"
 say started "$work/none" "" || { sleep 10; say started "$work/none" ""; } || { sleep 20; say started "$work/none" ""; } ||
   { echo "FINISHED, not started: nobody waits for it" > "$work/end"; exit 1; }
 gone() { local there t=$((${end:-SECONDS + 15} - SECONDS)); (( t > 0 && t < 15 )) || t=15; there=$(timeout "$t" git ls-remote origin "$branch" 2>/dev/null) && [ -z "$there" ] && touch "$work/gone"; }
-if git fetch -q origin "$sha" && git worktree add -q --detach "$work/tree" "$sha"; then
+if timeout 600 git fetch -q origin "$sha" && git worktree add -q --detach "$work/tree" "$sha"; then
   ! gone || { echo "FINISHED, not started: nobody waits for it" > "$work/end"; exit 1; }
   end=$((SECONDS + secs))
   (cd "$work/tree" && exec setsid bash -c "$cmd") < /dev/null & run=$!
@@ -340,12 +374,12 @@ sweep_tests() {
 # A test does not stand in the line of the jobs: its caller waits elsewhere too, or comes back.
 take_test() (  # SHA SECONDS → id
   flock 9
-  max=${FCC_CLOUD_TESTS:-6}; [[ $max =~ ^[1-9][0-9]*$ ]] || max=6
+  max=${FCC_CLOUD_TESTS:-25}; [[ $max =~ ^[1-9][0-9]*$ ]] || max=25
   (( $(running_jobs test) < max )) || exit 75
   id=$(printf '%s-test-%04x' "$(date +%m%d-%H%M%S)" $((RANDOM * 2 + RANDOM % 2)))
   mkdir "$ROOT/$id" || exit 96
   printf 'kind=test\nname=test\ncaller=%s\nsince=%s\nurl=%s\nstore=%s\ntree=%s\nbase=%s\naccess=read\nmodel=%s\nconfig=%s\ntime=%s\nstarted=%s\n' "$$" "$(since "$$")" "$url" \
-    "$store" "$store/fcc-cloud/$id" "$1" "${FCC_CLOUD_TEST_MODEL:-haiku}" "${CLAUDE_CONFIG_DIR:-}" \
+    "$store" "$store/fcc-cloud/$id" "$1" "${FCC_CLOUD_TEST_MODEL:-haiku}" "$(profile)" \
     "$2" "$(date +%s)" > "$ROOT/$id/job"
   echo "$id"
 ) 9>> "$ROOT/.lock"
@@ -360,7 +394,7 @@ cmd_test() {
   store=$(git rev-parse --path-format=absolute --git-common-dir)
   mkdir -p "$ROOT"
   sweep_tests > /dev/null 2>&1 < /dev/null &   # beside the test: a GitHub that is slow for others does not hold it up
-  id=$(take_test "$sha" "$secs") || { rc=$?; echo "[fcc-cloud] no place now: ${FCC_CLOUD_TESTS:-6} tests run already" >&2; return "$rc"; }
+  id=$(take_test "$sha" "$secs") || { rc=$?; echo "[fcc-cloud] no place now: ${FCC_CLOUD_TESTS:-25} tests run already" >&2; return "$rc"; }
   dir=$ROOT/$id; export FCC_CLOUD_OWN=$id
   # Stopped: the record and the branch go, which also makes the session push nothing more.
   trap 'trap "" INT TERM HUP; [[ -z $nap ]] || kill "$nap" 2>/dev/null; setsid -f bash -c '"'"'for _ in 1 2 3; do ! bash "$0" clean "$1" || break; sleep 3; done'"'"' "$0" "$id" > /dev/null 2>&1 < /dev/null; exit 143' INT TERM HUP

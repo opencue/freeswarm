@@ -21,7 +21,7 @@ cat > "$tmp/claude" <<'STUB'
 #!/usr/bin/env bash
 [ ! -e "$FAKE/refuse" ] || { echo "Error: not signed in"; exit 1; }
 [ ! -e "$FAKE/full" ] || exit 75
-printf '%s\n' "$*" >> "$FAKE/briefs"
+printf '%s\n' "$*" >> "$FAKE/briefs"; echo "${CLAUDE_CONFIG_DIR:-none}" > "$FAKE/profile"
 line=$(grep -m1 '^  cp run.sh /tmp/' <<< "$*")
 if [ ! -e "$FAKE/silent" ]; then
   trap '' HUP   # the end of this terminal
@@ -90,6 +90,26 @@ grep -q 'stopped: nobody waits' "/tmp/$id/end" || fail "it goes on in the cloud"
 touch "$tmp/go-on"; sleep 1; [[ ! -e $tmp/ended && -z $(branches) ]] || fail "the session brought the branch back, or the command went on"
 grep -q 'has begun there$' "$tmp/began.err" || fail "nobody was told that it began"
 echo "ok: places, and a stopped test"
+
+# Its branch is deleted by somebody: nothing can come any more, so the caller does not wait until its time is over.
+"$worker" test 'sleep 60' > /dev/null 2> "$tmp/err" & pid=$!
+for _ in $(seq 100); do ! grep -q 'has begun there$' "$tmp/err" || break; sleep .2; done; before=$SECONDS
+git push -q origin ":$(branches | cut -f2)"; rc=0; wait "$pid" || rc=$?
+[[ $rc == 96 ]] && (( SECONDS - before < 20 )) || fail "a branch that is gone: $rc after $((SECONDS - before)) s"
+echo "ok: a deleted branch ends the test"
+
+# A profile that does not know the repository: another one of the same account starts it, never one of another account.
+profile() { mkdir -p "$tmp/p/$1/claude"; touch "$tmp/p/$1/claude/.credentials.json"
+  printf '{"oauthAccount": {"accountUuid": "%s", "organizationUuid": "o"}, "projects": {"%s": {"hasTrustDialogAccepted": %s}}}' "$2" "$3" "$4" > "$tmp/p/$1/claude/.claude.json"; }
+export FCC_CLAUDE_PROFILES="$tmp/p/*/claude"
+profile a other "$repo" true; profile b me "$repo" false; profile c me "$tmp/elsewhere" true; profile now me "$repo" false
+CLAUDE_CONFIG_DIR=$tmp/p/now/claude run true; [[ $rc == 0 && $(cat "$tmp/profile") == "$tmp/p/now/claude" ]] && ! grep -q 'does not know' "$tmp/err" || fail "nobody said yes: $(cat "$tmp/profile")"
+profile d me "$repo" true
+CLAUDE_CONFIG_DIR=$tmp/p/now/claude run true; [[ $rc == 0 && $(cat "$tmp/profile") == "$tmp/p/d/claude" ]] && grep -q 'does not know' "$tmp/err" || fail "the same account: $(cat "$tmp/profile" "$tmp/err")"
+profile b me "$tmp" true   # a folder above it counts too
+CLAUDE_CONFIG_DIR=$tmp/p/b/claude run true; [[ $rc == 0 && $(cat "$tmp/profile") == "$tmp/p/b/claude" ]] || fail "its own yes: $(cat "$tmp/profile")"
+run true; [[ $rc == 0 && $(cat "$tmp/profile") == none ]] || fail "no profile: $(cat "$tmp/profile")"
+echo "ok: the profile that knows the repository"
 
 soon() { for _ in $(seq 50); do ! eval "$1" || return 0; sleep .2; done; return 1; }   # it is cleaned beside the next test
 # The caller was killed without a chance to clean up: the next test does it.

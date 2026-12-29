@@ -69,6 +69,9 @@ free | test | /path/to/test-copy | write | Create only tests/retry.sh with Write
 
 - Start each task brief with `fcc-worker brief NAME` to get the skeleton (GOAL, OWNS, DO NOT TOUCH, DONE WHEN, NOTES).
 - Give every writing worker an `OWNS:` line listing its files; paths must be disjoint — overlapping or nested paths abort the swarm before any worker starts.
-- Workers do not run full typecheck/test/build suites; the coordinator runs them once at the end.
+- Workers do not run full typecheck/test/build suites. The coordinator runs them at the end in the Claude cloud, side by side:
+  commit and push the worktree, then one `fcc-worker test -d DIR "COMMAND"` for each independent part. It prints the output and
+  ends with the command's own exit code; 75 = no place now, 96 = no result, never a pass. This is the one paid step of a free
+  swarm (about 31,000 tokens of the smallest Claude model a run). No secrets in the command or its output.
 - New workers queue automatically while the host is overloaded (1-min load / CPU > `FCC_MAX_LOAD_PER_CPU` (default 2.5) or MemAvailable < `FCC_MIN_FREE_MB` (default 3072)).
 - Swarm rules are prepended to every task by default; use `--no-rules` to disable or `FCC_SWARM_RULES_FILE` to supply custom rules.
