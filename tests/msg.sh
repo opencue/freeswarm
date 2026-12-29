@@ -173,6 +173,6 @@ run status; [[ $(grep -c '❓$' <<< "$out") == 2 ]] && grep -q '^1229-110000-blu
 ask "$jobs/1229-100000-twin-3" "Me?"; run status; grep -q '^1229-100000-twin-3 .*❓$' <<< "$out" || fail "status here: $out"
 run answer busy yes; want 2 "an expired question"
 run answer blue-1 yes; want 0 "answer to the cloud"; [[ $(cat "$tmp/got.1229-110000-blue-1-0001") == yes && ! -e $jobs/.cloud/1229-110000-blue-1-0001/question ]] || fail "$out"
-run answer twin-3 yes; want 75 "an answer that waits"; [[ -e $jobs/1229-100000-twin-3/question ]] || fail "the question must stay open"
+run answer 1229-100000-twin-3 yes; want 75 "an answer that waits"; [[ -e $jobs/1229-100000-twin-3/question ]] || fail "the question must stay open"
 FCC_LANG=hu run help; [[ $out == *"answer <id|name>"*"válasz egy worker kérdésére"* ]] || fail "help"
 echo "ok: questions and answers"
