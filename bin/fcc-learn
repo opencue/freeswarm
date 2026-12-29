@@ -69,9 +69,10 @@ def history(root, task, models, endpoint, project_dir=None):
             latency = int(first) if first.isascii() and first.isdigit() and len(first) <= 3 else None
             # A startup timeout is a lower bound, not a missing fast sample.
             limit = info.get("startup_limit", "")
+            timeout = 0
             if latency is None and info.get("reason") == "stalled" and limit.isascii() and limit.isdigit() and len(limit) == 2:
-                latency = int(limit)
-            samples[model].append((status == 0, edit_error, duration, tokens(job), latency))
+                timeout = int(limit)
+            samples[model].append((status == 0, edit_error, duration, tokens(job), latency, timeout))
         except (OSError, ValueError):
             continue
 
@@ -81,10 +82,10 @@ def history(root, task, models, endpoint, project_dir=None):
 def startup(root, task, model, endpoint, project_dir):
     rows = history(root, task, [model], endpoint, project_dir).get(model, [])
     timings = sorted(r[4] for r in rows if r[4] is not None)
-    if len(timings) < 3:
-        return 25
-    # Allow eight seconds of jitter above the empirical 90th percentile.
-    return max(15, min(30, timings[(9 * len(timings) - 1) // 10] + 8))
+    # Recent timeouts must raise the limit even after a long fast history.
+    backoff = max((r[5] for r in rows[:5]), default=0) + 8
+    baseline = 25 if len(timings) < 3 else timings[(9 * len(timings) - 1) // 10] + 8
+    return min(30, max(15, baseline, backoff))
 
 
 def prefer(root, task, models, endpoint, project_dir=None):
@@ -97,7 +98,7 @@ def prefer(root, task, models, endpoint, project_dir=None):
     measured = all(all(r[3] is not None for r in rows) for rows in ready.values())
 
     def score(model):
-        successes, errors, seconds, counts, _ = zip(*ready[model])
+        successes, errors, seconds, counts, _, _ = zip(*ready[model])
         n = len(successes)
         cost = sum(seconds) + (sum(counts) / 1000 if measured else 0)
         return sum(successes) / n, -sum(errors) / n, -cost / n

@@ -83,7 +83,9 @@ if prompt.startswith("fix typo"):
         {"message": {"content": [{"type":"tool_result","tool_use_id":"edit","is_error":False}]}}
     ])
 (w/"out.json").write_text(events + json.dumps(dict(type="result", result=result)))
-if prompt == "repeat" and model != "a/one":
+if prompt.startswith("Find existing regression coverage") and "partial failure" in prompt:
+    (w/"exit").write_text("126")
+elif prompt == "repeat" and model != "a/one":
     (w/"exit").write_text("125")
 elif prompt in ("silent", "denial", "stop", "repeat") and model == "a/one":
     assert os.getenv("FCC_FAST_START") == "1" and os.getenv("FCC_FREE_RETRIES") == "0"
@@ -294,10 +296,24 @@ else:
     goal = "Miért lassú a webshop?"
     cli = base/"fcc"
     env.update(TMUX="", TMUX_PANE="")
+    env.pop("FCC_AUTO_PROMPT_BUDGET", None)
     flows = set((root/".flows").iterdir())
+    def no_dispatch():
+        assert (root/"calls").read_text() == before
+        assert set((root/".flows").iterdir()) == flows
+
+    remote = subprocess.run([cli, "turbo", goal], cwd=base/"work", env={**env, "FCC_ROUTE_ID": "remote"},
+                            capture_output=True, timeout=5)
+    assert remote.returncode == 2 and b"subscription flows require local FCC" in remote.stderr
+    no_dispatch()
+    limited = subprocess.run([cli, goal], cwd=base/"work", env={**env, "FCC_AUTO_PROMPT_BUDGET": "1"},
+                             capture_output=True, timeout=5)
+    assert limited.returncode == 2 and b"exceeds FCC_AUTO_PROMPT_BUDGET" in limited.stderr
+    no_dispatch()
     for bad in ["   ", "a"*1601, "password=example"]:
         rejected = subprocess.run([cli, bad], cwd=base/"work", env=env, capture_output=True, timeout=5)
         assert rejected.returncode and b"non-sensitive goal" in rejected.stderr
+        no_dispatch()
     subprocess.check_call([cli, "--preview", "a"*1600], cwd=base/"work", env=env, timeout=5)
     for flags, mode in [([], "economy"), (["turbo"], "turbo-max")]:
         preview = subprocess.check_output([cli, *flags, "--preview", goal], cwd=base/"work", env=env, text=True)
@@ -310,3 +326,7 @@ else:
                                      cwd=base/"work", env=env, text=True, timeout=25)
     assert "README.md:2 changed" in result and "README.md changed" not in result
     assert sorted((root/"calls").read_text()[len(before):].splitlines()) == ["read a/one"]*2 + ["read b/two"]*2
+    partial = subprocess.run([cli, "partial failure"], cwd=base/"work", env=env, text=True,
+                             capture_output=True, timeout=25)
+    assert partial.returncode == 1, partial
+    assert "README.md:2 changed" in partial.stdout and "README.md changed" not in partial.stdout

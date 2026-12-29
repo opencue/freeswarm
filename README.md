@@ -45,6 +45,8 @@ Use only non-sensitive goals in projects approved for external workers.
 Outside Codex, `fcc "Why is checkout slow?"` uses the same free route.
 `fcc --preview "Why is checkout slow?"` shows the plan without launching jobs.
 Token estimates cover initial prompts only, not tools, replies or retries.
+Set `FCC_AUTO_PROMPT_BUDGET` to an integer token estimate ceiling to reject
+larger automatic plans before dispatch. Preview remains available.
 Only explicitly use `fcc turbo "goal"` to allow subscription quota. `fcc board`
 shows activity across sessions.
 

@@ -558,7 +558,7 @@ def dispatch(path, specs, state, slots, capacity_wait):
 
 def auto_plan(goal):
     """Derive bounded evidence requests, never infer authority to edit or execute."""
-    goal = " ".join(goal.split())
+    goal = goal.strip()
     if not goal or len(goal) > 1600 or quality._SECRET.search(goal):
         raise ValueError("use a short, non-sensitive goal (1–1600 characters)")
     focus = "Trace the relevant implementation and its callers."
@@ -633,10 +633,14 @@ def main():
     if automatic:
         # Prompt-only estimate; tools, results and retries are not known in advance.
         chars = sum(len(s["task"]) + len(quality.evidence_prompt(s["task"])) for s in specs.values())
+        estimate = (chars + 3) // 4
         print(json.dumps(dict(id=args.id, mode=args.mode, access="read", tasks=list(specs),
-                              reviews=len(specs), estimated_prompt_tokens=(chars + 3) // 4)), flush=True)
+                              reviews=len(specs), estimated_prompt_tokens=estimate)), flush=True)
         if args.preview:
             return 0
+        budget = os.getenv("FCC_AUTO_PROMPT_BUDGET")
+        if budget is not None and estimate > int(budget):
+            parser.error("initial prompt estimate exceeds FCC_AUTO_PROMPT_BUDGET")
     fingerprint = hashlib.sha256(json.dumps([specs, os.getenv("FCC_ROUTE_ID", "local")]).encode()).hexdigest()
     flows = ROOT / ".flows"
     flows.mkdir(mode=0o700, parents=True, exist_ok=True)
