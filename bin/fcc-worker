@@ -35,6 +35,8 @@
 #                                #   Sonnet (the default) writes code; cloud:haiku for lookups, cloud:opus for security, money and hard bugs
 #   fcc-worker cloud-max [N|auto] # how many cloud rows run at a time; with N this many from now on, `auto`: as many as the plan bears
 #   fcc-worker usage-cloud       # what the cloud jobs seen today have used, by model
+#   fcc-worker sites [check|add|probe] [NAME...]  # websites that cloud workers may open. A swarm sees to the ones its cloud tasks name
+#                                #   (a line `SITES: a.com, b.org`): missing ones are added in the browser before it starts
 #   fcc-worker test [-d DIR] [-s COMMIT] [-t SECONDS] "COMMAND"
 #                                # run one command (a test, a build) in a Claude cloud session and wait: prints its output and ends
 #                                #   with its exit code, both brought back by a script, not by the model. Only a commit that is on
@@ -3200,7 +3202,8 @@ cmd_help() {  # short cheatsheet; the long version is the comment at the top of 
     "fcc-worker run -n NAME -d DIR -a read|write [-c CMD] \"$(t feladat task)\"" \
     "fcc-worker swarm -f tasks.txt [--lean] [-F off] [-w]     # KIND | NAME | DIR | ACCESS | TASK" \
     "fcc-worker review -d DIR [-b BASE]" \
-    "fcc-worker test [-d DIR] \"$(t parancs command)\"     # $(t "egy teszt a Claude felhőjében, kilépési kóddal" "one test in the Claude cloud, with its exit code")"
+    "fcc-worker test [-d DIR] \"$(t parancs command)\"     # $(t "egy teszt a Claude felhőjében, kilépési kóddal" "one test in the Claude cloud, with its exit code")" \
+    "fcc-worker sites                    # $(t "mely weboldalakat érik el a felhős munkások; swarm előtt magától bővül" "which websites cloud workers may open; a swarm adds the missing ones itself")"
   printf '  %s\n' "$(t "KIND server[:MODELL] = a projekt saját szerverén; any = a felhőben, ha a kód fel van töltve, különben itt vagy ott" "KIND server[:MODEL] = on the project's own server; any = in the cloud when the code is on GitHub, else here or there")"
   printf '  %s\n' "$(t "KIND cloud[:MODELL] = saját gép a Claude felhőjében, a tesztjei is ott futnak (feltöltött kódból)" "KIND cloud[:MODEL] = a machine of its own in the Claude cloud, its tests run there too (code that is on GitHub)")"
   printf '\n%s\n' "$(t "Vezérlés (fcc-worker …):" "Control (fcc-worker …):")"
@@ -3715,6 +3718,15 @@ cmd_swarm() {
     done
   }
 
+  # A cloud worker reaches only the sites on the list of its environment: see to those its task names before it starts.
+  {
+    local i cloud_text=
+    for i in "${!tasks[@]}"; do [[ ${kinds[$i]} != cloud* ]] || cloud_text+=${tasks[$i]}$'\n'; done
+    if [[ $cloud_text == *SITES:* || $cloud_text == *http?(s)://* ]]; then
+      FCC_LANG=$(ui_lang) "$HELPERS/fcc-sites" _swarm <<< "$cloud_text" || die "$(t "a felhős munkások nem érnék el a feladat oldalait, ezért nem indult el semmi" "the cloud workers could not open the sites of their tasks, so nothing was started")"
+    fi
+  }
+
   # A. Swarm rules preamble — prefix each task when rules are ON
   if (( rules )); then
     local rules_block design_block
@@ -3810,6 +3822,7 @@ case "${1:-}" in
   run) shift; cmd_run "$@" ;;
   shots) shift; cmd_shots "$@" ;;
   test) shift; cmd_test "$@" ;;
+  sites) shift; FCC_LANG=$(ui_lang) exec "$HELPERS/fcc-sites" "$@" ;;
   cloud-max) shift; exec bash "$HELPERS/fcc-cloud" max "$@" ;;
   usage-cloud) exec bash "$HELPERS/fcc-cloud" usage ;;
   _exec) shift; cmd_exec "$@" ;;
