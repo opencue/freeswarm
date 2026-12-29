@@ -329,13 +329,14 @@ printf '{"ts":%s,"states":{"b/two":{"state":"ok"}}}\n' "$(date +%s)" > "$FCC_DIA
 if bin/fcc-worker _hud_control retry-next "$reader"; then exit 1; fi
 printf '{"ts":%s,"states":{"a/coder":{"state":"ok","seconds":2},"b/two":{"state":"ok","seconds":0.2}}}\n' "$(date +%s)" > "$FCC_DIAG_CACHE"
 mkdir "$tmp/validate"
-export REAL_PYTHON=$(command -v python3)
+# The isolated worker keeps PATH but drops exported test variables.
+ln -s "$(command -v python3)" "$tmp/validate/real-python"
 cat > "$tmp/validate/python3" <<'PY'
 #!/usr/bin/env bash
 if [[ ${1:-} == -I && ${2:-} == - && ${3:-} == http://127.0.0.1:8082 && ${4:-} == a/coder ]]; then
   echo yes
 else
-  exec "$REAL_PYTHON" "$@"
+  exec "${0%/*}/real-python" "$@"
 fi
 PY
 chmod +x "$tmp/validate/python3"

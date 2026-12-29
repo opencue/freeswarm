@@ -242,6 +242,7 @@ wait_for 'Confirm retry'
 tmux send-keys -t "$pane" n
 wait_for 'r retry'
 tmux send-keys -t "$pane" d
+wait_for '+updated'  # The overview already shows the same counts.
 wait_for '+1 −1'
 colored=$(tmux capture-pane -ept "$pane")
 [[ $colored == *$'\033[31m-old'* && $colored == *$'\033[32m+updated'* ]]
