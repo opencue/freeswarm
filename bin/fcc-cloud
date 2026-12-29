@@ -238,7 +238,7 @@ cmd_swarm() {
 # --tools, --safe-mode and --system-prompt of claude do not reach a cloud session). The tested commit gets a folder of its own.
 # 75: no place now, 96: no result (not started, no answer); any other code is the command's own.
 test_script() {  # ID SHA COMMAND SECONDS
-  printf '#!/usr/bin/env bash\nid=%q sha=%q cmd=%q secs=%q\n' "$1" "$2" "$3" "$4"
+  printf '#!/usr/bin/env bash\nid=%q sha=%q cmd=%q secs=%q every=%q\n' "$1" "$2" "$3" "$4" "${FCC_CLOUD_TEST_GONE:-30}"
   cat <<'SCRIPT'
 work=/tmp/$id
 if [ "${1:-}" != go ]; then
@@ -260,9 +260,18 @@ echo > "$work/none"
 say started "$work/none" "" || { sleep 10; say started "$work/none" ""; } || { sleep 20; say started "$work/none" ""; } ||
   { echo "FINISHED, not started: nobody waits for it" > "$work/end"; exit 1; }
 if git fetch -q origin "$sha" && git worktree add -q --detach "$work/tree" "$sha"; then
-  begin=$SECONDS
-  (cd "$work/tree" && exec timeout -k 15 "$secs" bash -c "$cmd") < /dev/null; rc=$?
-  [[ ! $rc =~ ^(124|137)$ ]] || (( SECONDS - begin < secs )) || { echo "[fcc-cloud] stopped after $secs s: no result"; rc=96; }
+  end=$((SECONDS + secs))
+  (cd "$work/tree" && exec setsid bash -c "$cmd") < /dev/null & run=$!
+  ( while :; do   # its time is over, or the caller has gone and taken the branch with him
+      (( SECONDS < end )) || { touch "$work/late"; break; }
+      sleep $((end - SECONDS < every ? end - SECONDS : every))
+      there=$(git ls-remote origin "$branch" 2>/dev/null) && [ -z "$there" ] && { touch "$work/gone"; break; }
+    done
+    kill -TERM -- "-$run"; sleep 15; kill -KILL -- "-$run" ) 2>/dev/null & watch=$!
+  wait "$run"; rc=$?
+  kill "$watch" 2>/dev/null; kill -KILL -- "-$run" 2>/dev/null   # nothing of it stays behind
+  [ ! -e "$work/gone" ] || { echo "FINISHED, stopped: nobody waits for it" > "$work/end"; exit 1; }
+  [ ! -e "$work/late" ] || { echo "[fcc-cloud] stopped after $secs s: no result"; rc=96; }
 else echo "[fcc-cloud] the commit could not be checked out: no result"; fi
 state=failed; [ "$rc" != 0 ] || state=done
 usage=$(python3 -c 'import glob,json,os;u={};[u.__setitem__(m["id"],m["usage"]) for f in glob.glob((os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"))+"/projects/**/*.jsonl",recursive=True) for l in open(f) for m in [json.loads(l).get("message")] if isinstance(m,dict) and m.get("usage") and m.get("id")];s=lambda k:sum(x.get(k) or 0 for x in u.values());print("USAGE messages=%d output=%d input=%d cache_write=%d cache_read=%d"%(len(u),s("output_tokens"),s("input_tokens"),s("cache_creation_input_tokens"),s("cache_read_input_tokens")))' 2>/dev/null)
@@ -441,9 +450,10 @@ cmd_clean() {
   # The clone it was started from is gone: an empty one is enough to delete the branch.
   [[ -d $store ]] || { store=$ROOT/$1/store; git init -q --bare "$store" && sed -i "s|^store=.*|store=$store|" "$ROOT/$1/job"; }
   pull "$1" || die "$1 stays: GitHub did not answer, so its branch could not be deleted" 96
-  job=$(get "$1" job)   # of a test: a branch of that name that did not grow from it belongs to another computer
+  job=$(get "$1" job)
   if sha=$(git --git-dir="$store" rev-parse -q --verify "$ref" 2>/dev/null) &&
-     { [[ -z $job ]] || git --git-dir="$store" merge-base --is-ancestor "$job" "$sha" 2>/dev/null; }; then
+     # The branch of a test grew from the commit it noted before it sent it. Any other of that name belongs to another computer.
+     { [[ $(get "$1" kind) != test ]] || { [[ -n $job ]] && git --git-dir="$store" merge-base --is-ancestor "$job" "$sha" 2>/dev/null; }; }; then
     timeout 30 git --git-dir="$store" push -q --no-verify --force-with-lease="refs/heads/fcc-cloud/$1:$sha" "$(get "$1" url)" ":refs/heads/fcc-cloud/$1" 2>/dev/null
     left=$(timeout 30 git ls-remote "$(get "$1" url)" "refs/heads/fcc-cloud/$1" 2>/dev/null) && [[ -z $left ]] ||
       die "$1 stays: its branch could not be deleted" 1

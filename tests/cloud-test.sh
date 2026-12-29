@@ -7,7 +7,7 @@ tmp=$(mktemp -d)
 # The script of a job works below /tmp, as it does on a real machine.
 trap 'grep -ohE "/tmp/[0-9]{4}-[0-9]{6}-test-[0-9a-f]{4}" "$tmp/briefs" 2>/dev/null | sort -u | while read -r d; do rm -rf -- "$d" "$d.sh"; done; rm -rf -- "$tmp"' EXIT
 export PATH="$tmp:$(getconf PATH)" HOME=$tmp FCC_WORKER_DIR="$tmp/jobs" FCC_BIN_DIR="$bin" FCC_SESSION_ID=test FAKE=$tmp
-export GIT_CONFIG_GLOBAL="$tmp/gitconfig" FCC_CLAUDE_BIN="$tmp/claude" FCC_CLOUD_ANY_REMOTE=1 FCC_CLOUD_TEST_POLL=1
+export GIT_CONFIG_GLOBAL="$tmp/gitconfig" FCC_CLAUDE_BIN="$tmp/claude" FCC_CLOUD_ANY_REMOTE=1 FCC_CLOUD_TEST_POLL=1 FCC_CLOUD_TEST_GONE=1
 unset TMUX TMUX_PANE FCC_CLOUD_TESTS FCC_CLOUD_TEST_MODEL CODEX_THREAD_ID CLAUDE_CONFIG_DIR
 printf '[user]\n name = t\n email = t@t\n[init]\n defaultBranch = main\n' > "$tmp/gitconfig"
 fail() { echo "FAIL: $*"; exit 1; }
@@ -85,8 +85,9 @@ id=$(basename "$(ls -d "$FCC_WORKER_DIR"/.cloud/*-test-*)")
 kill "$pid"; wait "$pid" 2>/dev/null || true
 for _ in $(seq 50); do [[ -n $(ls "$FCC_WORKER_DIR/.cloud") ]] || break; sleep .2; done
 [[ -z $(branches) && -z $(ls "$FCC_WORKER_DIR/.cloud") ]] || fail "a stopped test left something"
-touch "$tmp/go-on"; for _ in $(seq 50); do [[ ! -e $tmp/ended ]] || break; sleep .2; done; sleep 2
-[[ -z $(branches) ]] || fail "the session brought the branch back"
+for _ in $(seq 50); do ! grep -qs 'stopped: nobody waits' "/tmp/$id/end" || break; sleep .2; done
+grep -q 'stopped: nobody waits' "/tmp/$id/end" || fail "it goes on in the cloud"
+touch "$tmp/go-on"; sleep 1; [[ ! -e $tmp/ended && -z $(branches) ]] || fail "the session brought the branch back, or the command went on"
 grep -q 'has begun there$' "$tmp/began.err" || fail "nobody was told that it began"
 echo "ok: places, and a stopped test"
 
