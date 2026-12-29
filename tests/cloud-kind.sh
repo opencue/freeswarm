@@ -7,7 +7,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 export PATH="$tmp:$(getconf PATH)" HOME=$tmp FCC_WORKER_DIR="$tmp/jobs" FCC_BIN_DIR="$bin" FCC_SESSION_ID=test FCC_SERVER_POLL=0
 export GIT_CONFIG_GLOBAL="$tmp/gitconfig" FCC_CLAUDE_BIN="$tmp/claude" FCC_CLOUD_ANY_REMOTE=1 FCC_CLOUD_PUMP=1 FAKE=$tmp ANTHROPIC_API_KEY=must-not-reach-it
-unset TMUX TMUX_PANE FCC_CLOUD_MODEL FCC_CLOUD_MAX CODEX_THREAD_ID; mkdir -p "$tmp/jobs/.cloud"; echo 2 > "$tmp/jobs/.cloud/.max"
+unset TMUX TMUX_PANE FCC_CLOUD_MODEL FCC_CLOUD_MAX FCC_CLOUD_LEAN FCC_CLOUD_STEPS FCC_CLOUD_ROUNDS CODEX_THREAD_ID; mkdir -p "$tmp/jobs/.cloud"; echo 2 > "$tmp/jobs/.cloud/.max"
 printf '[user]\n name = t\n email = t@t\n[init]\n defaultBranch = main\n' > "$tmp/gitconfig"
 fail() { echo "FAIL: $*"; exit 1; }
 # Into a file first: grep -q ends early, and pipefail would take the broken pipe for a failure.
@@ -25,13 +25,14 @@ if [ "$1" = -p ]; then echo "$*" >> "$FAKE/messages"; echo '{"ok": true}'; exit;
 [ ! -e "$FAKE/full" ] || { echo "no memory"; exit 75; }
 [ ! -e "$FAKE/refuse" ] || { echo "Error: not signed in"; exit 1; }
 printf '%s\n' "$*" >> "$FAKE/briefs"; echo "${CLAUDE_CONFIG_DIR:-default}" >> "$FAKE/accounts"
+LC_ALL=C ls -A | tr '\n' ' ' >> "$FAKE/trees"; echo >> "$FAKE/trees"   # what the session is started in
 echo "View: https://claude.ai/code/session_01Fake$RANDOM?from=cli"
 STUB
 chmod +x "$tmp/claude"
 answer() {  # ID STATE [FILE TEXT]: what the worker in the cloud does
   rm -rf "$tmp/vm"; git clone -q "$tmp/hub.git" "$tmp/vm"; cd "$tmp/vm"; git checkout -qB "fcc-cloud/$1" "origin/fcc-cloud/$1" 2>/dev/null || git checkout -qB "fcc-cloud/$1" origin/main
   if [ -n "${3:-}" ]; then echo "$4" > "$3"; git add -A; git commit -q --allow-empty -m "the work"; git push -q origin "HEAD:refs/heads/fcc-cloud/$1"; [ "$2" != half ] || { cd "$repo"; return 0; }; fi
-  git commit -q --allow-empty -m "FCC-CLOUD $1 $2" -m "report of $1; it's \"quoted\""; git push -q origin "HEAD:refs/heads/fcc-cloud/$1"; cd "$repo"
+  git commit -q --allow-empty -m "FCC-CLOUD $1 $2" -m "report of $1; it's \"quoted\"" ${USAGE:+-m "$USAGE"}; git push -q origin "HEAD:refs/heads/fcc-cloud/$1"; cd "$repo"
 }
 
 printf 'cloud:opus | Big Look | %s | read | what is "in" it, $HOME and `id`?\ncloud | edit | %s | write | change it\n' "$repo" "$repo" > "$tmp/tasks"
@@ -39,7 +40,15 @@ out=$("$worker" swarm -f "$tmp/tasks" -t 1200 2>&1) || fail "start: $out"
 a=$(grep -oE '[0-9]{4}-[0-9]{6}-big-look-[0-9a-f]{4}' <<< "$out") b=$(grep -oE '[0-9]{4}-[0-9]{6}-edit-[0-9a-f]{4}' <<< "$out")
 grep -q -- '--model opus --cloud You are a headless worker' "$tmp/briefs" && grep -q -- '--model sonnet --cloud' "$tmp/briefs" || fail "models"
 grep -qF 'what is "in" it, $HOME and `id`?' "$tmp/briefs" || fail "the task did not arrive as written"
-grep -qF "git fetch origin $(git rev-parse HEAD) && git checkout -B fcc-cloud/$a" "$tmp/briefs" || fail "the start commit"
+sha=$(git rev-parse HEAD)
+grep -qF "git fetch origin $sha && git worktree add -B fcc-cloud/$a job $sha && cd job" "$tmp/briefs" || fail "the start commit"
+grep -q 'note: line 1: .*Sonnet' <<< "$out" || fail "no note about opus: $out"
+[[ $(sort -u "$tmp/trees") == ".claude .git .gitignore " ]] || fail "the session got the files of the repository: $(cat "$tmp/trees")"
+[[ -n $(git ls-remote origin "refs/heads/fcc-cloud/$a-start") ]] || fail "no start branch"
+git show "refs/remotes/origin/fcc-cloud/$a-start:.claude/settings.json" | python3 -I -c 'import json, sys
+s = json.load(sys.stdin)
+assert "**/CLAUDE.md" in s["claudeMdExcludes"] and s["hooks"]["PostToolUse"] and not s.get("disableAllHooks")
+assert not {"Bash", "Read", "Edit", "Write", "Glob", "Grep"} & set(s["permissions"]["deny"])' || fail "settings of a job"
 grep -q 'no change of the environment or its network access' "$tmp/briefs" || fail "the worker may stop with a question"
 grep -q -- '--name hub - edit$' "$tmp/briefs" || fail "the name of a session"
 echo "ok: rows start sessions"
@@ -51,6 +60,7 @@ printf 'cloud | third | %s | read | q\n' "$repo" > "$tmp/one"
 q=$("$worker" swarm -f "$tmp/one" | grep -oE '[0-9]{4}-[0-9]{6}-third-[0-9a-f]{4}') || fail "a third job must wait"
 sleep 3; "$worker" _server_refresh; "$worker" status > "$tmp/out"
 grep -q "^$q .*queued .*third (0 before it)" "$tmp/out" && [[ $(ls "$FCC_WORKER_DIR/.cloud"/*/start.log | wc -l) == 2 ]] || fail "queue: $(cat "$tmp/out")"
+[[ -z $(git ls-remote origin "refs/heads/fcc-cloud/$q-start") ]] || fail "a waiting job has a start branch already"
 echo '{"session_id":"test"}' | FCC_LANG=hu NO_COLOR=1 COLUMNS=140 "$bin/claude-fcc-hud" > "$tmp/out"
 grep -q 'Opus · ☁️' "$tmp/out" && grep -q 'dolgozik a felhőben' "$tmp/out" && grep -q '2 Claude · 1 sorban vár' "$tmp/out" && grep -q 'sorban vár a felhőre' "$tmp/out" || fail "hud: $(cat "$tmp/out")"
 echo "ok: status, limit and HUD"
@@ -80,6 +90,7 @@ git push -q origin main
 touch "$tmp/refuse"
 ! "$worker" swarm -f "$tmp/one" > /dev/null 2> "$tmp/err" || fail "a refused start"
 grep -q 'not signed in' "$tmp/err" && [[ $(ls "$FCC_WORKER_DIR/.cloud" | wc -l) == 3 ]] || fail "refused: $(cat "$tmp/err")"
+[[ $(git ls-remote origin 'refs/heads/fcc-cloud/*-start' | wc -l) == 3 && $(git worktree list | wc -l) == 4 ]] || fail "a refused start left its branch"
 rm "$tmp/refuse"
 touch "$tmp/asks"; before=$SECONDS
 ! "$worker" swarm -f "$tmp/one" > /dev/null 2> "$tmp/err" || fail "a folder nobody trusts"
@@ -104,6 +115,7 @@ sed -i 's/^started=.*/started=1000/' "$FCC_WORKER_DIR/.cloud/$c/job"
 "$worker" clean --days 0 > /dev/null
 [[ $("$worker" status) == "no workers" && -z $(git ls-remote origin 'refs/heads/fcc-cloud/*') && -z $(git for-each-ref refs/fcc-cloud) ]] || fail "clean left something"
 [[ -n $(git ls-remote origin refs/heads/main) ]] || fail "clean went too far"
+[[ $(git worktree list | wc -l) == 1 && -z $(git for-each-ref | grep fcc-cloud) ]] || fail "clean left a start folder"
 echo "ok: stop and clean"
 
 d=$("$worker" swarm -t 60 -f "$tmp/one" | grep -oE '[0-9]{4}-[0-9]{6}-third-[0-9a-f]{4}')
@@ -166,6 +178,49 @@ for _ in $(seq 20); do "$worker" _server_refresh; seen queued || break; sleep .5
 [[ $("$worker" cloud-max) == "2 of 2 cloud jobs run" ]] || fail "cloud-max: $("$worker" cloud-max)"
 "$worker" cloud-max 9 > /dev/null
 echo "ok: cloud-max changes the line that already waits"
+
+# A lean job hands over: the next session starts from its tip, and the patch holds both.
+"$worker" clean --days 0 > /dev/null 2>&1 || true
+job() { "$worker" swarm -f "$tmp/row" 2> "$tmp/err" | grep -oE '[0-9]{4}-[0-9]{6}-hand-[0-9a-f]{4}'; }
+printf 'cloud | hand | %s | write | two steps\n' "$repo" > "$tmp/row"
+export USAGE='USAGE messages=3 output=1000 input=10 cache_write=20000 cache_read=1200000'
+h=$(job); started=$(wc -l < "$tmp/trees")
+answer "$h" more first one
+tip=$(git ls-remote origin "refs/heads/fcc-cloud/$h" | cut -f1)
+for _ in $(seq 20); do "$worker" _server_refresh; (( $(wc -l < "$tmp/trees") > started )) && break; sleep .5; done
+grep -qF "git fetch origin $tip && git worktree add -B fcc-cloud/$h job $tip && cd job" "$tmp/briefs" || fail "no second session from the tip"
+sed -n '/^<<<$/,/^>>>$/p' "$tmp/briefs" > "$tmp/handover"
+grep -q "report of $h" "$tmp/handover" && ! grep -q USAGE "$tmp/handover" || fail "handover: $(cat "$tmp/handover")"
+"$worker" _server_refresh; "$worker" _server_refresh; sleep 1
+seen "^$h .*running" && [[ $(wc -l < "$tmp/trees") == $((started + 1)) ]] || fail "the same handover was used twice"
+answer "$h" done second two
+"$worker" _server_refresh; seen "^$h .*done" || fail "the second session"
+out=$("$worker" result "$h"); patch=$(sed -n 's/^patch:  //p' <<< "$out")
+grep -q ' b/first$' "$patch" && grep -q ' b/second$' "$patch" || fail "the patch lost a session: $out"
+[[ $(wc -l < "$FCC_WORKER_DIR/.cloud/$h/usage") == 2 ]] || fail "usage of the job"
+[[ $("$worker" usage-cloud | grep '^sonnet') == "$(printf 'sonnet\t1\t6\t2000\t40000\t2400000')" ]] || fail "usage: $("$worker" usage-cloud)"
+echo '{"session_id":"test"}' | FCC_LANG=hu NO_COLOR=1 COLUMNS=140 "$bin/claude-fcc-hud" > "$tmp/out"
+grep -q '2\.4M tok' "$tmp/out" || fail "hud tokens: $(cat "$tmp/out")"
+unset USAGE
+h2=$(FCC_CLOUD_ROUNDS=1 job)
+answer "$h2" more; "$worker" _server_refresh; seen "^$h2 .*failed" || fail "the last session may not hand over"
+p=$(FCC_CLOUD_LEAN=0 job)
+grep -qF "git checkout -B fcc-cloud/$p $(git rev-parse HEAD)" "$tmp/briefs" && [[ $(tail -n 1 "$tmp/trees") == *file* &&
+  -z $(git ls-remote origin "refs/heads/fcc-cloud/$p-start") ]] || fail "FCC_CLOUD_LEAN=0"
+s=$(FCC_CLOUD_STEPS=3 job)
+git show "refs/remotes/origin/fcc-cloud/$s-start:.claude/steps.sh" > "$tmp/steps.sh"
+for n in $(seq 8); do
+  out=$(echo '{}' | TMPDIR=$tmp bash "$tmp/steps.sh") || fail "the step hook failed"
+  if (( n == 3 || n == 8 )); then
+    python3 -I -c 'import json, sys
+o = json.loads(sys.argv[1])["hookSpecificOutput"]
+assert o["hookEventName"] == "PostToolUse" and "FCC-CLOUD" in o["additionalContext"]' "$out" || fail "the reminder at $n: $out"
+  else [[ -z $out ]] || fail "a reminder at $n: $out"; fi
+done
+answer "$p" done; answer "$s" done; "$worker" _server_refresh
+"$worker" clean --days 0 > /dev/null 2>&1 || true
+[[ -z $(git ls-remote origin "refs/heads/fcc-cloud/$h*" "refs/heads/fcc-cloud/$s*") ]] || fail "branches of a finished job stay"
+echo "ok: a lean job hands over, within its limits"
 
 # KIND any: the cloud, also with memory here; else here while there is memory, else the project's server.
 export FCC_PROC_MEMINFO="$tmp/meminfo"; echo "MemAvailable: 1000 kB" > "$tmp/meminfo"

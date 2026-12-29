@@ -26,8 +26,9 @@ cleanup() {
 trap cleanup EXIT
 export PATH="$tmp:$(getconf PATH)" HOME=$tmp FCC_WORKER_DIR="$tmp/jobs" FCC_BIN_DIR="$bin" FCC_SESSION_ID=test FAKE=$tmp
 export GIT_CONFIG_GLOBAL="$tmp/gitconfig" FCC_CLAUDE_BIN="$tmp/claude" FCC_CLOUD_ANY_REMOTE=1 FCC_CLOUD_TEST_POLL=.2 FCC_CLOUD_TEST_GONE=1
-export FCC_CLOUD_MACHINES=2 FCC_CLOUD_PER_MACHINE=2 FCC_CLOUD_MACHINE_IDLE=600 FCC_CLOUD_MACHINE_LIFE=3000 FCC_CLOUD_TEST_WARM=10 FCC_CLOUD_TEST_WAIT=25
-unset TMUX TMUX_PANE FCC_CLOUD_TESTS FCC_CLOUD_TESTS_DAY FCC_CLOUD_TEST_MODEL CODEX_THREAD_ID CLAUDE_CONFIG_DIR
+# Three machines, of which one clone may have two: the last place is kept for another repository.
+export FCC_CLOUD_MACHINES=3 FCC_CLOUD_PER_MACHINE=2 FCC_CLOUD_MACHINE_IDLE=600 FCC_CLOUD_MACHINE_LIFE=3000 FCC_CLOUD_TEST_WARM=10 FCC_CLOUD_TEST_WAIT=25
+unset TMUX TMUX_PANE FCC_CLOUD_TESTS FCC_CLOUD_TESTS_DAY FCC_CLOUD_MACHINES_ALL FCC_CLOUD_TEST_MODEL CODEX_THREAD_ID CLAUDE_CONFIG_DIR
 printf '[user]\n name = t\n email = t@t\n[init]\n defaultBranch = main\n' > "$tmp/gitconfig"
 fail() { echo "FAIL: $*"; exit 1; }
 branches() { git ls-remote origin 'refs/heads/fcc-cloud/*'; }
@@ -254,6 +255,22 @@ bash "$bin/fcc-cloud" stop "$(basename "$(ls -d "$cloud"/*-test-*)")" || fail "s
 rc=0; wait "$pid" || rc=$?; [[ $rc == 96 ]] || fail "stopped: $rc"
 run true; [[ $rc == 0 && $(wc -l < "$tmp/briefs") == "$starts" ]] || fail "the machine was stopped with its test: $rc"
 echo "ok: places, and a stopped test"
+
+# One clone does not take the last free place, another repository does. Below two tests the fullest machine is filled first.
+close_hosts
+"$worker" test "until [ -e $tmp/free ]; do sleep .2; done" > /dev/null 2> "$tmp/err1" & pid=$!
+soon 'grep -q "has begun there" "$tmp/err1"' || fail "it did not start: $(cat "$tmp/err1")"
+host=$(basename "$(ls -d "$cloud"/*-host-*)")
+sed -i 's/^per=.*/per=1/' "$cloud/$host/job"   # to this caller the machine looks full
+FCC_CLOUD_MACHINES=2 run true; [[ $rc == 75 ]] && grep -q 'kept for another repository' "$tmp/err" || fail "the last place: $rc $(cat "$tmp/err")"
+FCC_CLOUD_MACHINES=2 run -d "$tmp/clone2" true; [[ $rc == 0 ]] || fail "another repository got no place: $rc $(cat "$tmp/err")"
+FCC_CLOUD_MACHINES=2 FCC_CLOUD_MACHINES_ALL=1 run true; [[ $rc == 0 ]] || fail "the idle machine of another clone was not replaced: $rc $(cat "$tmp/err")"
+sed -i 's/^per=.*/per=2/' "$cloud/$host/job"
+"$worker" test "until [ -e $tmp/free ]; do sleep .2; done" > /dev/null 2> "$tmp/err2" & second=$!
+soon 'grep -q "has begun there" "$tmp/err2"' || fail "it did not start: $(cat "$tmp/err2")"
+[[ $(grep -h '^host=' "$cloud"/*-test-*/job | sort -u) == "host=$host" ]] || fail "the idle machine was preferred: $(grep -h '^host=' "$cloud"/*-test-*/job)"
+touch "$tmp/free"; wait "$pid" && wait "$second" || fail "the packed tests: $(cat "$tmp"/err[12])"
+echo "ok: the last place for another repository, and packing"
 
 # A test that could not be kept apart did not run. A machine that never can takes one test, and nobody waits for a second.
 close_hosts; run true; host=$(basename "$(ls -d "$cloud"/*-host-*)")

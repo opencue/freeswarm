@@ -1421,6 +1421,21 @@ for worker, info, done, _ in found_workers:
                   # A running command is quiet by nature; a silent model is not.
                   "stuck": not done and quiet >= QUIET_WARN and not act[-1].startswith(("végrehajtja: ", "⏳", "befejezi"))}))
 
+def cloud_tokens(job):
+    """What a finished cloud job has used, all its sessions, from the lines fcc-cloud keeps in .cloud/ID/usage."""
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{6}-[a-z0-9][a-z0-9-]{0,30}-[0-9a-f]{4}", job):
+        return ""
+    try:
+        with open(ROOT / ".cloud" / job / "usage", "rb", opener=lambda path, flags: os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as handle:
+            data = handle.read(4096) or b""
+    except OSError:
+        return ""
+    total = sum(map(int, re.findall(rb" (?:output|input|cache_write|cache_read)=([0-9]{1,12})(?![0-9])", data)))
+    if not total:
+        return ""
+    return (f"{total / 1e6:.1f}M" if total >= 1e6 else f"{total / 1e3:.0f}k" if total >= 1e3 else str(total)) + " tok"
+
+
 def server_rows():
     """Jobs on the project's own machine: their last known state, from the records fcc-worker keeps in .server."""
     folder, now, stale = ROOT / ".server", time.time(), False
@@ -1453,7 +1468,8 @@ def server_rows():
         model = "Claude " + clean(info.get("model", "") or "sonnet", 20).capitalize() + (" · ☁️" if cloud else L(" · szerver", " · server"))
         yield (clean(info.get("name", "") or record.name), model, "claude", [act], part, 0.0, now - since if is_open else 0, "", "", "", "", "", "",
                {"done": None if is_open else "0" if state == "done" else clean(state, 12), "claude": "", "short": "", "stuck": False,
-                "server": True, "waits": state == "queued", "cloud": cloud, "ago": 0 if is_open else now - since})
+                "server": True, "waits": state == "queued", "cloud": cloud, "ago": 0 if is_open else now - since,
+                "tokens": cloud_tokens(record.name) if cloud and not is_open else ""})
     # The question takes seconds: asked in the background, at most once a minute for all sessions together.
     try:
         due = now - (folder / ".asked").stat().st_mtime >= 60
@@ -1560,13 +1576,14 @@ def state_mark(paid, claude, x):
 
 def now_text(act, quiet, x):
     """What the worker does right now, in one line; while it thinks, also what it did before that."""
+    used = " · " + x["tokens"] if x.get("tokens") else ""
     if x.get("server") and x["done"] not in (None, "0"):
-        return L("leállítva", "stopped") if x["done"] == "stopped" else L("nem sikerült", "did not succeed")
+        return (L("leállítva", "stopped") if x["done"] == "stopped" else L("nem sikerült", "did not succeed")) + used
     if x["done"] is not None:
         said = L("kész", "done") if x["done"] == "0" else L(f"hibával állt le (kód {x['done']})", f"failed (exit {x['done']})")
         if x.get("ago", 0) >= 60:
             said += L(f" {int(x['ago'] // 60)} perce", f" {int(x['ago'] // 60)}m ago")
-        return said + (" · " + x["answer"] if x.get("answer") else "")
+        return said + used + (" · " + x["answer"] if x.get("answer") else "")
     if x.get("server"):
         return act[-1]
     doing = tr_step(act[-1])
