@@ -306,10 +306,13 @@ else:
                             capture_output=True, timeout=5)
     assert remote.returncode == 2 and b"subscription flows require local FCC" in remote.stderr
     no_dispatch()
-    limited = subprocess.run([cli, goal], cwd=base/"work", env={**env, "FCC_AUTO_PROMPT_BUDGET": "1"},
-                             capture_output=True, timeout=5)
-    assert limited.returncode == 2 and b"exceeds FCC_AUTO_PROMPT_BUDGET" in limited.stderr
-    no_dispatch()
+    estimate = json.loads(subprocess.check_output([cli, "--preview", goal], cwd=base/"work", env=env,
+                                                   timeout=5))["estimated_prompt_tokens"]
+    for budget in (str(estimate - 1), "-1", "invalid"):
+        limited = subprocess.run([cli, goal], cwd=base/"work", env={**env, "FCC_AUTO_PROMPT_BUDGET": budget},
+                                 capture_output=True, timeout=5)
+        assert limited.returncode == 2 and b"FCC_AUTO_PROMPT_BUDGET" in limited.stderr
+        no_dispatch()
     for bad in ["   ", "a"*1601, "password=example"]:
         rejected = subprocess.run([cli, bad], cwd=base/"work", env=env, capture_output=True, timeout=5)
         assert rejected.returncode and b"non-sensitive goal" in rejected.stderr
@@ -322,8 +325,8 @@ else:
         assert info["estimated_prompt_tokens"] > 0
     assert (root/"calls").read_text() == before
     assert set((root/".flows").iterdir()) == flows
-    result = subprocess.check_output([cli, goal],
-                                     cwd=base/"work", env=env, text=True, timeout=25)
+    result = subprocess.check_output([cli, goal], cwd=base/"work",
+                                     env={**env, "FCC_AUTO_PROMPT_BUDGET": str(estimate)}, text=True, timeout=25)
     assert "README.md:2 changed" in result and "README.md changed" not in result
     assert sorted((root/"calls").read_text()[len(before):].splitlines()) == ["read a/one"]*2 + ["read b/two"]*2
     partial = subprocess.run([cli, "partial failure"], cwd=base/"work", env=env, text=True,

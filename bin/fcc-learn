@@ -81,7 +81,9 @@ def history(root, task, models, endpoint, project_dir=None):
 
 def startup(root, task, model, endpoint, project_dir):
     rows = history(root, task, [model], endpoint, project_dir).get(model, [])
-    timings = sorted(r[4] for r in rows if r[4] is not None)
+    # Keep the percentile window short enough that a sustained slowdown
+    # replaces backoff before the timeout leaves the five latest attempts.
+    timings = sorted(r[4] for r in rows[:20] if r[4] is not None)
     # Recent timeouts must raise the limit even after a long fast history.
     backoff = max((r[5] for r in rows[:5]), default=0) + 8
     baseline = 25 if len(timings) < 3 else timings[(9 * len(timings) - 1) // 10] + 8

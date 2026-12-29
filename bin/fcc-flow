@@ -639,8 +639,11 @@ def main():
         if args.preview:
             return 0
         budget = os.getenv("FCC_AUTO_PROMPT_BUDGET")
-        if budget is not None and estimate > int(budget):
-            parser.error("initial prompt estimate exceeds FCC_AUTO_PROMPT_BUDGET")
+        if budget is not None:
+            if not re.fullmatch(r"[0-9]{1,12}", budget):
+                parser.error("FCC_AUTO_PROMPT_BUDGET must be a nonnegative integer (up to 12 digits)")
+            if estimate > int(budget):
+                parser.error("initial prompt estimate exceeds FCC_AUTO_PROMPT_BUDGET")
     fingerprint = hashlib.sha256(json.dumps([specs, os.getenv("FCC_ROUTE_ID", "local")]).encode()).hexdigest()
     flows = ROOT / ".flows"
     flows.mkdir(mode=0o700, parents=True, exist_ok=True)

@@ -63,6 +63,12 @@ with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, FCC_CLAUDE_MAX
     with patch.dict(quota.__globals__, ask_claude=lambda _: f"ok 30 {late}"):
         accounts["usage"]("a", root/"a")
     assert 4190 <= quota(True)["eta_seconds"]["claude"] <= 4210
+    predicted = root / (".forecast-" + accounts["slug"]("a"))
+    assert predicted.read_text().startswith(f"ok 30 {late} ")
+    os.utime(old, (now - 600, now - 600))
+    with patch.dict(quota.__globals__, ask_claude=lambda _: "unknown"):
+        accounts["usage"]("a", root/"a")
+    assert not predicted.exists() and not quota(True)["eta_seconds"]
     cache("a", f"ok 31 {late}")
     assert not quota(True)["eta_seconds"]
     for prefix, route in [("", "claude-auto"), ("codex:", "codex:auto")]:
