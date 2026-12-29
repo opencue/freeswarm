@@ -370,6 +370,9 @@ sweep_tests() {
   done
 }
 
+# No session was started for it: it does not count.
+not_counted() ( flock 9; for book in "$ROOT"/.tests-*; do [[ ! -f $book ]] || sed -i "/^$1\$/d" "$book"; done ) 9>> "$ROOT/.lock"
+
 # A test does not stand in the line of the jobs: its caller waits elsewhere too, or comes back.
 take_test() (  # SHA SECONDS → id
   flock 9
@@ -377,13 +380,15 @@ take_test() (  # SHA SECONDS → id
   (( $(running_jobs test) < max )) || { echo "[fcc-cloud] no place now: $max tests run already" >&2; exit 75; }
   # Each start costs the plan about 31,000 tokens, so a day has an end: something that starts tests again and again stops here.
   day=${FCC_CLOUD_TESTS_DAY:-300} book=$ROOT/.tests-$(date +%F); [[ $day =~ ^[0-9]+$ ]] || day=300
-  n=$(grep -c . "$book" 2>/dev/null); (( ${n:-0} < day )) || { echo "[fcc-cloud] no more tests today: all $day are used up (FCC_CLOUD_TESTS_DAY)" >&2; exit 75; }
+  touch "$book" && n=$(wc -l < "$book") || { echo "[fcc-cloud] cannot count the tests of today in $book" >&2; exit 96; }
+  (( n < day )) || { echo "[fcc-cloud] no more tests today: all $day are used up (FCC_CLOUD_TESTS_DAY)" >&2; exit 75; }
   id=$(printf '%s-test-%04x' "$(date +%m%d-%H%M%S)" $((RANDOM * 2 + RANDOM % 2)))
   mkdir "$ROOT/$id" || exit 96
   printf 'kind=test\nname=test\ncaller=%s\nsince=%s\nurl=%s\nstore=%s\ntree=%s\nbase=%s\naccess=read\nmodel=%s\nconfig=%s\ntime=%s\nstarted=%s\n' "$$" "$(since "$$")" "$url" \
     "$store" "$store/fcc-cloud/$id" "$1" "${FCC_CLOUD_TEST_MODEL:-haiku}" "$(profile)" \
     "$2" "$(date +%s)" > "$ROOT/$id/job"
-  echo "$id" >> "$book"; find "$ROOT" -maxdepth 1 -name '.tests-20*' -mtime +30 -delete
+  echo "$id" >> "$book" || { rm -rf -- "${ROOT:?}/$id"; exit 96; }
+  find "$ROOT" -maxdepth 1 -name '.tests-20*' -mtime +30 -delete
   echo "$id"
 ) 9>> "$ROOT/.lock"
 
@@ -406,7 +411,7 @@ cmd_test() {
   { job=$(test_commit "$id" "$sha" "$1" "$secs") && echo "job=$job" >> "$dir/job" && timeout 60 git push -q --no-verify "$url" "$job:refs/heads/fcc-cloud/$id" &&
     git update-ref "refs/remotes/origin/fcc-cloud/$id" "$job" &&
     git -c core.hooksPath=/dev/null worktree add -q -b "fcc-cloud/$id" "$store/fcc-cloud/$id" "$job"; } > "$dir/start.log" 2>&1 ||
-    { why_not "$id" >&2
+    { why_not "$id" >&2; not_counted "$id"
       # Only the branch that this job made: another computer may have had the same name.
       [[ -z $job ]] || timeout 30 git push -q --no-verify --force-with-lease="refs/heads/fcc-cloud/$id:$job" "$url" ":refs/heads/fcc-cloud/$id" 2>/dev/null
       if told=$(timeout 30 git ls-remote "$url" "refs/heads/fcc-cloud/$id" 2>/dev/null) && [[ -z $job || $told != "$job"* ]]; then forget "$id"
@@ -417,7 +422,7 @@ cmd_test() {
   # hold the place (7>&-).
   rc=0; ( flock 7; launch "$id" 7>&- ) 7>> "$ROOT/.start$((RANDOM % 3))" || rc=$?
   if (( rc )); then
-    why_not "$id" >&2; rm -f "$dir/queued"; ( cmd_clean "$id" ) > /dev/null 2>&1
+    why_not "$id" >&2; not_counted "$id"; rm -f "$dir/queued"; ( cmd_clean "$id" ) > /dev/null 2>&1
     (( rc == 75 )) && return 75; die "no cloud session was started"
   fi
   SECONDS=0 WATCHED=$id

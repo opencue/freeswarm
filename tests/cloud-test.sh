@@ -52,8 +52,12 @@ run -t; [[ $rc == 96 ]] && grep -q '^fcc-cloud: usage' "$tmp/err" || fail "no va
 git checkout -q file
 echo "ok: only commits that are on GitHub"
 
+count() { cat "$FCC_WORKER_DIR"/.cloud/.tests-20* | wc -l; }; used=$(count)
 touch "$tmp/refuse"; run true; [[ $rc == 96 ]] && grep -q 'not signed in' "$tmp/err" || fail "refused: $rc"; rm "$tmp/refuse"
 touch "$tmp/full"; run true; [[ $rc == 75 ]] || fail "no memory for the start: $rc"; rm "$tmp/full"
+[[ $(count) == "$used" ]] || fail "a test that did not start was counted: $used, then $(count)"
+book=$(ls "$FCC_WORKER_DIR"/.cloud/.tests-20*); mv "$book" "$tmp/book"; mkdir "$book"; run true; rmdir "$book"; mv "$tmp/book" "$book"
+[[ $rc == 96 ]] && grep -q 'cannot count' "$tmp/err" || fail "the day's count cannot be read: $rc $(cat "$tmp/err")"
 before=$SECONDS; run -t 2 'echo begun; sleep 60'; [[ $rc == 96 && $(cat "$tmp/out") == begun*"stopped after 2 s"* ]] && ! grep -q 'exit=' "$tmp/err" && (( SECONDS - before < 40 )) || fail "over its time: $rc $(cat "$tmp/out")"
 run 'head -c 5000100 /dev/zero | tr "\0" x; echo'; [[ $rc == 0 && $(head -n 1 "$tmp/out") == "[fcc-cloud] the first 101 bytes of the output are left out" ]] || fail "a long output: $rc $(head -c 200 "$tmp/out")"
 run 'exit 124'; [[ $rc == 124 ]] || fail "a 124 of its own: $rc"
