@@ -772,7 +772,7 @@ states = cache["states"]
 pool = sys.argv[3:]
 if cache.get("endpoint", "local") == os.environ["FCC_ROUTE_ID"] and all(states[m]["state"] == "ok" for m in pool):
     if sys.argv[2] == "write":
-        print(next((m for m in pool if "code" in m.lower()), pool[0]))
+        print(next((m for m in pool if "code" in m.lower()), ""))
     else:
         timed = [m for m in pool if isinstance(states[m].get("seconds"), (float, int)) and states[m]["seconds"] > 0]
         if timed:
