@@ -37,8 +37,10 @@ if "$bin/codex-free-swarm" doctor > "$tmp/doctor"; then fail 'doctor accepted mi
 grep -q onboarding "$tmp/doctor" && [[ ! -e $tmp/briefs && ! -e $HOME/.claude.json ]] || fail 'doctor side effects'
 printf '{"hasCompletedOnboarding":true,"oauthAccount":{"accountUuid":"private-id"},"projects":{"%s":{"hasTrustDialogAccepted":true}}}' "$repo" > "$HOME/.claude.json"
 "$bin/codex-free-swarm" doctor > "$tmp/doctor" || fail 'local preflight'
-git remote set-url origin https://notgithub.com/org/repo
-if FCC_CLOUD_ANY_REMOTE= "$bin/codex-free-swarm" doctor > "$tmp/doctor"; then fail 'false github origin'; fi
+for foreign in 'https://notgithub.com/org/repo' 'https://example.org?@github.com/org/repo' 'https://example.org#@github.com/org/repo'; do
+  git remote set-url origin "$foreign"
+  if FCC_CLOUD_ANY_REMOTE= "$bin/codex-free-swarm" doctor > "$tmp/doctor"; then fail 'false github origin'; fi
+done
 git remote set-url origin git@github.com:org/repo.git
 FCC_CLOUD_ANY_REMOTE= "$bin/codex-free-swarm" doctor > "$tmp/doctor" || fail 'ssh github origin'
 git remote set-url origin "$tmp/hub.git"

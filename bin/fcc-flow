@@ -505,7 +505,7 @@ def main():
         if args.supervise:
             quality.evidence_prompt(spec["task"])
             spec.update(supervise=True, publish=spec["name"] in shared)
-            if args.mode == "balanced" and spec["route"] == "auto":
+            if spec["access"] == "write" or (args.mode == "balanced" and spec["route"] == "auto"):
                 spec["classification"] = subprocess.check_output(
                     [WORKER, "_flow_classify", spec["access"]], input=spec["task"], text=True).strip()
                 if spec["classification"] == "visual" and spec["access"] == "write":
