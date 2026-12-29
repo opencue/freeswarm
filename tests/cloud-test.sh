@@ -257,10 +257,12 @@ profile() { mkdir -p "$tmp/p/$1/claude"; echo x > "$tmp/p/$1/claude/.credentials
 export FCC_CLAUDE_PROFILES="$tmp/p/*/claude"
 profile a other "$repo" true; profile b me "$repo" false; profile c me "$tmp" true; profile now me "$repo" false
 CLAUDE_CONFIG_DIR=$tmp/p/now/claude run true; [[ $rc == 0 && $(cat "$tmp/profile") == "$tmp/p/now/claude" ]] && ! grep -q 'does not know' "$tmp/err" || fail "nobody said yes: $(cat "$tmp/profile")"
-profile d me "$repo" true
+close_hosts; profile d me "$repo" true
 CLAUDE_CONFIG_DIR=$tmp/p/now/claude run true; [[ $rc == 0 && $(cat "$tmp/profile") == "$tmp/p/d/claude" ]] && grep -q 'does not know' "$tmp/err" || fail "the same account: $(cat "$tmp/profile" "$tmp/err")"
-profile b me "$repo" true
+close_hosts; profile b me "$repo" true
 CLAUDE_CONFIG_DIR=$tmp/p/b/claude run true; [[ $rc == 0 && $(cat "$tmp/profile") == "$tmp/p/b/claude" ]] || fail "its own yes: $(cat "$tmp/profile")"
+starts=$(wc -l < "$tmp/briefs"); CLAUDE_CONFIG_DIR=$tmp/p/d/claude run true; [[ $rc == 0 && $(wc -l < "$tmp/briefs") == "$starts" ]] || fail "another profile of the account opened a machine of its own"
+CLAUDE_CONFIG_DIR=$tmp/p/a/claude run true; [[ $rc == 0 && $(cat "$tmp/profile") == "$tmp/p/a/claude" ]] || fail "a machine of another account was used"
 run true; [[ $rc == 0 && $(cat "$tmp/profile") == none ]] || fail "no profile: $(cat "$tmp/profile")"
 echo "ok: the profile that knows the repository"
 
@@ -271,6 +273,7 @@ sleep 100 & running=$!; ( : ) & over=$!; wait "$over"
 at() { date -u -d "$1" +%Y%m%dT%H%M%S000Z; }
 account one other "$(at '1 minute')-$running"; account two me "$(at '2 minutes')-$over"
 account two me "$(at '3 hours ago')-$running"   # its number belongs to another program by now
+close_hosts
 run true; [[ $rc == 0 && $(cat "$tmp/profile") == "$tmp/p/a/claude" ]] && grep -q 'on the account one,' "$tmp/err" || fail "a running session first: $(cat "$tmp/profile" "$tmp/err")"
 close_hosts
 account two me "$(at '3 minutes')-$running"

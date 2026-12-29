@@ -76,6 +76,12 @@ PY
   [[ $found == "$now" ]] || echo "[fcc-cloud] this Claude profile does not know the folder yet: the same account starts it with $found" >&2
   printf '%s' "$found"
 }
+# Which account a profile is signed in to: a machine is shared by all profiles of it, and by no other account.
+whose() {  # CONFIG
+  python3 -I -c 'import hashlib, json, os, sys
+with open(os.path.join(sys.argv[1] or os.path.expanduser("~"), ".claude.json")) as f: a = json.load(f)["oauthAccount"]
+print(hashlib.sha256((a["accountUuid"] + str(a.get("organizationUuid"))).encode()).hexdigest()[:16])' "$1" 2> /dev/null || echo "profile:$1"
+}
 export GIT_TERMINAL_PROMPT=0
 umask 077   # an address of a repository can hold a token
 
@@ -171,7 +177,7 @@ launch() {  # ID → 0 started, 75 later, 1 refused
       fi
       if grep -aqE 'trust.{1,12}this.{1,12}(folder|repository)' "$dir/start.log"; then
         kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
-        if [[ $(get "$1" kind) == test ]]; then
+        if [[ -n $(get "$1" kind) ]]; then
           echo "Claude repository trust required: inspect the original repository in Claude, then run codex-free-swarm doctor before retrying" > "$dir/start.log"
         else
           echo "claude does not trust this folder yet: open claude once in $PWD and inspect the folder before deciding" > "$dir/start.log"
@@ -649,7 +655,7 @@ take_test() (  # attempt → test host new
   for h in "${machines[@]}"; do
     [[ ! -s $ROOT/$h/state ]] || continue
     n=${load[$h]:-0}
-    if [[ $(get "$h" url) == "$url" && $(get "$h" config) == "$config" && $(get "$h" model) == "$model" ]]; then
+    if [[ $(get "$h" url) == "$url" && $(get "$h" account) == "$account" && $(get "$h" model) == "$model" ]]; then
       (( n >= least )) || { least=$n; host=$h; }
     elif (( ! n )); then spare=$h; fi
   done
@@ -662,8 +668,8 @@ take_test() (  # attempt → test host new
       [[ ! -d $ROOT/$host && -z $(compgen -G "$ROOT/*-host-${host##*-}") ]] && break
     done
     mkdir "$ROOT/$host" && openssl genpkey -algorithm ed25519 -out "$ROOT/$host/key" 2> /dev/null &&
-      printf 'kind=host\nurl=%s\nstore=%s\ntree=%s\nbase=%s\nmodel=%s\nconfig=%s\nstarted=%s\nidle=%s\nlife=%s\nbeat=%s\n' \
-        "$url" "$store" "$store/fcc-cloud/$host" "$sha" "$model" "$config" "$(date +%s)" "$idle" "$life" "$beat" > "$ROOT/$host/job" || exit 96
+      printf 'kind=host\nurl=%s\nstore=%s\ntree=%s\nbase=%s\nmodel=%s\nconfig=%s\naccount=%s\nstarted=%s\nidle=%s\nlife=%s\nbeat=%s\n' \
+        "$url" "$store" "$store/fcc-cloud/$host" "$sha" "$model" "$config" "$account" "$(date +%s)" "$idle" "$life" "$beat" > "$ROOT/$host/job" || exit 96
   fi
   id=$(date +%m%d-%H%M%S)-test-$(openssl rand -hex 2)-${host##*-} || exit 96
   (( $1 )) || echo "$id" >> "$book" || exit 96
@@ -712,7 +718,7 @@ cmd_test() {
   local NO_RESULT=96 want="" secs=1800 url sha id dir job="" state rc told store nap="" begun=""
   local -A load=()
   local -a machines=()
-  local host new choice attempt session config asked seen sign model=${FCC_CLOUD_TEST_MODEL:-haiku} idle=${FCC_CLOUD_MACHINE_IDLE:-1200} life=${FCC_CLOUD_MACHINE_LIFE:-10800} beat=${FCC_CLOUD_MACHINE_BEAT:-120} per=${FCC_CLOUD_PER_MACHINE:-5}
+  local host new choice attempt session config account asked seen sign model=${FCC_CLOUD_TEST_MODEL:-haiku} idle=${FCC_CLOUD_MACHINE_IDLE:-1200} life=${FCC_CLOUD_MACHINE_LIFE:-10800} beat=${FCC_CLOUD_MACHINE_BEAT:-120} per=${FCC_CLOUD_PER_MACHINE:-5}
   [[ $idle =~ ^[1-9][0-9]*$ ]] || idle=1200
   [[ $life =~ ^[1-9][0-9]*$ ]] || life=10800
   [[ $beat =~ ^[1-9][0-9]*$ ]] || beat=120
@@ -741,7 +747,7 @@ cmd_test() {
   # Keep the session link first on stderr.
   local notes
   notes=$(profile 2>&1)
-  config=${notes##*$'\n'}; notes=${notes%"$config"}
+  config=${notes##*$'\n'}; notes=${notes%"$config"} account=$(whose "$config")
   for attempt in 0 1 2 3; do
     choice=$(take_test "$attempt") || return $?
     (( attempt )) || sweep_tests > /dev/null 2>&1 < /dev/null &   # beside the test: a GitHub that is slow for others does not hold it up
