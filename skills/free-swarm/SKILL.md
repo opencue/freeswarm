@@ -40,6 +40,12 @@ and only on request. Do not start a batch. Without tmux, use
 `FCC_SESSION_ID="$CODEX_THREAD_ID" fcc-worker hud` for a snapshot.
 Never use `top`, `stop all` or close another session's pane.
 
+For explicitly requested checkpointed dependencies, use the README flow
+format with `fcc-worker flow start ID plan.json` and `fcc-worker board --watch`.
+Keep each writable flow isolated. Default to economy; balanced/turbo require
+subscription authorization. Resume the same ID, manifest and mode rather
+than starting duplicate workers. Inspect uncertain writes manually.
+
 ## Start one without being asked
 
 Owner rule (2026-12-18): when a task needs **neither deep reasoning nor real
