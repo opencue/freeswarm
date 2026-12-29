@@ -52,7 +52,7 @@ if "multiple-authors" in prompt:
 if prompt.startswith("inspect"):
     assert "README.md changed" in prompt
 (w/"meta").write_text(("account=" if model in ("codex:auto", "claude-auto") else "model=") + model)
-edit = dict(type="item.completed", item=dict(type="file_change", changes=[dict(path="README.md")]))
+edit = dict(type="item.completed", item=dict(type="file_change", status="completed", changes=[dict(path="README.md")]))
 events = json.dumps(edit) + "\n" if opt("-a") == "write" else ""
 (w/"out.json").write_text(events + json.dumps(dict(type="result", result=result)))
 if prompt == "hold":
@@ -97,6 +97,8 @@ with tempfile.TemporaryDirectory() as temp:
     run("resume", "docs")
     run("resume", "docs")
     assert (root/"calls").read_text().splitlines() == ["write a/one", "read b/two"] * 2 + ["read a/one"]
+    (base/"work/README.md").write_text("unexpected edit")
+    run("resume", "docs", rc=1)
     manifest(dict(name="x", task="retry"), dict(name="y", task="inspect", after=["x"]))
     run("resume", "docs", rc=2)
     run("start", "retry", rc=1)
