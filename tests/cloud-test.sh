@@ -86,6 +86,11 @@ echo "ok: output, exit code, reuse and signatures"
   [[ $rc == 0 ]] || fail "private tmp"
   run "test ! -e /tmp/$host && ! pgrep -f '^daemon-$host '"
   [[ $rc == 0 && ! -e /tmp/$host ]] && ! pgrep -f "^daemon-$host " > /dev/null || fail "a file or process stayed"
+  # The settings of the machine are each test's own, and no two have the same process numbers.
+  run "test ! -e /etc/$host && touch /etc/$host && echo \$\$"; first=$(cat "$tmp/out")
+  [[ $rc == 0 && ! -e /etc/$host ]] || fail "private /etc: $rc $(cat "$tmp/out" "$tmp/err")"
+  run "test ! -e /etc/$host && echo \$\$"
+  (( rc == 0 && $(cat "$tmp/out") > first + 10000 )) || fail "a setting stayed, or the same process numbers: $rc $first $(cat "$tmp/out" "$tmp/err")"
 
 echo two > file; run true; [[ $rc == 96 ]] && grep -q 'commit first' "$tmp/err" || fail "uncommitted: $rc"
 git commit -qam second; run true; [[ $rc == 96 ]] && grep -q 'push first' "$tmp/err" || fail "unpushed: $rc"

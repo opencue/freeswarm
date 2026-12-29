@@ -321,7 +321,12 @@ if timeout 600 flock "$repo/fcc-cloud.lock" git --git-dir="$repo" -c gc.auto=0 -
   ! gone || exit 1
   end=$((SECONDS + secs))
   if (( isolated )); then
-    runner=(unshare --mount --pid --fork --kill-child --mount-proc bash -c 'mount --bind "$1" /tmp && export TMPDIR=/tmp || exit 96; bash -c "$2"; exit $?' bash "$work/tmp" "$cmd")
+    # /etc of its own: two tests that make the same user at once do not meet, and the next test begins with the machine as it was.
+    # Process numbers of its own: programs name their temporary files by them, also in folders that the tests share (/home).
+    runner=(unshare --mount --pid --fork --kill-child --mount-proc bash -c '
+      cp -a /etc "$1/etc" && mount --bind "$1/etc" /etc && mount --bind "$1/tmp" /tmp && export TMPDIR=/tmp || exit 96
+      { echo $(($3 * 20000 % $(cat /proc/sys/kernel/pid_max))) > /proc/sys/kernel/ns_last_pid; } 2> /dev/null
+      bash -c "$2"; exit $?' bash "$work" "$cmd" "$number")
   else runner=(bash -c "$cmd"); fi
   setsid "${runner[@]}" < /dev/null & run=$!
   ( while :; do   # its time is over, or the caller has gone and taken the branch with him
