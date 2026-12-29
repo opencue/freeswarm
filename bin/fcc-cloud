@@ -679,7 +679,7 @@ take_test() (  # attempt → test host new
   mkdir "$ROOT/$id" &&
     printf 'kind=test\nname=test\ncaller=%s\nsince=%s\nurl=%s\nstore=%s\nbase=%s\ntime=%s\nstarted=%s\nhost=%s\n' \
       "$$" "$(since "$$")" "$url" "$store" "$sha" "$secs" "$(date +%s)" "$host" > "$ROOT/$id/job" || exit 96
-  find "$ROOT" -maxdepth 1 -name '.tests-20*' -mtime +30 -delete
+  find "$ROOT" -maxdepth 1 \( -name '.tests-20*' -o -name '.tokens-20*' \) -mtime +30 -delete
   echo "$id $host $new"
 ) 9>> "$ROOT/.lock"
 
@@ -724,6 +724,9 @@ room() {
   (( n < limit ))
 }
 
+# What the test machines have used today. Each line is a machine's sum so far, so the highest of each machine counts.
+day_tokens() { awk '$2 + 0 > most[$1] { most[$1] = $2 + 0 } END { for (h in most) n += most[h]; printf "%d", n }' "$ROOT/.tokens-$(date +%F)" 2> /dev/null || echo 0; }
+
 cmd_test() {
   local NO_RESULT=96 want="" secs=1800 url sha id dir job="" state rc told store nap="" begun=""
   local -A load=()
@@ -743,6 +746,7 @@ cmd_test() {
     ( flock 9; look
       echo "$told of $(day_limit) tests started today"
       echo "$open machines open, $tests tests on them"
+      echo "$(day_tokens) tokens used by the machines today"
     ) 9>> "$ROOT/.lock"
     sweep_tests > /dev/null 2>&1
     return
@@ -827,6 +831,8 @@ cmd_test() {
     git --git-dir="$store" cat-file blob "refs/fcc-cloud/$id:log" > "$dir/log" 2>/dev/null; then
     < "$dir/log" LC_ALL=C tr -d '\000-\010\013-\037\177'
     echo "[fcc-cloud] ${sha:0:12} exit=$rc ($(sed -nE 's/^seconds=([0-9]+)$/\1/p' <<< "$told") s in the cloud, test $(sed -nE 's/^number=([0-9]+)$/\1/p' <<< "$told") of this machine, $(grep -xE 'USAGE( [a-z_]+=[0-9]+)+' <<< "$told"))" >&2
+    grep -xE 'USAGE( [a-z_]+=[0-9]+)+' <<< "$told" |
+      awk -F'[ =]' -v host="$host" '{ for (i = 2; i < NF; i += 2) if ($i != "messages") n += $(i + 1); printf "%s %d\n", host, n }' >> "$ROOT/.tokens-$(date +%F)"
   else
     git --git-dir="$store" cat-file blob "refs/fcc-cloud/$id:log" 2>/dev/null | LC_ALL=C tr -d '\000-\010\013-\037\177'
     rc=96; echo "[fcc-cloud] no answer from https://claude.ai/code/$(get "$id" session): no result" >&2
@@ -922,4 +928,4 @@ case ${1:-} in
   doctor) cmd_doctor ;;
   status) cmd_status ;;
   *) sed -n '2,17p' "$0"; exit 2 ;;
-esac
+esac; exit   # read at once: the file may be replaced while a test runs

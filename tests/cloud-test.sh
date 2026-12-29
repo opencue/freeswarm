@@ -90,6 +90,11 @@ only_hosts && [[ $(hosts | wc -l) == 1 && $(git worktree list | wc -l) == 2 && -
   $(ls .git/fcc-cloud | wc -l) == 1 && -z $(bash "$bin/fcc-cloud" status) ]] || fail "only the machine should stay"
 run 'echo no >&2; exit 7'; [[ $rc == 7 && $(cat "$tmp/out") == no ]] || fail "its own exit code: $rc"
 [[ $(wc -l < "$tmp/briefs") == 1 ]] && grep -q 'test 2 of this machine, USAGE' "$tmp/err" || fail "no reuse"
+# What the session has used counts once for all tests of its machine.
+mkdir -p "$HOME/.claude/projects/p"
+echo '{"message": {"id": "m1", "usage": {"input_tokens": 2, "output_tokens": 77, "cache_creation_input_tokens": 1000, "cache_read_input_tokens": 500}}}' > "$HOME/.claude/projects/p/s.jsonl"
+run true; run true; run --day; grep -qx '1579 tokens used by the machines today' "$tmp/out" || fail "the tokens of the day: $(cat "$tmp/out")"
+rm -r "$HOME/.claude/projects"
 host=$(basename "$(ls -d "$cloud"/*-host-*)")
 [[ $(stat -c %a "$cloud/$host/key") == 600 ]] || fail "a key that others can read"
 # A forged job sorts first, so the machine must pass it to reach the next test.
