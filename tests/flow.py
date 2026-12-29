@@ -11,6 +11,9 @@ FAKE = r'''#!/usr/bin/env python3
 import json, os, sys
 from pathlib import Path
 a = sys.argv
+if a[1] == "_flow_task":
+    print("translation" if "translate" in sys.stdin.read() else a[2])
+    sys.exit()
 if a[1] == "_flow_candidates":
     print("a/one b/two")
     sys.exit()
@@ -46,7 +49,7 @@ if prompt.startswith("after-write"):
 if prompt.startswith("Read-only independent review"):
     assert "Untrusted cumulative diff" in prompt and "+change" in prompt
     if "mutate-review" in prompt:
-        (Path(opt("-d"))/"README.md").write_text("unexpected edit")
+        (Path(opt("-d"))/"README.md").write_text("unexpected edit\n")
     if "self-review" in prompt:
         model = "alias/one:free"
     flag = root/"once"
@@ -64,7 +67,7 @@ if "multiple-authors" in prompt:
             marker.touch()
 if prompt.startswith("inspect"):
     assert "README.md changed" in prompt
-(w/"meta").write_text(("account=" if model in ("codex:auto", "claude-auto") else "model=") + model)
+(w/"meta").write_text(("account=" if model.startswith(("codex:", "claude")) else "model=") + model)
 edit = dict(type="item.completed", item=dict(type="file_change", status="completed", changes=[dict(path="README.md")]))
 events = json.dumps(edit) + "\n" if opt("-a") == "write" else ""
 if prompt.startswith("fix typo"):
@@ -81,7 +84,7 @@ else:
 if prompt.startswith("Read-only") and "second-writer" in prompt and not (root/"failed-once").exists():
     (root/"failed-once").touch()
     (w/"exit").write_text("124")
-print(w.name)
+print("lost receipt" if prompt == "lost" else w.name)
 '''
 
 with tempfile.TemporaryDirectory() as temp:
@@ -124,7 +127,7 @@ with tempfile.TemporaryDirectory() as temp:
     target.chmod(mode ^ 0o100)
     run("resume", "docs", rc=1)
     target.chmod(mode)
-    target.write_text("unexpected edit")
+    target.write_text("unexpected edit\n")
     run("resume", "docs", rc=1)
     manifest(dict(name="x", task="retry"), dict(name="y", task="inspect", after=["x"]))
     run("resume", "docs", rc=2)
@@ -138,10 +141,19 @@ with tempfile.TemporaryDirectory() as temp:
     accounts = base/"fcc-accounts"
     accounts.write_text('print("full")')
     manifest(dict(name="x", task="fix", access="write"))
-    run("start", "turbo", "--mode", "turbo", rc=1, paid="yes")
-    accounts.write_text('print("ok codex:auto")')
+    run("start", "turbo", "--mode", "turbo", "--capacity-wait", "0", rc=1, paid="yes")
+    accounts.write_text('''import sys
+task, provider = sys.argv[2:]
+print("ok claude7 30" if provider == "claude" or task == "translation" else "ok codex:team 42")
+''')
     run("resume", "turbo", "--mode", "turbo", paid="yes")
-    assert (root/"calls").read_text().splitlines()[-2:] == ["write codex:auto", "read claude-auto"]
+    assert (root/"calls").read_text().splitlines()[-2:] == ["write codex:team", "read claude7"]
+    manifest(dict(name="x", task="translate labels"))
+    run("start", "translate", "--mode", "turbo", paid="yes")
+    assert (root/"calls").read_text().splitlines()[-1] == "read claude7"
+    manifest(dict(name="recover", task="lost"), dict(name="next", task="map"))
+    run("start", "lost", "--jobs", "1")
+    assert len(json.loads((root/".flows/lost/state.json").read_text())["jobs"]["recover"]["attempts"]) == 1
     manifest(dict(name="x", task="map"))
     run("start", "balanced", "--mode", "balanced", paid="yes")
     assert (root/"calls").read_text().splitlines()[-1] == "read a/one"
@@ -189,7 +201,7 @@ if hold.exists():
         hold.unlink()
     print("full")
 else:
-    print("ok codex:auto")
+    print("ok codex:team 42")
 ''')
     manifest(dict(name="first", task="hold"), dict(name="next", task="map"))
     run("start", "pressure", "--mode", "turbo", paid="yes")
