@@ -115,7 +115,7 @@ echo "ok: output, exit code, reuse and signatures"
   # The machine is as it was for each test, and no two have the same process numbers.
   first=0
   for _ in 1 2; do
-    run "for d in etc home root usr opt var run srv mnt dev/shm; do test ! -e /\$d/$host && touch /\$d/$host || exit 9; done; ! touch /$host 2> /dev/null || exit 8; stat -c %a /root >&2; echo \$\$"
+    run "for d in etc home root usr opt var run srv mnt dev/shm; do test ! -e /\$d/$host && touch /\$d/$host || exit 9; done; ! touch /$host 2> /dev/null && ! touch /dev/$host 2> /dev/null || exit 8; stat -c %a /root >&2; echo \$\$"
     [[ $rc == 0 && -z $(ls -d /{etc,home,root,usr,opt,var,run,srv,mnt,dev/shm}/"$host" 2>/dev/null) ]] && grep -qx "$(stat -c %a /root)" "$tmp/out" &&
       (( $(tail -n1 "$tmp/out") > first + 10000 )) || fail "a change stayed, or the same process numbers: $rc $first $(cat "$tmp/out" "$tmp/err")"
     first=$(tail -n1 "$tmp/out")

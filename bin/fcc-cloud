@@ -456,6 +456,7 @@ mkdir "$1/view" && mount -t tmpfs tmpfs "$1/view" && mkdir "$1/view/${1##*/}" "$
   mount --bind "$FCC_CLOUD_CACHE" "$1/view/cache" && mount --rbind "$1/view" "${1%/*}" && mount -o remount,bind,ro / || exit 96
 [ ! -d "$1/tree" ] || cd "$1/tree" || exit 96
 mount --bind "$1/tmp" /tmp && export TMPDIR=/tmp && mount -t tmpfs -o mode=1777,size=75% tmpfs /dev/shm || exit 96
+! mountpoint -q /dev || mount -o remount,bind,ro /dev || exit 96   # its devices still work
 { echo $(($3 * 20000 % $(cat /proc/sys/kernel/pid_max))) > /proc/sys/kernel/ns_last_pid; } 2> /dev/null
 touch "$1/ready"
 bash -c "$2"; exit $?
@@ -810,7 +811,8 @@ cmd_test() {
       # A machine without a sign of life for minutes is gone, and its tests with it.
       if [[ -n $begun ]] && (( SECONDS - asked >= beat / 2 )); then
         asked=$SECONDS
-        if told=$(timeout 30 git ls-remote "$url" "refs/heads/fcc-cloud/$host" 2>/dev/null) && [[ $told != "$sign" ]]; then sign=$told seen=$SECONDS; fi
+        # When GitHub does not answer, that says nothing about the machine.
+        told=$(timeout 30 git ls-remote "$url" "refs/heads/fcc-cloud/$host" 2>/dev/null) && [[ $told == "$sign" ]] || sign=$told seen=$SECONDS
         (( SECONDS - seen < 4 * beat )) || { state=lost; echo lost > "$ROOT/$host/state"; break 2; }
       fi
       if [[ -z $begun ]] && { (( SECONDS >= ${FCC_CLOUD_TEST_WAIT:-420} )) || [[ -s $ROOT/$host/state ]] ||
@@ -833,13 +835,13 @@ cmd_test() {
   done
   told=$(git --git-dir="$store" log -1 --no-show-signature --format=%b "refs/fcc-cloud/$id" 2>/dev/null)
   rc=$(sed -nE 's/^exit=(0|[1-9][0-9]{0,2})$/\1/p' <<< "$told")
+  grep -xE 'USAGE( [a-z_]+=[0-9]+)+' <<< "$told" |
+    awk -F'[ =]' -v host="$host" '{ for (i = 2; i < NF; i += 2) if ($i != "messages") n += $(i + 1); printf "%s %d\n", host, n }' >> "$ROOT/.tokens-$(date +%F)"
   if [[ $rc =~ ^[0-9]+$ && $state == $( (( rc )) && echo failed || echo done) ]] && (( rc < 256 )) && [[ $(sed -n 's/^head=//p' <<< "$told") == "$sha" ]] &&
     [[ $(git --git-dir="$store" log -1 --no-show-signature --format='%P %s' "refs/fcc-cloud/$id~1") == "$job FCC-CLOUD $id started" ]] &&
     git --git-dir="$store" cat-file blob "refs/fcc-cloud/$id:log" > "$dir/log" 2>/dev/null; then
     < "$dir/log" LC_ALL=C tr -d '\000-\010\013-\037\177'
     echo "[fcc-cloud] ${sha:0:12} exit=$rc ($(sed -nE 's/^seconds=([0-9]+)$/\1/p' <<< "$told") s in the cloud, test $(sed -nE 's/^number=([0-9]+)$/\1/p' <<< "$told") of this machine, $(grep -xE 'USAGE( [a-z_]+=[0-9]+)+' <<< "$told"))" >&2
-    grep -xE 'USAGE( [a-z_]+=[0-9]+)+' <<< "$told" |
-      awk -F'[ =]' -v host="$host" '{ for (i = 2; i < NF; i += 2) if ($i != "messages") n += $(i + 1); printf "%s %d\n", host, n }' >> "$ROOT/.tokens-$(date +%F)"
   else
     git --git-dir="$store" cat-file blob "refs/fcc-cloud/$id:log" 2>/dev/null | LC_ALL=C tr -d '\000-\010\013-\037\177'
     rc=96; echo "[fcc-cloud] no answer from https://claude.ai/code/$(get "$id" session): no result" >&2
