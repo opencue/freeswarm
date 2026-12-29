@@ -2,6 +2,8 @@
 # fcc-worker test: one command in a cloud session, its output and exit code back. Claude is a fake that does what the brief
 # says in a clone of its own, GitHub a local repository: no network, no model.
 set -euo pipefail
+# The machines set up networks: in one that goes with this test.
+[[ -n ${CLOUD_TEST_NET:-} ]] || ! unshare --net true 2> /dev/null || CLOUD_TEST_NET=1 exec unshare --net bash "$0"
 bin=$(realpath "$(dirname "$0")/../bin") worker=$(realpath "$(dirname "$0")/../bin/fcc-worker")
 # The fake remote must be the same folder inside a test, which has its own /tmp, /var and home.
 tmp=$(mktemp -d /cloud-test.XXXXXX)
@@ -43,7 +45,7 @@ waiting() {
 run() { rc=0; "$worker" test "$@" > "$tmp/out" 2> "$tmp/err" || rc=$?; }
 
 # Without it a machine takes one test only, and most of what follows is about sharing it.
-unshare --mount --pid --fork --kill-child --mount-proc true || fail "this test needs unshare: run it as root, for example in a cloud session"
+unshare --mount --net --pid --fork --kill-child --mount-proc true || fail "this test needs unshare: run it as root, for example in a cloud session"
 
 git init -q --bare "$tmp/hub.git"; git -C "$tmp/hub.git" config uploadpack.allowAnySHA1InWant true
 repo=$tmp/repo; git init -q "$repo"; cd "$repo"
@@ -112,6 +114,7 @@ echo "ok: output, exit code, reuse and signatures"
     first=$(tail -n1 "$tmp/out")
   done
   run "touch \$FCC_CLOUD_CACHE/$host"; run "rm \$FCC_CLOUD_CACHE/$host"; [[ $rc == 0 ]] || fail "the shared folder: $rc $(cat "$tmp/out")"
+  run 'ls /fcc-cloud ../..; git status --short'; [[ $rc == 0 && $(sort -u "$tmp/out" | grep -c .) == 4 ]] && ! grep -q -- -host- "$tmp/out" || fail "it sees the folders of others: $(cat "$tmp/out")"
   # Two at once with the same port, on one machine.
   port='import socket, time; s = socket.socket(); s.bind(("", 8765)); s.listen(); socket.create_connection(("127.0.0.1", 8765)); time.sleep(9)'
   for n in 1 2; do "$worker" test "python3 -c '$port'" > "$tmp/out$n" 2> "$tmp/err$n" & eval "p$n=$!"; done
@@ -226,6 +229,16 @@ wait "$pid" && wait "$second" || fail "without unshare: $(cat "$tmp/err1" "$tmp/
 [[ $(wc -l < "$tmp/briefs") == $((starts + 2)) && $(cat "$tmp"/err[12] | grep -c 'test 1 of this machine') == 2 ]] && (( SECONDS - before < 24 )) ||
   fail "two tests on a machine that cannot keep them apart: $((SECONDS - before)) s $(cat "$tmp/err1" "$tmp/err2")"
 rm "$tmp/unshare"; close_hosts
+# A machine without memory for a second test: that one goes to another machine. One that was opened for one test gets no second.
+printf '#!/bin/sh\ncase "$*" in *MemAvailable*) echo 0 ;; *) exec %s "$@" ;; esac\n' "$(command -v awk)" > "$tmp/awk"; chmod +x "$tmp/awk"
+for per in 2 1; do
+  FCC_CLOUD_PER_MACHINE=$per "$worker" test 'sleep 40' > /dev/null 2> "$tmp/err1" & pid=$!
+  soon 'grep -q "has begun there" "$tmp/err1"' || fail "it did not start: $(cat "$tmp/err1")"
+  before=$SECONDS; FCC_CLOUD_TEST_WARM=4 run true
+  [[ $rc == 0 && $(hosts | wc -l) == 2 ]] && kill -0 "$pid" && (( SECONDS - before < 30 )) || fail "a full machine, $per: $rc after $((SECONDS - before)) s $(cat "$tmp/err")"
+  kill "$pid"; wait "$pid" 2>/dev/null || true; soon only_hosts || fail "a stopped test left something"; close_hosts
+done
+rm "$tmp/awk"
 echo "ok: tests kept apart, or alone"
 
 # The machine of a running test is gone: its caller does not wait until the time of the test is over.

@@ -449,6 +449,10 @@ for d in etc home root usr opt var run srv; do
   mkdir -p "$1/over/$d" "$1/over/.$d" && chmod --reference="/$d" "$1/over/$d" && chown --reference="/$d" "$1/over/$d" &&
     mount -t overlay overlay -o "lowerdir=/$d,upperdir=$1/over/$d,workdir=$1/over/.$d" "/$d" || exit 96
 done
+# Of the folders of the tests it sees its own and the shared one.
+mkdir "$1/view" && mount -t tmpfs tmpfs "$1/view" && mkdir "$1/view/${1##*/}" "$1/view/cache" && mount --bind "$1" "$1/view/${1##*/}" &&
+  mount --bind "$FCC_CLOUD_CACHE" "$1/view/cache" && mount --rbind "$1/view" "${1%/*}" || exit 96
+[ ! -d "$1/tree" ] || cd "$1/tree" || exit 96
 mount --bind "$1/tmp" /tmp && export TMPDIR=/tmp && mount -t tmpfs -o mode=1777,size=75% tmpfs /dev/shm || exit 96
 { echo $(($3 * 20000 % $(cat /proc/sys/kernel/pid_max))) > /proc/sys/kernel/ns_last_pid; } 2> /dev/null
 touch "$1/ready"
@@ -485,12 +489,12 @@ if os.fork() == 0:
 sys.exit(os.waitstatus_to_exitcode(os.wait()[1]))
 NET
 apart=
-mkdir -p "$home/try/tmp"
+mkdir -p "$base/$host-try/tmp"   # beside the others, as a test is
 { echo 1 > /proc/sys/net/ipv4/ip_forward && /usr/sbin/iptables -w -t nat -A POSTROUTING -s "10.$net.0.0/16" ! -d "10.$net.0.0/16" -j MASQUERADE &&
   { [[ -z $proxy ]] || { echo 1 > /proc/sys/net/ipv4/conf/all/route_localnet &&
     /usr/sbin/iptables -w -t nat -A PREROUTING -s "10.$net.0.0/16" -p tcp -m addrtype --dst-type LOCAL --dport "$proxy" -j DNAT --to-destination "127.0.0.1:$proxy"; }; }; } &&
-  bash "$home/apart" "$home/try" 'timeout 30 git ls-remote origin HEAD > /dev/null' 0 && apart=$home/apart
-rm -rf "$home/try"
+  bash "$home/apart" "$base/$host-try" 'timeout 30 git ls-remote origin HEAD > /dev/null' 0 && apart=$home/apart
+rm -rf "$base/$host-try"
 declare -A seen jobs
 count=0 last=0 start=0 beat=0 own=$(git rev-parse HEAD) sent=
 # The callers see by a new commit on this branch that the machine is still there.
@@ -650,13 +654,12 @@ take_test() (  # attempt → test host new
     n=$(touch "$book" && wc -l < "$book") || { echo "[fcc-cloud] cannot count the tests of today in $book" >&2; exit 96; }
     (( n < day )) || { echo "[fcc-cloud] no more tests today: all $day are used up (more: fcc-worker test --day N)" >&2; exit 75; }
   fi
-  limit=${FCC_CLOUD_MACHINES:-5} least=$per host="" spare="" new=0
-  [[ $limit =~ ^[1-9][0-9]*$ ]] || limit=5
+  least=$per host="" spare="" new=0
   for h in "${machines[@]}"; do
-    [[ ! -s $ROOT/$h/state ]] || continue
-    n=${load[$h]:-0}
+    [[ ! -s $ROOT/$h/state && " $avoid " != *" $h "* ]] || continue
+    n=${load[$h]:-0} most=$(get "$h" per)
     if [[ $(get "$h" url) == "$url" && $(get "$h" account) == "$account" && $(get "$h" model) == "$model" ]]; then
-      (( n >= least )) || { least=$n; host=$h; }
+      (( n >= least || n >= ${most:-5} )) || { least=$n; host=$h; }
     elif (( ! n )); then spare=$h; fi
   done
   if [[ -z $host ]] || (( least >= 2 && open < limit )); then
@@ -668,8 +671,8 @@ take_test() (  # attempt → test host new
       [[ ! -d $ROOT/$host && -z $(compgen -G "$ROOT/*-host-${host##*-}") ]] && break
     done
     mkdir "$ROOT/$host" && openssl genpkey -algorithm ed25519 -out "$ROOT/$host/key" 2> /dev/null &&
-      printf 'kind=host\nurl=%s\nstore=%s\ntree=%s\nbase=%s\nmodel=%s\nconfig=%s\naccount=%s\nstarted=%s\nidle=%s\nlife=%s\nbeat=%s\n' \
-        "$url" "$store" "$store/fcc-cloud/$host" "$sha" "$model" "$config" "$account" "$(date +%s)" "$idle" "$life" "$beat" > "$ROOT/$host/job" || exit 96
+      printf 'kind=host\nurl=%s\nstore=%s\ntree=%s\nbase=%s\nmodel=%s\nconfig=%s\naccount=%s\nstarted=%s\nidle=%s\nlife=%s\nbeat=%s\nper=%s\n' \
+        "$url" "$store" "$store/fcc-cloud/$host" "$sha" "$model" "$config" "$account" "$(date +%s)" "$idle" "$life" "$beat" "$per" > "$ROOT/$host/job" || exit 96
   fi
   id=$(date +%m%d-%H%M%S)-test-$(openssl rand -hex 2)-${host##*-} || exit 96
   (( $1 )) || echo "$id" >> "$book" || exit 96
@@ -714,15 +717,23 @@ busy_elsewhere() {
   return 1
 }
 
+# May another machine be opened?
+room() {
+  local d n=0
+  for d in "$ROOT"/*-host-*/; do [[ ! -d $d || -s $d/state ]] || n=$((n + 1)); done
+  (( n < limit ))
+}
+
 cmd_test() {
   local NO_RESULT=96 want="" secs=1800 url sha id dir job="" state rc told store nap="" begun=""
   local -A load=()
   local -a machines=()
-  local host new choice attempt session config account asked seen sign model=${FCC_CLOUD_TEST_MODEL:-haiku} idle=${FCC_CLOUD_MACHINE_IDLE:-1200} life=${FCC_CLOUD_MACHINE_LIFE:-10800} beat=${FCC_CLOUD_MACHINE_BEAT:-120} per=${FCC_CLOUD_PER_MACHINE:-5}
+  local host new choice attempt session config account asked seen sign model=${FCC_CLOUD_TEST_MODEL:-haiku} idle=${FCC_CLOUD_MACHINE_IDLE:-1200} life=${FCC_CLOUD_MACHINE_LIFE:-10800} beat=${FCC_CLOUD_MACHINE_BEAT:-120} per=${FCC_CLOUD_PER_MACHINE:-5} limit=${FCC_CLOUD_MACHINES:-5} avoid="" warm=${FCC_CLOUD_TEST_WARM:-45}
   [[ $idle =~ ^[1-9][0-9]*$ ]] || idle=1200
   [[ $life =~ ^[1-9][0-9]*$ ]] || life=10800
   [[ $beat =~ ^[1-9][0-9]*$ ]] || beat=120
   [[ $per =~ ^[1-9][0-9]*$ ]] || per=5
+  [[ $limit =~ ^[1-9][0-9]*$ ]] || limit=5
   if [[ ${1:-} == --day && $# -le 2 && ${2:-0} =~ ^[0-9]{1,6}$ ]]; then
     # Renamed into place: a test that starts meanwhile never reads half a number.
     [[ -z ${2:-} ]] || { mkdir -p "$ROOT" && echo "$2" > "$ROOT/.day.$$" && mv -f "$ROOT/.day.$$" "$ROOT/.day"; } || die "the number could not be kept in $ROOT/.day"
@@ -792,10 +803,11 @@ cmd_test() {
         (( SECONDS - seen < 4 * beat )) || { state=lost; echo lost > "$ROOT/$host/state"; break 2; }
       fi
       if [[ -z $begun ]] && { (( SECONDS >= ${FCC_CLOUD_TEST_WAIT:-420} )) || [[ -s $ROOT/$host/state ]] ||
-          { [[ -e $ROOT/$host/up ]] && (( SECONDS >= ${FCC_CLOUD_TEST_WARM:-45} )) && ! busy_elsewhere; }; }; then
+          { [[ -e $ROOT/$host/up ]] && (( SECONDS >= warm )) && { ! busy_elsewhere || { (( SECONDS >= 2 * warm )) && room; }; }; }; }; then
         # The lease and the machine's started push race. Only one can win.
         if withdraw; then
-          # A machine that is only full goes on; one that says nothing is given up.
+          # A machine that is only full goes on, without this test; one that says nothing is given up.
+          avoid+=" $host"
           busy_elsewhere || { echo lost > "$ROOT/$host/state"; ( FCC_CLOUD_OWN=""; cmd_clean "$host" ) > /dev/null 2>&1; }
           (( attempt < 3 )) && continue 2
           die "no answer from https://claude.ai/code/$session: no result"
