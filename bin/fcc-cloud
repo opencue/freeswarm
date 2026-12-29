@@ -650,10 +650,10 @@ take_test() (  # attempt → test host new
   max=${FCC_CLOUD_TESTS:-25}; [[ $max =~ ^[1-9][0-9]*$ ]] || max=25
   (( tests < max )) || { echo "[fcc-cloud] no place now: $max tests run already" >&2; exit 75; }
   day=$(day_limit) book=$ROOT/.tests-$(date +%F)
-  if (( ! $1 )); then
-    n=$(touch "$book" && wc -l < "$book") || { echo "[fcc-cloud] cannot count the tests of today in $book" >&2; exit 96; }
-    (( n < day )) || { echo "[fcc-cloud] no more tests today: all $day are used up (more: fcc-worker test --day N)" >&2; exit 75; }
-  fi
+  # What costs is a new machine: a test that opens one for its second try counts once more.
+  told=$(touch "$book" && wc -l < "$book") || { echo "[fcc-cloud] cannot count the tests of today in $book" >&2; exit 96; }
+  spent() { (( told < day )) || { echo "[fcc-cloud] no more tests today: all $day are used up (more: fcc-worker test --day N)" >&2; exit 75; }; }
+  (( $1 )) || spent
   least=$per host="" spare="" new=0
   for h in "${machines[@]}"; do
     [[ ! -s $ROOT/$h/state && " $avoid " != *" $h "* ]] || continue
@@ -663,6 +663,7 @@ take_test() (  # attempt → test host new
     elif (( ! n )); then spare=$h; fi
   done
   if [[ -z $host ]] || (( least >= 2 && open < limit )); then
+    spent
     (( open < limit )) || { [[ -n $spare ]] && echo lost > "$ROOT/$spare/state"; } ||
       { echo "[fcc-cloud] no place now: $open machines open" >&2; exit 75; }
     new=1
@@ -675,7 +676,7 @@ take_test() (  # attempt → test host new
         "$url" "$store" "$store/fcc-cloud/$host" "$sha" "$model" "$config" "$account" "$(date +%s)" "$idle" "$life" "$beat" "$per" > "$ROOT/$host/job" || exit 96
   fi
   id=$(date +%m%d-%H%M%S)-test-$(openssl rand -hex 2)-${host##*-} || exit 96
-  (( $1 )) || echo "$id" >> "$book" || exit 96
+  (( $1 && ! new )) || echo "$id" >> "$book" || exit 96
   mkdir "$ROOT/$id" &&
     printf 'kind=test\nname=test\ncaller=%s\nsince=%s\nurl=%s\nstore=%s\nbase=%s\ntime=%s\nstarted=%s\nhost=%s\n' \
       "$$" "$(since "$$")" "$url" "$store" "$sha" "$secs" "$(date +%s)" "$host" > "$ROOT/$id/job" || exit 96
@@ -765,8 +766,9 @@ cmd_test() {
   config=${notes##*$'\n'}; notes=${notes%"$config"} account=$(whose "$config")
   for attempt in 0 1 2 3; do
     choice=$(take_test "$attempt") || return $?
-    (( attempt )) || sweep_tests > /dev/null 2>&1 < /dev/null &   # beside the test: a GitHub that is slow for others does not hold it up
     read -r id host new <<< "$choice"
+    # Beside the test: a GitHub that is slow for others does not hold it up. A new machine may have taken the place of another.
+    (( attempt && ! new )) || sweep_tests > /dev/null 2>&1 < /dev/null &
     dir=$ROOT/$id; export FCC_CLOUD_OWN=$id
     trap 'trap "" INT TERM HUP; [[ -z $nap ]] || kill "$nap" 2>/dev/null; setsid -f bash -c '"'"'for _ in 1 2 3; do ! bash "$0" clean "$1" || break; sleep 3; done'"'"' "$0" "$id" > /dev/null 2>&1 < /dev/null; exit 143' INT TERM HUP
     # The first look should find the work, also when another caller starts the machine.

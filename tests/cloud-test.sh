@@ -177,8 +177,13 @@ rm "$tmp/silent"
 # This session answered the launcher but has no machine behind it.
 before=$(wc -l < "$book"); starts=$(wc -l < "$tmp/briefs")
 FCC_CLOUD_TEST_WARM=2 run "echo once >> $tmp/runs"
-[[ $rc == 0 && $(cat "$tmp/runs") == once && $(wc -l < "$book") == $((before + 1)) &&
+[[ $rc == 0 && $(cat "$tmp/runs") == once && $(wc -l < "$book") == $((before + 2)) &&
    $(wc -l < "$tmp/briefs") == $((starts + 1)) ]] || fail "replacement: $rc $(cat "$tmp/err")"
+# Each machine that is opened counts: at the end of the day there is none for a second try.
+close_hosts; touch "$tmp/silent"; before=$(wc -l < "$book"); starts=$(wc -l < "$tmp/briefs")
+FCC_CLOUD_TEST_WAIT=3 FCC_CLOUD_TESTS_DAY=$((before + 1)) run "echo never"
+[[ $rc == 75 && $(wc -l < "$book") == $((before + 1)) && $(wc -l < "$tmp/briefs") == $((starts + 1)) ]] || fail "a second machine after the end of the day: $rc $(cat "$tmp/err")"
+rm "$tmp/silent"; close_hosts
 echo "ok: no result is never a pass"
 
 "$worker" test "touch $tmp/began; until [ -e $tmp/go-on ]; do sleep .2; done; touch $tmp/ended" > /dev/null 2> "$tmp/began.err" & pid=$!
