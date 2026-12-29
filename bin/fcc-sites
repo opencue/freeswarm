@@ -1,0 +1,302 @@
+#!/usr/bin/env python3
+"""Websites that Claude cloud workers may open: seen to before a swarm starts.
+
+  fcc-worker sites                     how many sites are known to be allowed, and since when
+  fcc-worker sites check [NAME...]     which of these are missing (without names: of the task on stdin)
+  fcc-worker sites add [NAME...]       add the missing ones to the cloud environment
+  fcc-worker sites probe [-d DIR] NAME...   ask from a cloud machine whether they answer
+
+A cloud session only reaches the sites on the list "Allowed domains" of its environment on claude.ai/code. A task names what it
+needs on a line `SITES: www.sec.gov, nvidianews.nvidia.com`. `fcc-worker swarm` runs this for its cloud rows. What is missing is
+added in the browser (ego-browser, signed in to claude.ai), and the list is read back after a reload. It only ever adds single
+public names: nothing is removed, no wildcards, never full access. A site that is only in an address (https://...) of a task may
+come from a quoted text, so it is named in a warning and never added. One list: made for one cloud environment of one account.
+
+FCC_CLOUD_SITES=off skips the check. Copy of the list: ~/.fcc/cloud-sites.txt (FCC_HOME moves it).
+"""
+import fcntl, glob, ipaddress, json, os, re, shutil, socket, subprocess, sys, tempfile, time
+
+HOME = os.environ.get("FCC_HOME") or os.path.expanduser("~/.fcc")
+COPY = os.path.join(HOME, "cloud-sites.txt")
+SESSION = os.path.join(HOME, "cloud-sites.session")
+JOBS = os.path.join(os.environ.get("FCC_WORKER_DIR") or os.path.join(HOME, "workers"), ".cloud")
+MOST = 80   # more than this from one swarm is a list that somebody pasted, not the sites of its tasks
+NAME = re.compile(r"(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{2,59})")
+# Reachable without the list (git, packages, Claude itself), or never a public site.
+OPEN = ("github.com", "githubusercontent.com", "claude.ai", "anthropic.com", "npmjs.org", "pypi.org")
+NOT_PUBLIC = ("example.com", "example.org", "example.net", "example", "test", "invalid", "local", "localhost", "internal", "lan", "home", "arpa", "onion")
+
+
+def say(hu, en):
+    lang = os.environ.get("FCC_LANG") or os.environ.get("LC_ALL") or os.environ.get("LC_MESSAGES") or os.environ.get("LANG") or ""
+    print("[fcc-sites] " + (hu if lang.startswith("hu") else en), file=sys.stderr, flush=True)
+
+
+def under(name, parents):
+    return any(name == p or name.endswith("." + p) for p in parents)
+
+
+def clean(word):
+    """A host name out of a word or an address; None when it is not a public one."""
+    word = re.sub(r"^https?://", "", word.strip().strip("`'\"<>()[]").lower())
+    word = re.split(r"[/?#:]", word, maxsplit=1)[0].rstrip(".,;:!*_")
+    try:
+        word = word.encode("idna").decode()
+    except UnicodeError:
+        return None
+    return word if NAME.fullmatch(word) and not under(word, NOT_PUBLIC) else None
+
+
+def gather(text):
+    """(named on a SITES: line, only met in an address), in order."""
+    named, met = [], []
+    for line in text.splitlines():
+        # Anywhere in the line: a row of a swarm file has its whole task on one line.
+        for part in re.split(r"\bSITES:", line)[1:]:
+            for word in re.split(r"[\s,;]+", part):
+                if not word or word in ("and", "és"):
+                    continue
+                if "." not in word.strip("."):   # the first word that is no name: the text goes on
+                    break
+                name = clean(word)
+                if name:
+                    named.append(name)
+                else:
+                    say(f"kihagyva, nem nyilvános oldalnév: {word[:80]!r}", f"left out, not the name of a public site: {word[:80]!r}")
+        # Without a sign-in part (user@host), which would hide the real host.
+        for m in re.finditer(r"https?://([^\s/?#@|\"'`<>()\[\]{}\\]+)(?=[\s/?#|\"'`<>()\[\]\\]|$)", line):
+            name = clean(m[1])
+            if name:
+                met.append(name)
+    named = list(dict.fromkeys(named))
+    return named, [n for n in dict.fromkeys(met) if n not in named]
+
+
+def words(text):
+    return [w for w in re.split(r"[\s,]+", text) if w]
+
+
+def known():
+    try:
+        with open(COPY) as f:
+            return words(f.read())
+    except OSError:
+        return []
+
+
+def missing(names, allowed):
+    have = {a.lower() for a in allowed}
+    return [n for n in names if not under(n, OPEN) and n not in have and "*" not in have
+            and not any("*." + n.split(".", i)[i] in have for i in range(1, n.count(".") + 1))]
+
+
+def public(name):
+    """Does the name exist, and lead to the internet and not into a private network?"""
+    if os.environ.get("FCC_SITES_DNS") == "off":
+        return True
+    try:
+        found = {a[4][0].split("%")[0] for a in socket.getaddrinfo(name, 443, type=socket.SOCK_STREAM)}
+    except OSError:
+        return False
+    return bool(found) and all(ipaddress.ip_address(a).is_global for a in found)
+
+
+def keep(path, text):
+    os.makedirs(HOME, exist_ok=True)
+    f, new = tempfile.mkstemp(dir=HOME)
+    with os.fdopen(f, "w") as f:
+        f.write(text)
+    os.replace(new, path)
+
+
+def sessions():
+    """Cloud sessions whose page may show the environment, the newest first: only a session's page has its button."""
+    found = []
+    for job in sorted(glob.glob(os.path.join(JOBS, "*", "job")), key=lambda p: os.path.getmtime(p) if os.path.exists(p) else 0, reverse=True):
+        try:
+            with open(job, errors="replace") as f:
+                found += re.findall(r"^session=(session_[A-Za-z0-9]+)$", f.read(), re.M)
+        except OSError:
+            continue
+        if len(set(found)) >= 3:
+            break
+    found = list(dict.fromkeys(found))[:3]
+    try:
+        with open(SESSION) as f:
+            last = f.read().strip()
+        if re.fullmatch(r"session_[A-Za-z0-9]+", last):
+            found = [last] + [s for s in found if s != last]
+    except OSError:
+        pass
+    return found
+
+
+# Reads only the field "Allowed domains". The dialog also holds secrets and variables: they are never read or printed.
+SCRIPT = r"""
+const { add, copy, sessions } = __DATA__
+const SPACE = 'fcc: allowed sites of the cloud'
+const FIELD = '[role=dialog] textarea[placeholder^="example.com"]'
+const words = (text) => text.split(/[\s,]+/).filter(Boolean)
+const tell = (o) => console.log('FCC-SITES ' + JSON.stringify(o))
+const pause = (ms) => page.waitForTimeout(ms)
+const task = await taskSpaces.useOrCreate(SPACE)
+page.setDefaultTimeout(9000)
+const until = async (what, tries) => { for (let i = 0; i < tries; i++) { const v = await what().catch(() => null); if (v) return v; await pause(1000) } return null }
+const count = (sel) => page.evaluate((s) => document.querySelectorAll(s).length, sel)
+const press = (label) => page.evaluate((t) => {
+  const b = [...document.querySelectorAll('[role=dialog] button')].find((b) => b.innerText.trim() === t)
+  if (!b || b.disabled) return false
+  b.click(); return true
+}, label)
+const open = async (session) => {
+  await page.goto('https://claude.ai/code/' + session, { waitUntil: 'load' })
+  const edit = 'button[aria-label="Edit cloud environment"]'
+  if (!await until(() => count(edit), 20)) return null
+  await pause(1000)
+  await page.locator(edit).click()
+  if (!await until(() => count(FIELD), 10)) return null
+  // Twice the same text: the dialog has filled the field.
+  let before = null
+  return until(async () => { const now = await page.locator(FIELD).inputValue(); const same = now === before && words(now).length > 0; before = now; return same && now }, 10)
+}
+try {
+  await cdp('Emulation.setFocusEmulationEnabled', { enabled: true })
+  let old = null, session = null
+  for (session of sessions) { old = await open(session); if (old) break }
+  if (!old) throw new Error('the list "Allowed domains" was not found (signed in to claude.ai? is there a session of the environment?)')
+  const have = new Set(words(old))
+  // A field that shows only a part would drop the rest when it is saved.
+  if (copy.filter((n) => !have.has(n)).length > copy.length / 2) throw new Error('the page shows a much shorter list than the copy here, nothing was changed (if you shortened it yourself, delete ~/.fcc/cloud-sites.txt)')
+  const missing = add.filter((n) => !have.has(n))
+  if (missing.length) {
+    const next = old.trimEnd() + '\n' + missing.join('\n')
+    await page.locator(FIELD).fill(next)
+    if (await page.locator(FIELD).inputValue() !== next) throw new Error('the field did not take the names, nothing was saved')
+    if (!await press('Done')) throw new Error('no button Done, nothing was saved')
+    await pause(1500)
+    if (!await until(() => press('Save changes'), 5)) throw new Error('no button Save changes, nothing was saved')
+    await pause(5000)
+    const now = await open(session)
+    if (!now) throw new Error('saved, but the list could not be read back')
+    const after = new Set(words(now))
+    const lost = [...have, ...missing].filter((n) => !after.has(n))
+    if (lost.length) throw new Error('after saving these are not on the list: ' + lost.slice(0, 20).join(', '))
+    old = now
+  }
+  tell({ ok: true, session, list: words(old), added: missing })
+} catch (e) {
+  tell({ ok: false, error: String(e && e.message || e).slice(0, 400) })
+} finally {
+  await taskSpaces.complete(SPACE, { keep: false }).catch(() => {})
+}
+"""
+
+
+def browser(add):
+    ego = shutil.which("ego-browser")
+    if not ego:
+        return {"ok": False, "error": "no ego-browser on this computer"}
+    found = sessions()
+    if not found:
+        return {"ok": False, "error": "no cloud session is known yet whose page shows the environment"}
+    script = SCRIPT.replace("__DATA__", json.dumps({"add": add, "copy": known(), "sessions": found}))
+    try:
+        out = subprocess.run([ego, "nodejs"], input=script, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=240).stdout
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": "the browser did not finish in four minutes"}
+    except OSError as e:
+        return {"ok": False, "error": f"ego-browser: {e}"}
+    for line in reversed(out.splitlines()):
+        if "FCC-SITES " in line:
+            try:
+                return json.loads(line.split("FCC-SITES ", 1)[1])
+            except ValueError:
+                break
+    return {"ok": False, "error": "no answer from the browser"}
+
+
+def ensure(named, met=()):
+    """0 when every named site is allowed. A site only met in an address may come from a quoted text: a warning, no more."""
+    only_met = missing(met, known())
+    if only_met:
+        some = ", ".join(only_met[:20])
+        say(f"csak címben szerepel, a felhős munkás nem éri el: {some}. Ha kell neki, írd a feladatba: SITES: {some}",
+            f"only in an address, the cloud worker cannot open it: {some}. If it needs it, write into the task: SITES: {some}")
+    if not missing(named, known()):
+        return 0
+    os.makedirs(HOME, exist_ok=True)
+    with open(os.path.join(HOME, "cloud-sites.lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)   # another swarm may be adding the same ones
+        add = missing(named, known())
+        gone = [n for n in add if not public(n)]
+        if gone:
+            say(f"nem létező vagy nem nyilvános név, nem veszem fel: {', '.join(gone)}", f"no such public site, not added: {', '.join(gone)}")
+        add = [n for n in add if n not in gone]
+        if not add:
+            return 0
+        if len(add) > MOST:
+            say(f"{len(add)} hiányzó oldal egyszerre túl sok (legfeljebb {MOST}); nem vettem fel semmit", f"{len(add)} missing sites are too many at once (at most {MOST}); nothing was added")
+            return 1
+        say(f"hiányzik a felhő listájáról, felveszem: {', '.join(add)}", f"not on the list of the cloud, adding: {', '.join(add)}")
+        got = browser(add)
+        if got.get("ok"):
+            keep(COPY, "\n".join(got["list"]) + "\n")
+            keep(SESSION, got["session"] + "\n")
+            say("mentve és visszaolvasva, a felhős munkások elérik őket", "saved and read back, cloud workers may open them")
+            return 0
+        say(f"nem sikerült: {got.get('error')}", f"it failed: {got.get('error')}")
+        left = missing(named, known())
+        left = [n for n in left if n not in gone]
+        if left:
+            say(f"a munkások ezeket nem érnék el: {', '.join(left)}. Vedd fel kézzel (claude.ai/code, Allowed domains), írd be a {COPY} fájlba, vagy indítsd FCC_CLOUD_SITES=off mellett",
+                f"workers could not open: {', '.join(left)}. Add them by hand (claude.ai/code, Allowed domains) and to {COPY}, or start with FCC_CLOUD_SITES=off")
+            return 1
+        return 0
+
+
+def probe(args):
+    where = []
+    if args[:1] == ["-d"] and len(args) > 1:
+        where, args = args[:2], args[2:]
+    names = [n for n in map(clean, args) if n]
+    if not names:
+        print("usage: fcc-worker sites probe [-d DIR] NAME...", file=sys.stderr)
+        return 2
+    # 403 to CONNECT is the network of the cloud; any answer of the site itself means it is reachable.
+    command = ("for s in " + " ".join(names) + "; do e=$(curl -sS -o /dev/null -m 15 -w 'answers %{http_code}' \"https://$s/\" 2>&1) || "
+               "case $e in *'CONNECT tunnel failed'*) e='blocked by the network of the cloud';; *) e='no answer';; esac; echo \"$s: $e\"; done")
+    return subprocess.run([os.path.join(os.path.dirname(os.path.realpath(__file__)), "fcc-worker"), "test", *where, command]).returncode
+
+
+def main(args):
+    what, args = (args[0], args[1:]) if args else ("", [])
+    if what in ("-h", "--help", "help"):
+        print(__doc__.strip())
+        return 0
+    if what == "":
+        have = known()
+        print(f"{len(have)} sites, read {time.strftime('%F %R', time.localtime(os.path.getmtime(COPY)))}: {COPY}" if have else f"no copy of the list yet: {COPY}")
+        return 0
+    if what == "probe":
+        return probe(args)
+    if what == "_swarm":
+        return 0 if os.environ.get("FCC_CLOUD_SITES") == "off" else ensure(*gather(sys.stdin.read()))
+    if what in ("check", "add"):
+        named, met = ([], []) if args else gather(sys.stdin.read())
+        for word in args:
+            name = clean(word)
+            if not name:
+                print(f"fcc-sites: not the name of a public site: {word!r}", file=sys.stderr)
+                return 2
+            named.append(name)
+        if what == "add":
+            return ensure(named, met)
+        left = missing([*named, *met], known())
+        print("\n".join(left) if left else "nothing is missing")
+        return 1 if left else 0
+    print("usage: fcc-worker sites [check [NAME...] | add [NAME...] | probe [-d DIR] NAME...]", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# The sites a cloud task names are on the allowed list before the swarm starts.
+# The browser, Claude and GitHub are fakes: no network, no account.
+set -euo pipefail
+bin=$(realpath "$(dirname "$0")/../bin") worker=$(realpath "$(dirname "$0")/../bin/fcc-worker")
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+export FCC_GALLERY=off; unset FCC_GALLERY_DIR FCC_HOME FCC_CLOUD_SITES
+export PATH="$tmp/bin:$(getconf PATH)" HOME=$tmp FCC_WORKER_DIR="$tmp/jobs" FCC_BIN_DIR="$bin" FCC_SESSION_ID=test FCC_SERVER_POLL=0 FCC_LANG=en FCC_SITES_DNS=off
+export GIT_CONFIG_GLOBAL="$tmp/gitconfig" FCC_CLAUDE_BIN="$tmp/bin/claude" FCC_CLOUD_ANY_REMOTE=1 FCC_CLOUD_PUMP=1 FAKE=$tmp
+unset CLAUDE_CONFIG_DIR TMUX TMUX_PANE FCC_CLOUD_MODEL FCC_CLOUD_MAX CODEX_THREAD_ID
+mkdir -p "$tmp/bin" "$tmp/jobs/.cloud/old" "$tmp/.fcc"; echo 9 > "$tmp/jobs/.cloud/.max"
+printf '[user]\n name = t\n email = t@t\n[init]\n defaultBranch = main\n' > "$tmp/gitconfig"
+echo session=session_01Known > "$tmp/jobs/.cloud/old/job"
+fail() { echo "FAIL: $*"; exit 1; }
+copy=$tmp/.fcc/cloud-sites.txt sites=$bin/fcc-sites
+git init -q --bare "$tmp/hub.git"
+repo=$tmp/repo; git init -q "$repo"; cd "$repo"
+echo one > file; git add -A; git commit -qm first; git remote add origin "$tmp/hub.git"; git push -q origin main
+cat > "$tmp/bin/claude" <<'STUB'
+#!/usr/bin/env bash
+[ -t 1 ] || exit 1
+echo started >> "$FAKE/started"
+echo "View: https://claude.ai/code/session_01Fake$RANDOM?from=cli"
+STUB
+# The page: its list is the file `live`. It takes what the script was given, as the real one would.
+cat > "$tmp/bin/ego-browser" <<'STUB'
+#!/usr/bin/env python3
+import json, os, re, sys
+fake = os.environ["FAKE"]; script = sys.stdin.read()
+data = json.loads(re.search(r"^const \{ add, copy, sessions \} = (.*)$", script, re.M)[1])
+open(fake + "/calls", "a").write(json.dumps(data) + "\n")
+if os.path.exists(fake + "/signed-out"):
+    print('noise\nFCC-SITES {"ok": false, "error": "not signed in"}'); sys.exit()
+live = open(fake + "/live").read().split(); new = [n for n in data["add"] if n not in live]
+open(fake + "/live", "w").write("\n".join(live + new))
+print("noise\nFCC-SITES " + json.dumps({"ok": True, "session": data["sessions"][0], "list": live + new, "added": new}))
+STUB
+chmod +x "$tmp/bin/claude" "$tmp/bin/ego-browser"
+printf 'a.com\nb.org\n*.wild.net\n' | tee "$copy" > "$tmp/live"
+calls() { [ ! -e "$tmp/calls" ] || wc -l < "$tmp/calls"; }
+row() { printf 'cloud | look | %s | read | %s\n' "$repo" "$1" > "$tmp/tasks"; }
+swarm() { "$worker" swarm -f "$tmp/tasks" -t 1200 > "$tmp/out" 2>&1; }
+
+# Known names, a parent wildcard, GitHub: the browser is not opened.
+"$sites" check a.com x.wild.net api.github.com > /dev/null || fail "known sites are missing"
+! "$sites" check wild.net > /dev/null || fail "a wildcard covers its own name"
+row 'read it. SITES: a.com, x.wild.net. Then https://b.org/page?x=1'
+swarm || fail "start: $(cat "$tmp/out")"
+[ -z "$(calls)" ] || fail "the browser was opened for nothing"
+
+# Missing ones: named inline. Prose, private and odd names stay out; one that is only in an address is told, not added.
+row 'SITES: new.com, `www.Two.org`, 10.0.0.1, *.all.com, box.local and three.net. Write it. See https://four.io/x), http://localhost:3000 http://192.168.1.1/ https://user@evil.com/ https://$HOST.io/ https://h1.io, https://h2.io.'
+swarm || fail "start: $(cat "$tmp/out")"
+[ "$(calls)" = 1 ] || fail "one visit to the browser"
+python3 - "$tmp/calls" <<'PY' || fail "what was added: $(cat "$tmp/calls")"
+import json, sys
+d = json.loads(open(sys.argv[1]).read())
+assert d.pop("sessions")[-1] == "session_01Known"
+assert d == {"add": ["new.com", "www.two.org", "three.net"], "copy": ["a.com", "b.org", "*.wild.net"]} or sys.exit(1)
+PY
+[ "$(tr '\n' ' ' < "$copy")" = "a.com b.org *.wild.net new.com www.two.org three.net " ] || fail "the copy: $(cat "$copy")"
+grep -q "SITES: four.io, h1.io, h2.io" "$tmp/out" || fail "no word about the addresses: $(cat "$tmp/out")"
+swarm || fail "again"; [ "$(calls)" = 1 ] || fail "the second time needs no browser"
+
+# Without a sign-in: a SITES: name stops the swarm before any worker, an address does not.
+touch "$tmp/signed-out"; before=$(ls "$tmp/jobs" | wc -l)
+row 'SITES: later.com'
+! swarm || fail "started without its site"
+grep -q 'later.com' "$tmp/out" && [ "$(ls "$tmp/jobs" | wc -l)" = "$before" ] || fail "a worker was made: $(cat "$tmp/out")"
+! grep -q later.com "$copy" || fail "the copy claims a site that was not added"
+FCC_CLOUD_SITES=off swarm || fail "the switch"
+row 'see https://later.com/x'; swarm || fail "an address stopped the swarm: $(cat "$tmp/out")"
+grep -q 'SITES: later.com' "$tmp/out" || fail "no warning"
+seq -f 'https://n%g.com' 100 | "$sites" _swarm 2> /dev/null || fail "many addresses stopped it"
+
+# Two at once add one after the other and lose nothing.
+rm "$tmp/signed-out"
+"$sites" add p1.com 2> /dev/null & "$sites" add p2.com 2> /dev/null & wait
+"$sites" check p1.com p2.com new.com > /dev/null || fail "lost: $(cat "$copy")"
+
+# A name that does not exist is not put on the list, and does not stop the swarm.
+n=$(calls)
+FCC_SITES_DNS=on "$sites" add no-such-name-fcc.invalidtld 2> "$tmp/out" || fail "a wrong name stopped it"
+[ "$(calls)" = "$n" ] && grep -q 'not added' "$tmp/out" || fail "a name that does not exist"
+! "$sites" add '*.com' 2> /dev/null || fail "a wildcard"
+seq -f 'n%g.com' 100 | xargs "$sites" add 2> /dev/null && fail "a hundred at once"
+
+# A text for `add` counts like a row: an address in it is not added.
+n=$(calls); echo 'see https://quoted.com/x' | "$sites" add 2> /dev/null || fail "add with a text"
+[ "$(calls)" = "$n" ] && ! grep -q quoted.com "$copy" || fail "add took an address from a text"
+
+# Rows that are not in the cloud ask nothing.
+printf 'SITES: elsewhere.com' | FCC_CLOUD_SITES=off "$sites" _swarm || fail "off"
+# An installed copy has the helper too.
+grep -qw fcc-sites "$bin/../scripts/commands.sh" || fail "not installed"
+echo "ok: cloud sites"
