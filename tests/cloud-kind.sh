@@ -189,7 +189,7 @@ answer "$h" more first one
 tip=$(git ls-remote origin "refs/heads/fcc-cloud/$h" | cut -f1)
 for _ in $(seq 20); do "$worker" _server_refresh; (( $(wc -l < "$tmp/trees") > started )) && break; sleep .5; done
 grep -qF "git fetch origin $tip && git worktree add -B fcc-cloud/$h job $tip && cd job" "$tmp/briefs" || fail "no second session from the tip"
-sed -n '/^<<<$/,/^>>>$/p' "$tmp/briefs" > "$tmp/handover"
+sed -n '/^<<< /,/^>>> /p' "$tmp/briefs" > "$tmp/handover"
 grep -q "report of $h" "$tmp/handover" && ! grep -q USAGE "$tmp/handover" || fail "handover: $(cat "$tmp/handover")"
 "$worker" _server_refresh; "$worker" _server_refresh; sleep 1
 seen "^$h .*running" && [[ $(wc -l < "$tmp/trees") == $((started + 1)) ]] || fail "the same handover was used twice"
@@ -203,7 +203,16 @@ echo '{"session_id":"test"}' | FCC_LANG=hu NO_COLOR=1 COLUMNS=140 "$bin/claude-f
 grep -q '2\.4M tok' "$tmp/out" || fail "hud tokens: $(cat "$tmp/out")"
 unset USAGE
 h2=$(FCC_CLOUD_ROUNDS=1 job)
+git show "refs/remotes/origin/fcc-cloud/$h2-start:.claude/steps.sh" | grep -q 'max=0$' || fail "the last session has a step limit"
+! grep -q "FCC-CLOUD $h2 more" "$tmp/briefs" || fail "the last session is told how to hand over"
 answer "$h2" more; "$worker" _server_refresh; seen "^$h2 .*failed" || fail "the last session may not hand over"
+# Handed over while the message to stop is on its way: the successor does not start.
+h3=$(job); answer "$h3" more; "$worker" _server_refresh; "$worker" stop "$h3" > "$tmp/out" 2>&1 || fail "stop: $(cat "$tmp/out")"
+sleep 1; seen "^$h3 .*stopped" || fail "a stopped job goes on: $(cat "$tmp/seen")"
+# No memory for the start, then there is some: the waiting job starts, though its start folder was removed in between.
+touch "$tmp/full"; h4=$(job); seen "^$h4 .*queued" || fail "no memory: $(cat "$tmp/seen")"; rm "$tmp/full"
+for _ in $(seq 20); do "$worker" _server_refresh; seen "^$h4 .*running" && break; sleep .5; done
+seen "^$h4 .*running" || fail "a job that waited for memory: $(cat "$tmp/seen")"; answer "$h4" done; "$worker" _server_refresh
 p=$(FCC_CLOUD_LEAN=0 job)
 grep -qF "git checkout -B fcc-cloud/$p $(git rev-parse HEAD)" "$tmp/briefs" && [[ $(tail -n 1 "$tmp/trees") == *file* &&
   -z $(git ls-remote origin "refs/heads/fcc-cloud/$p-start") ]] || fail "FCC_CLOUD_LEAN=0"
