@@ -28,7 +28,7 @@ yielded=0
   source <(sed -n '/^startup_deadline() {/,/^}/p' bin/fcc-worker)
   worker_path=$root/fcc-worker
   meta_set() { printf '%s' "$3" >"$root/$2"; }
-  for fixture in 'print("bad")' 'print(17); exit(1)' 'print(99)' 'print(18)'; do
+  for fixture in 'print("bad")' 'print(17); exit(1)' 'print(99)' 'import time; time.sleep(6); print(16)' 'print(18)'; do
     echo "$fixture" >"$root/fcc-learn"
     expected=25
     [[ $fixture != 'print(18)' ]] || expected=18

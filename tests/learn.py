@@ -65,6 +65,9 @@ with tempfile.TemporaryDirectory() as tmp:
             job(model, duration=35, extra=f"project=alpha\nfirst_progress={first}")
     assert [startup(root, "write", m, "local", "alpha") for m in ("fast", "mid", "slow")] == [15, 20, 30]
     assert startup(root, "write", "slow", "local", "beta") == 25
+    for i in range(3):
+        job("failed", code=1, extra="project=alpha\nfirst_progress=3")
+    assert startup(root, "write", "failed", "local", "alpha") == 25
     job("fast", code=1, extra="project=alpha\nreason=stalled\nstartup_limit=15")
     assert startup(root, "write", "fast", "local", "alpha") == 23
     for i in range(90):

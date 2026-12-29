@@ -72,7 +72,7 @@ def history(root, task, models, endpoint, project_dir=None, *, startup_only=Fals
             timeout = 0
             if latency is None and info.get("reason") == "stalled" and limit.isascii() and limit.isdigit() and len(limit) == 2:
                 timeout = int(limit)
-            if startup_only and latency is None and not timeout:
+            if startup_only and (status != 0 or latency is None) and not timeout:
                 continue
             usage = None if startup_only else tokens(job)
             samples[model].append((status == 0, edit_error, duration, usage, latency, timeout))

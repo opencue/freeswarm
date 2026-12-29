@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -112,6 +113,18 @@ with tempfile.TemporaryDirectory() as temp:
     worker = base/"fcc-worker"
     worker.write_text(FAKE)
     worker.chmod(0o700)
+    auto_plan = runpy.run_path(str(base/"fcc-flow"))["auto_plan"]
+    for focus, goals in [
+        ("Trace the hot path and identify a measurable bottleneck.", ("Slow checkout", "Lassú a webshop")),
+        ("Trace the failure path and identify a falsifiable root cause.", ("Checkout error", "Nem működik a kosár")),
+        ("Trace the relevant implementation and its callers.", ("Map checkout", "Kosár áttekintése")),
+    ]:
+        for goal in goals:
+            trace, checks = auto_plan(goal)["jobs"]
+            assert trace["name"] == "trace" and trace["task"].startswith(focus)
+            assert checks["name"] == "checks" and checks["task"].startswith(
+                "Find existing regression coverage and one missing test case.")
+            assert all(j["task"].endswith(json.dumps(goal, ensure_ascii=False)) for j in (trace, checks))
     plan = base/"plan.json"
 
     def run(action, key, *opts, rc=0, paid=""):

@@ -54,6 +54,15 @@ with tempfile.TemporaryDirectory() as tmp:
     assert len(data["groups"]) == 2 and data["flows"][0]["counts"] == {"done": 1, "blocked": 1}
     assert data["flows"][0]["rescued"] == 1 and "rescued:1" in run()
     assert data["flows"][0]["rescue_counts"] == {"blocked": 1, "done": 1} and "rescue[" in run()
+    states = ("pending", "running", "failed", "done")
+    jobs = {s: {"status": s, "rescue": True} for s in states}
+    jobs["ordinary"] = {"status": "done"}
+    (flow/"state.json").write_text(json.dumps({"mode": "graph", "jobs": jobs}))
+    summary = json.loads(run("--json"))["flows"][0]
+    assert summary["rescued"] == 1 and summary["rescue_counts"] == dict.fromkeys(states, 1)
+    line = next(line for line in run().splitlines() if line.startswith("flow sample "))
+    assert "rescued:1" in line
+    assert set(line.split("rescue[")[1].split("]")[0].split()) == {"pending:1", "running:1", "failed:1"}
     ranks = {r["model"]: r for r in data["rankings"]}
     assert ranks["Codex"]["task_class"] == "debug" and ranks["mixed/retry"]["retries"] == 1
     assert ranks["free/one"]["tokens"] == 18 and ranks["free/one"]["edits"] == 1
