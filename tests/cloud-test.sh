@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+# fcc-worker test: one command in a cloud session, its output and exit code back. Claude is a fake that does what the brief
+# says in a clone of its own, GitHub a local repository: no network, no model.
+set -euo pipefail
+bin=$(realpath "$(dirname "$0")/../bin") worker=$(realpath "$(dirname "$0")/../bin/fcc-worker")
+tmp=$(mktemp -d)
+# The script of a job works below /tmp, as it does on a real machine.
+trap 'grep -ohE "/tmp/[0-9]{4}-[0-9]{6}-test-[0-9a-f]{4}" "$tmp/briefs" 2>/dev/null | sort -u | while read -r d; do rm -rf -- "$d" "$d.sh"; done; rm -rf -- "$tmp"' EXIT
+export PATH="$tmp:$(getconf PATH)" HOME=$tmp FCC_WORKER_DIR="$tmp/jobs" FCC_BIN_DIR="$bin" FCC_SESSION_ID=test FAKE=$tmp
+export GIT_CONFIG_GLOBAL="$tmp/gitconfig" FCC_CLAUDE_BIN="$tmp/claude" FCC_CLOUD_ANY_REMOTE=1 FCC_CLOUD_TEST_POLL=1 FCC_CLOUD_TEST_GONE=1
+unset TMUX TMUX_PANE FCC_CLOUD_TESTS FCC_CLOUD_TEST_MODEL CODEX_THREAD_ID CLAUDE_CONFIG_DIR
+printf '[user]\n name = t\n email = t@t\n[init]\n defaultBranch = main\n' > "$tmp/gitconfig"
+fail() { echo "FAIL: $*"; exit 1; }
+branches() { git ls-remote origin 'refs/heads/fcc-cloud/*'; }
+run() { rc=0; "$worker" test "$@" > "$tmp/out" 2> "$tmp/err" || rc=$?; }
+
+git init -q --bare "$tmp/hub.git"; git -C "$tmp/hub.git" config uploadpack.allowAnySHA1InWant true
+repo=$tmp/repo; git init -q "$repo"; cd "$repo"
+echo one > file; git add -A; git commit -qm first; git remote add origin "$tmp/hub.git"; git push -q origin main
+cat > "$tmp/claude" <<'STUB'
+#!/usr/bin/env bash
+[ ! -e "$FAKE/refuse" ] || { echo "Error: not signed in"; exit 1; }
+[ ! -e "$FAKE/full" ] || exit 75
+printf '%s\n' "$*" >> "$FAKE/briefs"
+line=$(grep -m1 '^  cp run.sh /tmp/' <<< "$*")
+if [ ! -e "$FAKE/silent" ]; then
+  trap '' HUP   # the end of this terminal
+  vm=$(mktemp -d "$FAKE/vm.XXXX"); git clone -q --depth 1 -b "$(git branch --show-current)" "file://$FAKE/hub.git" "$vm"
+  (cd "$vm" && CLAUDE_CODE_REMOTE=true setsid bash -c "$line" > "$vm.said" 2>&1 < /dev/null &)
+fi
+echo "View: https://claude.ai/code/session_01Fake$RANDOM?from=cli"
+STUB
+chmod +x "$tmp/claude"
+
+run -d "$repo" 'cat file; echo "it'\''s \"quoted\" $CLAUDE_CODE_REMOTE"; printf "\033[31mred\n"; git status --porcelain'
+[[ $rc == 0 && $(cat "$tmp/out") == $'one\nit\'s "quoted" true\n[31mred' ]] || fail "a pass: $rc $(cat "$tmp/out" "$tmp/err")"
+grep -q -- '--model haiku --cloud' "$tmp/briefs" && grep -q 'exit=0 (.* s in the cloud' "$tmp/err" &&
+  [[ $(ls -A "$tmp"/vm.*/ | grep -v '^\.git$' | tr '\n' ' ') == ".claude run.sh " ]] || fail "model or note: $(cat "$tmp/err")"
+[[ -z $(branches) && -z $(git for-each-ref | grep fcc-cloud) && $(git worktree list | wc -l) == 1 && -z $(ls "$FCC_WORKER_DIR/.cloud") && -z $(ls .git/fcc-cloud) ]] || fail "something was left"
+run 'echo no >&2; exit 7'; [[ $rc == 7 && $(cat "$tmp/out") == no ]] || fail "its own exit code: $rc"
+echo "ok: output and exit code come back, nothing is left"
+
+echo two > file; run true; [[ $rc == 96 ]] && grep -q 'commit first' "$tmp/err" || fail "uncommitted: $rc"
+git commit -qam second; run true; [[ $rc == 96 ]] && grep -q 'push first' "$tmp/err" || fail "unpushed: $rc"
+git push -q origin main; echo three > file
+run -s HEAD~1 'cat file'; [[ $rc == 0 && $(cat "$tmp/out") == one ]] || fail "-s: $rc $(cat "$tmp/out" "$tmp/err")"
+run -s nothing true; [[ $rc == 96 ]] || fail "no such commit: $rc"
+git checkout -q file; git checkout -qb side; echo four > file; git commit -qam four; old=$(git rev-parse HEAD); git commit -q --allow-empty -m five; git push -q origin side; git checkout -q main
+run -s "$old" 'cat file'; [[ $rc == 0 && $(cat "$tmp/out") == four ]] || fail "an older commit of another branch: $rc $(cat "$tmp/err")"
+run; [[ $rc == 96 ]] || fail "no command: $rc"
+run -t; [[ $rc == 96 ]] && grep -q '^fcc-cloud: usage' "$tmp/err" || fail "no value: $rc"
+git checkout -q file
+echo "ok: only commits that are on GitHub"
+
+touch "$tmp/refuse"; run true; [[ $rc == 96 ]] && grep -q 'not signed in' "$tmp/err" || fail "refused: $rc"; rm "$tmp/refuse"
+touch "$tmp/full"; run true; [[ $rc == 75 ]] || fail "no memory for the start: $rc"; rm "$tmp/full"
+before=$SECONDS; run -t 2 'echo begun; sleep 60'; [[ $rc == 96 && $(cat "$tmp/out") == begun*"stopped after 2 s"* ]] && ! grep -q 'exit=' "$tmp/err" && (( SECONDS - before < 40 )) || fail "over its time: $rc $(cat "$tmp/out")"
+run 'head -c 5000100 /dev/zero | tr "\0" x; echo'; [[ $rc == 0 && $(head -n 1 "$tmp/out") == "[fcc-cloud] the first 101 bytes of the output are left out" ]] || fail "a long output: $rc $(head -c 200 "$tmp/out")"
+run 'exit 124'; [[ $rc == 124 ]] || fail "a 124 of its own: $rc"
+touch "$tmp/silent"; FCC_CLOUD_TEST_WAIT=2 run true; [[ $rc == 96 ]] && grep -q 'no answer from' "$tmp/err" || fail "silence: $rc"
+[[ -z $(branches) && -z $(ls "$FCC_WORKER_DIR/.cloud") ]] || fail "a test without a result left something"
+"$worker" test true > "$tmp/out" 2> "$tmp/err" & pid=$!
+for _ in $(seq 50); do id=$(ls "$FCC_WORKER_DIR/.cloud" 2>/dev/null | head -n 1); [[ -n $id && -n $(branches) ]] && grep -q '^session=' "$FCC_WORKER_DIR/.cloud/$id/job" && break; sleep .2; done
+bash "$bin/fcc-cloud" clean "$id" || fail "clean"; rc=0; wait "$pid" || rc=$?; [[ $rc == 96 && -z $(branches) ]] || fail "cleaned by somebody else: $rc $(cat "$tmp/err")"
+# An answer that the script did not write, or that contradicts itself, counts for nothing.
+sha=$(git rev-parse HEAD) good="done:exit=0"$'\n'"head=$(git rev-parse HEAD)" n=0
+log=$(printf '100644 blob %s\tlog\n' "$(echo said | git hash-object -w --stdin)" | git mktree)
+for told in "done:all tests passed" "failed:exit=0"$'\n'"head=$sha" "failed:exit=256"$'\n'"head=$sha" "done:exit=0"$'\n'"head=${sha//[0-9]/0}" "$good" "$good" "$good" "$good"; do
+  "$worker" test true > "$tmp/out" 2> "$tmp/err" & pid=$! n=$((n + 1))
+  for _ in $(seq 50); do id=$(ls "$FCC_WORKER_DIR/.cloud" 2>/dev/null | head -n 1); [[ -n $id && -n $(branches) ]] && grep -q '^session=' "$FCC_WORKER_DIR/.cloud/$id/job" && break; sleep .2; done
+  git fetch -q origin "fcc-cloud/$id"; by=$(git rev-parse FETCH_HEAD) tree=$log
+  [[ $n != 5 ]] || tree=$by^{tree}   # the fifth brings no output, the sixth never began, the seventh says something else, the eighth is right
+  [[ $n == 6 ]] || by=$(git commit-tree -p "$by" -m "FCC-CLOUD $id $([[ $n == 7 ]] && echo prepared || echo started)" "$log")
+  git push -q origin "$(git commit-tree -p "$by" -m "FCC-CLOUD $id ${told%%:*}" -m "${told#*:}" "$tree"):refs/heads/fcc-cloud/$id"
+  rc=0; wait "$pid" || rc=$?; [[ $rc == $([[ $n == 8 ]] && echo 0 || echo 96) ]] || fail "answer $n: $told: $rc $(cat "$tmp/out" "$tmp/err")"
+done
+rm "$tmp/silent"
+echo "ok: no result is never a pass"
+
+"$worker" test "touch $tmp/began; until [ -e $tmp/go-on ]; do sleep .2; done; touch $tmp/ended" > /dev/null 2> "$tmp/began.err" & pid=$!
+for _ in $(seq 100); do [[ ! -e $tmp/began ]] || break; sleep .2; done; [[ -e $tmp/began ]] || fail "it did not begin"
+FCC_CLOUD_TESTS=1 run true; [[ $rc == 75 ]] && grep -q 'no place now: 1 tests' "$tmp/err" || fail "no place: $rc"
+FCC_CLOUD_TESTS=2 run 'echo beside'; [[ $rc == 0 ]] || fail "a second place: $rc"
+id=$(basename "$(ls -d "$FCC_WORKER_DIR"/.cloud/*-test-*)")
+kill "$pid"; wait "$pid" 2>/dev/null || true
+for _ in $(seq 50); do [[ -n $(ls "$FCC_WORKER_DIR/.cloud") ]] || break; sleep .2; done
+[[ -z $(branches) && -z $(ls "$FCC_WORKER_DIR/.cloud") ]] || fail "a stopped test left something"
+for _ in $(seq 50); do ! grep -qs 'stopped: nobody waits' "/tmp/$id/end" || break; sleep .2; done
+grep -q 'stopped: nobody waits' "/tmp/$id/end" || fail "it goes on in the cloud"
+touch "$tmp/go-on"; sleep 1; [[ ! -e $tmp/ended && -z $(branches) ]] || fail "the session brought the branch back, or the command went on"
+grep -q 'has begun there$' "$tmp/began.err" || fail "nobody was told that it began"
+echo "ok: places, and a stopped test"
+
+soon() { for _ in $(seq 50); do ! eval "$1" || return 0; sleep .2; done; return 1; }   # it is cleaned beside the next test
+# The caller was killed without a chance to clean up: the next test does it.
+soon '[[ -z $(ls "$FCC_WORKER_DIR/.cloud") ]]' || fail "a record stays"
+touch "$tmp/silent"; "$worker" test true > /dev/null 2>&1 & pid=$!
+for _ in $(seq 50); do ! grep -qs '^session=' "$FCC_WORKER_DIR"/.cloud/*/job || break; sleep .2; done; kill -9 "$pid"; wait "$pid" 2>/dev/null || true
+rm "$tmp/silent"; FCC_CLOUD_TESTS=1 run 'echo free'; [[ $rc == 0 ]] && soon '[[ -z $(branches)$(ls "$FCC_WORKER_DIR/.cloud") ]]' || fail "a dead caller holds its place: $rc $(cat "$tmp/err")"
+git clone -q "$tmp/hub.git" "$tmp/gone"; touch "$tmp/silent"; "$worker" test -d "$tmp/gone" true > /dev/null 2>&1 & pid=$!
+for _ in $(seq 50); do ! grep -qs '^session=' "$FCC_WORKER_DIR"/.cloud/*/job || break; sleep .2; done; kill -9 "$pid"; wait "$pid" 2>/dev/null || true
+sed -i "s/^caller=.*/caller=$$/" "$FCC_WORKER_DIR"/.cloud/*/job   # its number belongs to another program now
+rm "$tmp/silent"; rm -rf "$tmp/gone"; FCC_CLOUD_TESTS=1 run 'echo free'; [[ $rc == 0 ]] && soon '[[ -z $(branches)$(ls "$FCC_WORKER_DIR/.cloud") ]]' || fail "a clone that is gone: $rc $(branches) $(cat "$tmp/err")"
+# Killed during the start: its branch may still arrive, so its record stays for a while, without a place.
+early=$FCC_WORKER_DIR/.cloud/0101-000000-test-0001; mkdir -p "$early"
+printf 'kind=test\ncaller=1\nsince=0\nurl=%s\nstore=%s\nstarted=%s\n' "$tmp/hub.git" "$tmp/gone" "$(date +%s)" > "$early/job"
+FCC_CLOUD_TESTS=1 run 'echo free'; [[ $rc == 0 ]] && ! bash "$bin/fcc-cloud" clean "${early##*/}" 2> /dev/null && ! bash "$bin/fcc-cloud" fetch "${early##*/}" 2> /dev/null &&
+  [[ -d $early ]] || fail "a record of a start is gone too early, or holds a place: $rc"
+echo "started=1" >> "$early/job"; FCC_CLOUD_TESTS=1 run 'echo free'; [[ $rc == 0 ]] && soon '[[ ! -d $early ]]' || fail "an old start stays: $rc"
+echo "ok: a dead caller holds no place"

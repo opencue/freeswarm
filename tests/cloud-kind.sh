@@ -21,7 +21,7 @@ cat > "$tmp/claude" <<'STUB'
 if [ "$1" = -p ]; then echo "$*" >> "$FAKE/messages"; echo '{"ok": true}'; exit; fi
 [ -t 1 ] || { echo "Error: --cloud requires an interactive terminal."; exit 1; }
 [ -z "${ANTHROPIC_API_KEY:-}" ] || { echo "a key reached the session"; exit 1; }
-[ ! -e "$FAKE/asks" ] || { printf 'No, exit\n Yes, I trust this folder\n'; exec sleep 77; }
+[ ! -e "$FAKE/asks" ] || { printf 'No, exit\n Yes, I trust this repository\n'; exec sleep 77; }
 [ ! -e "$FAKE/full" ] || { echo "no memory"; exit 75; }
 [ ! -e "$FAKE/refuse" ] || { echo "Error: not signed in"; exit 1; }
 printf '%s\n' "$*" >> "$FAKE/briefs"; echo "${CLAUDE_CONFIG_DIR:-default}" >> "$FAKE/accounts"
@@ -128,7 +128,9 @@ echo "ok: one unreachable repository does not hide the others"
 # No memory for the start itself: the job waits instead of failing.
 "$worker" clean --days 0 > /dev/null 2>&1 || true
 touch "$tmp/full"; m=$("$worker" swarm -f "$tmp/one" 2> "$tmp/err" | grep -oE '[0-9]{4}-[0-9]{6}-third-[0-9a-f]{4}') || fail "a full computer: $(cat "$tmp/err")"
-sleep 2; "$worker" _server_refresh; seen "^$m .*queued" || fail "it does not wait"
+# Each try takes it out of the line for half a second.
+sleep 2; for _ in 1 2 3 4 5; do "$worker" _server_refresh; ! seen "^$m .*queued" || break; sleep .3; done
+seen "^$m .*queued" || { sleep .7; "$worker" _server_refresh; seen "^$m .*queued"; } || fail "it does not wait"
 rm "$tmp/full"
 for _ in $(seq 20); do "$worker" _server_refresh; seen "^$m .*running" && break; sleep .5; done
 seen "^$m .*running" || fail "it did not start when there was memory"

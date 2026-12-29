@@ -32,6 +32,10 @@
 #                                #   more jobs are open there, or it does not answer, cloud
 #                                # cloud[:MODEL]: paid Claude in a cloud session (claude.ai/code) with a machine of its own, where its
 #                                #   tests run too; only code that is on GitHub. Started by fcc-cloud, FCC_CLOUD_MAX (2) at a time, the rest wait
+#   fcc-worker test [-d DIR] [-s COMMIT] [-t SECONDS] "COMMAND"
+#                                # run one command (a test, a build) in a Claude cloud session and wait: prints its output and ends
+#                                #   with its exit code, both brought back by a script, not by the model. Only a commit that is on
+#                                #   GitHub; FCC_CLOUD_TESTS (6) at a time. 75 = no place now, 96 = no result
 #   fcc-worker shots URL DIR      # full-page DIR/mobile.png (375px) and DIR/desktop.png (1280px) of a file:// or
 #                                # http(s):// page, at most 6000px tall (own headless google-chrome)
 #   fcc-worker hud [--watch|--open] # current Codex or Claude session only
@@ -2461,6 +2465,11 @@ NOTES: <context, links, gotchas>
 EOF
 }
 
+cmd_test() {  # [-d DIR] + what fcc-cloud test takes
+  if [[ ${1:-} == -d ]]; then cd -- "${2:-}" || exit 96; shift 2; fi
+  exec bash "$HELPERS/fcc-cloud" test "$@"
+}
+
 cmd_help() {  # short cheatsheet; the long version is the comment at the top of this file
   help_row() { printf '  %-28s %s\n' "$1" "$2"; }
   printf '%s\n\n' "$(t "fcc-worker — ingyenes LLM workerek" "fcc-worker — coding workers on free LLMs")"
@@ -2468,7 +2477,8 @@ cmd_help() {  # short cheatsheet; the long version is the comment at the top of 
   printf '  %s\n' \
     "fcc-worker run -n NAME -d DIR -a read|write [-c CMD] \"$(t feladat task)\"" \
     "fcc-worker swarm -f tasks.txt [--lean] [-F off] [-w]     # KIND | NAME | DIR | ACCESS | TASK" \
-    "fcc-worker review -d DIR [-b BASE]"
+    "fcc-worker review -d DIR [-b BASE]" \
+    "fcc-worker test [-d DIR] \"$(t parancs command)\"     # $(t "egy teszt a Claude felhőjében, kilépési kóddal" "one test in the Claude cloud, with its exit code")"
   printf '  %s\n' "$(t "KIND server[:MODELL] = a projekt saját szerverén; any = itt, ha van memória, különben ott vagy a felhőben" "KIND server[:MODEL] = on the project's own server; any = here while memory allows, else there or in the cloud")"
   printf '  %s\n' "$(t "KIND cloud[:MODELL] = saját gép a Claude felhőjében, a tesztjei is ott futnak (feltöltött kódból)" "KIND cloud[:MODEL] = a machine of its own in the Claude cloud, its tests run there too (code that is on GitHub)")"
   printf '\n%s\n' "$(t "Vezérlés (fcc-worker …):" "Control (fcc-worker …):")"
@@ -2979,6 +2989,7 @@ ${tasks[$i]}"
 case "${1:-}" in
   run) shift; cmd_run "$@" ;;
   shots) shift; cmd_shots "$@" ;;
+  test) shift; cmd_test "$@" ;;
   _exec) shift; cmd_exec "$@" ;;
   review) shift; cmd_review "$@" ;;
   diag) shift; exec "$HELPERS/fcc-diag" "$@" ;;
