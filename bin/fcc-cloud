@@ -169,7 +169,11 @@ launch() {  # ID → 0 started, 75 later, 1 refused
       fi
       if grep -aqE 'trust.{1,12}this.{1,12}(folder|repository)' "$dir/start.log"; then
         kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
-        echo "claude does not trust this folder yet: open claude once in $PWD, say yes, then start the row again" > "$dir/start.log"
+        if [[ $(get "$1" kind) == test ]]; then
+          echo "Claude repository trust required: inspect the original repository in Claude, then run codex-free-swarm doctor before retrying" > "$dir/start.log"
+        else
+          echo "claude does not trust this folder yet: open claude once in $PWD and inspect the folder before deciding" > "$dir/start.log"
+        fi
         return 1
       fi
       sleep .5
