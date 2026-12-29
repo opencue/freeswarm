@@ -1,4 +1,5 @@
 import {report} from './reports.js'
+import {summarizeRuns} from './insights.js'
 
 const $ = id => document.getElementById(id);
 const states = {
@@ -134,7 +135,7 @@ function login() {
   pinnedRun = null;
   $('board').hidden = $('actions').hidden = true;
   $('divider').hidden = $('run').hidden = true;
-  $('run').replaceChildren();
+  $('run').replaceChildren(); shownRuns='';
   clearFilters();
   $('sync').textContent = '';
   $('login').hidden = false;
@@ -260,10 +261,24 @@ document.addEventListener('keydown', event => {
 let revision=''
 const names={pause:'Szünet',resume:'Folytatás',message:'Üzenet',retry:'Újraindítás',approve:'Jóváhagyás',reject:'Elutasítás',add:'Új feladat'}
 const visibleTasks=()=>tasks.filter(t=>!$('project').value||(t.project||'Egyéb')===$('project').value)
+let shownRuns=''
+function fillRuns(runs) {
+  const groups=[['Most fut',runs.filter(r=>r.active)],['Korábbi futások',runs.filter(r=>!r.active)]]
+    .map(([label,list])=>[label,list.map(r=>[r.run,`${r.run} – ${shortDate.format(r.at)} – ${r.done}/${r.total} kész`])]).filter(([,list])=>list.length)
+  // Unchanged rows stay in place: replacing them would close a list that is open.
+  const next=JSON.stringify(groups)
+  if(next===shownRuns)return
+  shownRuns=next
+  $('run').replaceChildren(...groups.map(([label,list])=>{
+    const group=node('optgroup'); group.label=label
+    group.append(...list.map(([run,text])=>new Option(text,run)))
+    return group
+  }))
+}
 function selectRuns() {
   const runs=[...new Set(visibleTasks().map(t=>t.run))]
   if(!runs.includes(pinnedRun)) pinnedRun=runs[0]||null
-  $('run').replaceChildren(...runs.map(run=>new Option(run,run)))
+  fillRuns(summarizeRuns(visibleTasks()))
   $('divider').hidden=$('run').hidden=runs.length<2
   $('run').value=pinnedRun||''
 }

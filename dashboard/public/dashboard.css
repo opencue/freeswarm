@@ -4,6 +4,8 @@
 .tabs button[aria-pressed=true] {border-color:#171717;color:black}
 .tabs button:hover {color:#000}
 .topline {justify-content:space-between;margin-top:18px}
+#run optgroup {color:var(--muted);font-weight:600}
+#run option {color:var(--ink);font-weight:500}
 #project {max-width:100%;text-overflow:ellipsis}
 .actions-board button {font-size:12px}
 #add {background:#171717;color:white;border-color:#171717}
@@ -47,7 +49,7 @@ dialog .choice button {font-size:14px;padding:8px 14px;margin:0}
 @media (prefers-color-scheme:dark) {
   header .brand {color:var(--ink)}
   html:root {color-scheme:dark;--ink:#ededed;--muted:#aaa;--edge:#303030;--paper:#090909}
-  html:root :where(header,.panel,button,select,option,.search,dialog,.tile,#report .chart) {background:#151515;border-color:var(--edge);color:var(--ink)}
+  html:root :where(header,.panel,button,select,option,optgroup,.search,dialog,.tile,#report .chart) {background:#151515;border-color:var(--edge);color:var(--ink)}
   .panel .task:hover,
   html:root select:hover,
   html:root :where(button:hover,.column,.avatar,#count,.track,#progress) {background:#262626;color:var(--ink)}

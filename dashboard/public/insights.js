@@ -87,3 +87,17 @@ export function analyze(tasks, now = Date.now()) {
 
   return { stalled, conflicts, agents, inputTokens, outputTokens, costUsd, savingsUsd };
 }
+
+// One row per run for the picker: the one touched last comes first.
+export function summarizeRuns(tasks) {
+  const runs = new Map();
+  for (const t of tasks) {
+    const r = runs.get(t.run) || { run: t.run, at: 0, done: 0, total: 0, active: false };
+    r.at = Math.max(r.at, Date.parse(t.updatedAt));
+    r.total += 1;
+    if (t.status === 'done') r.done += 1;
+    if (t.status === 'running') r.active = true;
+    runs.set(t.run, r);
+  }
+  return [...runs.values()].sort((a, b) => b.at - a.at);
+}
