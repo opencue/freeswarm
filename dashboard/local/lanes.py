@@ -30,32 +30,37 @@ def snapshot(root: Path, repo: str) -> tuple[list[str], Counter[str]]:
         if s.startswith("worktree ")
     ]
     locks = read("gx", "locks", "status")
-    if "[agent-file-locks] No active locks." in locks:
+    if locks.strip() == "[agent-file-locks] No active locks.":
         return roots, Counter()
-    if "[agent-file-locks] Active locks:" not in locks:
+    header, _, entries = locks.partition("\n")
+    if header != "[agent-file-locks] Active locks:" or not entries.strip():
         raise ValueError("Unknown lock format")
     counts: Counter[str] = Counter()
-    for line in locks.splitlines():
-        if line.startswith("  - "):
-            parts = line.split(" | ")
-            if len(parts) >= 3 and BRANCH.fullmatch(parts[1]):
-                counts[parts[1]] += 1
+    for line in entries.splitlines():
+        parts = line.split(" | ")
+        if not line.startswith("  - ") or len(parts) != 3:
+            raise ValueError("Incomplete lock entry")
+        branch = parts[1].partition(" [")[0]
+        if BRANCH.fullmatch(branch):
+            counts[branch] += 1
     return roots, counts
 
 
 def lane_rows(
     repo: str, run: str, counts: Counter[str], prs: list[dict], previous: dict
 ) -> list[dict]:
-    linked = {
-        p["headRefName"]: p
-        for p in prs
-        if not p["isCrossRepository"] and BRANCH.fullmatch(p["headRefName"])
-    }
+    linked = {}
+    for p in prs:
+        if not p["isCrossRepository"] and BRANCH.fullmatch(p["headRefName"]):
+            linked.setdefault(p["headRefName"], p)
     result = {}
     for branch in sorted(counts.keys() | linked.keys()):
         agent, slug = branch.split("/")[1:]
         key = "gx-" + hashlib.sha256((repo + ":" + branch).encode()).hexdigest()[:20]
         pr = linked.get(branch)
+        old = previous.get(key)
+        if not pr and old and old.get("pr") and old["status"] in ("done", "blocked"):
+            continue  # Locks can outlive a closed PR. A new open PR supersedes it.
         row = dict(
             id=key,
             run=run,

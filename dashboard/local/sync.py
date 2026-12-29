@@ -78,7 +78,9 @@ def pull_requests(previous: dict[str, Row]) -> tuple[list[Row], list[str]]:
         for n, (agent, title, note) in PRS.items()
     ]
     if lanes:
-        pulls = [repo[f"tracked{n}"] for n in tracked] + repo["open"]["nodes"]
+        pulls = repo["open"]["nodes"] + [
+            repo[f"tracked{n}"] for n in sorted(tracked, reverse=True)
+        ]
         rows.extend(
             lane_rows(
                 repo_name,
@@ -185,18 +187,17 @@ def main() -> None:
     now = int(time.time())
     since = max(state.get("since", now - 60), now - 1800)
     rows = list(state.get("pending", {}).values())
+    scope = [config.get("repo"), config.get("lanes")]
+    if state.get("scope") != scope:
+        state.update(scope=scope, roots=[], github=0)
     if now >= state.get("github", 0) or (
         config_file.exists() and config_file.stat().st_mtime > state.get("since", 0)
     ):
         try:
             prs, roots = pull_requests(previous | state.get("pending", {}))
             state["roots"] = roots
-            rows = [
-                r
-                for r in rows
-                if not r["id"].startswith(("pr-", "gx-"))
-                or r["status"] in ("done", "blocked")
-            ] + prs
+            refreshed = {r["id"] for r in prs}
+            rows = [r for r in rows if r["id"] not in refreshed] + prs
             state["github"] = now + (
                 90
                 if config.get("lanes")
