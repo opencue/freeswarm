@@ -449,7 +449,13 @@ sweep_tests() {
       # and never interpret an absent local caller as cancellation.
       local age=$(( $(date +%s) - $(get "$id" started) ))
       if (( age <= 86400 || age <= $(get "$id" time) + 900 )); then
-        ( flock -n 8 && refresh "$id" >/dev/null ) 8>>"$d/.refresh"
+        [[ -s $d/state ]] || (
+          flock -n 8 || exit
+          last=$(cat "$d/.polled" 2>/dev/null || echo 0)
+          (( $(date +%s) - last >= 30 )) || exit 0
+          date +%s > "$d/.polled"
+          refresh "$id" >/dev/null
+        ) 8>>"$d/.refresh"
         continue
       fi
     fi
@@ -522,9 +528,6 @@ cmd_test() {
       else echo lost > "$dir/state"; fi   # it may still stand there: the next test tries again
       die "the job could not be pushed to GitHub"; }
   test_brief "$id" > "$dir/brief"
-  if (( detach )); then
-    touch "$dir/detached" || { ( cmd_clean "$id" ) > /dev/null; die "cannot retain $id"; }
-  fi
   # About three starts at a time: each needs 170 MB of this computer for some seconds. What claude leaves running must not
   # hold the place (7>&-).
   rc=0; ( flock 7; launch "$id" 7>&- ) 7>> "$ROOT/.start$((RANDOM % 3))" || rc=$?
@@ -534,6 +537,7 @@ cmd_test() {
   fi
   if (( detach )); then
     trap - INT TERM HUP
+    touch "$dir/detached" || die "cannot retain $id; check the session before retrying"
     printf 'detached %s %s https://claude.ai/code/%s\n' "$id" "$sha" "$(get "$id" session)" ||
       die "receipt not delivered; inspect $id before resubmitting"
     return 0
