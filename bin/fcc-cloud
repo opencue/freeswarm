@@ -158,14 +158,10 @@ launch() {  # ID → 0 started, 75 later, 1 refused
   local dir=$ROOT/$1 session rc=1 pid as
   printf '%s\n' 'exec "$1" --model "$2" --cloud "$(cat "$3")"' > "$dir/start.sh"
   if cd -- "$(get "$1" tree)" 2> "$dir/start.log" && account_of "$1" > "$dir/start.log"; then
-    # The terminal may echo the brief. Strip the key before anything reaches the log.
-    exec 6> "$dir/start.log"
-    if [[ $(get "$1" kind) == host ]]; then
-      exec 6> >(sed -u -f <(printf 's/%s/[removed]/g\n' "$(get "$1" key)") > "$dir/start.log")
-    fi
+    # One plain command, so that $! is timeout itself and a kill reaches everything under it.
     "${as[@]}" TERM=xterm-256color timeout -k 5 "${FCC_CLOUD_START:-90}" script -qec \
-      "$(printf '%q ' bash "$dir/start.sh" "$CLAUDE" "$(get "$1" model)" "$dir/brief")" /dev/null < /dev/null >&6 2>&1 &
-    pid=$!; exec 6>&-
+      "$(printf '%q ' bash "$dir/start.sh" "$CLAUDE" "$(get "$1" model)" "$dir/brief")" /dev/null < /dev/null > "$dir/start.log" 2>&1 &
+    pid=$!
     # A folder this account has never opened: claude asks whether to trust it. That is for its owner to answer.
     while kill -0 "$pid" 2>/dev/null; do
       if grep -aqE 'trust.{1,12}this.{1,12}(folder|repository)' "$dir/start.log"; then
