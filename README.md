@@ -425,6 +425,7 @@ nothing. `echo hu > ~/.fcc/gallery/lang` sets its language. Needs ImageMagick.
 | 🛟 **Recovery** | stall diagnosis → next free model → optional paid takeover in mixed mode |
 | 👀 **Live HUD** | Thread-scoped Codex pane, Claude Code status line and `tmux` (`prefix + F`): model, last steps, provider 429s |
 | 💬 **Steer while it runs** | `fcc-worker msg <id\|name> "also update the tests"`, in the cloud too; `msg --swarm WORD "…"` reaches all workers called `WORD` or `WORD-…`. The HUD shows whether the text arrived (not that the model has read it) |
+| 🧺 **One pull request** | `fcc-worker gather <word>`, inside the repository, puts the finished cloud write jobs of a swarm (`WORD` or `WORD-…` of this session, or whole ids) on one new branch `swarm/WORD-MMDD-HHMM`, one commit each, and opens one pull request; it never merges. A patch that does not apply is left out whole, files changed by several jobs are named, and your working tree stays as it is. The commits are made in a temporary repository without your git settings, so nothing a job wrote runs here and they are not signed. `--partial` goes on while some still run, `--no-pr` keeps the branch here |
 | ❓ **Workers can ask** | A cloud worker that cannot go on sensibly asks and waits up to five minutes. The question stands in the HUD and in `fcc-worker questions`, and goes to the Claude window that started the job when [cue](https://github.com/opencue/cuecards) opened that window (`cue launch`; an idle window starts a turn for it). `fcc-worker answer <name> "…"` replies; without an answer the worker takes the safest reading |
 | 🪟 **Write to an open window** | `fcc-worker windows` lists the Claude windows with a mailbox of cue, `fcc-worker tell WORD "…"` writes to one of them |
 | 🔍 **Free code review** | `fcc-worker review -b origin/main`, ends with `VERDICT: CLEAN\|BLOCKED` |
@@ -556,6 +557,7 @@ fcc-worker top                     # live view, all sessions (tmux: prefix + F)
 fcc-worker status | result ID | log ID
 fcc-worker msg ID|NAME|all "text"  # steer a running worker (all: those on this computer)
 fcc-worker msg --swarm WORD "text" # every running worker called WORD or WORD-..., in the cloud too
+fcc-worker gather ID|NAME|WORD ... [-b BRANCH] [-t TITLE] [--no-pr]  # finished cloud jobs: one branch, one PR
 fcc-worker questions [--all]       # what workers ask
 fcc-worker answer ID|NAME "text"
 fcc-worker windows                 # open Claude windows that take messages (needs cue)
