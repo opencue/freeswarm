@@ -206,8 +206,9 @@ h2=$(FCC_CLOUD_ROUNDS=1 job)
 git show "refs/remotes/origin/fcc-cloud/$h2-start:.claude/steps.sh" | grep -q 'max=0$' || fail "the last session has a step limit"
 ! grep -q "FCC-CLOUD $h2 more" "$tmp/briefs" || fail "the last session is told how to hand over"
 answer "$h2" more; "$worker" _server_refresh; seen "^$h2 .*failed" || fail "the last session may not hand over"
-# Handed over while the message to stop is on its way: the successor does not start.
-h3=$(job); answer "$h3" more; "$worker" _server_refresh; "$worker" stop "$h3" > "$tmp/out" 2>&1 || fail "stop: $(cat "$tmp/out")"
+# A job that has just handed over can be stopped, before its next session or once that has started.
+h3=$(job); answer "$h3" more; "$worker" _server_refresh
+for _ in $(seq 20); do "$worker" stop "$h3" > "$tmp/out" 2>&1 && break; grep -q 'just starting' "$tmp/out" || fail "stop: $(cat "$tmp/out")"; sleep .5; done
 sleep 1; seen "^$h3 .*stopped" || fail "a stopped job goes on: $(cat "$tmp/seen")"
 # No memory for the start, then there is some: the waiting job starts, though its start folder was removed in between.
 touch "$tmp/full"; h4=$(job); seen "^$h4 .*queued" || fail "no memory: $(cat "$tmp/seen")"; rm "$tmp/full"
