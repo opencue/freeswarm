@@ -22,7 +22,7 @@ cat > "$tmp/claude" <<'STUB'
 [ ! -e "$FAKE/refuse" ] || { echo "Error: not signed in"; exit 1; }
 [ ! -e "$FAKE/theme" ] || { echo "Choose the text style"; sleep 15; exit 1; }
 [ ! -e "$FAKE/trust" ] || { echo "trust this folder"; sleep 15; exit 1; }
-[ ! -e "$FAKE/full" ] || exit 75
+[ ! -e "$FAKE/full" ] || { echo 'claudeXai/code/session_fake claude.ai/code/session_'; exit 75; }
 [ ! -e "$FAKE/interrupted" ] || exit 143
 printf '%s\n' "$*" >> "$FAKE/briefs"; echo "${CLAUDE_CONFIG_DIR:-none}" > "$FAKE/profile"
 line=$(grep -m1 '^  cp run.sh /tmp/' <<< "$*")
@@ -196,7 +196,7 @@ FCC_CLOUD_TESTS=1 run true; [[ $rc == 75 ]] || fail 'detached job lost its slot'
 bash "$bin/fcc-cloud" status | grep -q "^$id[[:space:]]running" || fail 'detached job lost its branch'
 expired=$FCC_WORKER_DIR/.cloud/$id
 sed -i "s/^started=.*/started=$(($(date +%s) - 3600))/" "$expired/job"
-date +%s > "$expired/.polled"
+echo 0 > "$expired/.polled"
 rm "$tmp/silent"
 for pair in '0 done' '7 failed'; do
   read -r code expected <<< "$pair"
@@ -209,7 +209,7 @@ for pair in '0 done' '7 failed'; do
 done
 echo "ok: detached sessions outlive the caller and still count toward capacity"
 [[ -f $expired/job ]] || fail 'expired receipt lost before retention ended'
-[[ ! -s $expired/state ]] || fail 'cooldown did not skip another refresh'
+[[ $(cat "$expired/.polled") == 0 ]] || fail 'expired session was polled again'
 sed -i 's/^started=.*/started=1/' "$expired/job"
 run true
 soon '[[ ! -d $expired ]]' || fail 'old detached receipt never cleaned'

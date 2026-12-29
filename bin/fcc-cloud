@@ -546,14 +546,20 @@ cmd_test() {
       # effect. A signal during launch leaves a bounded reservation.
       alive "$id" && echo "started=$(date +%s)" >> "$dir/job" && touch "$dir/detach" || exit 1
     fi
-    launch "$id" 7>&-
+    launch "$id" 7>&- || {
+      status=$?
+      # Reconcile a definite refusal here, even if a signal to the parent
+      # is pending until this subshell exits.
+      if (( detach && status != 124 && status < 128 )) &&
+          ! grep -aqE 'claude\.ai/code/session_[A-Za-z0-9]+' "$dir/start.log"; then
+        rm -f "$dir/detach"
+      fi
+      exit "$status"
+    }
   ) 7>> "$ROOT/.start$((RANDOM % 3))" || rc=$?
   if (( rc )); then
     if (( detach )) && detached "$id"; then
-      if (( rc == 124 || rc >= 128 )) || grep -aq 'claude.ai/code/session_' "$dir/start.log"; then
-        die "launch uncertain; inspect $id before resubmitting"
-      fi
-      rm -f "$dir/detach"
+      die "launch uncertain; inspect $id before resubmitting"
     fi
     why_not "$id" >&2; rm -f "$dir/queued"; ( cmd_clean "$id" ) > /dev/null 2>&1
     (( rc == 75 )) && return 75; die "no cloud session was started"
