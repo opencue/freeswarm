@@ -372,7 +372,13 @@ def check_approvals(specs, jobs):
             key = graph.regions(Path(spec["dir"]) / target, table)[0]
             if job["status"] == "done":
                 latest[key] = (name, target)
-            elif "baseline" in job and job["status"] in ("starting", "running", "pending"):
+            elif "baseline" in job and key in latest:
+                # Once the approved bytes were handed to an ordered writer,
+                # its potentially partial changes stay quarantined even on
+                # failure. Its dependents cannot run until a fresh PASS.
+                owner, old_target = latest[key]
+                if digest(job["baseline"][target]) != jobs[owner]["approved"][old_target]:
+                    raise ValueError("writer baseline differs from prior approval")
                 busy.add(key)
     for key in busy:
         latest.pop(key, None)
@@ -403,7 +409,7 @@ def dispatch(path, specs, state, slots):
                 continue
             try:
                 observe(specs[name], job)
-            except (ValueError, OSError, RecursionError, KeyError, TypeError, AttributeError):
+            except (ValueError, OSError, RuntimeError, KeyError, TypeError, AttributeError):
                 job.update(status="uncertain", reason="invalid or missing worker result")
             if job["status"] != "running":
                 save(path, state)
@@ -424,7 +430,7 @@ def dispatch(path, specs, state, slots):
             except RouteUnavailable:
                 missed.append(job)
                 continue
-            except (ValueError, OSError):
+            except (ValueError, OSError, RuntimeError):
                 job.update(status="failed" if job["status"] == "pending" else "uncertain",
                            reason="invalid evidence or unconfirmed launch")
             active += job["status"] == "running"

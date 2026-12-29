@@ -65,6 +65,9 @@ if prompt == "hold":
     (root/"holding").write_text(str(w))
 else:
     (w/"exit").write_text("75" if prompt == "retry" and model == "a/one" else "0")
+if prompt.startswith("Read-only") and "second-writer" in prompt and not (root/"failed-once").exists():
+    (root/"failed-once").touch()
+    (w/"exit").write_text("124")
 print(w.name)
 '''
 
@@ -150,3 +153,10 @@ else:
     run("start", "multi", rc=1)
     multi = json.loads((root/".flows/multi/state.json").read_text())["jobs"]["x"]
     assert multi["reason"] == "reviewer not independent" and len(multi["attempts"]) == 4
+    manifest(dict(name="first", task="first-writer", access="write"),
+             dict(name="second", task="second-writer", access="write", after=["first"]),
+             dict(name="other", task="inspect", after=["second"]))
+    run("start", "ordered", rc=1)
+    original = (base/"work/README.md").read_text()
+    run("resume", "ordered", "--retry-reads")
+    assert (base/"work/README.md").read_text() == original
