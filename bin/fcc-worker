@@ -3661,7 +3661,7 @@ cmd_swarm() {
         owns_others error "$session" <<< "$owns_new" || exit 2
       fi
     else  # a warning keeps nobody waiting: the last known states do
-      flock -w 5 6 || true
+      flock -w 5 6 || echo "note: another swarm is still starting its workers; an overlap with those is not seen here" >&2
       owns_others warning "$session" <<< "$owns_new" || true
     fi
   fi
