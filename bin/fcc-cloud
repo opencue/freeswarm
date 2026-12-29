@@ -35,6 +35,7 @@ account_of() {  # ID
 # him; another profile of the same account in which he has said yes to it already is taken then. Without one it still asks him.
 profile() {
   local now=${CLAUDE_CONFIG_DIR:-} store found
+  [[ -z $now ]] || now=$(realpath -ms -- "$now")   # the session is started in another folder
   store=$(git rev-parse --path-format=absolute --git-common-dir)
   found=$(python3 -I - "${store%/.git}" "$now" "${FCC_CLAUDE_PROFILES:-$HOME/.config/cue/runtime/*/claude}" 2>/dev/null <<'PY'
 import glob, json, os, sys
