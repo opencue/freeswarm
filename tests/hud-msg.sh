@@ -111,4 +111,22 @@ ask "$w/six" 'Which one?' 300; out=$(frame)
 has '❓ Which one?'; has 'fcc-worker answer six'
 rm "$w/six/question"; msg "$w/six" aaaaaaaa failed; out=$(frame)
 has '✗ not confirmed · '
+# A cloud job far above the usual: from ten finished jobs on, by its time, or by its tokens when it has reported some.
+rm -r "$w"; mkdir -p "$w/.server" "$w/.cloud/$id"; touch "$w/.server/.asked"
+finished() {  # number: a job that took 100 s and 1000 tokens
+  local d; d=$w/.cloud/1228-101010-old-$(printf '%04d' "$1"); mkdir -p "$d"; echo done > "$d/state"; : > "$d/used-a"
+  printf 'model=sonnet\naccess=write\nstarted=%s\n' $(($(now) - 100)) > "$d/job"; echo 'USAGE messages=1 output=1000' > "$d/usage"
+}
+running() {  # seconds at work
+  printf 'script=/x/fcc-cloud\nname=shop\nsession=s\nmodel=sonnet\naccess=write\nstate=running\nsince=%s\nseen=%s\n' $(($(now) - $1)) "$(now)" > "$w/.server/$id"
+}
+for i in 1 2 3 4 5 6 7 8 9; do finished "$i"; done
+running 1000; out=$(hud); has 'working in the cloud'; hasnt 'usual'
+finished 10; out=$(hud); hasnt 'usual'  # the medians are kept for ten minutes
+rm "$w/.cloud/.usual"; out=$(hud); has '× the usual time · working in the cloud'
+out=$(FCC_LANG=hu hud); has '× a szokásos idő'
+running 150; out=$(hud); hasnt 'usual'
+running 1000; echo 'USAGE messages=1 output=4000' > "$w/.cloud/$id/usage"; out=$(hud); hasnt 'usual'
+echo 'USAGE messages=1 output=2000' >> "$w/.cloud/$id/usage"; out=$(hud); has '6× the usual tokens'
+sed -i 's/access=write/access=read/' "$w/.server/$id"; out=$(hud); hasnt 'usual'
 echo 'HUD message checks passed'
