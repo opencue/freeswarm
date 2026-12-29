@@ -169,11 +169,8 @@ def publish(rows: list[Row]) -> list[Row]:
         return rows
     if b"HTTP 400" not in result.stderr:
         raise RuntimeError("Board write failed; retrying on next tick")
-    if len(rows) == 1:
-        print("Rejected malformed task metadata; will retry", file=sys.stderr)
-        return []
-    middle = len(rows) // 2
-    return publish(rows[:middle]) + publish(rows[middle:])
+    print("Rejected task metadata; will retry individually", file=sys.stderr)
+    return []
 
 
 def main() -> None:
@@ -203,17 +200,23 @@ def main() -> None:
         print("A helyi FreeSwarm-állapot nem elérhető.", file=sys.stderr)
         rows.extend(row for key, row in previous.items() if key.startswith("fcc-"))
     changed = [row for row in rows if previous.get(row["id"]) != row]
-    changed.sort(
-        key=lambda row: (
-            row["id"] in state.get("rejected", []),
-            row["id"] not in targets,
-        )
-    )
-    batch = changed[:40]
+    # Retry one quarantined row per tick, FIFO, even under constant fresh traffic.
+    pending = {row["id"]: row for row in changed}
+    rejected = [key for key in state.get("rejected", []) if key in pending]
+    retry = [pending[key] for key in rejected[:1]]
+    queued = set(rejected)
+    fresh = [row for row in changed if row["id"] not in queued]
+    fresh.sort(key=lambda row: row["id"] not in targets)
+    batch = fresh[:40]
     confirmed = publish(batch) if batch else []
-    previous.update({row["id"]: row for row in confirmed})
-    state["rejected"] = [row["id"] for row in batch if row not in confirmed]
-    if state["rejected"] or len(changed) > 40:
+    recovered = publish(retry) if retry else []
+    previous.update({row["id"]: row for row in confirmed + recovered})
+    state["rejected"] = rejected[1:]
+    if retry and not recovered:
+        state["rejected"].append(retry[0]["id"])
+    if batch and not confirmed:
+        state["rejected"].extend(row["id"] for row in batch)
+    if state["rejected"] or len(fresh) > 40:
         state.update(rows=previous, since=since, github=0)
     else:
         saved = {k: row for k, row in previous.items() if k.startswith("pr-")}

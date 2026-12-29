@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {randomBytes,createHmac} from 'node:crypto'
 
 process.env.BOARD_SECRET=randomBytes(32).toString('hex')
-const {default:handler}=await import('../api/board.js')
+const {default:handler,issueGrant,validGrant}=await import('../api/board.js')
 const {valid}=await import('../lib/tasks.js')
 const host='board.example.org'
 async function call(body,role,origin='https://'+host){
@@ -33,4 +33,14 @@ test('published tasks cannot smuggle a command or approval decision',()=>{
   assert.ok(valid(task))
   for (const bad of [{command:{}},{decision:'approve'},{controls:['exec']},{files:['/home/private']},{costUsd:-1}])
     assert.equal(valid({...task,...bad}),false)
+})
+test('pairing grants bind the verifier, privilege and expiration',()=>{
+  const hash=randomBytes(32).toString('hex')
+  for(const role of ['read','control']){
+    const grant=issueGrant(hash,role)
+    assert.ok(validGrant(hash,grant))
+    assert.equal(validGrant('other',grant),false)
+    for(const patch of [{role:role==='read'?'control':'read'},{until:grant.until+1},{used:true}])
+      assert.equal(validGrant(hash,{...grant,...patch}),false)
+  }
 })

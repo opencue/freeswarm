@@ -159,7 +159,7 @@ async function refresh() {
         revision=current
       }else{
         $('sync').textContent='Frissítve '+currentTime.format(new Date())
-        report(view,visibleTasks().filter(t=>t.run===$('run').value),states)
+        if (view!=='replay') report(view,visibleTasks().filter(t=>t.run===$('run').value),states)
       }
     }
     else throw Error();

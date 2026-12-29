@@ -26,6 +26,16 @@ const sign = text => createHmac('sha256', key).update(text).digest('hex')
 const equal = (value, expected) => hex.test(value) && timingSafeEqual(Buffer.from(value), Buffer.from(expected))
 const seconds = () => Math.floor(Date.now()/1000)
 
+export function issueGrant(hash,role) {
+  const until=seconds()+180
+  return {until,role,proof:sign(`grant:${hash}:${role}:${until}`)}
+}
+export function validGrant(hash,grant) {
+  if (!grant || grant.used || !Number.isSafeInteger(grant.until) || grant.until<=seconds()) return false
+  if (grant.role!=='read' && grant.role!=='control') return false
+  return typeof grant.proof==='string' && equal(grant.proof,sign(`grant:${hash}:${grant.role}:${grant.until}`))
+}
+
 const digest=s=>createHash('sha256').update(s).digest('hex')
 const setSession=(res,ttl,role='read')=>{
   const end=seconds()+ttl
@@ -69,7 +79,7 @@ export default async function handler(req,res) {
       if (typeof verifier!=='string'||!hex.test(verifier)) return respond(400)
       if (!allowPair(req)) return respond(429)
       const grant=await change('pair/'+digest(verifier)+'.json',current=>{
-        if (!current || current.until<seconds() || current.used || current.proof!==sign('grant:'+digest(verifier))) return {result:null}
+        if (!validGrant(digest(verifier),current)) return {result:null}
         return {value:{used:true},result:current}
       })
       if (!grant) return respond(401)
@@ -91,7 +101,7 @@ export default async function handler(req,res) {
         const hash=invite?digest(invite):code
         if (typeof hash!=='string'||!hex.test(hash)) return respond(400)
         const level=!invite&&req.body.control===true?'control':'read'
-        await put('pair/'+hash+'.json',JSON.stringify({until:seconds()+180,role:level,proof:sign('grant:'+hash)}),{access:'private',allowOverwrite:true})
+        await put('pair/'+hash+'.json',JSON.stringify(issueGrant(hash,level)),{access:'private',allowOverwrite:true})
         return respond(200,invite?{qr:await QRCode.toString(origin+'/#invite='+invite,{type:'terminal',small:true})}:{})
       }
       if (['consume','receipt','take','finish'].includes(action)) {
