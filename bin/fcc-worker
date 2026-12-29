@@ -772,7 +772,7 @@ states = cache["states"]
 pool = sys.argv[3:]
 if cache.get("endpoint", "local") == os.environ["FCC_ROUTE_ID"] and all(states[m]["state"] == "ok" for m in pool):
     if sys.argv[2] == "write":
-        print(next((m for m in pool if "code" in m.lower()), ""))
+        print(next((m for m in pool if "code" in m.rsplit("/", 1)[-1].lower()), ""))
     else:
         timed = [m for m in pool if isinstance(states[m].get("seconds"), (float, int)) and states[m]["seconds"] > 0]
         if timed:
@@ -2445,16 +2445,24 @@ hud_control() {
       (set -C; : > "$w/ctl.stop") 2>/dev/null || die "stop already requested"
       echo "stop requested" ;;
     retry)
-      [[ -s $w/exit ]] || die "stop the worker and wait for exit first"
+      is_running "$w" && die "stop the worker and wait for exit first"
       exec 9< "$ROOT"
       flock -w 2 9 || die "busy, retry later"
-      local dir_id started
+      local dir_id started child
       dir_id=$(meta_get "$w" dir_id)
       for other in "$ROOT"/*/; do
         [[ ! -s $other/exit && -f $other/meta && $(meta_get "${other%/}" dir_id) == "$dir_id" ]] || continue
         if ! is_running "${other%/}"; then
+          # A lost supervisor can leave a live tool process group behind.
+          if [[ -s $other/child ]]; then
+            child=$(<"$other/child")
+            [[ $child =~ ^[1-9][0-9]*$ ]] || die "unknown child state"
+            if kill -0 "$child" 2>/dev/null || kill -0 -- "-$child" 2>/dev/null; then
+              die "worker child is still active"
+            fi
+          fi
           started=$(meta_get "${other%/}" started)
-          [[ $started =~ ^[0-9]{1,11}$ ]] && (( $(date +%s) - 10#$started >= 30 )) && continue
+          [[ $started =~ ^[0-9]{1,11}$ ]] && (( $(date +%s) - 10#$started >= 60 )) && continue
         fi
         die "another task may be active in that directory"
       done
