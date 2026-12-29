@@ -230,12 +230,27 @@ sleep 20 &
 launcher=$!
 orphan=$launcher-$epoch
 sed -i "s/^hud_wave=.*/hud_wave=$orphan/" "$w/meta"
-pane=$(FCC_HUD_WAVE="$orphan" FCC_HUD_CLOSE_SECONDS=1 bin/codex-free-swarm hud)
+pane=$(FCC_HUD_WAVE="$orphan" FCC_HUD_CLOSE_SECONDS=1 FCC_HUD_FAILURE_SECONDS=1 bin/codex-free-swarm hud)
 wait_for '100%'
 sleep 2
 [[ $(bin/codex-free-swarm hud status) == "$pane" ]]
+tmux set-option -p -t "$pane" @fcc_wave "$orphan+$$-$epoch"
 kill "$launcher"
 wait "$launcher" || :
+for other in "$$-$epoch" unknown; do
+  tmux set-option -p -t "$pane" @fcc_wave "$orphan+$other"
+  sleep 3
+  [[ $(bin/codex-free-swarm hud status) == "$pane" ]]
+done
+late="$FCC_WORKER_DIR/late"
+mkdir "$late"
+echo $$ > "$late/pid"
+sed 's/^name=abc/name=late/' "$w/meta" > "$late/meta"
+tmux set-option -p -t "$pane" @fcc_wave "$orphan"
+wait_for '1/2'
+sleep 3
+[[ $(bin/codex-free-swarm hud status) == "$pane" ]]
+echo 0 > "$late/exit"
 for _ in {1..70}; do
   [[ $(tmux list-panes | wc -l) == 1 ]] && break
   sleep .1
