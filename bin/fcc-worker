@@ -33,7 +33,7 @@
 #                                # cloud[:MODEL]: paid Claude in a cloud session (claude.ai/code) with a machine of its own, where its
 #                                #   tests run too; only code that is on GitHub. Started by fcc-cloud, 15 at a time in all windows together, the rest wait
 #                                #   Sonnet (the default) writes code; cloud:haiku for lookups, cloud:opus for security, money and hard bugs
-#   fcc-worker cloud-max [N]      # how many cloud rows run at a time; with N this many from now on
+#   fcc-worker cloud-max [N|auto] # how many cloud rows run at a time; with N this many from now on, `auto`: as many as the plan bears
 #   fcc-worker usage-cloud       # what the cloud jobs seen today have used, by model
 #   fcc-worker test [-d DIR] [-s COMMIT] [-t SECONDS] "COMMAND"
 #                                # run one command (a test, a build) in a Claude cloud session and wait: prints its output and ends
@@ -76,7 +76,7 @@
 #                    `no-memory` (exit 75). Running workers are never stopped.
 #   FCC_SERVER_WORKER  the launcher `server` rows use (default: scripts/server-worker.sh of DIR's repository)
 #   FCC_SERVER_MODEL   its model when the row names none (default sonnet)
-#   FCC_CLOUD_MODEL    the model of `cloud` rows that name none (default sonnet); FCC_CLOUD_MAX: how many run at a time (default 15, or `cloud-max N`; the variable only decides whether a new row starts at once)
+#   FCC_CLOUD_MODEL    the model of `cloud` rows that name none (default sonnet); FCC_CLOUD_MAX: how many run at a time (default 15, or `cloud-max N|auto`; the variable only decides whether a new row starts at once)
 #   FCC_MAX_ACTIVE   free attempts across providers and sessions in one FCC_WORKER_DIR (default 6);
 #                    the rest wait as `queued`. Claude workers do not count.
 #   FCC_CLAUDE_MAX_USE  an account this % used (5-hour or weekly window) counts as out of usage (default 90)
@@ -2787,7 +2787,7 @@ cmd_help() {  # short cheatsheet; the long version is the comment at the top of 
   printf '  %s\n' "$(t "KIND cloud[:MODELL] = saját gép a Claude felhőjében, a tesztjei is ott futnak (feltöltött kódból)" "KIND cloud[:MODEL] = a machine of its own in the Claude cloud, its tests run there too (code that is on GitHub)")"
   printf '\n%s\n' "$(t "Vezérlés (fcc-worker …):" "Control (fcc-worker …):")"
   help_row 'top' "$(t "minden worker élőben (tmux: prefix + F)" "live view of every worker (tmux: prefix + F)")"
-  help_row 'cloud-max [N]' "$(t "hány munka fut egyszerre a felhőben" "how many jobs run in the cloud at a time")"
+  help_row 'cloud-max [N|auto]' "$(t "hány munka fut egyszerre a felhőben (auto: a heti keret szerint)" "how many jobs run in the cloud at a time (auto: by the week's quota)")"
   help_row 'board [--watch|--json]' "$(t "projektek, keretek, modellranglista" "projects, quotas, model rankings")"
   help_row 'flow start|resume ID FILE' "$(t "függőségek, prioritás, független ellenőrzés" "dependencies, priorities, independent review")"
   help_row 'hud [--watch|--open]' "$(t "saját munkamenet (élőben vagy a Codex alatt)" "this session only (live or below Codex)")"
