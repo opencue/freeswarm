@@ -18,6 +18,9 @@ CLAUDE=${FCC_CLAUDE_BIN:-$HOME/.local/bin/claude}
 ID='^[0-9]{4}-[0-9]{6}-[a-z0-9][a-z0-9-]{0,30}-[0-9a-f]{4}$'
 die() { echo "fcc-cloud: $1" >&2; exit "${NO_RESULT:-${2:-2}}"; }
 get() { sed -n "s/^$2=//p" "$ROOT/$1/job" 2>/dev/null | tail -n 1; }
+# Does the caller of a test still wait? By number and start, for the number may belong to another program by now.
+since() { awk '{ print $22 }' "/proc/$1/stat" 2>/dev/null; }
+alive() { kill -0 "$(get "$1" caller)" 2>/dev/null && [[ $(since "$(get "$1" caller)") == "$(get "$1" since)" ]]; }
 known() { [[ ${1:-} =~ $ID && -f $ROOT/$1/job ]] || die "unknown job: ${1:-}"; }
 # Sets `as`, the start of a claude command on the account the job was queued with. The window that wakes the line may be on
 # another account: its folder is never used instead.
@@ -44,7 +47,7 @@ refresh() {  # ID → state; 96: no answer
   local id=$1 dir=$ROOT/$1 state="" rc=0
   [[ ! -s $dir/state ]] || { cat "$dir/state"; return 0; }
   # A test is watched by its own caller, so that nobody else asks GitHub for it.
-  if [[ $(get "$id" kind) == test && ${WATCHED:-} != "$id" ]]; then kill -0 "$(get "$id" caller)" 2>/dev/null && echo running || echo lost; return 0; fi
+  if [[ $(get "$id" kind) == test && ${WATCHED:-} != "$id" ]]; then alive "$id" && echo running || echo lost; return 0; fi
   if [[ -e $dir/queued ]]; then
     if (( $(date +%s) - $(sed -n 's/^started=//p' "$dir/job" | head -n 1) > 43200 )); then rm -f "$dir/queued"; echo lost | tee "$dir/state"; else echo queued; fi
     return 0
@@ -247,7 +250,7 @@ if [ "${1:-}" != go ]; then
   echo "STILL RUNNING"; exit 0
 fi
 export GIT_AUTHOR_NAME=fcc-cloud GIT_AUTHOR_EMAIL=fcc-cloud@localhost GIT_COMMITTER_NAME=fcc-cloud GIT_COMMITTER_EMAIL=fcc-cloud@localhost
-branch=refs/heads/fcc-cloud/$id rc=96
+branch=refs/heads/fcc-cloud/$id rc=none   # not a code of the command: no result
 last=$(git rev-parse HEAD)   # this branch as it was sent here
 say() {  # STATE FILE TEXT: the newest commit of the branch. With the lease nothing comes back that the caller has deleted.
   local tree new
@@ -273,7 +276,7 @@ if git fetch -q origin "$sha" && git worktree add -q --detach "$work/tree" "$sha
   wait "$run"; rc=$?
   kill "$watch" 2>/dev/null; kill -KILL -- "-$run" 2>/dev/null   # nothing of it stays behind
   [ ! -e "$work/gone" ] || { echo "FINISHED, stopped: nobody waits for it" > "$work/end"; exit 1; }
-  (( SECONDS <= end )) && [ ! -e "$work/late" ] || { echo "[fcc-cloud] stopped after $secs s: no result"; rc=96; }
+  (( SECONDS <= end )) && [ ! -e "$work/late" ] || { echo "[fcc-cloud] stopped after $secs s: no result"; rc=none; }
 else echo "[fcc-cloud] the commit could not be checked out: no result"; fi
 state=failed; [ "$rc" != 0 ] || state=done
 usage=$(python3 -c 'import glob,json,os;u={};[u.__setitem__(m["id"],m["usage"]) for f in glob.glob((os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"))+"/projects/**/*.jsonl",recursive=True) for l in open(f) for m in [json.loads(l).get("message")] if isinstance(m,dict) and m.get("usage") and m.get("id")];s=lambda k:sum(x.get(k) or 0 for x in u.values());print("USAGE messages=%d output=%d input=%d cache_write=%d cache_read=%d"%(len(u),s("output_tokens"),s("input_tokens"),s("cache_creation_input_tokens"),s("cache_read_input_tokens")))' 2>/dev/null)
@@ -323,7 +326,7 @@ sweep_tests() {
   local d id
   for d in "$ROOT"/*/; do
     id=$(basename "$d"); [[ $id =~ $ID && $(get "$id" kind) == test ]] || continue
-    kill -0 "$(get "$id" caller)" 2>/dev/null || ( cmd_clean "$id" ) > /dev/null 2>&1 ||
+    alive "$id" || ( cmd_clean "$id" ) > /dev/null 2>&1 ||
       echo lost 2>/dev/null > "$d/state"   # GitHub or the clone does not answer: it holds no place, and is tried again next time
   done
 }
@@ -335,7 +338,7 @@ take_test() (  # SHA SECONDS → id
   (( $(running_jobs test) < max )) || exit 75
   id=$(printf '%s-test-%04x' "$(date +%m%d-%H%M%S)" $((RANDOM * 2 + RANDOM % 2)))
   mkdir "$ROOT/$id" || exit 96
-  printf 'kind=test\nname=test\ncaller=%s\nurl=%s\nstore=%s\ntree=%s\nbase=%s\naccess=read\nmodel=%s\nconfig=%s\ntime=%s\nstarted=%s\n' "$$" "$url" \
+  printf 'kind=test\nname=test\ncaller=%s\nsince=%s\nurl=%s\nstore=%s\ntree=%s\nbase=%s\naccess=read\nmodel=%s\nconfig=%s\ntime=%s\nstarted=%s\n' "$$" "$(since "$$")" "$url" \
     "$store" "$store/fcc-cloud/$id" "$1" "${FCC_CLOUD_TEST_MODEL:-haiku}" "${CLAUDE_CONFIG_DIR:-}" \
     "$2" "$(date +%s)" > "$ROOT/$id/job"
   echo "$id"
@@ -354,7 +357,7 @@ cmd_test() {
   id=$(take_test "$sha" "$secs") || { rc=$?; echo "[fcc-cloud] no place now: ${FCC_CLOUD_TESTS:-6} tests run already" >&2; return "$rc"; }
   dir=$ROOT/$id
   # Stopped: the record and the branch go, which also makes the session push nothing more.
-  trap 'trap "" INT TERM HUP; [[ -z $nap ]] || kill "$nap" 2>/dev/null; setsid -f bash "$0" clean "$id" > /dev/null 2>&1 < /dev/null; exit 143' INT TERM HUP
+  trap 'trap "" INT TERM HUP; [[ -z $nap ]] || kill "$nap" 2>/dev/null; setsid -f bash -c '"'"'for _ in 1 2 3; do ! bash "$0" clean "$1" || break; sleep 3; done'"'"' "$0" "$id" > /dev/null 2>&1 < /dev/null; exit 143' INT TERM HUP
   # The session is cloned from the branch of the folder it is started in: a small worktree, which Claude trusts like the
   # repository it belongs to.
   { job=$(test_commit "$id" "$sha" "$1" "$secs") && echo "job=$job" >> "$dir/job" && timeout 60 git push -q --no-verify "$url" "$job:refs/heads/fcc-cloud/$id" &&
@@ -392,6 +395,7 @@ cmd_test() {
     < "$dir/log" LC_ALL=C tr -d '\000-\010\013-\037\177'
     echo "[fcc-cloud] ${sha:0:12} exit=$rc ($(sed -nE 's/^seconds=([0-9]+)$/\1/p' <<< "$told") s in the cloud, $(grep -xE 'USAGE( [a-z_]+=[0-9]+)+' <<< "$told"))" >&2
   else
+    git --git-dir="$store" cat-file blob "refs/fcc-cloud/$id:log" 2>/dev/null | LC_ALL=C tr -d '\000-\010\013-\037\177'
     rc=96; echo "[fcc-cloud] no answer from https://claude.ai/code/$(get "$id" session): no result" >&2
   fi
   ( cmd_clean "$id" ) > /dev/null   # what could not be deleted is said, and the next test tries again
