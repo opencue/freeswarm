@@ -435,8 +435,8 @@ if [ -z "${4:-}" ]; then   # DIR COMMAND NUMBER
 fi
 if [ -n "$proxy" ]; then
   echo 1 > /proc/sys/net/ipv4/conf/all/route_localnet &&
-    iptables -w -t nat -A OUTPUT -d 127.0.0.1 -p tcp --dport "$proxy" -j DNAT --to-destination "10.$net.$(($3 % 250 + 1)).1:$proxy" &&
-    iptables -w -t nat -A POSTROUTING -o eth0 -j MASQUERADE || exit 96
+    /usr/sbin/iptables -w -t nat -A OUTPUT -d 127.0.0.1 -p tcp --dport "$proxy" -j DNAT --to-destination "10.$net.$(($3 % 250 + 1)).1:$proxy" &&
+    /usr/sbin/iptables -w -t nat -A POSTROUTING -o eth0 -j MASQUERADE || exit 96
 fi
 for d in etc home root usr opt var run srv; do
   [ -d "/$d" ] && [ ! -L "/$d" ] || continue
@@ -480,9 +480,9 @@ sys.exit(os.waitstatus_to_exitcode(os.wait()[1]))
 NET
 apart=
 mkdir -p "$home/try/tmp"
-{ echo 1 > /proc/sys/net/ipv4/ip_forward && iptables -w -t nat -A POSTROUTING -s "10.$net.0.0/16" ! -d "10.$net.0.0/16" -j MASQUERADE &&
+{ echo 1 > /proc/sys/net/ipv4/ip_forward && /usr/sbin/iptables -w -t nat -A POSTROUTING -s "10.$net.0.0/16" ! -d "10.$net.0.0/16" -j MASQUERADE &&
   { [[ -z $proxy ]] || { echo 1 > /proc/sys/net/ipv4/conf/all/route_localnet &&
-    iptables -w -t nat -A PREROUTING -s "10.$net.0.0/16" -p tcp -m addrtype --dst-type LOCAL --dport "$proxy" -j DNAT --to-destination "127.0.0.1:$proxy"; }; }; } &&
+    /usr/sbin/iptables -w -t nat -A PREROUTING -s "10.$net.0.0/16" -p tcp -m addrtype --dst-type LOCAL --dport "$proxy" -j DNAT --to-destination "127.0.0.1:$proxy"; }; }; } &&
   bash "$home/apart" "$home/try" 'timeout 30 git ls-remote origin HEAD > /dev/null' 0 && apart=$home/apart
 rm -rf "$home/try"
 declare -A seen jobs
