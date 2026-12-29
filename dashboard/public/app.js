@@ -242,6 +242,14 @@ $('copy').onclick = async () => {
 let controlEnabled=false
 let pushKey=''
 let view='tasks'
+document.addEventListener('keydown', event => {
+  if (!(event.metaKey || event.ctrlKey) || event.altKey || event.key.toLowerCase() !== 'k') return;
+  if (!$('login').hidden || $('dialog').open) return;
+  event.preventDefault();
+  $('tabs').querySelector('[data-view="tasks"]').click();
+  $('search').focus();
+  $('search').select();
+});
 let revision=''
 const names={pause:'Szünet',resume:'Folytatás',message:'Üzenet',retry:'Újraindítás',approve:'Jóváhagyás',reject:'Elutasítás',add:'Új feladat'}
 const visibleTasks=()=>tasks.filter(t=>!$('project').value||(t.project||'Egyéb')===$('project').value)
