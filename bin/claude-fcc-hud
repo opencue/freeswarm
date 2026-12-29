@@ -36,6 +36,7 @@ def watch_live():
     """Interactive mode runs only inside the Codex-owned tmux split."""
     import select
     import termios
+    import textwrap
     import tty
 
     pane, leader = os.environ["TMUX_PANE"], os.environ["FCC_HUD_LEADER"]
@@ -79,9 +80,11 @@ def watch_live():
             lines, ids = data["lines"], data["ids"]
             failure = next((rc for rc in results if rc and rc != "0"), None)
             if failure and not data.get("failed"):
-                lines[0] = "FCC swarm · " + L("indítási hiba", "launch failed") + " · exit " + failure
+                lines[0] = "FCC swarm · " + L("futási hiba", "batch failed") + " · exit " + failure
             if selected:
                 entries = hud_log(ROOT, scope, selected) or ["—"]
+                entries = [part for entry in entries
+                           for part in textwrap.wrap(entry, width if entry.isascii() else max(1, width // 2))] or ["—"]
                 offset = min(offset, max(0, len(entries) - height + 1))
                 end = len(entries) - offset
                 lines = ["FCC · q / click: back · ↑ ↓ " + clean(selected), *entries[max(0, end-height+1):end]]

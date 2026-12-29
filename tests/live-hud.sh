@@ -58,7 +58,34 @@ tmux send-keys -t "$pane" q
 echo 0 > "$w/exit"
 tmux set-option -p -t "$pane" @fcc_outcome "$wave:0"
 for _ in {1..70}; do
-  [[ $(tmux list-panes | wc -l) == 1 ]] && exit 0
+  [[ $(tmux list-panes | wc -l) == 1 ]] && break
   sleep .1
 done
-exit 1
+[[ $(tmux list-panes | wc -l) == 1 ]]
+
+# Exercise the real launcher without starting any provider.
+cp bin/codex-free-swarm "$tmp/"
+cat > "$tmp/fcc-worker" <<'STUB'
+#!/usr/bin/env bash
+if [[ $1 == hud ]]; then exec sleep 30; fi
+read -r input || exit 99
+if [[ $input == hold ]]; then
+  trap 'exit 143' TERM
+  echo "$FCC_HUD_WAVE" > "$HOME/ready"
+  while :; do sleep .1; done
+fi
+exit "$input"
+STUB
+chmod +x "$tmp/fcc-worker"
+touch "$tmp/tasks"
+"$tmp/codex-free-swarm" "$tmp/tasks" <<< hold &
+launcher=$!
+for _ in {1..50}; do [[ -s $tmp/ready ]] && break; sleep .1; done
+active=$(cat "$tmp/ready")
+pane=$("$tmp/codex-free-swarm" hud status)
+rc=0
+"$tmp/codex-free-swarm" "$tmp/tasks" <<< 7 || rc=$?
+[[ $rc == 7 && $(tmux display-message -pt "$pane" '#{@fcc_wave}') == "$active+"* ]]
+kill -TERM "$launcher"
+wait "$launcher" || rc=$?
+[[ $rc == 143 && $(tmux display-message -pt "$pane" '#{@fcc_outcome}') == *":7,$active:143" ]]
