@@ -28,10 +28,11 @@
 #                                # --lean: free-only retries, no paid takeover, wait and return one line per task
 #                                # server[:MODEL]: paid Claude on the project's own machine, through DIR's scripts/server-worker.sh:
 #                                #   only committed code goes there; its patch is fetched, never applied. No -F off, no --lean
-#                                # any: claude here while memory allows, else (and only for committed code) server; when two or
-#                                #   more jobs are open there, or it does not answer, cloud
+#                                # any: cloud when all is committed and on GitHub and Claude trusts the folder; else claude here while memory allows, else (and only
+#                                #   for committed code) server
 #                                # cloud[:MODEL]: paid Claude in a cloud session (claude.ai/code) with a machine of its own, where its
-#                                #   tests run too; only code that is on GitHub. Started by fcc-cloud, FCC_CLOUD_MAX (6) at a time, the rest wait
+#                                #   tests run too; only code that is on GitHub. Started by fcc-cloud, 15 at a time in all windows together, the rest wait
+#   fcc-worker cloud-max [N]      # how many cloud rows run at a time; with N this many from now on
 #   fcc-worker test [-d DIR] [-s COMMIT] [-t SECONDS] "COMMAND"
 #                                # run one command (a test, a build) in a Claude cloud session and wait: prints its output and ends
 #                                #   with its exit code, both brought back by a script, not by the model. Only a commit that is on
@@ -73,7 +74,7 @@
 #                    `no-memory` (exit 75). Running workers are never stopped.
 #   FCC_SERVER_WORKER  the launcher `server` rows use (default: scripts/server-worker.sh of DIR's repository)
 #   FCC_SERVER_MODEL   its model when the row names none (default sonnet)
-#   FCC_CLOUD_MODEL    the model of `cloud` rows that name none (default sonnet); FCC_CLOUD_MAX: how many run at a time (default 6)
+#   FCC_CLOUD_MODEL    the model of `cloud` rows that name none (default sonnet); FCC_CLOUD_MAX: how many run at a time (default 15, or `cloud-max N`; the variable only decides whether a new row starts at once)
 #   FCC_MAX_ACTIVE   free attempts across providers and sessions in one FCC_WORKER_DIR (default 6);
 #                    the rest wait as `queued`. Claude workers do not count.
 #   FCC_CLAUDE_MAX_USE  an account this % used (5-hour or weekly window) counts as out of usage (default 90)
@@ -2395,13 +2396,6 @@ server_result() {  # ID
   bash "$script" fetch "$1" < /dev/null || true
 }
 
-# KIND any: how many jobs are open on the project's server? 99 = there is none, or it does not answer.
-server_load() {  # DIR
-  local script out
-  script=$(server_script "$1") && out=$(timeout 30 bash "$script" status < /dev/null 2>/dev/null) || { echo 99; return 0; }
-  awk -F'\t' '$2 ~ /^(queued|running|checking)$/ { n++ } END { print n + 0 }' <<< "$out"
-}
-
 # KIND any: memory here for one more Claude? $1 = how many this swarm already starts (they do not show in the numbers yet).
 room_here() {
   local min=${FCC_MIN_FREE_MB:-3072} free
@@ -2787,10 +2781,11 @@ cmd_help() {  # short cheatsheet; the long version is the comment at the top of 
     "fcc-worker swarm -f tasks.txt [--lean] [-F off] [-w]     # KIND | NAME | DIR | ACCESS | TASK" \
     "fcc-worker review -d DIR [-b BASE]" \
     "fcc-worker test [-d DIR] \"$(t parancs command)\"     # $(t "egy teszt a Claude felhőjében, kilépési kóddal" "one test in the Claude cloud, with its exit code")"
-  printf '  %s\n' "$(t "KIND server[:MODELL] = a projekt saját szerverén; any = itt, ha van memória, különben ott vagy a felhőben" "KIND server[:MODEL] = on the project's own server; any = here while memory allows, else there or in the cloud")"
+  printf '  %s\n' "$(t "KIND server[:MODELL] = a projekt saját szerverén; any = a felhőben, ha a kód fel van töltve, különben itt vagy ott" "KIND server[:MODEL] = on the project's own server; any = in the cloud when the code is on GitHub, else here or there")"
   printf '  %s\n' "$(t "KIND cloud[:MODELL] = saját gép a Claude felhőjében, a tesztjei is ott futnak (feltöltött kódból)" "KIND cloud[:MODEL] = a machine of its own in the Claude cloud, its tests run there too (code that is on GitHub)")"
   printf '\n%s\n' "$(t "Vezérlés (fcc-worker …):" "Control (fcc-worker …):")"
   help_row 'top' "$(t "minden worker élőben (tmux: prefix + F)" "live view of every worker (tmux: prefix + F)")"
+  help_row 'cloud-max [N]' "$(t "hány munka fut egyszerre a felhőben" "how many jobs run in the cloud at a time")"
   help_row 'board [--watch|--json]' "$(t "projektek, keretek, modellranglista" "projects, quotas, model rankings")"
   help_row 'flow start|resume ID FILE' "$(t "függőségek, prioritás, független ellenőrzés" "dependencies, priorities, independent review")"
   help_row 'hud [--watch|--open]' "$(t "saját munkamenet (élőben vagy a Codex alatt)" "this session only (live or below Codex)")"
@@ -3082,7 +3077,7 @@ cmd_swarm() {
     rows=$(cat -- "$file") || die "cannot read tasks"
   fi
   local kinds=() names=() dirs=() access=() tasks=() line kind name d acc task n=0
-  local checks=() dir_ids=() linenos=() row_check engine dir_id design_model=claude here=0 there="" there_of="" cloudy
+  local checks=() dir_ids=() linenos=() row_check engine dir_id design_model=claude here=0
   while IFS= read -r line || [ -n "$line" ]; do
     if (( plan )); then n=${line%%$'\t'*}; line=${line#*$'\t'}
     else n=$((n + 1)); fi
@@ -3122,16 +3117,11 @@ cmd_swarm() {
     elif [[ $acc != read ]]; then row_check=$check
     fi
     if [[ $kind == any ]]; then
-      # The server only gets committed code: with uncommitted changes the row waits for memory here instead.
-      if room_here "$here" || [[ -n $(git -C "$d" status --porcelain 2>/dev/null) ]]; then kind=claude
-      else
-        cloudy=$(server_script "$d" || true)
-        [[ -n $there && $there_of == "$cloudy" ]] || { there=$(server_load "$d"); there_of=$cloudy; }
-        cloudy=0; (( there < 2 )) || ! (cd -- "$d" && bash "$HELPERS/fcc-cloud" check) < /dev/null > /dev/null 2>&1 || cloudy=1
-        if (( cloudy )); then kind=cloud
-        elif server_script "$d" >/dev/null; then kind=server; there=$((there + 1))
-        else kind=claude; fi
-      fi
+      # The cloud first: it costs no memory here. It and the server only get committed code: with uncommitted
+      # changes or new files the row waits for memory here instead. A folder Claude does not trust yet stays here too.
+      if [[ -z $(git -C "$d" status --porcelain --untracked-files=normal 2>/dev/null) ]] && (cd -- "$d" && bash "$HELPERS/fcc-cloud" check && bash "$HELPERS/fcc-cloud" doctor) < /dev/null > /dev/null 2>&1; then kind=cloud
+      elif room_here "$here" || [[ -n $(git -C "$d" status --porcelain 2>/dev/null) ]] || ! server_script "$d" > /dev/null; then kind=claude
+      else kind=server; fi
       [[ $kind != claude ]] || here=$((here + 1))
     fi
     if [[ $kind == server* ]]; then
@@ -3332,6 +3322,7 @@ case "${1:-}" in
   run) shift; cmd_run "$@" ;;
   shots) shift; cmd_shots "$@" ;;
   test) shift; cmd_test "$@" ;;
+  cloud-max) shift; exec bash "$HELPERS/fcc-cloud" max "$@" ;;
   _exec) shift; cmd_exec "$@" ;;
   review) shift; cmd_review "$@" ;;
   diag) shift; exec "$HELPERS/fcc-diag" "$@" ;;

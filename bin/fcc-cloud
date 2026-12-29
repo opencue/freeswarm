@@ -11,7 +11,10 @@
 # (about 4 cores, 16 GB) and its own clone, so its tests run there. It only sees what is on GitHub.
 # There is no documented way to read a session's answer from a script, so the worker pushes it: branch fcc-cloud/ID, whose
 # newest commit says `FCC-CLOUD ID done|failed` and holds the report. Nothing of it is applied or merged here.
-#   FCC_CLOUD_MAX    cloud jobs that run at a time (default 6); the rest wait as `queued`, in the order they came
+#   fcc-cloud max [N]   how many cloud jobs run at a time, in all windows together; with N this many from now on
+#
+#   FCC_CLOUD_MAX    decides only whether a new job starts at once; the line goes by what `max N` has kept (default 15).
+#                    Jobs without a place wait as `queued`, in the order they came
 #   FCC_CLOUD_TESTS  tests that run at a time (default 25), beside those jobs; FCC_CLOUD_TESTS_DAY  that start in a day (default 1000,
 #                    or what `test --day N` has kept); FCC_CLOUD_TEST_MODEL their model (default haiku)
 #   FCC_CLAUDE_BIN   the claude program (default ~/.local/bin/claude, never a wrapper that rebuilds its login)
@@ -170,11 +173,25 @@ next_job() {  # the one that has waited longest; a test does not wait here
   return 1
 }
 
+# Cloud jobs that may run at a time. The kept number is read at every start, so it also counts for a line that already waits.
+job_limit() {
+  local n
+  for n in "${FCC_CLOUD_MAX:-}" "$(cat "$ROOT/.max" 2>/dev/null)" 15; do
+    [[ ! $n =~ ^[1-9][0-9]{0,2}$ ]] || { echo "$n"; return; }
+  done
+}
+cmd_max() {  # [N]
+  [[ $# -le 1 && ${1:-1} =~ ^[1-9][0-9]{0,2}$ ]] || die "usage: fcc-cloud max [N], N from 1 to 999"
+  mkdir -p "$ROOT" || exit 1
+  [[ -z ${1:-} ]] || { echo "$1" > "$ROOT/.max.$$" && mv -f "$ROOT/.max.$$" "$ROOT/.max"; } || die "the number could not be kept in $ROOT/.max"
+  echo "$(running_jobs) of $(job_limit) cloud jobs run"
+  wake
+}
+
 # Take a free place for a job, one caller at a time. Only the first of those that wait gets one.
 take() (  # ID
   flock 9
-  max=${FCC_CLOUD_MAX:-6}; [[ $max =~ ^[1-9][0-9]*$ ]] || max=6
-  [[ $(next_job) == "$1" ]] && (( $(running_jobs) < max )) || exit 1
+  [[ $(next_job) == "$1" ]] && (( $(running_jobs) < $(job_limit) )) || exit 1
   echo "started=$(date +%s)" >> "$ROOT/$1/job"; rm -f "$ROOT/$1/queued"
 ) 9>> "$ROOT/.lock"
 
@@ -229,12 +246,17 @@ why_not() { sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g' "$ROOT/$1/start.log" | LC_ALL=C tr
 # Waiting jobs are started by one background loop, which ends with the last of them. Every start and every `status` wakes it.
 wake() {
   next_job > /dev/null || return 0
-  setsid -f bash "$0" _pump > /dev/null 2>&1 < /dev/null || true
+  # The loop serves every window, so it goes by the kept number, not by that of one command.
+  setsid -f env -u FCC_CLOUD_MAX bash "$0" _pump > /dev/null 2>&1 < /dev/null || true
 }
 cmd__pump() {
-  local id d rc
-  exec 8>> "$ROOT/.pump"; flock -n 8 || return 0
+  local id d rc made now; made=$(stat -Lc '%i %Y' "$0")
+  # Not the name `.pump`: a loop from before this version may hold that for hours, with its old limit.
+  exec 8>> "$ROOT/.pump2"; flock -n 8 || return 0
   while id=$(next_job); do
+    # After an update the new version goes on with the line.
+    now=$(stat -Lc '%i %Y' "$0" 2>/dev/null) || now=$made   # just being replaced: look again next time
+    [[ $now == "$made" ]] || { exec 8>&-; exec bash "$0" _pump; }
     for d in "$ROOT"/*/; do [[ ! -f $d/job || -s $d/state || -e $d/queued ]] || refresh "$(basename "$d")" > /dev/null 8>&-; done
     rc=75
     if take "$id"; then rc=0; ( launch "$id" ) 8>&- || rc=$?; fi
@@ -276,6 +298,7 @@ RULES. They go before the rules that stand in the task, which were written for a
 - Work only on the branch fcc-cloud/$1. Push no other branch, open no pull request, merge nothing, deploy nothing, start no other agents.
 - Paths of the owner's computer do not exist here; the repository is your current folder.
 - Tests, typecheck and builds run here, on this machine. A ban on running them on the owner's computer does not apply. If the repository has scripts/remote-check.sh, run them through it. Run what the task needs, not whole suites.
+- Never ask for anything: no question, no permission, no change of the environment or its network access. Such a request waits for a click that nobody makes, and the work stops. If a site is blocked, go on without it and name its domain in the report on a line of its own: BLOCKED: example.com
 - Never write a secret into a file, a commit or the report.
 
 END, always, also when you could not do the task:
@@ -999,9 +1022,9 @@ cmd_clean() {
 }
 
 case ${1:-} in
-  swarm|test|result|fetch|stop|clean|_pump) c=$1; shift; "cmd_$c" "$@" ;;
+  swarm|test|max|result|fetch|stop|clean|_pump) c=$1; shift; "cmd_$c" "$@" ;;
   check) cmd_check ;;
   doctor) cmd_doctor ;;
   status) cmd_status ;;
-  *) sed -n '2,17p' "$0"; exit 2 ;;
+  *) sed -n '2,20p' "$0"; exit 2 ;;
 esac; exit   # read at once: the file may be replaced while a test runs
