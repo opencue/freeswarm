@@ -36,6 +36,33 @@ answer() {  # ID STATE [FILE TEXT]: what the worker in the cloud does
   git commit -q --allow-empty -m "FCC-CLOUD $1 $2" -m "report of $1; it's \"quoted\"" ${USAGE:+-m "$USAGE"}; git push -q origin "HEAD:refs/heads/fcc-cloud/$1"; cd "$repo"
 }
 
+# Opus writes only with a reason; without one nothing starts.
+(  # its own repository, hub and jobs: what follows counts them
+export FCC_WORKER_DIR="$tmp/opus-jobs"; git init -q --bare "$tmp/opus-hub.git"; git clone -q "$repo" "$tmp/opus-repo"
+repo=$tmp/opus-repo; cd "$repo"; git remote set-url origin "$tmp/opus-hub.git"; git push -q origin main
+mkdir -p "$FCC_WORKER_DIR/.cloud"; echo 5 > "$FCC_WORKER_DIR/.cloud/.max"
+printf 'cloud | ok | %s | read | q\ncloud:opus | hard | %s | write | fix it\n' "$repo" "$repo" > "$tmp/opus"
+for task in 'fix it' 'fix it. MODEL: opus, because . Then test' 'MODEL: opus, because <reason>' '@~/skeleton'; do
+  "$worker" brief > "$tmp/skeleton"
+  sed -i "2s#[^|]*\$# $task#" "$tmp/opus"; rc=0; "$worker" swarm -f "$tmp/opus" > "$tmp/out" 2>&1 || rc=$?
+  [[ $rc == 2 ]] && grep -q 'line 2: .*MODEL: opus, because.*else cloud:sonnet' "$tmp/out" || fail "opus without a reason ($task, $rc): $(cat "$tmp/out")"
+  [[ ! -e $tmp/briefs && -z $(find "$FCC_WORKER_DIR" -name "[0-9]*-*") ]] || fail "something started without a reason"
+done
+sed -n 2p "$tmp/opus" > "$tmp/row"; FCC_OPUS_REASON=0 "$worker" swarm -f "$tmp/row" > "$tmp/out" 2>&1 || fail "the switch: $(cat "$tmp/out")"
+opus=$(grep -oE '[0-9]{4}-[0-9]{6}-hard-[0-9a-f]{4}' "$tmp/out")
+printf 'fix it\n  MODEL: opus, because a race\033[31m in v1.2 of the lock\n' > "$tmp/why.md"
+printf 'cloud:opus | why | %s | write | @%s\ncloud:opus | inline | %s | write | do it. MODEL: opus, because money is moved. Test it\n' "$repo" "$tmp/why.md" "$repo" > "$tmp/opus"
+"$worker" swarm -f "$tmp/opus" > "$tmp/out" 2>&1 || fail "opus with a reason: $(cat "$tmp/out")"
+why=$(grep -oE '[0-9]{4}-[0-9]{6}-why-[0-9a-f]{4}' "$tmp/out") inline=$(grep -oE '[0-9]{4}-[0-9]{6}-inline-[0-9a-f]{4}' "$tmp/out")
+"$worker" status > "$tmp/seen"
+grep -qF '(opus: a race[31m in v1.2 of the lock)' "$tmp/seen" && grep -qF '(opus: money is moved)' "$tmp/seen" || fail "the reason in status: $(cat "$tmp/seen")"
+! grep -q $'\033' "$tmp/seen" || fail "a control character in status"
+"$worker" result "$inline" > "$tmp/out"; grep -qx 'model: opus, because money is moved' "$tmp/out" || fail "result: $(cat "$tmp/out")"
+for id in "$opus" "$why" "$inline"; do "$worker" stop "$id" > /dev/null 2>&1 || true; done
+)
+rm -f "$tmp/briefs" "$tmp/accounts" "$tmp/trees" "$tmp/messages"
+echo "ok: opus writes only with a reason"
+
 printf 'cloud:opus | Big Look | %s | read | what is "in" it, $HOME and `id`?\ncloud | edit | %s | write | change it\n' "$repo" "$repo" > "$tmp/tasks"
 out=$("$worker" swarm -f "$tmp/tasks" -t 1200 2>&1) || fail "start: $out"
 a=$(grep -oE '[0-9]{4}-[0-9]{6}-big-look-[0-9a-f]{4}' <<< "$out") b=$(grep -oE '[0-9]{4}-[0-9]{6}-edit-[0-9a-f]{4}' <<< "$out")
@@ -43,7 +70,6 @@ grep -q -- '--model opus --cloud You are a headless worker' "$tmp/briefs" && gre
 grep -qF 'what is "in" it, $HOME and `id`?' "$tmp/briefs" || fail "the task did not arrive as written"
 sha=$(git rev-parse HEAD)
 grep -qF "git fetch origin $sha && git worktree add -B fcc-cloud/$a job $sha && cd job" "$tmp/briefs" || fail "the start commit"
-grep -q 'note: line 1: .*Sonnet' <<< "$out" || fail "no note about opus: $out"
 [[ $(sort -u "$tmp/trees") == ".claude .git .gitignore " ]] || fail "the session got the files of the repository: $(cat "$tmp/trees")"
 [[ -n $(git ls-remote origin "refs/heads/fcc-cloud/$a-start") ]] || fail "no start branch"
 git show "refs/remotes/origin/fcc-cloud/$a-start:.claude/settings.json" | python3 -I -c 'import json, sys
