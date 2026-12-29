@@ -13,12 +13,14 @@ export function analyze(tasks, now = Date.now()) {
   for (const t of running) {
     if (!t.files) continue;
     for (const f of new Set(t.files)) {
-      if (!fileIds.has(f)) fileIds.set(f, []);
-      fileIds.get(f).push(t.id);
+      const key = JSON.stringify([t.project || '', f]);
+      if (!fileIds.has(key)) fileIds.set(key, []);
+      fileIds.get(key).push(t.id);
     }
   }
   const conflicts = [];
-  for (const [file, ids] of fileIds) {
+  for (const [key, ids] of fileIds) {
+    const [,file] = JSON.parse(key);
     if (ids.length > 1) conflicts.push({ file, ids });
   }
   conflicts.sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));

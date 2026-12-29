@@ -99,6 +99,7 @@ def details(path: Path, meta: dict[str, str], old: dict, config: dict) -> dict:
                 relative = (root / filename).relative_to(root)
                 if (
                     len(str(relative)) <= 150
+                    and str(relative).isprintable()
                     and not any(p.startswith(".") for p in relative.parts)
                     and not re.search(
                         r"secret|credentials|token|password|\.(pem|key)$",
@@ -116,6 +117,7 @@ def details(path: Path, meta: dict[str, str], old: dict, config: dict) -> dict:
     if (
         meta.get("takeover") == "off"
         and meta.get("kind") == "lean"
+        and meta.get("model")
         and meta.get("model") != "claude"
     ):
         item["costUsd"] = 0
@@ -158,6 +160,42 @@ def unit(path: Path) -> str | None:
     return scope if group.strip().endswith("/" + scope) else None
 
 
+def worker_status(path: Path, old: bool) -> tuple[str, str] | None:
+    code = metadata(path / "exit").strip()
+    pid = metadata(path / "pid").strip()
+    if code.isdigit():
+        status = "done" if code == b"0" else "blocked"
+        note = (
+            "Befejeződött."
+            if status == "done"
+            else "Hibával vagy megszakítással állt le."
+        )
+    elif pid.isdigit() and len(pid) <= 8 and Path("/proc", pid.decode()).is_dir():
+        queued = (path / "queued").exists() and not (path / "active").exists()
+        status, note = (
+            ("queued", "Szabad helyre vár.") if queued else ("running", "Dolgozik.")
+        )
+    elif old:
+        status, note = "blocked", "A folyamat eredmény nélkül leállt."
+    else:
+        return None
+    scope = unit(path) if status in ("running", "queued") else None
+    if scope:
+        frozen = (
+            metadata(Path("/proc") / pid.decode() / "cgroup")
+            .decode()
+            .strip()
+            .split("::")[-1]
+        )
+        if (
+            frozen.startswith("/")
+            and metadata(Path("/sys/fs/cgroup" + frozen) / "cgroup.freeze").strip()
+            == b"1"
+        ):
+            status, note = "paused", "Szünetel."
+    return status, note
+
+
 def controls(path: Path, status: str, engine: str) -> list[str]:
     if not authorized(path):
         return []
@@ -178,6 +216,7 @@ def execute(path: Path, op: str, message: str) -> bool:
         scope = unit(path)
         if not scope:
             return False
+        timer = "swarm-thaw-" + path.name
         if op == "pause":
             # Safety valve if the network or dashboard goes away while paused.
             subprocess.run(
@@ -186,6 +225,7 @@ def execute(path: Path, op: str, message: str) -> bool:
                     "--user",
                     "--quiet",
                     "--collect",
+                    "--unit=" + timer,
                     "--on-active=10m",
                     "/usr/bin/systemctl",
                     "--user",
@@ -195,7 +235,42 @@ def execute(path: Path, op: str, message: str) -> bool:
                 check=True,
                 timeout=5,
             )
-        cmd = ["systemctl", "--user", "freeze" if op == "pause" else "thaw", scope]
+        if op == "resume":
+            subprocess.run(
+                ["systemctl", "--user", "thaw", scope], check=True, timeout=5
+            )
+            result = subprocess.run(
+                ["systemctl", "--user", "stop", timer + ".timer"], timeout=5
+            )
+            if result.returncode:
+                state = subprocess.check_output(
+                    [
+                        "systemctl",
+                        "--user",
+                        "show",
+                        "--value",
+                        "-p",
+                        "LoadState",
+                        timer + ".timer",
+                    ],
+                    timeout=5,
+                )
+                return state.strip() == b"not-found"
+            return True
+        try:
+            subprocess.run(
+                ["systemctl", "--user", "freeze", scope], check=True, timeout=5
+            )
+        except subprocess.SubprocessError:
+            # Leave the safety timer in place unless we confirmed a thaw.
+            subprocess.run(
+                ["systemctl", "--user", "thaw", scope], check=True, timeout=5
+            )
+            subprocess.run(
+                ["systemctl", "--user", "stop", timer + ".timer"], check=True, timeout=5
+            )
+            return False
+        return True
     elif (
         op == "retry"
         and metadata(path / "exit").strip().isdigit()
@@ -237,16 +312,38 @@ def dispatch(targets: dict[str, tuple[Path, list[str]]]) -> None:
     if not targets:
         return
     pending = json.loads(subprocess.check_output([CLI, "commands"], timeout=18))
-    for request in pending:
+    for request in [r for r in pending if r["id"] in targets][:16]:
         task = request["id"]
-        if task not in targets:
-            continue
         path, allowed = targets[task]
-        action = rpc("consume", task, {"nonce": request["nonce"]})
+        try:
+            action = rpc("consume", task, {"nonce": request["nonce"]})
+        except (OSError, ValueError, subprocess.SubprocessError):
+            continue
         ok = False
         try:
-            if action["op"] in allowed:
+            fields = dict(
+                line.split("=", 1)
+                for line in metadata(path / "meta")
+                .decode(errors="replace")
+                .splitlines()
+                if "=" in line
+            )
+            started = fields.get("started", "").encode()
+            current = worker_status(path, False)
+            if (
+                current
+                and current[0] == action.get("state")
+                and action["op"] in allowed
+                and action["op"] in controls(path, current[0], fields.get("engine", ""))
+                and started.isdigit()
+                and len(started) == 10
+                and iso(int(started)) == action.get("start")
+            ):
                 ok = execute(path, action["op"], action.get("message", ""))
+        except (OSError, subprocess.SubprocessError):
+            ok = False
         finally:
-            rpc("receipt", task, {"nonce": request["nonce"], "ok": ok})
-        break
+            try:
+                rpc("receipt", task, {"nonce": request["nonce"], "ok": ok})
+            except (OSError, subprocess.SubprocessError):
+                print("Worker acknowledgement unavailable; no replay")
