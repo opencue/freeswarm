@@ -7,16 +7,13 @@
   fcc-gallery show                     open the live page in ego-browser (one space, one tab)
   fcc-gallery page                     start the live page's server and print its address
   fcc-gallery serve                    the server itself (127.0.0.1, port from PORT)
-  fcc-gallery watch [--session S]      contact sheet in this terminal, started by hand
   fcc-gallery status                   new and seen pictures by session
 
 Store: FCC_GALLERY_DIR (default ~/.fcc/gallery). FCC_GALLERY=off never opens the page by itself.
-Needs ImageMagick (convert); `watch` draws with kitty's `kitten`, else it lists paths.
+Needs ImageMagick (convert).
 """
-import argparse, contextlib, fcntl, hashlib, hmac, html, http.client, http.server, itertools, json, os, random, re
-import secrets
-import select, shutil, signal, socket, ssl, stat, struct, subprocess, sys, termios, threading, time, tty
-import unicodedata, urllib.parse
+import argparse, contextlib, fcntl, hashlib, hmac, html, http.client, http.server, itertools, json, os, re, secrets, shutil
+import signal, socket, ssl, stat, struct, subprocess, sys, threading, time, unicodedata, urllib.parse
 
 MAX_FILE = 20 << 20
 MAX_CALL = 60
@@ -64,7 +61,7 @@ def clean(text, limit=120):
 def store():
     root = os.path.abspath(os.environ.get("FCC_GALLERY_DIR") or
                            os.path.join(os.environ.get("FCC_HOME") or os.path.expanduser("~/.fcc"), "gallery"))
-    for d in (root, os.path.join(root, "items"), os.path.join(root, "cloud"), os.path.join(root, "panels")):
+    for d in (root, os.path.join(root, "items"), os.path.join(root, "cloud")):
         os.makedirs(d, mode=0o700, exist_ok=True)
     os.chmod(root, 0o700)
     return root
@@ -206,7 +203,7 @@ def put(root, data, meta, added):
     item = dict(meta, id=ident, file=f"{ident}.{ext}", sha=sha, size=len(data), w=w, h=h, added=time.time(), seen=None)
     path = os.path.join(root, "items", item["file"])
     write_file(path, data)
-    # A broken picture would break the whole sheet later, so it is decoded once here.
+    # A broken picture would be an empty card on the page, so it is decoded once here.
     if subprocess.run(CONVERT + [f"{ext}:{item['file']}[0]", "null:"], cwd=os.path.dirname(path),
                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
         os.unlink(path)
@@ -359,21 +356,12 @@ def cmd_cloud(args):
     return 0
 
 
-# ---- tmux ---------------------------------------------------------------------------------
-def tmux(*cmd):
-    try:
-        done = subprocess.run(["tmux", *cmd], capture_output=True, text=True, timeout=10)
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    return done.stdout.strip("\n") if done.returncode == 0 else None
-
-
 def auto_show():
     if os.environ.get("FCC_GALLERY", "").lower() != "off":
         open_page(store())
 
 
-# ---- grouping and layout ------------------------------------------------------------------
+# ---- grouping ------------------------------------------------------------------
 WORDS = {"before": 0, "elotte": 0, "előtte": 0, "after": 1, "utana": 1, "utána": 1}
 DEVICES = {"mobile": 0, "mobil": 0, "phone": 0, "telefon": 0, "desktop": 1, "asztali": 1}
 
@@ -405,389 +393,6 @@ def ordered(found):
         first_subject.setdefault((item["group"], shot_key(item)[0]), item["id"])
     return sorted(found, key=lambda i: (first_group[i["group"]], first_subject[(i["group"], shot_key(i)[0])],
                                         shot_key(i)[1:], i["id"]))
-
-
-MARGIN, GAP, HEAD, CAP, PAD = 14, 12, 26, 28, 6
-
-
-def aspect(item):
-    # Very tall pages show their top part, very wide ones get bars.
-    return min(2.6, max(0.46, item["w"] / item["h"]))
-
-
-def arrange(page, width, height):
-    """Best split of the page's cards into rows: (score, [(row, picture height)])."""
-    best = (-1.0, [])
-    n = len(page)
-    for cuts in range(1 << (n - 1)):
-        rows, start = [], 0
-        for i in range(n):
-            if i == n - 1 or cuts >> i & 1:
-                rows.append(page[start:i + 1])
-                start = i + 1
-        budget = height - 2 * MARGIN - len(rows) * (HEAD + CAP + 2 * PAD) - (len(rows) - 1) * GAP
-        if len(rows) > 4 or budget < len(rows) * 20:
-            continue
-        fit = []
-        for row in rows:
-            room = width - 2 * MARGIN - len(row) * 2 * PAD - (len(row) - 1) * GAP
-            fit.append(min(room / sum(map(aspect, row)), max(i["h"] for i in row)))
-        if sum(fit) > budget:   # share the height fairly: cap the tallest rows first
-            low, high = 0.0, max(fit)
-            for _ in range(30):
-                mid = (low + high) / 2
-                low, high = (mid, high) if sum(min(f, mid) for f in fit) <= budget else (low, mid)
-            fit = [min(f, low) for f in fit]
-        score = sum(int(h) * aspect(i) ** 0.5 for row, h in zip(rows, fit) for i in row)
-        for a, b in zip(rows, rows[1:]):   # a pair torn over two rows is harder to compare
-            if a[-1]["group"] == b[0]["group"] and shot_key(a[-1])[0] == shot_key(b[0])[0]:
-                score *= 0.8
-        if score > best[0]:
-            best = (score, [(row, int(h)) for row, h in zip(rows, fit)])
-    return best
-
-
-def paginate(found, width, height):
-    pages, at = [], 0
-    while at < len(found):
-        for n in range(min(8, len(found) - at), 0, -1):
-            _, rows = arrange(found[at:at + n], width, height)
-            if n <= 2 or (rows and all(h >= 150 and h * aspect(i) >= 70 for row, h in rows for i in row)):
-                break
-        # Do not cut the shots of one page in two when an earlier cut keeps them together.
-        subject = lambda i: (found[i]["group"], shot_key(found[i])[0])
-        cut = at + n
-        if cut < len(found) and subject(cut - 1) == subject(cut):
-            while cut > at and subject(cut - 1) == subject(at + n):
-                cut -= 1
-            if cut - at >= 2:
-                n = cut - at
-        pages.append(found[at:at + n])
-        at += n
-    return pages
-
-
-# ---- the contact sheet ------------------------------------------------------------------------
-def fonts():
-    out = []
-    for style in ("Regular", "SemiBold"):
-        try:
-            found = subprocess.run(["fc-match", "-f", "%{file}", f"Inter:style={style}"],
-                                   capture_output=True, text=True, timeout=10).stdout
-        except (OSError, subprocess.TimeoutExpired):
-            found = ""
-        out.append(found if os.path.isfile(found) else "DejaVu-Sans")
-    return out
-
-
-def literal(text):
-    """Make -annotate draw the text as it is: no % escapes, no \\n, no @file."""
-    text = text.replace("\\", "\\\\").replace("%", "%%")
-    return " " + text if text.startswith("@") else text
-
-
-def shorten(text, pixels, size):
-    room = max(1, int(pixels / (size * 0.56)))
-    return text if len(text) <= room else text[:room - 1].rstrip() + "…"
-
-
-def picture(item, w, h):
-    """The arguments that load one stored picture as a w x h tile with rounded corners."""
-    tile = ["(", f"{item['file'].rsplit('.', 1)[1]}:{item['file']}[0]", "-background", "#141b24",
-            "-alpha", "remove", "-alpha", "off"]
-    tall = item["w"] / item["h"] < w / h * 0.97 and item["w"] / item["h"] < 0.46
-    if tall:
-        fade = max(12, h // 6)
-        tile += ["-resize", f"{w}x", "-gravity", "North", "-extent", f"{w}x{h}", "+repage",
-                 "(", "-size", f"{w}x{fade}", "gradient:none-#141b24", ")",
-                 "-gravity", "South", "-compose", "Over", "-composite"]
-    else:
-        tile += ["-resize", f"{w}x{h}", "-gravity", "center", "-extent", f"{w}x{h}", "+repage"]
-    return tile + ["(", "-size", f"{w}x{h}", "xc:black", "-fill", "white", "-stroke", "none",
-                   "-draw", f"roundrectangle 0,0 {w - 1},{h - 1} 8,8", ")",
-                   "-alpha", "off", "-compose", "CopyOpacity", "-composite", "-compose", "Over", ")"]
-
-
-def compose(root, page, width, height, out, first_number=1):
-    regular, bold = fonts()
-    _, rows = arrange(page, width, height)
-    cmd = CONVERT + ["-size", f"{width}x{height}", "xc:#0b0f14"]
-
-    def box(x0, y0, x1, y1, fill, radius, stroke="none"):
-        cmd.extend(["-fill", fill, "-stroke", stroke, "-strokewidth", "1",
-                    "-draw", f"roundrectangle {x0},{y0} {x1},{y1} {radius},{radius}", "-stroke", "none"])
-
-    def text(x, y, value, size, fill, font=regular):
-        cmd.extend(["-gravity", "NorthWest", "-font", font, "-pointsize", str(size), "-fill", fill,
-                    "-annotate", f"+{x}+{y}", literal(value)])
-
-    counts = {}
-    for item in page:
-        counts[item["group"]] = counts.get(item["group"], 0) + 1
-    total = sum(HEAD + h + CAP + 2 * PAD for _, h in rows) + GAP * (len(rows) - 1)
-    y = max(MARGIN // 2, (height - total) // 2)
-    number = first_number
-    for row, h in rows:
-        sizes = [max(24, int(h * aspect(i))) for i in row]
-        x = max(MARGIN, (width - sum(sizes) - len(row) * 2 * PAD - (len(row) - 1) * GAP) // 2)
-        previous = None
-        for index, (item, w) in enumerate(zip(row, sizes)):
-            card = w + 2 * PAD
-            if item["group"] != previous:
-                span = sum(s + 2 * PAD + GAP for s, other in zip(sizes[index:], row[index:])
-                           if other["group"] == item["group"]) - GAP
-                text(x + 2, y + 4, shorten(item["group"], span - 8, 14), 14, "#e6edf3", bold)
-                previous = item["group"]
-            top = y + HEAD
-            box(x, top, x + card - 1, top + h + CAP + 2 * PAD - 1, "#141b24", 12, "#243040")
-            cmd.extend(picture(item, w, h))
-            cmd.extend(["-gravity", "NorthWest", "-geometry", f"+{x + PAD}+{top + PAD}", "-composite"])
-            if number <= 9:
-                box(x + PAD + 6, top + PAD + 6, x + PAD + 27, top + PAD + 27, "#0b0f14cc", 10)
-                text(x + PAD + 13, top + PAD + 9, str(number), 12, "#ffffff", bold)
-            phase = shot_key(item)[2]
-            if phase != 0.5 and w >= 100:
-                label = L("előtte", "before") if phase == 0 else L("utána", "after")
-                tag = len(label) * 7 + 14
-                box(x + PAD + w - tag - 6, top + PAD + 6, x + PAD + w - 6, top + PAD + 26,
-                    "#b45309" if phase == 0 else "#0f766e", 8)
-                text(x + PAD + w - tag + 1, top + PAD + 9, label, 11, "#ffffff", bold)
-            line = top + PAD + h + 9
-            mark = {"cloud": L("felhő", "cloud"), "browser": L("böngésző", "browser"),
-                    "local": L("helyi", "local")}[item["source"]]
-            colour = {"cloud": "#7dd3fc", "browser": "#c4b5fd", "local": "#94a3b8"}[item["source"]]
-            mark_width = len(mark) * 7 + 4 if w >= 170 else 0
-            # The before/after tag already says it, and a phone card has little room.
-            title = item["title"]
-            if phase != 0.5 and w >= 100:
-                title = re.sub(r"(?i)^(before|after|elotte|előtte|utana|utána)[\s_.\-]+", "", title)
-            text(x + PAD + 2, line, shorten(title, w - mark_width - 10, 12), 12, "#c9d4df")
-            if mark_width:
-                text(x + PAD + w - mark_width, line + 1, mark, 11, colour)
-            else:
-                box(x + PAD + w - 6, line + 5, x + PAD + w - 1, line + 10, colour, 2)
-            x += card + GAP
-            number += 1
-        y += HEAD + h + CAP + 2 * PAD + GAP
-    cmd.append(f"png:{out}")
-    subprocess.run(cmd, cwd=os.path.join(root, "items"), check=True, capture_output=True)
-
-
-# ---- watch: the contact sheet in the terminal ----------------------------------------------------
-class Panel:
-    def __init__(self, session):
-        self.root, self.session = store(), session
-        self.page, self.pages, self.visited = 0, [], set()
-        self.full, self.scroll, self.note = None, 0, ""
-        self.image = random.randrange(1, 1 << 24)
-        self.drawn = False
-        self.pane = os.environ.get("TMUX_PANE", "") if os.environ.get("TMUX") else ""
-        self.sheet = os.path.join(self.root, "panels", f"sheet-{os.getpid()}.png")
-        self.kitten = shutil.which("kitten") or shutil.which("kitten", path=os.path.expanduser("~/.local/bin"))
-        self.graphics, self.cell = bool(self.kitten) and self.terminal_has_graphics(), None
-
-    def terminal_has_graphics(self):
-        forced = os.environ.get("FCC_GALLERY_GRAPHICS")
-        if forced:
-            return forced != "0"
-        # Inside tmux TERM only names tmux; the attached clients name the real terminal.
-        name = tmux("list-clients", "-F", "#{client_termname}") if self.pane else os.environ.get("TERM")
-        return bool(re.search("kitty|ghostty", name or "")) or "KITTY_WINDOW_ID" in os.environ
-
-    def unseen(self):
-        return ordered([i for i in items(self.root)
-                        if i["file"] and i["session"] == self.session and not i.get("seen")])
-
-    def visibility(self):
-        """A changed value means the picture has to be sent again; "" means nobody can see the pane."""
-        if not self.pane:
-            return "shown"
-        # One tmux call a second is all the idle panel costs, so the cell size comes along.
-        got = tmux("display-message", "-p", "-t", self.pane, "#{window_active} #{session_attached} "
-                   "#{window_zoomed_flag} #{pane_active} #{client_cell_width} #{client_cell_height}")
-        if not got:
-            return "shown"
-        active, attached, zoomed, mine, *cell = got.split()
-        self.cell = tuple(map(int, cell)) if len(cell) == 2 and all(c.isdigit() and int(c) for c in cell) else None
-        # tmux drops the passthrough of a hidden window, so the picture waits until it is looked at.
-        return "" if active != "1" or attached == "0" or (zoomed == "1" and mine != "1") else got
-
-    def size(self):
-        try:
-            rows, cols, px, py = struct.unpack("HHHH", fcntl.ioctl(1, termios.TIOCGWINSZ, b"\0" * 8))
-        except OSError:
-            rows = cols = px = py = 0
-        rows, cols = rows or 32, cols or 120
-        given = os.environ.get("FCC_GALLERY_CELL", "")
-        if re.fullmatch(r"[1-9]\d*x[1-9]\d*", given):
-            cw, ch = map(int, given.split("x"))
-        elif px and py:
-            cw, ch = px // cols, py // rows
-        else:
-            cw, ch = self.cell or (10, 20)
-        return cols, rows, cw or 10, ch or 20
-
-    def delete_image(self):
-        if self.drawn:
-            code = f"\x1b_Ga=d,d=I,i={self.image},q=2;\x1b\\"
-            if self.pane:
-                code = "\x1bPtmux;" + code.replace("\x1b", "\x1b\x1b") + "\x1b\\"
-            sys.stdout.write(code)
-            self.drawn = False
-
-    def icat(self, path, cols, rows, cw, ch):
-        transfer = os.environ.get("FCC_GALLERY_TRANSFER") or ("stream" if os.environ.get("SSH_CONNECTION") else "file")
-        sys.stdout.flush()
-        subprocess.run([self.kitten, "icat", "--stdin=no", f"--transfer-mode={transfer}", "--unicode-placeholder",
-                        f"--passthrough={'tmux' if self.pane else 'none'}", f"--image-id={self.image}",
-                        f"--use-window-size={cols},{rows + 1},{cols * cw},{(rows + 1) * ch}",
-                        "--align=left", f"--place={cols}x{rows}@0x0", path], check=True, stderr=subprocess.DEVNULL)
-        self.drawn = True
-
-    def full_view(self, item, cols, rows, cw, ch):
-        """One picture as large as the pane allows; a tall page fills the width and scrolls."""
-        width, height = cols * cw, rows * ch
-        name = f"{item['file'].rsplit('.', 1)[1]}:{item['file']}[0]"
-        tall = item["h"] * min(1, width / item["w"]) > height * 1.3
-        resize = ["-resize", f"{width}x>"] if tall else ["-resize", f"{width}x{height}>"]
-        cmd = CONVERT + [name, "-background", "#0b0f14", "-alpha", "remove", "-alpha", "off", *resize]
-        if tall:
-            limit = max(0, int(item["h"] * min(1, width / item["w"])) - height)
-            self.scroll = min(max(0, self.scroll), limit)
-            cmd += ["-crop", f"{width}x{height}+0+{self.scroll}", "+repage"]
-        cmd += ["-gravity", "center", "-extent", f"{width}x{height}", f"png:{self.sheet}"]
-        subprocess.run(cmd, cwd=os.path.join(self.root, "items"), check=True, capture_output=True)
-        self.icat(self.sheet, cols, rows, cw, ch)
-
-    def draw(self, visible):
-        found = self.unseen()
-        cols, rows, cw, ch = self.size()
-        rows_image = max(1, rows - 1)
-        self.delete_image()
-        sys.stdout.write("\x1b[H\x1b[2J")
-        full = next((i for i in found if i["id"] == self.full), None)
-        self.full = full["id"] if full else None
-        if self.graphics:
-            self.pages = paginate(found, cols * cw, rows_image * ch)
-        else:
-            step = max(1, (rows - 1) // 2)
-            self.pages = [found[i:i + step] for i in range(0, len(found), step)]
-        self.page = min(max(0, self.page), max(0, len(self.pages) - 1))
-        current = self.pages[self.page] if self.pages else []
-        if not found:
-            sys.stdout.write("\n  " + L("Nincs új kép. q bezár.", "No new pictures. q closes."))
-        elif self.graphics and visible:
-            try:
-                if full:
-                    self.full_view(full, cols, rows_image, cw, ch)
-                    self.visited.add(full["id"])
-                else:
-                    compose(self.root, current, cols * cw, rows_image * ch, self.sheet)
-                    self.icat(self.sheet, cols, rows_image, cw, ch)
-                    self.visited.update(i["id"] for i in current)
-            except (OSError, subprocess.CalledProcessError):
-                self.graphics = False   # the list still shows what there is
-                return self.draw(visible)
-        elif not self.graphics:
-            for number, item in enumerate(current, 1):
-                path = os.path.join(self.root, "items", item["file"])
-                sys.stdout.write(f"{number}. {item['group']} · {item['title']}"[:cols] + f"\r\n   {path}\r\n")
-            if visible:
-                self.visited.update(i["id"] for i in current)
-        if full:
-            status = L("↑↓ görget · bármely más gomb: vissza", "↑↓ scroll · any other key: back")
-        else:
-            status = (f"{self.page + 1 if self.pages else 0}/{len(self.pages)} · {len(found)} " + L("új", "new") + " · "
-                      + L("←→ lapoz · 1-9 nagyban · o weboldal címe · Enter/s láttam · q bezár",
-                          "←→ page · 1-9 enlarge · o page address · Enter/s seen · q close"))
-        if self.note:
-            status = f"{self.note} · {status}"
-        sys.stdout.write(f"\x1b[{rows};1H\x1b[2m {status[:cols - 2]}\x1b[0m")
-        sys.stdout.flush()
-
-    def mark_seen(self):
-        """True when nothing is left."""
-        with locked(self.root):
-            for item in self.unseen():
-                if item["id"] in self.visited:
-                    item["seen"] = time.time()
-                    save(self.root, item)
-            left = self.unseen()
-            prune(self.root)
-        return not left
-
-    def key(self, key):
-        """False closes the panel."""
-        self.note = ""
-        if self.full:
-            step = self.size()
-            if key in ("\x1b[B", " "):
-                self.scroll += step[3] * (step[1] // 2)
-            elif key == "\x1b[A":
-                self.scroll -= step[3] * (step[1] // 2)
-            else:
-                self.full = None
-        elif key in ("\x1b[C", "\x1b[B", "\x1b[6~", " "):
-            self.page = (self.page + 1) % max(1, len(self.pages))
-        elif key in ("\x1b[D", "\x1b[A", "\x1b[5~"):
-            self.page = (self.page - 1) % max(1, len(self.pages))
-        elif len(key) == 1 and key in "123456789" and self.graphics and self.pages:
-            current = self.pages[self.page]
-            if int(key) <= len(current):
-                self.full, self.scroll = current[int(key) - 1]["id"], 0
-        elif key == "o":
-            found = ensure_server(self.root)
-            self.note = found[0] if found else L("a képoldal nem indult el", "the picture page did not start")
-        elif key in ("\r", "\n", "s"):
-            if self.mark_seen():
-                return False
-            self.page = 0
-        elif key in ("q", "\x03", "\x04"):
-            return False
-        return True
-
-    def run(self):
-        wake_read, wake_write = os.pipe()
-        os.set_blocking(wake_write, False)
-        signal.set_wakeup_fd(wake_write)
-        signal.signal(signal.SIGWINCH, lambda *_: None)
-        for name in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
-            signal.signal(name, lambda *_: sys.exit(0))
-        old = termios.tcgetattr(0) if os.isatty(0) else None
-        inputs = [0, wake_read]
-        try:
-            if old:
-                tty.setraw(0, termios.TCSANOW)
-                attrs = termios.tcgetattr(0)
-                attrs[1] |= termios.OPOST   # keep "\n" returning the carriage for kitten's output
-                termios.tcsetattr(0, termios.TCSANOW, attrs)
-            sys.stdout.write("\x1b[?25l")
-            last = None
-            while True:
-                visible = self.visibility()
-                now = (os.stat(os.path.join(self.root, "items")).st_mtime_ns, self.size(), visible)
-                if now != last:
-                    self.draw(bool(visible))
-                    last = now
-                ready, _, _ = select.select(inputs, [], [], 1.0)
-                if wake_read in ready:
-                    os.read(wake_read, 64)
-                if 0 in ready:
-                    data = os.read(0, 64).decode("utf-8", "replace")
-                    if not data:
-                        return
-                    for key in re.findall(r"\x1b\[[0-9]*[~A-Za-z]|.", data, re.S):
-                        if not self.key(key):
-                            return
-                    last = None
-        finally:
-            self.delete_image()
-            sys.stdout.write("\x1b[H\x1b[2J\x1b[?25h")
-            sys.stdout.flush()
-            if old:
-                termios.tcsetattr(0, termios.TCSADRAIN, old)
-            with contextlib.suppress(OSError):
-                os.unlink(self.sheet)
 
 
 # ---- the live page: one server a machine --------------------------------------------------------
@@ -1300,7 +905,6 @@ def main(argv):
     cloud = subs.add_parser("cloud")
     cloud.add_argument("id")
     cloud.add_argument("--no-show", action="store_true")
-    subs.add_parser("watch").add_argument("--session")
     for name in ("show", "page", "serve", "status"):
         subs.add_parser(name)
     args = parser.parse_args(argv)
@@ -1309,14 +913,11 @@ def main(argv):
         return commands[args.command](args)
     if args.command == "show":
         return open_page(store())
-    if args.command == "page":
-        found = ensure_server(store())
-        if not found:
-            say(L("a képoldal nem indult el", "the picture page did not start"))
-            return 1
-        print(found[0])
-    else:
-        Panel(clean(env_session() if args.session is None else args.session, 200)).run()
+    found = ensure_server(store())
+    if not found:
+        say(L("a képoldal nem indult el", "the picture page did not start"))
+        return 1
+    print(found[0])
     return 0
 
 

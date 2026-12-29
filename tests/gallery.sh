@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # fcc-gallery: pictures come in once, stay until seen, and a hostile name stays text.
-# kitten and ego-browser are fakes, the cloud job a local repository, the server on a free local port: no model.
+# ego-browser is a fake, the cloud job a local repository, the server on a free local port: no model.
 set -euo pipefail
 gallery=$(realpath "$(dirname "$0")/../bin/fcc-gallery")
 tmp=$(mktemp -d)
@@ -8,16 +8,15 @@ server=
 trap '[ -z "$server" ] || kill "$server" 2>/dev/null; rm -rf -- "$tmp"' EXIT
 export PATH="$tmp/fake:$(getconf PATH)" HOME=$tmp FCC_GALLERY_DIR="$tmp/store" FCC_WORKER_DIR="$tmp/jobs" FCC_LANG=en
 export GIT_CONFIG_GLOBAL="$tmp/gitconfig" FCC_SESSION_ID=owner FAKE=$tmp
-unset TMUX TMUX_PANE FCC_HOME FCC_GALLERY_MAX_BYTES FCC_GALLERY_GRAPHICS PORT PORTLESS_URL
+unset TMUX TMUX_PANE FCC_HOME FCC_GALLERY_MAX_BYTES PORT PORTLESS_URL
 export FCC_GALLERY=off PORTLESS=0
 printf '[user]\n name = t\n email = t@t\n[init]\n defaultBranch = main\n' > "$tmp/gitconfig"
 fail() { echo "FAIL: $*"; exit 1; }
 status() { "$gallery" status > "$tmp/status"; grep -qF -- "$1" "$tmp/status" || fail "$2: $(cat "$tmp/status")"; }
 
 mkdir "$tmp/fake" "$tmp/pics"
-printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "$FAKE/kitten.log"\n' > "$tmp/fake/kitten"
 printf '#!/bin/sh\necho "$*" >> "$FAKE/ego.log"\ncat > "$FAKE/ego.js"\n[ ! -e "$FAKE/ego.fail" ]\n' > "$tmp/fake/ego-browser"
-chmod +x "$tmp/fake/kitten" "$tmp/fake/ego-browser"
+chmod +x "$tmp/fake/ego-browser"
 pic() { convert -size "${3:-40x30}" "xc:$2" "$tmp/pics/$1"; }
 
 pic home.png red; pic other.png blue
@@ -62,13 +61,16 @@ echo 'session=cloudowner' > jobs/.server/job1
 status 'cloudowner  3 new, 0 seen' "the job's session"
 "$gallery" cloud job1 > "$tmp/out"; [ ! -s "$tmp/out" ] || fail "the same commit again"
 ! grep -q '"title": "[^"]*\\n' "$tmp/store/items"/*.json || fail "a newline in a title"
-FCC_GALLERY_GRAPHICS=1 "$gallery" watch --session cloudowner < <(sleep 8; printf q) > "$tmp/panel.out"
-grep -q -- '--unicode-placeholder' "$tmp/kitten.log" || fail "no sheet was drawn: $(cat "$tmp/panel.out")"
-status 'cloudowner  3 new, 0 seen' "q marked pictures as seen"
-echo "ok: cloud job from git, once, hostile names, sheet"
+echo "ok: cloud job from git, once, hostile names"
 
-FCC_GALLERY_GRAPHICS=0 "$gallery" watch --session owner < <(sleep 2; printf s) > /dev/null
-status 'owner  0 new, 3 seen' "s marks what was shown"
+python3 - "$tmp/store/items" <<'PY'
+import glob, json, sys, time
+for path in glob.glob(sys.argv[1] + "/*.json"):
+    item = json.load(open(path))
+    if item["session"] == "owner":
+        json.dump(dict(item, seen=time.time()), open(path, "w"))
+PY
+status 'owner  0 new, 3 seen' "marked as seen"
 pic home.png white
 "$gallery" add --group g "$tmp/pics/home.png"
 status 'owner  1 new, 3 seen' "a seen picture was replaced"
