@@ -37,3 +37,14 @@ sessions=(first)
 if phase=claude yield_slot; then exit 1; fi
 touch "${waiting[0]}/exit"
 if yield_slot; then exit 1; fi
+
+meta_get() { [[ $2 != session ]] || echo first; }
+is_queued() { [[ -e $1/queued && ! -e $1/exit ]]; }
+sessions=()
+rm "${waiting[0]}/exit"
+touch "${waiting[0]}/"{queued,ctl.priority}
+yield_slot
+if yielded=1 yield_slot; then exit 1; fi
+if plan_start=1 yield_slot; then exit 1; fi
+touch "${waiting[0]}/ctl.stop"
+if yield_slot; then exit 1; fi

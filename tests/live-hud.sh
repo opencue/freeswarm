@@ -113,6 +113,13 @@ FCC_HUD_FOCUS=running frame | python3 -c '
 import json, sys
 d = json.load(sys.stdin)
 assert "active.py" in str(d["card"]["fields"]) and "▸" in d["lines"][1], d'
+echo "$epoch" > "$FCC_WORKER_DIR/running/queued"
+touch "$FCC_WORKER_DIR/running/ctl.priority"
+FCC_HUD_FOCUS=running frame | python3 -c '
+import json, sys
+card = json.load(sys.stdin)["card"]
+assert card["queued"] and card["priority"], card'
+rm "$FCC_WORKER_DIR/running/"{queued,ctl.priority}
 FCC_HUD_TYPICAL=60 frame | grep -q 'ETA ~'
 if FCC_SESSION_ID=different FCC_HUD_WAVE="$wave" bin/fcc-worker _hud_control stop running; then exit 1; fi
 [[ ! -e $FCC_WORKER_DIR/running/ctl.stop ]]
@@ -261,6 +268,11 @@ wait_for 'Confirm stop'
 tmux send-keys -t "$pane" y
 wait_for 'r retry'
 [[ -f $FCC_WORKER_DIR/$id/ctl.stop ]]
+wait_for 'm next FCC'
+tmux send-keys -t "$pane" m
+wait_for 'Confirm retry-next'
+tmux send-keys -t "$pane" n
+wait_for 'r retry'
 for _ in {1..120}; do [[ -s $FCC_WORKER_DIR/$id/exit ]] && break; sleep .1; done
 grep -qx 130 "$FCC_WORKER_DIR/$id/exit"
 row=$(tmux capture-pane -pt "$pane" | awk '/r retry/{print NR;exit}')
