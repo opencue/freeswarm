@@ -16,6 +16,9 @@ echo 'open("unexpected-import", "w").close()' > "$tmp/write/json.py"
 ln -s /bin/true "$tmp/systemctl"
 ln -s /bin/false "$tmp/systemd-run"
 ln -s /bin/true "$tmp/tmux"
+# Keep automatic probes after a stall away from the fixture's model pool.
+exec {diag_lock}>"$HOME/.fcc/diag.lock"
+flock "$diag_lock"
 printf '{"ts":%s,"states":{"a/one":{"state":"ok"},"b/two":{"state":"ok"}}}\n' "$(date +%s)" > "$FCC_DIAG_CACHE"
 cat > "$tmp/missing.jsonl" <<'JSON'
 {"type":"assistant","message":{"content":[{"type":"tool_use","id":"tool_1","name":"Edit","input":{"file_path":"/fixture/lean-swarm.sh","old_string":"","new_string":""}}]}}
@@ -53,6 +56,11 @@ IFS= read -r task
 [[ $ANTHROPIC_API_KEY == fcc-local && $* != *--bare* && $* == *"--max-turns 8"* ]]
 [[ $* == *"--system-prompt "* && $* == *"--permission-mode dontAsk"* ]]
 case ${PWD##*/} in
+  stallchanged)
+    head -1 "$HOME/missing.jsonl"
+    sleep 30 ;;
+  stallclean)
+    sleep 30 ;;
   read)
     [[ $* == *"--tools Read Glob Grep"* && $* != *Bash* ]]
     echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"read","name":"Read"}]}}' ;;
@@ -243,6 +251,14 @@ terminal unresolved 1 1
 terminal recheck 0 2
 terminal failed 3 2
 terminal startup 3 1
+mkdir "$tmp/stallchanged" "$tmp/stallclean"
+for job in stallchanged stallclean; do
+  echo "free | $job | $tmp/$job | write | edit marker" > "$tmp/stall-task"
+  if FCC_STALL=3 bin/fcc-worker swarm --lean -f "$tmp/stall-task" > "$tmp/summary"; then exit 1; fi
+done
+terminal stallchanged 125 1
+grep -qx 'retry_blocked=possible edits' "$FCC_WORKER_DIR"/*-stallchanged-*/meta
+terminal stallclean 125 2
 for d in "$FCC_WORKER_DIR"/*-*/; do
   grep -qx 'takeover=off' "$d/meta"
   [[ ! -e $d/active && ! -e $d/queued ]]

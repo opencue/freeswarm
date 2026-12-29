@@ -717,7 +717,7 @@ def diag_label(info):
     return d
 
 
-def edit_diff(data):
+def edit_diff(data, truncated=False):
     """Reconstruct only acknowledged edits, never read paths from tool calls."""
     from difflib import unified_diff
     calls, lines = {}, []
@@ -725,11 +725,16 @@ def edit_diff(data):
         try:
             event = json.loads(raw)
             for block in event.get("message", {}).get("content", []):
+                if not isinstance(block, dict):
+                    continue
                 if block.get("type") == "tool_use" and block.get("name") in ("Edit", "MultiEdit", "Write"):
                     calls[block["id"]] = (block["name"], block["input"])
                 if block.get("type") != "tool_result":
                     continue
-                tool, args = calls.pop(block["tool_use_id"])
+                call = calls.pop(block.get("tool_use_id"), None)
+                if not call:
+                    continue
+                tool, args = call
                 path = args["file_path"]
                 receipt = event.get("tool_use_result") or {}
                 if block.get("is_error") is not False and not (
@@ -743,8 +748,9 @@ def edit_diff(data):
                 else:
                     for edit in args["edits"] if tool == "MultiEdit" else [args]:
                         old, new = edit["old_string"], edit["new_string"]
-                        lines.extend(unified_diff(old.splitlines()[:400], new.splitlines()[:400],
-                                                  "before", "after", lineterm=""))
+                        before, after = old.splitlines(), new.splitlines()
+                        truncated |= max(len(before), len(after)) > 400
+                        lines.extend(unified_diff(before[:400], after[:400], f"a/{path}", f"b/{path}", lineterm=""))
                         if len(lines) >= 400:
                             break
                 if len(lines) >= 400:
@@ -753,7 +759,10 @@ def edit_diff(data):
             continue
         if len(lines) >= 400:
             break
-    return ["".join(c if c.isprintable() else " " for c in line[:500]) for line in lines[:400]]
+    out = ["".join(c if c.isprintable() else " " for c in line[:500]) for line in lines[:400]]
+    if truncated or len(lines) >= 400 or any(len(line) > 500 for line in lines):
+        out.append("… Partial edit log: some events or lines omitted")
+    return out
 
 
 def hud_log(root, scope, worker_id, changes=False):
@@ -766,12 +775,13 @@ def hud_log(root, scope, worker_id, changes=False):
             return []
         with open(worker / "out.json", "rb", opener=lambda path, flags: os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as handle:
             limit = 2**20 if changes else 65536
-            handle.seek(max(0, os.fstat(handle.fileno()).st_size - limit))
+            offset = max(0, os.fstat(handle.fileno()).st_size - limit)
+            handle.seek(offset)
             data = handle.read(limit)
     except (OSError, UnicodeError):
         return []
     if changes:
-        return edit_diff(data)
+        return edit_diff(data, offset > 0)
     lines = []
     for raw in data.decode(errors="replace").splitlines()[-100:]:
         try:

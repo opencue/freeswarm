@@ -884,8 +884,7 @@ cmd_exec() {
     # A stalled writer may already have changed the checkout. Never start a
     # second free attempt automatically if we saw a write or cannot tell.
     if [[ $kind == lean && $reason =~ ^(stalled|thinking|timeout)$ ]] && can_edit "$allow"; then
-      if [[ ! -r $w/out.json || ! -f $w/start.mark ]] || wrote_files "$w" ||
-         grep -aqE '"name"[[:space:]]*:[[:space:]]*"(Edit|MultiEdit|Write|NotebookEdit)"|"file_change"' "$w/out.json"; then
+      if ! safe_stall_retry "$w"; then
         meta_set "$w" retry_blocked "possible edits"
         break
       fi
@@ -1664,6 +1663,19 @@ calls+=d.get("tool_calls") or 0   # -e codex: counted by codex_result
 sys.exit(3 if calls==0 else 0)' "$1" 2>/dev/null
 }
 
+safe_stall_retry() {
+  [[ -r $1/out.json && -f $1/start.mark ]] || return 1
+  if grep -aqE '"name"[[:space:]]*:[[:space:]]*"(Edit|MultiEdit|Write|NotebookEdit)"|"file_change"' "$1/out.json"; then
+    return 1
+  else
+    [[ $? == 1 ]] || return 1
+  fi
+  local changed
+  changed=$(find "$PWD" \( -path "$(cd "$1" && pwd -P)" -o -name node_modules -o -name .git \) -prune \
+            -o -type f -newer "$1/start.mark" -print -quit 2>/dev/null) || return 1
+  [[ -z $changed ]]
+}
+
 # Did this attempt change anything? A write-tool call, or any file under the task dir
 # (not node_modules/.git) newer than the attempt's start mark.
 wrote_files() {
@@ -2436,8 +2448,14 @@ hud_control() {
       [[ -s $w/exit ]] || die "stop the worker and wait for exit first"
       exec 9< "$ROOT"
       flock -w 2 9 || die "busy, retry later"
+      local dir_id started
+      dir_id=$(meta_get "$w" dir_id)
       for other in "$ROOT"/*/; do
-        [[ ! -s $other/exit && -f $other/meta && $(meta_get "$other" dir_id) == "$(meta_get "$w" dir_id)" ]] || continue
+        [[ ! -s $other/exit && -f $other/meta && $(meta_get "${other%/}" dir_id) == "$dir_id" ]] || continue
+        if ! is_running "${other%/}"; then
+          started=$(meta_get "${other%/}" started)
+          [[ $started =~ ^[0-9]{1,11}$ ]] && (( $(date +%s) - 10#$started >= 30 )) && continue
+        fi
         die "another task may be active in that directory"
       done
       cmd_retry "$id" 9<&- ;;

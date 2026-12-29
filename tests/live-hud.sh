@@ -75,7 +75,7 @@ tmux send-keys -t "$pane" q
 wait_for 'failed'
 cat >> "$w/out.json" <<'JSON'
 {"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit","id":"a","input":{"file_path":"a.py","old_string":"old","new_string":"updated"}}]}}
-{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"a","is_error":false}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"untracked-read"},{"type":"tool_result","tool_use_id":"a","is_error":false}]}}
 JSON
 tmux send-keys -t "$pane" -l $'\033[<0;4;2M'
 wait_for 'result: finished'
