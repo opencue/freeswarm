@@ -8,7 +8,7 @@ trap 'rm -rf -- "$tmp"' EXIT
 export FCC_GALLERY=off; unset FCC_GALLERY_DIR FCC_HOME
 export PATH="$tmp:$(getconf PATH)" HOME=$tmp FCC_WORKER_DIR="$tmp/jobs" FCC_BIN_DIR="$bin" FCC_SESSION_ID=test FCC_SERVER_POLL=0
 export GIT_CONFIG_GLOBAL="$tmp/gitconfig" FCC_CLAUDE_BIN="$tmp/claude" FCC_CLOUD_ANY_REMOTE=1 FCC_CLOUD_PUMP=1 FAKE=$tmp ANTHROPIC_API_KEY=must-not-reach-it
-unset TMUX TMUX_PANE FCC_CLOUD_MODEL FCC_CLOUD_MAX FCC_CLOUD_LEAN FCC_CLOUD_STEPS FCC_CLOUD_ROUNDS CODEX_THREAD_ID; mkdir -p "$tmp/jobs/.cloud"; echo 2 > "$tmp/jobs/.cloud/.max"
+unset CLAUDE_CONFIG_DIR TMUX TMUX_PANE FCC_CLOUD_MODEL FCC_CLOUD_MAX FCC_CLOUD_LEAN FCC_CLOUD_STEPS FCC_CLOUD_ROUNDS CODEX_THREAD_ID; mkdir -p "$tmp/jobs/.cloud"; echo 2 > "$tmp/jobs/.cloud/.max"
 printf '[user]\n name = t\n email = t@t\n[init]\n defaultBranch = main\n' > "$tmp/gitconfig"
 fail() { echo "FAIL: $*"; exit 1; }
 # Into a file first: grep -q ends early, and pipefail would take the broken pipe for a failure.

@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$(mktemp -d); trap 'rm -rf "$root"' EXIT; tmp=$root
-export FCC_WORKER_DIR=$tmp FCC_HOME=$tmp FCC_LANG=en NO_COLOR=1 FCC_HUD_FORCE_ALIVE=1 COLUMNS=110
+export FCC_WORKER_DIR=$tmp FCC_HOME=$tmp FCC_LANG=en NO_COLOR=1 FCC_HUD_FORCE_ALIVE=1 COLUMNS=110 LC_ALL=C.UTF-8  # widths are counted in characters
 unset FCC_HUD_ALL FCC_HUD_STEPS FCC_HUD_ROWS
 
 worker() {  # name, extra meta line, then one JSON Bash input per step
