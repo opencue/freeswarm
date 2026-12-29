@@ -14,6 +14,7 @@ the first line of its answer.
 Reads the status-line JSON on stdin (session_id) and ~/.fcc/workers/<id>/
 (meta, pid, exit, out.json stream-json log) written by ~/.local/bin/fcc-worker.
 """
+import contextlib
 import hashlib
 import math
 import json
@@ -1421,6 +1422,21 @@ for worker, info, done, _ in found_workers:
                   # A running command is quiet by nature; a silent model is not.
                   "stuck": not done and quiet >= QUIET_WARN and not act[-1].startswith(("végrehajtja: ", "⏳", "befejezi"))}))
 
+def cloud_tokens(job):
+    """What a finished cloud job has used, all its sessions, from the lines fcc-cloud keeps in .cloud/ID/usage."""
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{6}-[a-z0-9][a-z0-9-]{0,30}-[0-9a-f]{4}", job):
+        return ""
+    try:
+        with open(ROOT / ".cloud" / job / "usage", "rb", opener=lambda path, flags: os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as handle:
+            data = handle.read(4096) or b""
+    except OSError:
+        return ""
+    total = sum(map(int, re.findall(rb" (?:output|input|cache_write|cache_read)=([0-9]{1,12})(?![0-9])", data)))
+    if not total:
+        return ""
+    return (f"{total / 1e6:.1f}M" if total >= 1e6 else f"{total / 1e3:.0f}k" if total >= 1e3 else str(total)) + " tok"
+
+
 def server_rows():
     """Jobs on the project's own machine: their last known state, from the records fcc-worker keeps in .server."""
     folder, now, stale = ROOT / ".server", time.time(), False
@@ -1430,7 +1446,8 @@ def server_rows():
         return
     for record in records:
         info = meta(record)
-        if info.get("session") != session and not os.environ.get("FCC_HUD_ALL"):
+        # One that nobody's window started is on every HUD: nothing runs unseen.
+        if info.get("session") not in (session, "") and not os.environ.get("FCC_HUD_ALL"):
             continue
         state = info.get("state", "")
         since = int(info["since"]) if re.fullmatch(r"[0-9]{1,12}", info.get("since", "")) else int(now)
@@ -1453,7 +1470,8 @@ def server_rows():
         model = "Claude " + clean(info.get("model", "") or "sonnet", 20).capitalize() + (" · ☁️" if cloud else L(" · szerver", " · server"))
         yield (clean(info.get("name", "") or record.name), model, "claude", [act], part, 0.0, now - since if is_open else 0, "", "", "", "", "", "",
                {"done": None if is_open else "0" if state == "done" else clean(state, 12), "claude": "", "short": "", "stuck": False,
-                "server": True, "waits": state == "queued", "cloud": cloud, "ago": 0 if is_open else now - since})
+                "server": True, "waits": state == "queued", "cloud": cloud, "ago": 0 if is_open else now - since,
+                "tokens": cloud_tokens(record.name) if cloud and not is_open else ""})
     # The question takes seconds: asked in the background, at most once a minute for all sessions together.
     try:
         due = now - (folder / ".asked").stat().st_mtime >= 60
@@ -1467,8 +1485,38 @@ def server_rows():
             pass
 
 
+def test_rows():
+    """Tests in the cloud (`fcc-worker test`): those that run, and those that found no free machine and are tried again."""
+    cloud, now = ROOT / ".cloud", time.time()
+    def number(info, key):
+        return int(info[key]) if re.fullmatch(r"[0-9]{1,12}", info.get(key, "")) else int(now)
+    def here(pid):
+        return re.fullmatch(r"[0-9]{1,10}", pid) and Path(f"/proc/{pid}").exists()
+    found = []
+    for folder in cloud.glob("*-test-*"):
+        info = meta(folder / "job")
+        with contextlib.suppress(OSError):
+            if info.get("kind") == "test" and not ((folder / "state").exists() and (folder / "state").stat().st_size):
+                over = now > number(info, "started") + number(info, "time") + 900
+                if (not over) if (folder / "detach").exists() else here(info.get("caller", "")):
+                    found.append((info, False))
+    for record in (cloud / ".waits").glob("*"):
+        with contextlib.suppress(OSError):
+            if "." not in record.name and now - record.stat().st_mtime < 90:
+                found.append((meta(record), True))
+    for info, waiting in sorted(found, key=lambda f: number(f[0], "started")):
+        if info.get("owner") not in (session, "") and not os.environ.get("FCC_HUD_ALL"):
+            continue
+        act = clean(info.get("cmd", ""), 200) or L("teszt", "test")
+        if waiting:
+            act = L("⏳ szabad tesztgépre vár · ", "⏳ waiting for a test machine · ") + act
+        yield (L("teszt", "test"), "Claude · ☁️", "claude", [act], "", 0.0, now - number(info, "started"), "", "", "", "", "", "",
+               {"done": None, "claude": "", "short": "", "stuck": False, "server": True, "waits": waiting, "cloud": True, "ago": 0, "tokens": ""})
+
+
 if not wave:
     rows += server_rows()
+    rows += test_rows()
 if not rows:
     if wave:
         print(json.dumps({"lines": ["FCC swarm · starting…"], "ids": [], "finished": True}))
@@ -1560,13 +1608,14 @@ def state_mark(paid, claude, x):
 
 def now_text(act, quiet, x):
     """What the worker does right now, in one line; while it thinks, also what it did before that."""
+    used = " · " + x["tokens"] if x.get("tokens") else ""
     if x.get("server") and x["done"] not in (None, "0"):
-        return L("leállítva", "stopped") if x["done"] == "stopped" else L("nem sikerült", "did not succeed")
+        return (L("leállítva", "stopped") if x["done"] == "stopped" else L("nem sikerült", "did not succeed")) + used
     if x["done"] is not None:
         said = L("kész", "done") if x["done"] == "0" else L(f"hibával állt le (kód {x['done']})", f"failed (exit {x['done']})")
         if x.get("ago", 0) >= 60:
             said += L(f" {int(x['ago'] // 60)} perce", f" {int(x['ago'] // 60)}m ago")
-        return said + (" · " + x["answer"] if x.get("answer") else "")
+        return said + used + (" · " + x["answer"] if x.get("answer") else "")
     if x.get("server"):
         return act[-1]
     doing = tr_step(act[-1])

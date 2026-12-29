@@ -14,20 +14,21 @@ cleanup() {
   done
   for _ in {1..45}; do
     left=0
-    while read -r _ _ _ h; do
+    while read -r _ _ _ h _; do
       [[ ! -d /fcc-cloud/$h || -e /fcc-cloud/$h/end ]] || left=1
     done < "$tmp/briefs"
     for said in "$tmp"/vm.*.said; do [[ ! -f $said || -s $said ]] || left=1; done
     (( left )) || break; sleep .2
   done
-  while read -r _ _ _ h; do rm -rf -- "/fcc-cloud/${h:?}"; done < "$tmp/briefs"
+  while read -r _ _ _ h _; do rm -rf -- "/fcc-cloud/${h:?}"; done < "$tmp/briefs"
   rm -rf -- "$tmp"
 }
 trap cleanup EXIT
 export PATH="$tmp:$(getconf PATH)" HOME=$tmp FCC_WORKER_DIR="$tmp/jobs" FCC_BIN_DIR="$bin" FCC_SESSION_ID=test FAKE=$tmp
 export GIT_CONFIG_GLOBAL="$tmp/gitconfig" FCC_CLAUDE_BIN="$tmp/claude" FCC_CLOUD_ANY_REMOTE=1 FCC_CLOUD_TEST_POLL=.2 FCC_CLOUD_TEST_GONE=1
-export FCC_CLOUD_MACHINES=2 FCC_CLOUD_PER_MACHINE=2 FCC_CLOUD_MACHINE_IDLE=600 FCC_CLOUD_MACHINE_LIFE=3000 FCC_CLOUD_TEST_WARM=10 FCC_CLOUD_TEST_WAIT=25
-unset TMUX TMUX_PANE FCC_CLOUD_TESTS FCC_CLOUD_TESTS_DAY FCC_CLOUD_TEST_MODEL CODEX_THREAD_ID CLAUDE_CONFIG_DIR
+# Three machines, of which one clone may have two: the last place is kept for another repository.
+export FCC_CLOUD_MACHINES=3 FCC_CLOUD_PER_MACHINE=2 FCC_CLOUD_MACHINE_IDLE=600 FCC_CLOUD_MACHINE_LIFE=3000 FCC_CLOUD_TEST_WARM=10 FCC_CLOUD_TEST_WAIT=25
+unset TMUX TMUX_PANE FCC_CLOUD_TESTS FCC_CLOUD_TESTS_DAY FCC_CLOUD_MACHINES_ALL FCC_CLOUD_TEST_MODEL CODEX_THREAD_ID CLAUDE_CONFIG_DIR
 printf '[user]\n name = t\n email = t@t\n[init]\n defaultBranch = main\n' > "$tmp/gitconfig"
 fail() { echo "FAIL: $*"; exit 1; }
 branches() { git ls-remote origin 'refs/heads/fcc-cloud/*'; }
@@ -57,7 +58,7 @@ cat > "$tmp/claude" <<'STUB'
 [ ! -e "$FAKE/trust" ] || { echo "trust this folder"; sleep 15; exit 1; }
 [ ! -e "$FAKE/full" ] || exit 75
 [ ! -e "$FAKE/no-receipt" ] || exit 0
-printf '%s %s %s %s\n' "$1" "$2" "$3" "$(basename "$(git branch --show-current)")" >> "$FAKE/briefs"; echo "${CLAUDE_CONFIG_DIR:-none}" > "$FAKE/profile"
+printf '%s %s %s %s %s %s\n' "$1" "$2" "$3" "$(basename "$(git branch --show-current)")" "$5" "$6" >> "$FAKE/briefs"; echo "${CLAUDE_CONFIG_DIR:-none}" > "$FAKE/profile"
 line=$(grep -m1 '^  bash run.sh$' <<< "$*")
 if [ ! -e "$FAKE/silent" ]; then
   trap '' HUP   # the end of this terminal
@@ -86,6 +87,7 @@ echo '{"oauthAccount": {"accountUuid": "mine", "organizationUuid": "o"}}' > "$HO
 run -d "$repo" 'cat file; echo "it'\''s \"quoted\" $CLAUDE_CODE_REMOTE"; printf "\033[31mred\n"; git status --porcelain'
 [[ $rc == 0 && $(cat "$tmp/out") == $'one\nit\'s "quoted" true\n[31mred' ]] || fail "a pass: $rc $(cat "$tmp/out" "$tmp/err")"
 grep -q -- '--model haiku --cloud' "$tmp/briefs" && grep -q 'exit=0 (.* s in the cloud' "$tmp/err" &&
+  grep -qE -- '--name Tests - hub [0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}$' "$tmp/briefs" &&
   [[ $(ls -A "$tmp"/vm.*/ | grep -v '^\.git$' | tr '\n' ' ') == ".claude run.sh " ]] || fail "model or note: $(cat "$tmp/err")"
 only_hosts && [[ $(hosts | wc -l) == 1 && $(git worktree list | wc -l) == 2 && -z $(git for-each-ref | grep -- -test-) &&
   $(ls .git/fcc-cloud | wc -l) == 1 && -z $(bash "$bin/fcc-cloud" status) ]] || fail "only the machine should stay"
@@ -215,6 +217,7 @@ echo "ok: no result is never a pass"
 
 "$worker" test "touch $tmp/began; until [ -e $tmp/go-on ]; do sleep .2; done; touch $tmp/ended" > /dev/null 2> "$tmp/began.err" & pid=$!
 for _ in $(seq 100); do [[ ! -e $tmp/began ]] || break; sleep .2; done; [[ -e $tmp/began ]] || fail "it did not begin"
+echo '{"session_id":"test"}' | FCC_LANG=en NO_COLOR=1 COLUMNS=160 "$bin/claude-fcc-hud" > "$tmp/hud"; grep -q '1 running' "$tmp/hud" && grep -q 'touch .*began' "$tmp/hud" || fail "a running test is not on the HUD: $(cat "$tmp/hud")"
 host=$(basename "$(ls -d "$cloud"/*-host-*)")
 secret=$(sed -n 2p "$cloud/$host/key"); [[ ${#secret} == 64 ]] && ! grep -qF -- "$secret" "$cloud/$host/brief" || fail "key"
 if git --git-dir="$tmp/hub.git" rev-list --objects --all --no-object-names | git --git-dir="$tmp/hub.git" cat-file --batch |
@@ -236,6 +239,9 @@ id=$(basename "$(ls -d "$cloud"/*-test-*)")
 "$worker" test "touch $tmp/second; until [ -e $tmp/release ]; do sleep .2; done" > /dev/null 2> "$tmp/second.err" & second=$!
 soon '[[ -e $tmp/second ]]' && [[ $(hosts | wc -l) == 1 ]] || fail "not beside the first"
 FCC_CLOUD_MACHINES=1 run true; [[ $rc == 75 ]] && grep -q 'no place now' "$tmp/err" || fail "machine limit"
+hud() { echo "{\"session_id\":\"$1\"}" | FCC_LANG=en NO_COLOR=1 COLUMNS=160 "$bin/claude-fcc-hud" > "$tmp/hud"; }
+hud test; grep -q 'waiting for a test machine · true' "$tmp/hud" || fail "a test that waits is not on the HUD: $(cat "$tmp/hud")"
+hud other; ! grep -q 'waiting for a test machine' "$tmp/hud" || fail "it is on the HUD of another window"
 FCC_CLOUD_PER_MACHINE=5 run true; [[ $rc == 0 && $(hosts | wc -l) == 2 ]] || fail "no second machine"
 FCC_CLOUD_PER_MACHINE=1 run true; [[ $rc == 0 && $(hosts | wc -l) == 2 ]] || fail "free second machine"
 FCC_CLOUD_TEST_MODEL=other run true; [[ $rc == 0 && $(hosts | wc -l) == 2 ]] || fail "idle machine was not replaced"
@@ -253,6 +259,22 @@ bash "$bin/fcc-cloud" stop "$(basename "$(ls -d "$cloud"/*-test-*)")" || fail "s
 rc=0; wait "$pid" || rc=$?; [[ $rc == 96 ]] || fail "stopped: $rc"
 run true; [[ $rc == 0 && $(wc -l < "$tmp/briefs") == "$starts" ]] || fail "the machine was stopped with its test: $rc"
 echo "ok: places, and a stopped test"
+
+# One clone does not take the last free place, another repository does. Below two tests the fullest machine is filled first.
+close_hosts
+"$worker" test "until [ -e $tmp/free ]; do sleep .2; done" > /dev/null 2> "$tmp/err1" & pid=$!
+soon 'grep -q "has begun there" "$tmp/err1"' || fail "it did not start: $(cat "$tmp/err1")"
+host=$(basename "$(ls -d "$cloud"/*-host-*)")
+sed -i 's/^per=.*/per=1/' "$cloud/$host/job"   # to this caller the machine looks full
+FCC_CLOUD_MACHINES=2 run true; [[ $rc == 75 ]] && grep -q 'kept for another repository' "$tmp/err" || fail "the last place: $rc $(cat "$tmp/err")"
+FCC_CLOUD_MACHINES=2 run -d "$tmp/clone2" true; [[ $rc == 0 ]] || fail "another repository got no place: $rc $(cat "$tmp/err")"
+FCC_CLOUD_MACHINES=2 FCC_CLOUD_MACHINES_ALL=1 run true; [[ $rc == 0 ]] || fail "the idle machine of another clone was not replaced: $rc $(cat "$tmp/err")"
+sed -i 's/^per=.*/per=2/' "$cloud/$host/job"
+"$worker" test "until [ -e $tmp/free ]; do sleep .2; done" > /dev/null 2> "$tmp/err2" & second=$!
+soon 'grep -q "has begun there" "$tmp/err2"' || fail "it did not start: $(cat "$tmp/err2")"
+[[ $(grep -h '^host=' "$cloud"/*-test-*/job | sort -u) == "host=$host" ]] || fail "the idle machine was preferred: $(grep -h '^host=' "$cloud"/*-test-*/job)"
+touch "$tmp/free"; wait "$pid" && wait "$second" || fail "the packed tests: $(cat "$tmp"/err[12])"
+echo "ok: the last place for another repository, and packing"
 
 # A test that could not be kept apart did not run. A machine that never can takes one test, and nobody waits for a second.
 close_hosts; run true; host=$(basename "$(ls -d "$cloud"/*-host-*)")
