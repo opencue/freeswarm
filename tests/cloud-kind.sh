@@ -232,6 +232,14 @@ answer "$p" done; answer "$s" done; "$worker" _server_refresh
 [[ -z $(git ls-remote origin "refs/heads/fcc-cloud/$h*" "refs/heads/fcc-cloud/$s*") ]] || fail "branches of a finished job stay"
 echo "ok: a lean job hands over, within its limits"
 
+# Started with fcc-cloud itself, without fcc-worker: the HUD of the session shows it all the same.
+echo look > "$tmp/direct.md"; echo 'direct | read,model=haiku,time=600 | @direct.md' > "$tmp/direct"
+d=$("$bin/fcc-cloud" swarm -f "$tmp/direct"); "$worker" _server_refresh
+echo '{"session_id":"test"}' | FCC_LANG=en NO_COLOR=1 COLUMNS=140 "$bin/claude-fcc-hud" > "$tmp/out"
+grep -q 'direct' "$tmp/out" && grep -q 'Haiku · ☁️' "$tmp/out" || fail "a job started directly is not on the HUD: $(cat "$tmp/out")"
+answer "$d" done; "$worker" _server_refresh; "$worker" clean --days 0 > /dev/null 2>&1 || true
+echo "ok: a job started directly is on the HUD"
+
 # KIND any: the cloud, also with memory here; else here while there is memory, else the project's server.
 export FCC_PROC_MEMINFO="$tmp/meminfo"; echo "MemAvailable: 1000 kB" > "$tmp/meminfo"
 mkdir -p "$tmp/launcher"

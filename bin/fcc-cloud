@@ -545,7 +545,14 @@ cmd_swarm() {
       # With its start branch still on GitHub the record stays, for `clean`.
       if drop_start "$id"; then rm -rf -- "$dir"; else echo failed > "$dir/state"; fi; die "no cloud session was started" 1; }
   else wake; fi
+  on_hud "$id"
   echo "$id"
+}
+# The record by which the HUD and `fcc-worker status` know a job, also when nobody went through fcc-worker (which writes its own over it).
+on_hud() {  # ID
+  local list who=${FCC_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-${CODEX_THREAD_ID:-}}}; list=$(dirname "$ROOT")/.server
+  mkdir -p "$list" && printf 'script=%s\ndir=%s\nname=%s\nsession=%s\nmodel=%s\naccess=%s\nstate=queued\nsince=%s\n' "$(realpath "$0")" "$PWD" \
+    "$(get "$1" name)" "${who//[[:cntrl:]]/}" "$(get "$1" model)" "$(get "$1" access)" "$(date +%s)" > "$list/$1" || true
 }
 
 # ── A test for a caller who waits ───────────────────────────────────────────────────────────────
