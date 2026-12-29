@@ -12,7 +12,7 @@ import sys
 import time
 from pathlib import Path
 
-from workers import CONFIG, controls, details, dispatch, metadata, unit
+from workers import CONFIG, controls, details, dispatch, metadata, worker_status
 
 WORKERS = Path.home() / ".fcc/workers"
 CACHE = Path.home() / ".local/state/swarm-board/sync.json"
@@ -86,49 +86,15 @@ def worker_rows(previous: dict[str, Row], since: int) -> list[Row]:
                 (s[8:] for s in meta.splitlines() if s.startswith(b"session=")), b""
             )
             group = hashlib.sha256(session).hexdigest()[:8] if session else "helyi"
-            code = metadata(path / "exit").strip()
-            pid = metadata(path / "pid").strip()
-            if code.isdigit():
-                status = "done" if code == b"0" else "blocked"
-                note = (
-                    "Befejeződött."
-                    if status == "done"
-                    else "Hibával vagy megszakítással állt le."
-                )
-            elif (
-                pid.isdigit() and len(pid) <= 8 and Path("/proc", pid.decode()).is_dir()
-            ):
-                queued = (path / "queued").exists() and not (path / "active").exists()
-                status, note = (
-                    ("queued", "Szabad helyre vár.")
-                    if queued
-                    else ("running", "Dolgozik.")
-                )
-            elif old:
-                status, note = "blocked", "A folyamat eredmény nélkül leállt."
-            else:
+            current = worker_status(path, bool(old))
+            if not current:
                 continue
+            status, note = current
             fields = dict(
                 line.split("=", 1)
                 for line in meta.decode(errors="replace").splitlines()
                 if "=" in line
             )
-            scope = unit(path) if status in ("running", "queued") else None
-            if scope:
-                frozen = (
-                    metadata(Path("/proc") / pid.decode() / "cgroup")
-                    .decode()
-                    .strip()
-                    .split("::")[-1]
-                )
-                if (
-                    frozen.startswith("/")
-                    and metadata(
-                        Path("/sys/fs/cgroup" + frozen) / "cgroup.freeze"
-                    ).strip()
-                    == b"1"
-                ):
-                    status, note = "paused", "Szünetel."
             ops = controls(path, status, fields.get("engine", ""))
             if ops:
                 targets[key] = (path, ops)
@@ -180,12 +146,12 @@ def main() -> None:
     previous = state.get("rows", {})
     now = int(time.time())
     since = max(state.get("since", now - 60), now - 1800)
-    rows = []
+    rows = list(state.get("pending", {}).values())
     if now >= state.get("github", 0) or (
         config_file.exists() and config_file.stat().st_mtime > state.get("since", 0)
     ):
         try:
-            rows = pull_requests()
+            rows = [r for r in rows if not r["id"].startswith("pr-")] + pull_requests()
             state["github"] = now + (
                 86400 if all(r["status"] == "done" for r in rows) else 180
             )
@@ -194,34 +160,36 @@ def main() -> None:
             state["github"] = now + 90
     targets.clear()
     try:
-        rows.extend(worker_rows(previous, since))
+        rows.extend(worker_rows(previous | state.get("pending", {}), since))
     except OSError:
         targets.clear()
         print("A helyi FreeSwarm-állapot nem elérhető.", file=sys.stderr)
-        rows.extend(row for key, row in previous.items() if key.startswith("fcc-"))
+        rows = [row for row in rows if row["id"].startswith("pr-")]
+        rows.extend(
+            row
+            for key, row in (previous | state.get("pending", {})).items()
+            if key.startswith("fcc-")
+        )
+        now = since
+    rows = list({row["id"]: row for row in rows}.values())
     changed = [row for row in rows if previous.get(row["id"]) != row]
-    # Retry one quarantined row per tick, FIFO, even under constant fresh traffic.
+    # One atomic publish per tick. Alternate fresh batches and individual retries.
     pending = {row["id"]: row for row in changed}
     rejected = [key for key in state.get("rejected", []) if key in pending]
-    retry = [pending[key] for key in rejected[:1]]
     queued = set(rejected)
     fresh = [row for row in changed if row["id"] not in queued]
-    fresh.sort(key=lambda row: row["id"] not in targets)
-    batch = fresh[:40]
+    retry = bool(rejected) and (not fresh or state.get("retry"))
+    batch = [pending[rejected.pop(0)]] if retry else fresh[:40]
     confirmed = publish(batch) if batch else []
-    recovered = publish(retry) if retry else []
-    previous.update({row["id"]: row for row in confirmed + recovered})
-    state["rejected"] = rejected[1:]
-    if retry and not recovered:
-        state["rejected"].append(retry[0]["id"])
-    if batch and not confirmed:
-        state["rejected"].extend(row["id"] for row in batch)
-    if state["rejected"] or len(fresh) > 40:
-        state.update(rows=previous, since=since, github=0)
-    else:
-        saved = {k: row for k, row in previous.items() if k.startswith("pr-")}
-        saved.update({row["id"]: row for row in rows})
-        state.update(rows=saved, since=now)
+    if not confirmed:
+        rejected.extend(row["id"] for row in batch)
+    for row in confirmed:
+        previous[row["id"]] = pending.pop(row["id"])
+    keep = {row["id"] for row in rows}
+    saved = {k: row for k, row in previous.items() if k.startswith("pr-") or k in keep}
+    state.update(
+        rows=saved, since=now, pending=pending, rejected=rejected, retry=not retry
+    )
     tmp = CACHE.with_suffix(".tmp")
     tmp.write_text(json.dumps(state))
     tmp.replace(CACHE)

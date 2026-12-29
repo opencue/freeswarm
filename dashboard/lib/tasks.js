@@ -22,8 +22,8 @@ export function valid(r) {
 
 function transition(old,row) {
   const updatedAt=new Date().toISOString()
-  const history=old?.history||[{at:old?.updatedAt||updatedAt,status:old?.status||row.status}]
-  if (old && old.status!==row.status) history.push({at:updatedAt,status:row.status})
+  const history=old?.history||[{at:old?.updatedAt||row.startedAt||updatedAt,status:old?.status||(row.startedAt&&['done','blocked'].includes(row.status)?'running':row.status)}]
+  if (history.at(-1)?.status!==row.status) history.push({at:updatedAt,status:row.status})
   return {...row,startedAt:row.startedAt||old?.startedAt||old?.updatedAt||updatedAt,updatedAt,history:history.slice(-60)}
 }
 
@@ -54,7 +54,7 @@ export function retain(rows) {
     let history=0, pinned=0
     return rows.sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt))
       .filter(t=>(t.receipt?.status==='accepted'&&t.receipt.until>Date.now())||
-        (t.status==='blocked'&&!t.id.startsWith('fcc-'))||(t.pr&&++pinned<=100)||t.command?.until>Date.now()||['queued','running','paused','review'].includes(t.status)||
+        (t.status==='blocked'&&!t.id.startsWith('fcc-'))||t.command?.until>Date.now()||['queued','running','paused','review'].includes(t.status)||(t.pr&&++pinned<=100)||
         ++history<=400)
 }
 

@@ -186,6 +186,8 @@ $('logout').onclick = async function logout() {
       const registration=await navigator.serviceWorker.getRegistration().catch(()=>null)
       const sub=await registration?.pushManager?.getSubscription().catch(()=>null)
       await sub?.unsubscribe().catch(()=>{})
+      $('notify').dataset.active='0'
+      $('notify').textContent='Értesítések'
     }
   } catch {
     $('error').textContent = 'Nem sikerült kilépni. Próbáld újra.';

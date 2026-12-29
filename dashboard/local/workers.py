@@ -160,6 +160,42 @@ def unit(path: Path) -> str | None:
     return scope if group.strip().endswith("/" + scope) else None
 
 
+def worker_status(path: Path, old: bool) -> tuple[str, str] | None:
+    code = metadata(path / "exit").strip()
+    pid = metadata(path / "pid").strip()
+    if code.isdigit():
+        status = "done" if code == b"0" else "blocked"
+        note = (
+            "Befejeződött."
+            if status == "done"
+            else "Hibával vagy megszakítással állt le."
+        )
+    elif pid.isdigit() and len(pid) <= 8 and Path("/proc", pid.decode()).is_dir():
+        queued = (path / "queued").exists() and not (path / "active").exists()
+        status, note = (
+            ("queued", "Szabad helyre vár.") if queued else ("running", "Dolgozik.")
+        )
+    elif old:
+        status, note = "blocked", "A folyamat eredmény nélkül leállt."
+    else:
+        return None
+    scope = unit(path) if status in ("running", "queued") else None
+    if scope:
+        frozen = (
+            metadata(Path("/proc") / pid.decode() / "cgroup")
+            .decode()
+            .strip()
+            .split("::")[-1]
+        )
+        if (
+            frozen.startswith("/")
+            and metadata(Path("/sys/fs/cgroup" + frozen) / "cgroup.freeze").strip()
+            == b"1"
+        ):
+            status, note = "paused", "Szünetel."
+    return status, note
+
+
 def controls(path: Path, status: str, engine: str) -> list[str]:
     if not authorized(path):
         return []
@@ -285,16 +321,19 @@ def dispatch(targets: dict[str, tuple[Path, list[str]]]) -> None:
             continue
         ok = False
         try:
-            started = next(
-                (
-                    v[8:]
-                    for v in metadata(path / "meta").splitlines()
-                    if v.startswith(b"started=")
-                ),
-                b"",
+            fields = dict(
+                line.split("=", 1)
+                for line in metadata(path / "meta")
+                .decode(errors="replace")
+                .splitlines()
+                if "=" in line
             )
+            started = fields.get("started", "").encode()
+            current = worker_status(path, False)
             if (
-                action["op"] in allowed
+                current
+                and action["op"] in allowed
+                and action["op"] in controls(path, current[0], fields.get("engine", ""))
                 and started.isdigit()
                 and len(started) == 10
                 and iso(int(started)) == action.get("start")
