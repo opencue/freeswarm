@@ -19,6 +19,7 @@ if [ "$1" = -p ]; then
   printf '%s\0' "$@" > "$FAKE/argv.$$"; echo "${CLAUDE_CONFIG_DIR:-default}" > "$FAKE/account"
   [ ! -e "$FAKE/slow" ] || sleep 1
   [ ! -e "$FAKE/deaf" ] || { printf '{"ok": false, "why": "\033[31mgone"}\n'; exit; }
+  [ ! -x "$FAKE/onsay" ] || "$FAKE/onsay"
   echo '{"ok": true}'; exit
 fi
 printf '%s\n' "$*" >> "$FAKE/briefs"
@@ -133,6 +134,15 @@ msg "$a" <<< x; [[ $rc == 2 ]] || fail "a job that has ended: $rc"
 b=$(start other); push "$b" "FCC-CLOUD $a asks" "of another job"; [[ $(state "$b") == running && ! -e $root/$b/question ]] || fail "the question of another job"
 push "$b" "FCC-CLOUD $b asks" "mine"; state "$b" > /dev/null; [[ -s $root/$b/question ]] || fail "its own question"
 rm -f "$tmp"/argv.*; bash "$cloud" stop "$b"; [[ $(sent) == "'Stop now: start nothing more, push nothing more.'" && $(cat "$root/$b/state") == stopped && ! -e $root/$b/question ]] || fail "stop"
-for id in "$a" "$b" "$w"; do bash "$cloud" clean "$id"; [[ ! -e $root/$id ]] || fail "clean"; done
+c=$(start long)   # its session hands over in the moment the message comes
+printf '#!/usr/bin/env bash\npush %s "FCC-CLOUD %s more" "left: the tests"\n' "$c" "$c" > "$tmp/onsay"; chmod +x "$tmp/onsay"; export tmp; export -f push
+msg "$c" <<< "also this"; rm "$tmp/onsay"
+[[ $rc == 1 && $(tail -n 1 "$root/$c/messages") == *'"state":"failed"'* ]] && grep -q 'handed over' "$tmp/err" || fail "a message to a session that handed over: $rc $(cat "$tmp/err")"
+for i in $(seq 40); do [[ $(state "$c") != running ]] || break; sleep 0.5; done
+msg "$c" <<< "also this"; [[ $rc == 0 ]] || fail "a message to the next session: $rc $(cat "$tmp/err")"
+push "$c" "FCC-CLOUD $c asks" "Now this?"; [[ $(state "$c") == running && -s $root/$c/question ]] || fail "a question of the next session"
+push "$c" "FCC-CLOUD $c done"; [[ $(state "$c") == done && ! -e $root/$c/question ]] || fail "the end after a handover"
+echo "ok: a handover"
+for id in "$a" "$b" "$c" "$w"; do bash "$cloud" clean "$id"; [[ ! -e $root/$id ]] || fail "clean"; done
 [[ -z $(git ls-remote origin 'refs/heads/fcc-cloud/*') ]] || fail "a branch is left"
 echo "ok: a question ends with its time or its job, and clean takes all"

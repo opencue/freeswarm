@@ -32,7 +32,9 @@
 #                                #   for committed code) server
 #                                # cloud[:MODEL]: paid Claude in a cloud session (claude.ai/code) with a machine of its own, where its
 #                                #   tests run too; only code that is on GitHub. Started by fcc-cloud, 15 at a time in all windows together, the rest wait
+#                                #   Sonnet (the default) writes code; cloud:haiku for lookups, cloud:opus for security, money and hard bugs
 #   fcc-worker cloud-max [N]      # how many cloud rows run at a time; with N this many from now on
+#   fcc-worker usage-cloud       # what the cloud jobs seen today have used, by model
 #   fcc-worker test [-d DIR] [-s COMMIT] [-t SECONDS] "COMMAND"
 #                                # run one command (a test, a build) in a Claude cloud session and wait: prints its output and ends
 #                                #   with its exit code, both brought back by a script, not by the model. Only a commit that is on
@@ -3121,10 +3123,12 @@ cmd_help() {  # short cheatsheet; the long version is the comment at the top of 
   help_row 'answer <id|name> "text"' "$(t "válasz egy worker kérdésére" "answer a worker's question")"
   help_row 'windows' "$(t "nyitott Claude-ablakok, amelyeknek írni lehet (cue)" "open Claude windows that take messages (cue)")"
   help_row 'tell <window> "text"' "$(t "üzenet egy nyitott Claude-ablaknak" "message an open Claude window")"
+  help_row 'usage-cloud' "$(t "a mai felhős feladatok tokenjei modellenként" "tokens of today's cloud jobs, by model")"
   help_row 'takeover <id|all>' "$(t "futó ingyenes workert most átad Claude-nak" "hand a running free worker to Claude now")"
   help_row 'stop <id|all>' "$(t "leállítás, Claude-átvétel nélkül" "stop without takeover")"
   help_row 'retry <id> [-m claude|MODEL]' "$(t "egy befejezett worker feladatának újrafuttatása" "re-run a finished worker's task")"
   help_row 'accounts' "$(t "authmux-fiókok és a megmaradt keretük" "authmux accounts and the usage they have left")"
+  help_row 'pictures [show|page]' "$(t "a felhős és böngészős képek egy helyi weboldalon" "cloud and browser pictures on one local page")"
   help_row 'diag [--auto]' "$(t "modellek állapota; --auto újrarangsorol (indításkor 15 percenként magától is)" "model health; --auto re-ranks routing (also runs every 15 min on launch)")"
   help_row 'clean [--days N]' "$(t "régi, befejezett workerek törlése" "delete old finished workers")"
   help_row 'brief [NAME]' "$(t "brief-váz egy swarm-feladathoz" "brief skeleton for a swarm task")"
@@ -3460,6 +3464,8 @@ cmd_swarm() {
     elif [[ $kind == cloud* ]]; then
       (cd -- "$d" && bash "$HELPERS/fcc-cloud" check < /dev/null) || die "line $n: $d cannot go to the cloud"
       [[ -z $check ]] || echo "note: line $n: -c is not used in the cloud, name the check in the task" >&2
+      # Said, not refused: the owner may have a reason.
+      [[ $kind != cloud:*opus* ]] || printf 'note: line %s: %s\n' "$n" "$(t "kódolni alapból a Sonnet szokott; az Opus biztonságra, pénzre és olyan hibára való, amin a Sonnet elakadt" "Sonnet is the default for coding; Opus is for security, money and bugs Sonnet failed on")" >&2
       row_check=""
     fi
     engine=claude
@@ -3652,10 +3658,12 @@ case "${1:-}" in
   shots) shift; cmd_shots "$@" ;;
   test) shift; cmd_test "$@" ;;
   cloud-max) shift; exec bash "$HELPERS/fcc-cloud" max "$@" ;;
+  usage-cloud) exec bash "$HELPERS/fcc-cloud" usage ;;
   _exec) shift; cmd_exec "$@" ;;
   review) shift; cmd_review "$@" ;;
   diag) shift; exec "$HELPERS/fcc-diag" "$@" ;;
   accounts) shift; accounts list "$@" ;;
+  pictures) shift; exec "$HELPERS/fcc-gallery" "$@" ;;
   status) cmd_status ;;
   result) shift; cmd_result "$@" ;;
   log) shift; cmd_log "$@" ;;
