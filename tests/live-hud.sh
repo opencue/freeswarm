@@ -113,6 +113,8 @@ wait_for 'stream closed'
 [[ $(tmux capture-pane -pt "$pane") != *'tool_result'* ]]
 tmux send-keys -t "$pane" d
 wait_for '+updated'
+wait_for '+1 −1'
+[[ $(tmux capture-pane -ept "$pane") != *$'\033['* ]]
 tmux send-keys -t "$pane" o
 wait_for 'Result'
 tmux send-keys -t "$pane" s
@@ -128,6 +130,7 @@ done
 
 # A failed batch times out too, but not while reading its details.
 echo 1 > "$w/exit"
+tmux set-environment -gu NO_COLOR
 pane=$(FCC_HUD_WAVE="$wave" FCC_HUD_FAILURE_SECONDS=3 bin/codex-free-swarm hud)
 tmux set-option -p -t "$pane" @fcc_outcome "$wave:1"
 wait_for 'q close'
@@ -135,6 +138,12 @@ tmux send-keys -t "$pane" 1
 wait_for 'Overview'
 sleep 4
 wait_for 'Overview'
+tmux send-keys -t "$pane" d
+wait_for '+1 −1'
+colored=$(tmux capture-pane -ept "$pane")
+[[ $colored == *$'\033[31m-old'* && $colored == *$'\033[32m+updated'* ]]
+[[ $colored != *$'\033[31m--- a/'* && $colored != *$'\033[32m+++ b/'* ]]
+tmux set-environment -g NO_COLOR 1
 tmux send-keys -t "$pane" q
 wait_for 'q close'
 for _ in {1..70}; do
