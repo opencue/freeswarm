@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
+export LC_ALL=C.UTF-8
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 export HOME="$tmp" FCC_WORKER_DIR="$tmp/workers" FCC_LANG=en NO_COLOR=1 COLUMNS=110
 export FCC_HUD_INPUT_USD_PER_M=2 FCC_HUD_OUTPUT_USD_PER_M=4 CODEX_THREAD_ID=s
-unset FCC_SESSION_ID FCC_HOME FCC_HUD_ALL FCC_HUD_FORCE_ALIVE TMUX TMUX_PANE
+unset FCC_SESSION_ID CLAUDE_CODE_SESSION_ID FCC_HOME FCC_HUD_ALL FCC_HUD_FORCE_ALIVE TMUX TMUX_PANE
 [[ $(bin/codex-free-swarm planner status) == *"planner: disabled"* ]]
 mkdir -p "$HOME/.config/freeswarm"
 echo enabled > "$HOME/.config/freeswarm/planner"
@@ -36,12 +37,12 @@ echo 0 > "$w/exit"
 printf '%s\n' '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":5}}' \
   '{"type":"result","result":"finished","usage":{"input_tokens":700,"cache_read_input_tokens":200,"cache_creation_input_tokens":100,"output_tokens":2000}}' > "$w/out.json"
 frame() { bin/claude-fcc-hud --frame "$wave" <<< '{"session_id":"s"}'; }
-frame | python3 -c '
+FCC_HUD_FOCUS=abc frame | python3 -c '
 import json, sys
 d = json.load(sys.stdin)
 assert d["success"] and d["ids"] == ["abc"], d
 assert all(s in d["lines"][0] for s in ("1/1", "100%", "3,000 tok", "$0.010 saved")), d
-assert "gpt-oss" in d["lines"][1], d'
+assert "gpt-oss" in d["lines"][1] and "gpt-oss" in d["card"]["head"], d'
 frame | grep -q '1 ok'
 cp "$w/exit" "$FCC_WORKER_DIR/other/"
 cp "$w/out.json" "$FCC_WORKER_DIR/other/"
@@ -76,7 +77,7 @@ echo '{"type":"system","subtype":"init","model":"claude-sonnet-5-6"}' >> "$paid/
 FCC_HUD_FOCUS=overflow frame | python3 -c '
 import json, sys
 d = json.load(sys.stdin)
-assert "Claude Sonnet 5.6" in d["card"]["head"], d
+assert "Claude Sonnet 5.6" in d["card"]["head"] and "gpt-oss" not in d["card"]["head"], d
 assert "FCC unavailable · Claude subscription · claude4" in str(d["card"]["fields"]), d'
 mv "$w/exit" "$w/exit.bak"
 usage=$(bin/codex-free-swarm hud usage)
@@ -167,6 +168,8 @@ wait_for() {
     [[ $(tmux capture-pane -pt "$pane") == *"$1"* ]] && return 0
     sleep .1
   done
+  echo "Timed out waiting for: $1" >&2
+  tmux capture-pane -pt "$pane" >&2
   return 1
 }
 tmux set-option -p -t "$pane" @fcc_outcome "$wave:1"
@@ -239,6 +242,7 @@ wait_for 'Confirm retry'
 tmux send-keys -t "$pane" n
 wait_for 'r retry'
 tmux send-keys -t "$pane" d
+wait_for '+updated'  # The overview already shows the same counts.
 wait_for '+1 −1'
 colored=$(tmux capture-pane -ept "$pane")
 [[ $colored == *$'\033[31m-old'* && $colored == *$'\033[32m+updated'* ]]
@@ -257,6 +261,7 @@ echo 0 > "$w/exit"
 # separate free retry without recursively opening a monitor.
 control=888-$epoch
 id=$(FCC_HUD_READY=1 FCC_HUD_WAVE="$control" bin/fcc-worker run -F off -k lean -n control -d "$tmp/task" -a read inspect)
+grep -qx 'session=s' "$FCC_WORKER_DIR/$id/meta"
 pane=$(FCC_HUD_WAVE="$control" bin/codex-free-swarm hud)
 wait_for 'control'
 wait_for 'Codex 0'

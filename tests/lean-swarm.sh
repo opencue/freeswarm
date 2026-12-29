@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Real scheduler, fake model. No credentials, real service or network calls.
 set -euo pipefail
+export LC_ALL=C.UTF-8  # Count the summary's ellipsis as one character, not three bytes.
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
@@ -274,9 +275,21 @@ if bin/fcc-worker swarm --lean -f "$tmp/invalid" 2>/dev/null; then exit 1; fi
 ! compgen -G "$FCC_WORKER_DIR/*-reader-*" >/dev/null || exit 1
 printf '{"ts":%s,"states":{"a/coder":{"state":"ok","seconds":2},"b/two":{"state":"ok","seconds":0.2}}}\n' "$(date +%s)" > "$FCC_DIAG_CACHE"
 export FCC_HUD_WAVE=123-456
-output=$(bin/fcc-worker swarm --lean -f "$HOME/tasks" -c 'test -s marker && test -z "${FCC_TEST_SECRET:-}" && ! touch from-check 2>/dev/null')
+check=()
+expected=-
+if bwrap --help 2>/dev/null | grep -F -- --ro-bind-fd >/dev/null; then
+  check=(-c 'test -s marker && test -z "${FCC_TEST_SECRET:-}" && ! touch from-check 2>/dev/null')
+  expected=pass
+else
+  if bin/fcc-worker swarm --lean -f "$HOME/tasks" -c true 2>"$tmp/refusal"; then exit 1; fi
+  grep -q 'refusing an unsandboxed check' "$tmp/refusal"
+  ! compgen -G "$FCC_WORKER_DIR/*-reader-*" >/dev/null || exit 1
+  echo 'SKIP: real isolation requires bwrap with --ro-bind-fd; using simulated check results for retry coverage' >&2
+fi
+output=$(bin/fcc-worker swarm --lean -f "$HOME/tasks" "${check[@]}")
 mapfile -t lines <<< "$output"
-[[ ${#lines[@]} == 2 && ${lines[0]} == *' done check=- '* && ${lines[1]} == *' done check=pass '* ]]
+[[ ${#lines[@]} == 2 && ${lines[0]} == *' done check=- '* && ${lines[1]} == *" done check=$expected "* ]]
+test -s "$tmp/write/marker"
 for line in "${lines[@]}"; do
   (( ${#line} <= 240 ))
   [[ ! $line =~ [[:cntrl:]] ]]
@@ -316,13 +329,14 @@ printf '{"ts":%s,"states":{"b/two":{"state":"ok"}}}\n' "$(date +%s)" > "$FCC_DIA
 if bin/fcc-worker _hud_control retry-next "$reader"; then exit 1; fi
 printf '{"ts":%s,"states":{"a/coder":{"state":"ok","seconds":2},"b/two":{"state":"ok","seconds":0.2}}}\n' "$(date +%s)" > "$FCC_DIAG_CACHE"
 mkdir "$tmp/validate"
-export REAL_PYTHON=$(command -v python3)
+# The isolated worker keeps PATH but drops exported test variables.
+ln -s "$(command -v python3)" "$tmp/validate/real-python"
 cat > "$tmp/validate/python3" <<'PY'
 #!/usr/bin/env bash
 if [[ ${1:-} == -I && ${2:-} == - && ${3:-} == http://127.0.0.1:8082 && ${4:-} == a/coder ]]; then
   echo yes
 else
-  exec "$REAL_PYTHON" "$@"
+  exec "${0%/*}/real-python" "$@"
 fi
 PY
 chmod +x "$tmp/validate/python3"
@@ -350,6 +364,19 @@ cat > "$HOME/tasks" <<EOF
 free | recheck | $tmp/recheck | Read,Glob,Grep,Edit,Write | create marker
 free | failed | $tmp/failed | write | expected failure
 EOF
+if (( ! ${#check[@]} )); then
+  # Simulate only the start byte, log and exit status; never run the supplied command.
+  cat > "$tmp/bwrap" <<'STUB'
+#!/usr/bin/env bash
+if [[ $1 == --help ]]; then echo --ro-bind-fd; exit 0; fi
+printf +
+[[ -s marker && ! -e reject ]] && exit 0
+printf '%06000d' 0
+echo private-log
+exit 1
+STUB
+  chmod +x "$tmp/bwrap"
+fi
 touch "$tmp/failed/reject"
 if bin/fcc-worker swarm --lean -c 'test -s marker && test ! -e reject || { printf "%06000d" 0; echo private-log; exit 1; }' -f "$HOME/tasks" > "$tmp/summary"; then
   exit 1
