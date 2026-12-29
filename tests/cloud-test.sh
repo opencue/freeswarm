@@ -93,9 +93,9 @@ run 'echo no >&2; exit 7'; [[ $rc == 7 && $(cat "$tmp/out") == no ]] || fail "it
 # What the session has used counts once for all tests of its machine.
 mkdir -p "$HOME/.claude/projects/p"
 echo '{"message": {"id": "m1", "usage": {"input_tokens": 2, "output_tokens": 77, "cache_creation_input_tokens": 1000, "cache_read_input_tokens": 500}}}' > "$HOME/.claude/projects/p/s.jsonl"
-run true; run true; run --day; grep -qx '1579 tokens used by the machines today' "$tmp/out" || fail "the tokens of the day: $(cat "$tmp/out")"
+run true; run true; run --day; grep -qx '1579 tokens reported by the machines today' "$tmp/out" || fail "the tokens of the day: $(cat "$tmp/out")"
 host=$(basename "$(ls -d "$cloud"/*-host-*)")
-echo "$host 579" > "$cloud/.tokens-$(date -d yesterday +%F)"; run --day; grep -qx '1000 tokens used by the machines today' "$tmp/out" || fail "a machine open since yesterday: $(cat "$tmp/out")"
+echo "$host 579" > "$cloud/.tokens-$(date -d yesterday +%F)"; run --day; grep -qx '1000 tokens reported by the machines today' "$tmp/out" || fail "a machine open since yesterday: $(cat "$tmp/out")"
 rm -r "$HOME/.claude/projects" "$cloud/.tokens-$(date -d yesterday +%F)"
 host=$(basename "$(ls -d "$cloud"/*-host-*)")
 [[ $(stat -c %a "$cloud/$host/key") == 600 ]] || fail "a key that others can read"
@@ -144,13 +144,18 @@ PY
   wait "$p1" && wait "$p2" && [[ $(hosts | wc -l) == 1 ]] || fail "the same port: $(cat "$tmp"/{out,err}[12])"
   # A machine of another version of the program gets no tests of this one.
   sed -i 's/^version=.*/version=old/' "$cloud"/*-host-*/job; run true; [[ $rc == 0 && $(hosts | wc -l) == 2 ]] || fail "a machine of another version was used: $rc"
+  # Nor does one of this clone get the tests of another clone: nobody has said yet whether that folder is to be trusted.
+  close_hosts; run true; git clone -q "$tmp/hub.git" "$tmp/second"; run -d "$tmp/second" true
+  [[ $rc == 0 && $(hosts | wc -l) == 2 ]] || fail "a machine of another clone was used: $rc $(cat "$tmp/err")"
   # Every push of the machine arrives, and none of its answers.
   # (The caller pushes to an address, the machine to `origin`.)
-  printf '#!/bin/sh\n%s "$@"; r=$?; [ ! -e "$FAKE/lost" ] || case "$*" in *"push "*" origin "*) exit 1 ;; *"/own ls-remote "*) rm "$FAKE/deaf" 2> /dev/null && exit 1 ;; esac; exit $r\n' "$(command -v git)" > "$tmp/git"
+  printf '#!/bin/sh\n%s "$@"; r=$?; case "$*" in *"push "*"/hub.git "*) rm "$FAKE/mute" 2> /dev/null && exit 1 ;; esac; [ ! -e "$FAKE/lost" ] || case "$*" in *"push "*" origin "*) exit 1 ;; *"/own ls-remote "*) rm "$FAKE/deaf" 2> /dev/null && exit 1 ;; esac; exit $r\n' "$(command -v git)" > "$tmp/git"
   chmod +x "$tmp/git"; touch "$tmp/lost" "$tmp/deaf"; close_hosts; export FCC_CLOUD_MACHINE_BEAT=1
   run 'sleep 7; echo there'; [[ $rc == 0 && $(cat "$tmp/out") == there ]] || fail "lost answers of GitHub: $rc $(cat "$tmp/out" "$tmp/err")"
   [[ ! -e $tmp/deaf ]] || fail "no answer was lost twice"
-  rm "$tmp/lost" "$tmp/git"; unset FCC_CLOUD_MACHINE_BEAT; close_hosts
+  rm "$tmp/lost"; touch "$tmp/mute"; run 'echo once'
+  [[ $rc == 0 && $(cat "$tmp/out") == once && ! -e $tmp/mute ]] || fail "the job arrived, only the answer was lost: $rc $(cat "$tmp/err")"
+  rm "$tmp/git"; unset FCC_CLOUD_MACHINE_BEAT; close_hosts
 
 echo two > file; run true; [[ $rc == 96 ]] && grep -q 'commit first' "$tmp/err" || fail "uncommitted: $rc"
 git commit -qam second; run true; [[ $rc == 96 ]] && grep -q 'push first' "$tmp/err" || fail "unpushed: $rc"

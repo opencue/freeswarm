@@ -457,7 +457,8 @@ for d in /*/; do
 done
 # Of the folders of the tests it sees its own checkout and the shared one, not what the script beside it needs to send the result.
 # Beside the folders of / it can make no others.
-mkdir -p "$1/view" "$1/tree" && exec 8> "$1/ready" && mount --bind "$1/tmp" /tmp && export TMPDIR=/tmp || exit 96
+# A file open for writing on / itself would keep it from becoming read-only: `ready` is opened through a mount of its own.
+mkdir -p "$1/view" "$1/tree" && mount --bind "$1" "$1/view" && exec 8> "$1/view/ready" && mount --bind "$1/tmp" /tmp && export TMPDIR=/tmp || exit 96
 mount -t tmpfs tmpfs "$1/view" && mkdir -p "$1/view/${1##*/}/tree" "$1/view/cache" && mount --bind "$1/tree" "$1/view/${1##*/}/tree" &&
   mount --bind "$FCC_CLOUD_CACHE" "$1/view/cache" && mount --rbind "$1/view" "${1%/*}" && mount -o remount,bind,ro / || exit 96
 cd "$1/tree" && mount -t tmpfs -o mode=1777,size=75% tmpfs /dev/shm || exit 96
@@ -668,7 +669,8 @@ take_test() (  # attempt → test host new
   for h in "${machines[@]}"; do
     [[ ! -s $ROOT/$h/state && " $avoid " != *" $h "* ]] || continue
     n=${load[$h]:-0} most=$(get "$h" per)
-    if [[ $(get "$h" url) == "$url" && $(get "$h" account) == "$account" && $(get "$h" model) == "$model" && $(get "$h" version) == "$version" ]]; then
+    # Of this clone alone: whether Claude may work in another folder is for its owner to say, and only a start asks that.
+    if [[ $(get "$h" store) == "$store" && $(get "$h" url) == "$url" && $(get "$h" account) == "$account" && $(get "$h" model) == "$model" && $(get "$h" version) == "$version" ]]; then
       (( n >= least || n >= ${most:-5} )) || { least=$n; host=$h; }
     elif (( ! n )); then spare=$h; fi
   done
@@ -697,7 +699,8 @@ take_test() (  # attempt → test host new
 publish() {  # ID [SHA COMMAND SECONDS]
   local ref=refs/heads/fcc-cloud/$1
   job=$(test_commit "$@") && echo "job=$job" >> "$ROOT/$1/job" &&
-    timeout 60 git push -q --no-verify --force-with-lease="$ref:" "$url" "$job:$ref"
+    { timeout 60 git push -q --no-verify --force-with-lease="$ref:" "$url" "$job:$ref" ||
+      [[ -n $(timeout 30 git ls-remote "$url" "$ref" 2> /dev/null) ]]; }   # it had arrived, and may run already: only the answer was lost
 }
 
 start_host() (
@@ -705,7 +708,7 @@ start_host() (
   { publish "$host" && git update-ref "refs/remotes/origin/fcc-cloud/$host" "$job" &&
     git -c core.hooksPath=/dev/null worktree add -q -b "fcc-cloud/$host" "$store/fcc-cloud/$host" "$job"; } > "$dir/start.log" 2>&1 &&
     test_brief > "$dir/brief" &&
-    ( flock 7; launch "$host" 7>&- ) 7>> "$ROOT/.start$((RANDOM % 3))" || rc=$?
+    ( flock 7; echo "started=$(date +%s)" >> "$dir/job"; launch "$host" 7>&- ) 7>> "$ROOT/.start$((RANDOM % 3))" || rc=$?
   (( rc )) || exit 0
   why_not "$host" >&2
   echo lost > "$dir/state"
@@ -760,7 +763,7 @@ cmd_test() {
     ( flock 9; look
       echo "$told of $(day_limit) tests started today"
       echo "$open machines open, $tests tests on them"
-      echo "$(day_tokens) tokens used by the machines today"
+      echo "$(day_tokens) tokens reported by the machines today"
     ) 9>> "$ROOT/.lock"
     sweep_tests > /dev/null 2>&1
     return 0
