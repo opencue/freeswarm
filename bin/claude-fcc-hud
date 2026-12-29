@@ -404,12 +404,49 @@ def watch_live():
 
 wave = sys.argv[2] if len(sys.argv) == 3 and sys.argv[1] == "--frame" else ""
 report = sys.argv[2] if len(sys.argv) == 3 and sys.argv[1] == "--report" else ""
+status = {}
 try:
-    session = os.environ.get("FCC_SESSION_ID") if report or sys.argv[1:] == ["--live"] else json.load(sys.stdin).get("session_id")
+    if report or sys.argv[1:] == ["--live"]:
+        session = os.environ.get("FCC_SESSION_ID")
+    else:
+        status = json.load(sys.stdin)
+        session = status.get("session_id")
 except (ValueError, AttributeError):
     session = None
 if not isinstance(session, str) or not session:
     sys.exit(0)
+
+
+def keep_plan(limits, session):
+    """Claude tells each status line how much of the plan is used. Kept for `cloud-max auto`, per account as fcc-cloud names it."""
+    if not isinstance(limits, dict):
+        return
+    try:
+        windows = [limits.get(name) or {} for name in ("five_hour", "seven_day")]
+        told = [[float(window.get(key) or 0) for key in ("used_percentage", "resets_at")] for window in windows]
+        (ROOT / ".cloud").mkdir(mode=0o700, parents=True, exist_ok=True)
+        plan = ROOT / ".cloud" / ".plan"
+        plan.mkdir(mode=0o700, exist_ok=True)
+        # Only what a window has newly heard counts: a resting one repeats its old numbers, also after another account has signed in.
+        heard = plan / (".seen-" + hashlib.sha256(str(session).encode()).hexdigest()[:16])
+        if heard.exists() and heard.read_text() == repr(told):
+            return
+        home = os.getenv("CLAUDE_CONFIG_DIR") or os.path.expanduser("~")
+        who = json.loads(Path(home, ".claude.json").read_text())["oauthAccount"]
+        path = plan / hashlib.sha256((who["accountUuid"] + str(who.get("organizationUuid"))).encode()).hexdigest()[:16]
+        kept = [float(x) for x in path.read_text().split()] if path.exists() else []
+        kept = [kept[:2], kept[2:]] if len(kept) == 4 else [[0, 0], [0, 0]]
+        # Within the same 5 hours or week the highest number is the newest. A window that is not told stays as it was.
+        now = [new if new[1] > old[1] + 60 or abs(new[1] - old[1]) <= 60 and new[0] > old[0] else old for new, old in zip(told, kept)]
+        for file, text in (path, "{:.1f} {:.0f} {:.1f} {:.0f}\n".format(*now[0], *now[1])), (heard, repr(told)):
+            part = plan / f".{os.getpid()}"
+            part.write_text(text)
+            part.replace(file)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+
+
+keep_plan(status.get("rate_limits"), session)
 
 
 def meta(path):

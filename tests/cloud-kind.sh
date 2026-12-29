@@ -187,6 +187,39 @@ for _ in $(seq 20); do "$worker" _server_refresh; seen queued || break; sleep .5
 "$worker" cloud-max 9 > /dev/null
 echo "ok: cloud-max changes the line that already waits"
 
+# `auto` goes by what the status line tells of the plan: kept per account, the highest number of a window, nothing once it has started again.
+mkdir -p "$tmp/me" "$tmp/also-me" "$tmp/other"
+echo '{"oauthAccount": {"accountUuid": "a", "organizationUuid": "o"}}' | tee "$tmp/me/.claude.json" > "$tmp/also-me/.claude.json"
+echo '{"oauthAccount": {"accountUuid": "b", "organizationUuid": "o"}}' > "$tmp/other/.claude.json"
+now=$(date +%s) plan=$FCC_WORKER_DIR/.cloud/.plan
+says() {  # PROFILE 5-HOURS% RESETS-IN WEEK% RESETS-IN [SESSION]
+  printf '{"session_id": "'"${6:-s}"'", "rate_limits": {"five_hour": {"used_percentage": %s, "resets_at": %s}, "seven_day": {"used_percentage": %s, "resets_at": %s}}}' "$2" $((now + $3)) "$4" $((now + $5)) |
+    CLAUDE_CONFIG_DIR=$tmp/$1 python3 "$bin/claude-fcc-hud" > /dev/null
+}
+may() { local n; n=$(CLAUDE_CONFIG_DIR=$tmp/$1 "$worker" cloud-max); [[ $n == *" of $2 cloud jobs run (auto: "* ]] || fail "auto, $3: $n"; }
+day=86400
+"$worker" cloud-max auto > /dev/null; may me 15 "nothing known"
+says me 10 9000 24 $((67 * day / 10)); may me 16 "24 % on the first day"; may also-me 16 "another profile of the account"; may other 15 "another account"
+says me 10 9000 20 $((67 * day / 10)) resting; may me 16 "an old number of a resting window"
+says me 10 9000 90 $((67 * day / 10)) busy; may me 2 "a busy window right after a resting one"
+cp "$tmp/me/.claude.json" "$tmp/before"; cp "$tmp/other/.claude.json" "$tmp/me/.claude.json"
+says me 10 9000 90 $((67 * day / 10)) busy; may me 15 "the old account's number after another one has signed in"
+cp "$tmp/before" "$tmp/me/.claude.json"; rm "$plan"/[0-9a-f]*
+printf '{"session_id": "week", "rate_limits": {"seven_day": {"used_percentage": 97, "resets_at": %s}}}' $((now + 5 * day)) | CLAUDE_CONFIG_DIR=$tmp/me python3 "$bin/claude-fcc-hud" > /dev/null
+may me 2 "a week without the 5 hours"; rm "$plan"/[0-9a-f]*
+says me 80 9000 24 $((67 * day / 10)); may me 4 "80 % of the 5 hours"
+says me 95 9000 24 $((67 * day / 10)); may me 2 "95 % of the 5 hours"
+says me 5 27000 24 $((67 * day / 10)); may me 16 "the next 5 hours"
+rm "$plan"/[0-9a-f]* "$plan"/.seen-*; says me 5 27000 60 $((57 * day / 10)); may me 8 "60 % after a day"
+says me 5 27000 97 $((57 * day / 10)); may me 2 "97 % after a day"
+says me 5 27000 0 $((13 * day)); may me 8 "the next week, far away"
+rm "$plan"/[0-9a-f]* "$plan"/.seen-*; says me 5 9000 70 $((day / 2)); may me 25 "30 % left for half a day"
+rm "$plan"/[0-9a-f]* "$plan"/.seen-*; says me 95 -5 70 -5; may me 15 "a week that is over"
+: | CLAUDE_CONFIG_DIR=$tmp/me python3 "$bin/claude-fcc-hud"; echo '{"session_id": "s"}' | CLAUDE_CONFIG_DIR=$tmp/me python3 "$bin/claude-fcc-hud" > /dev/null || fail "a status line without the plan"
+! "$worker" cloud-max automatic > /dev/null 2>&1 || fail "cloud-max automatic"
+"$worker" cloud-max 9 > /dev/null; [[ $(cat "$FCC_WORKER_DIR/.cloud/.max") == 9 ]] || fail "back to a number"
+echo "ok: cloud-max auto goes by the plan"
+
 # A lean job hands over: the next session starts from its tip, and the patch holds both.
 "$worker" clean --days 0 > /dev/null 2>&1 || true
 job() { "$worker" swarm -f "$tmp/row" 2> "$tmp/err" | grep -oE '[0-9]{4}-[0-9]{6}-hand-[0-9a-f]{4}'; }
