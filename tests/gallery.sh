@@ -105,6 +105,119 @@ grep -q '"refused": \["' "$tmp/batches/cloud/job2" || fail "the broken file is n
 FCC_GALLERY_DIR="$tmp/batches" "$gallery" cloud job2 > "$tmp/out" 2>&1; [ ! -s "$tmp/out" ] || fail "tried again: $(cat "$tmp/out")"
 echo "ok: more than 60, refused once"
 
+# Words: of jobs and of pictures, in a store of its own.
+export FCC_GALLERY_DIR="$tmp/words"
+page() {  # renders the page as the server would
+  python3 - "$gallery" <<'PY' > "$tmp/page"
+import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader("g", sys.argv[1])
+g = importlib.util.module_from_spec(importlib.util.spec_from_loader("g", loader))
+loader.exec_module(g)
+print(g.Page(g.store()).state()[1])
+PY
+}
+has() { grep -qF -- "$1" "$tmp/page" || fail "$2: $(cat "$tmp/page")"; }
+hasnt() { ! grep -qF -- "$1" "$tmp/page" || fail "$2: $(cat "$tmp/page")"; }
+listed() { "$gallery" list > "$tmp/list"; grep -qF -- "$1" "$tmp/list" || fail "$2: $(cat "$tmp/list")"; }
+all_seen() {
+  python3 - "$FCC_GALLERY_DIR/items" <<'PY'
+import glob, json, sys, time
+for path in glob.glob(sys.argv[1] + "/*.json"):
+    json.dump(dict(json.load(open(path)), seen=time.time()), open(path, "w"))
+PY
+}
+"$gallery" note --group w --task 'early <i>task</i>' --state working
+page; hasnt 'early' "words without a picture drew a section"
+listed '--group "w"' "a job without pictures is not listed"
+pic w1.png red; pic w2.png blue
+"$gallery" add --group w --title home --label before --note 'as it <was>' "$tmp/pics/w1.png"
+"$gallery" add --group w --title home --label after "$tmp/pics/w2.png"
+page; has '<p class="job-task">early &lt;i&gt;task&lt;/i&gt;</p>' "the task written before the picture"
+has '<p class="note">as it &lt;was&gt;</p>' "the note"; has 'class="label tag before"' "the label"
+has 'class="pair phones"' "before and after of one title are not side by side"
+has 'class="job-state state working">working' "the state"
+"$gallery" note --group w --result "$(printf 'r%.0s' $(seq 500))" --state done
+page; has "<p class=\"job-result\">$(printf 'r%.0s' $(seq 400))</p>" "the result is not cut at 400"
+has 'early' "the task went when only the result was given"
+[ "$(ls "$tmp/words/jobs" | wc -l)" = 1 ] || fail "the early words did not move to the source"
+"$gallery" note --group w --task '' --state ''; page; hasnt 'job-task' "an empty string removes"; has 'job-result' "the result stays"
+all_seen; "$gallery" note --group w --result quiet; status 'owner  0 new, 2 seen' "new again without --again"
+"$gallery" note --group w --result quiet --again; status 'owner  0 new, 2 seen' "an unchanged result made it new"
+"$gallery" note --group w --result loud --again; status 'owner  2 new, 0 seen' "--again"
+all_seen
+"$gallery" note --group w --picture home --note x 2> "$tmp/err" && fail "an unclear title was taken" || [ $? = 2 ] || fail "the exit of an unclear title"
+[ "$(grep -c ' w · home' "$tmp/err")" = 2 ] || fail "no candidates: $(cat "$tmp/err")"
+"$gallery" list > "$tmp/list"; id=$(awk '/\[after\]/ {print $1}' "$tmp/list")
+"$gallery" note --picture "$id" --note 'now & then' --again
+status 'owner  1 new, 1 seen' "only the noted picture is new"
+listed "$id  home  [after]  now & then" "list"
+"$gallery" note --picture "$id" --note '' --label ''; page; hasnt 'now &amp; then' "a removed note"
+"$gallery" add --group v --title solo --task 'by add' --result 'done by add' "$tmp/pics/w1.png"
+"$gallery" add --group v --title solo --note 'on a known one' "$tmp/pics/w1.png"
+page; has 'by add' "add --task"; has 'done by add' "add --result"; has 'on a known one' "a note on the same bytes"
+"$gallery" note --picture sol --note 'by part of the title'; listed 'by part of the title' "a part of a title"
+FCC_LANG=hu "$gallery" note --group v --state failed; FCC_LANG=hu page; has '>sikertelen<' "Hungarian state"
+python3 - "$tmp/words/items" <<'PY'  # an item of before has none of the new fields
+import glob, json, sys
+path = glob.glob(sys.argv[1] + "/*.json")[0]
+item = json.load(open(path)); item.pop("note", None); item.pop("label", None); json.dump(item, open(path, "w"))
+PY
+page; has '<figure' "an old item"
+echo "ok: words of jobs and pictures"
+
+# The server's memory notices new words; words go with the job's last picture, not in their first day.
+python3 - "$gallery" <<'PY' || fail "cache and prune of words"
+import importlib.machinery, importlib.util, sys, time, os
+loader = importlib.machinery.SourceFileLoader("g", sys.argv[1])
+g = importlib.util.module_from_spec(importlib.util.spec_from_loader("g", loader))
+loader.exec_module(g)
+root = g.store()
+page = g.Page(root)
+first = page.state()[0]
+with g.locked(root):
+    g.write_words(root, "owner", "local", "w", {"result": "seen by the cache"})
+version, body = page.state()
+assert version != first and "seen by the cache" in body, "the cache"
+with g.locked(root):
+    g.write_words(root, "owner", "", "nothing yet", {"task": "young"})
+    g.prune(root)
+assert len(g.all_words(root)) == 3, "young words or words with pictures went"
+for item in g.items(root):
+    g.remove(root, item)
+for name in g.names(root, "jobs"):
+    words = g.load_words(root, name)
+    words["changed"] -= 2 * 86400
+    g.write_file(os.path.join(root, "jobs", name), g.json.dumps(words).encode())
+g.prune(root)
+assert not g.all_words(root), "words stayed without pictures"
+PY
+echo "ok: words cached and pruned"
+
+# Words of a cloud job: from the task file first, then from its report; the pictures may come earlier.
+export FCC_GALLERY_DIR="$tmp/cloudwords"
+mkdir -p jobs/.cloud/job3
+printf 'name=talk\nstore=%s\nbase=%s\n' "$repo/.git" "$base" > jobs/.cloud/job3/job
+printf '\n# Heading\n\nMake the <page>\nwider. Then rest.\n' > jobs/.cloud/job3/task
+echo 'session=cloudowner' > jobs/.server/job3
+"$gallery" cloud job3; listed '  task: Heading' "the task before anything came back"
+printf 'Make the <page>\nwider. Then rest.\n' > jobs/.cloud/job3/task
+"$gallery" cloud job3; listed '  task: Make the <page> wider.' "the first sentence"; listed '[working]' "a running job"
+cd "$repo"; git checkout -qb talk "$base"; mkdir before; cp "$tmp/pics/w1.png" before/home.png; cp "$tmp/pics/w2.png" "before/a b.png"
+git add -A; git commit -qm pictures; git update-ref refs/fcc-cloud/job3 HEAD; cd "$tmp"
+"$gallery" cloud job3 > /dev/null
+cd "$repo"; git commit -q --allow-empty -m 'FCC-CLOUD job3 done' -m 'RESULT: wider <now>
+PICTURE before/a b.png: the <note>
+PICTURE nowhere.png: lost'; git update-ref refs/fcc-cloud/job3 HEAD; cd "$tmp"
+echo done > jobs/.cloud/job3/state
+"$gallery" cloud job3 > "$tmp/out"; [ ! -s "$tmp/out" ] || fail "words are no new pictures: $(cat "$tmp/out")"
+page; has 'wider &lt;now&gt;' "RESULT"; has '<p class="note">the &lt;note&gt;</p>' "PICTURE"; hasnt 'lost' "a note without a picture"
+has 'class="job-state state done">done' "the state from the state file"
+FCC_SESSION_ID=someone-else "$gallery" note --job job3 --result 'by hand'; "$gallery" cloud job3; listed '  result: by hand' "a later cloud call undid a note"
+cd "$repo"; git commit -q --allow-empty -m 'TASK: said in the report'; git update-ref refs/fcc-cloud/job3 HEAD; cd "$tmp"
+"$gallery" cloud job3; listed '  task: said in the report' "TASK"; listed '  result: by hand' "no RESULT takes nothing"
+echo "ok: words of a cloud job"
+export FCC_GALLERY_DIR="$tmp/store"
+
 python3 - "$tmp/store/items" <<'PY'
 import glob, json, sys, time
 for path in glob.glob(sys.argv[1] + "/*.json"):
@@ -198,7 +311,7 @@ assert "left out" not in after, "marking as seen makes room"
 assert len(re.findall(r'class="[^"]*new" data-id=', after)) == len(ids) - 1, "only the named one is seen"
 PY
 [ ! -s "$tmp/sent" ] || fail "the photographed address was asked for: $(cat "$tmp/sent")"
-kill "$listener"
+kill "$listener"; listener=
 echo "ok: page, host, token, paths, links, cards, show more, seen"
 
 "$gallery" show
