@@ -172,10 +172,23 @@ marker.touch()
 ''')
     run("start", "recovered", "--mode", "turbo", "--capacity-wait", "5", paid="yes")
     assert (root/"calls").read_text().splitlines()[-1] == "read codex:team"
-    accounts.write_text('print("ok codex:team invalid")')
+    accounts.write_text('''from pathlib import Path
+marker = Path(__file__).with_name("selector")
+if not marker.exists():
+    marker.touch()
+    raise SystemExit(75)
+print("ok codex:team 42")
+''')
+    run("start", "temporary", "--mode", "turbo", "--capacity-wait", "5", paid="yes")
+    accounts.write_text('''from pathlib import Path
+with Path(__file__).with_name("invalid-count").open("a") as out:
+    print("probe", file=out)
+print("ok codex:team invalid")
+''')
     run("start", "invalid", "--mode", "turbo", paid="yes", rc=1)
     invalid = json.loads((root/".flows/invalid/state.json").read_text())["jobs"]["x"]
     assert invalid["reason"] == "invalid subscription routing" and not invalid["attempts"]
+    assert (base/"invalid-count").read_text() == "probe\n"
     manifest(dict(name="x", task="map"))
     run("start", "balanced", "--mode", "balanced", paid="yes")
     assert (root/"calls").read_text().splitlines()[-1] == "read a/one"

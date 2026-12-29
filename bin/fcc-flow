@@ -217,7 +217,7 @@ def launch(path, state, specs, name):
         else:
             args = launch_args(provider, state["mode"])
     except (ValueError, subprocess.CalledProcessError) as error:
-        if state["mode"] == "turbo" and spec["route"] != "free":
+        if isinstance(error, ValueError) and state["mode"] == "turbo" and spec["route"] != "free":
             job.pop("route_misses", None)
             job.update(status="failed", reason="invalid subscription routing")
             print(name, step, job["reason"], flush=True)
