@@ -4,6 +4,7 @@
 #   fcc-cloud swarm -f FILE   one row `NAME | ACCESS,model=M,time=S | @task.md`, started from the repository in the current folder
 #   fcc-cloud doctor | check | status | result ID | fetch ID | stop ID | clean ID
 #   fcc-cloud test [-s COMMIT] [-t SECONDS] "COMMAND"   run one command there and wait: its output, its exit code
+#   fcc-cloud test --detach [-s COMMIT] [-t SECONDS] "COMMAND"   return a session receipt, not a test result
 #   fcc-cloud test --day [N]   how many tests have started today and how many may; with N this many from now on
 #
 # Real Claude, on the quota of the signed-in account; the machine itself costs nothing extra. A session has its own machine
@@ -94,7 +95,7 @@ refresh() {  # ID → state; 96: no answer
   local id=$1 dir=$ROOT/$1 state="" rc=0
   [[ ! -s $dir/state ]] || { cat "$dir/state"; return 0; }
   # A test is watched by its own caller, so that nobody else asks GitHub for it.
-  if [[ $(get "$id" kind) == test && ${WATCHED:-} != "$id" ]]; then alive "$id" && echo running || echo lost; return 0; fi
+  if [[ $(get "$id" kind) == test && ! -e $dir/detached && ${WATCHED:-} != "$id" ]]; then alive "$id" && echo running || echo lost; return 0; fi
   if [[ -e $dir/queued ]]; then
     if (( $(date +%s) - $(sed -n 's/^started=//p' "$dir/job" | head -n 1) > 43200 )); then rm -f "$dir/queued"; echo lost | tee "$dir/state"; else echo queued; fi
     return 0
@@ -130,7 +131,7 @@ running_jobs() {  # [test]
   local d n=0
   for d in "$ROOT"/*/; do
     [[ -f $d/job && ! -s $d/state && ! -e $d/queued && $(get "$(basename "$d")" kind) == "${1:-}" ]] || continue
-    [[ ${1:-} != test ]] || alive "$(basename "$d")" || continue   # nobody waits for it any more
+    [[ ${1:-} != test || -e $d/detached ]] || alive "$(basename "$d")" || continue
     n=$((n + 1))
   done
   echo "$n"
@@ -434,6 +435,12 @@ sweep_tests() {
   local d id
   for d in "$ROOT"/*/; do
     id=$(basename "$d"); [[ $id =~ $ID && $(get "$id" kind) == test ]] || continue
+    if [[ -e $d/detached ]]; then
+      # The remote session owns this branch. Retain the receipt for a day
+      # and never interpret an absent local caller as cancellation.
+      refresh "$id" > /dev/null || continue
+      [[ -s $d/state ]] && (( $(date +%s) - $(get "$id" started) > 86400 )) || continue
+    fi
     alive "$id" || arriving "$id" || ( cmd_clean "$id" ) > /dev/null 2>&1 ||
       echo lost 2>/dev/null > "$d/state"   # GitHub or the clone does not answer: it holds no place, and is tried again next time
   done
@@ -467,6 +474,8 @@ take_test() (  # SHA SECONDS → id
 ) 9>> "$ROOT/.lock"
 
 cmd_test() {
+  local detach=0
+  if [[ ${1:-} == --detach ]]; then detach=1; shift; fi
   local NO_RESULT=96 want="" secs=1800 url sha id dir job="" state rc told store nap="" begun=""
   if [[ ${1:-} == --day && $# -le 2 && ${2:-0} =~ ^[0-9]{1,6}$ ]]; then
     # Renamed into place: a test that starts meanwhile never reads half a number.
@@ -507,6 +516,12 @@ cmd_test() {
   if (( rc )); then
     why_not "$id" >&2; rm -f "$dir/queued"; ( cmd_clean "$id" ) > /dev/null 2>&1
     (( rc == 75 )) && return 75; die "no cloud session was started"
+  fi
+  if (( detach )); then
+    touch "$dir/detached" || die "cannot retain $id; check the session before retrying"
+    trap - INT TERM HUP
+    printf 'detached %s %s https://claude.ai/code/%s\n' "$id" "$sha" "$(get "$id" session)"
+    return 0
   fi
   SECONDS=0 WATCHED=$id
   echo "[fcc-cloud] ${sha:0:12} runs in https://claude.ai/code/$(get "$id" session)" >&2

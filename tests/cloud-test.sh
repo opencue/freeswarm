@@ -178,3 +178,13 @@ FCC_CLOUD_TESTS=1 run 'echo free'; [[ $rc == 0 ]] && ! bash "$bin/fcc-cloud" cle
   [[ -d $early ]] || fail "a record of a start is gone too early, or holds a place: $rc"
 echo "started=1" >> "$early/job"; FCC_CLOUD_TESTS=1 run 'echo free'; [[ $rc == 0 ]] && soon '[[ ! -d $early ]]' || fail "an old start stays: $rc"
 echo "ok: a dead caller holds no place"
+
+touch "$tmp/silent"
+run --detach -s "$(git rev-parse HEAD)" 'echo detached'
+read -r mode id head url < "$tmp/out"
+[[ $rc == 0 && $mode == detached && $head == "$(git rev-parse HEAD)" && $url == https://claude.ai/code/session_* ]] || fail 'missing handoff receipt'
+FCC_CLOUD_TESTS=1 run true; [[ $rc == 75 ]] || fail 'detached job lost its slot'
+bash "$bin/fcc-cloud" status | grep -q "^$id[[:space:]]running" || fail 'detached job lost its branch'
+bash "$bin/fcc-cloud" clean "$id" || fail 'explicit detached cleanup'
+rm "$tmp/silent"
+echo "ok: detached sessions outlive the caller and still count toward capacity"
