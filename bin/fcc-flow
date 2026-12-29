@@ -26,7 +26,7 @@ BOOT = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
 
 def save(path, state):
     with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as out:
-        json.dump(state, out)
+        json.dump(state, out, ensure_ascii=False)
         out.flush()
         os.fsync(out.fileno())
     os.replace(out.name, path)
@@ -58,6 +58,9 @@ def route(spec, job, mode):
     requested = spec["route"]
     if job["step"] == "review" or job.get("replace"):
         candidates = subprocess.check_output([WORKER, "_flow_candidates"], text=True).split()
+        if job.get("failed_reviewer"):
+            # Prefer a new independent free model, retaining the old one as last resort.
+            candidates.sort(key=lambda model: model == job["failed_reviewer"])
         policy = "economy" if requested == "free" else mode
         return quality.reviewer(policy, job["author"], candidates)
     if requested != "auto":
@@ -153,6 +156,8 @@ def observe(spec, job):
     text = answer(folder)
     if job["step"] == "review":
         verdict = quality.verdict(text)
+        job.pop("replace", None)
+        job.pop("failed_reviewer", None)
         if verdict == "pass":
             job.update(status="done")
         elif verdict == "repair" and not job.get("feedback"):
@@ -201,6 +206,8 @@ def retry_reads(specs, jobs):
             continue
         if not review:
             job["author"] = author_info(metadata(folder))
+        else:
+            job["failed_reviewer"] = metadata(folder).get("model")
         job.update(status="pending", replace=True)
         job.pop("reason", None)
 
@@ -231,6 +238,7 @@ def dispatch(path, specs, state, slots):
         active = sum(j["status"] == "running" for j in jobs.values())
         # No static assignment. Every released slot pulls the most urgent
         # runnable task, including prerequisites of high-priority work.
+        missed = []
         for name in graph.ready(specs, jobs):
             if active >= slots:
                 break
@@ -240,13 +248,20 @@ def dispatch(path, specs, state, slots):
             except (ValueError, subprocess.CalledProcessError):
                 if job["status"] != "pending":
                     raise
-                # Only pre-launch failures are safe to retry, including for writes.
-                job["route_misses"] = job.get("route_misses", 0) + 1
-                if job["route_misses"] >= 3:
-                    job.update(status="failed", reason="route unavailable; resume later")
+                missed.append(job)
+                continue
             active += job["status"] == "running"
             save(path, state)
             print(name, job["step"], job["status"], job.get("worker", ""), flush=True)
+        # A later job in the same pass may have launched. Only count misses
+        # when this flow has no work left that could release capacity.
+        if missed and not active:
+            for job in missed:
+                job["route_misses"] = job.get("route_misses", 0) + 1
+                if job["route_misses"] >= 3:
+                    job.update(status="failed", reason="route unavailable; resume later")
+                    print(job["step"], job["reason"], flush=True)
+            save(path, state)
         if not any(j["status"] in ("running", "pending") for j in jobs.values()):
             save(path, state)
             return int(any(j["status"] != "done" for j in jobs.values()))
@@ -300,9 +315,10 @@ def main():
             if state["mode"] != args.mode or state["fingerprint"] != fingerprint or state["jobs"].keys() != specs.keys():
                 parser.error("checkpoint does not match mode, endpoint, directories or manifest")
             resume_queue(state["jobs"])
+            state.update(started=time.time(), initial_done=sum(j["status"] == "done" for j in state["jobs"].values()))
             if args.retry_reads:
                 retry_reads(specs, state["jobs"])
-                save(path, state)
+            save(path, state)
         return dispatch(path, specs, state, args.jobs or len(specs))
     finally:
         os.close(lock)

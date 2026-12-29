@@ -35,7 +35,10 @@ if prompt.startswith("inspect"):
     assert "README.md changed" in prompt
 (w/"meta").write_text(("account=" if model in ("codex:auto", "claude-auto") else "model=") + model)
 (w/"out.json").write_text(json.dumps(dict(type="result", result=result)))
-(w/"exit").write_text("75" if prompt == "retry" and model == "a/one" else "0")
+if prompt == "hold":
+    (root/"holding").write_text(str(w))
+else:
+    (w/"exit").write_text("75" if prompt == "retry" and model == "a/one" else "0")
 print(w.name)
 '''
 
@@ -90,3 +93,22 @@ with tempfile.TemporaryDirectory() as temp:
     manifest(dict(name="x", task="map"))
     run("start", "balanced", "--mode", "balanced", paid="yes")
     assert (root/"calls").read_text().splitlines()[-1] == "read a/one"
+    # Keep one detached job busy for four reservation polls, then release it.
+    accounts.write_text('''from pathlib import Path
+import os
+root = Path(os.environ["FCC_WORKER_DIR"])
+hold = root/"holding"
+if hold.exists():
+    counter = root/"polls"
+    count = int(counter.read_text()) + 1 if counter.exists() else 1
+    counter.write_text(str(count))
+    if count == 4:
+        (Path(hold.read_text())/"exit").write_text("0")
+        hold.unlink()
+    print("full")
+else:
+    print("ok codex:auto")
+''')
+    manifest(dict(name="first", task="hold"), dict(name="next", task="map"))
+    run("start", "pressure", "--mode", "turbo", paid="yes")
+    assert (root/"polls").read_text() == "4"

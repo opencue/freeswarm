@@ -107,14 +107,15 @@ def model(info):
 def flows(root):
     for folder in latest(root / ".flows", 32):
         try:
-            data = json.loads(read(folder / "state.json", 262144))
+            data = json.loads(read(folder / "state.json", 16 * 1024 * 1024))
             counts = Counter(j.get("status") for j in data["jobs"].values() if j.get("status") in STATES)
             done = counts["done"]
             total = sum(counts.values())
             started = data.get("started")
             eta = None
-            if done and counts["running"] and isinstance(started, (float, int)) and 0 < started < time.time():
-                eta = round((time.time() - started) * (counts["pending"] + counts["running"]) / done)
+            recent = done - data.get("initial_done", 0)
+            if recent > 0 and counts["running"] and isinstance(started, (float, int)) and 0 < started < time.time():
+                eta = round((time.time() - started) * (counts["pending"] + counts["running"]) / recent)
             yield dict(id=label(folder.name), mode=label(data["mode"]), counts=dict(counts),
                        progress_pct=round(100 * done / max(total, 1)), eta_seconds=eta)
         except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
