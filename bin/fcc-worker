@@ -619,6 +619,11 @@ task_dir_id() {
   stat -Lc '%d:%i' -- "$1" ${2:+"$2"} | paste -sd, -
 }
 
+fcc_available() {
+  { [[ $FCC_ROUTE_ID == local ]] && systemctl --user is-active --quiet fcc-server 2>/dev/null; } ||
+    curl -fs --max-time 3 -o /dev/null -- "$FCC_URL/v1/models"
+}
+
 cmd_run() {
   local scope
   scope=$(session_id) || return 2
@@ -694,13 +699,10 @@ cmd_run() {
     engine=claude
   fi
   validate_launch "$name" "$dir" "$engine" "$check"
-  # A manually started FCC (--no-systemd) has no service to query.
-  if [[ $model_override != claude ]] &&
-     ! { [[ $FCC_ROUTE_ID == local ]] && systemctl --user is-active --quiet fcc-server 2>/dev/null; } &&
-     ! curl -fs --max-time 3 -o /dev/null -- "$FCC_URL/v1/models"; then
-    [[ $kind == planned ]] || die "fcc-server is not running (start fcc-server or its systemd user service)"
-    account=codex:auto; model_override=claude; takeover=on
-  fi
+  # A simple planned row checks availability at reservation time. Its
+  # original policy remains free on retry, even if the server is offline.
+  [[ $model_override == claude || $kind == planned ]] || fcc_available ||
+    die "fcc-server is not running (start fcc-server or its systemd user service)"
   # FCC silently routes an unknown model to its default: reject a pinned -m it does not list.
   if [ -n "$model_override" ] && [ "$model_override" != claude ]; then
     local known; known=$(python3 -I - "${FCC_URL:-http://127.0.0.1:8082}" "$model_override" <<'PY' 2>/dev/null
@@ -887,7 +889,7 @@ cmd_exec() {
   fi
   if [ "$lane" = fcc ]; then
     local reservation=0
-    if (( plan_start )) && [[ -z $(candidates) ]] && free_all_down; then reservation=77
+    if (( plan_start )) && { ! fcc_available || { [[ -z $(candidates) ]] && free_all_down; }; }; then reservation=77
     else claim_slot "$w" || reservation=$?
     fi
     if (( plan_start && reservation == 77 )); then
@@ -2480,8 +2482,8 @@ hud_control() {
   [[ $id =~ ^[a-zA-Z0-9_.-]+$ && $id != .* && -d $w && ! -L $w &&
      -n $scope && $(meta_get "$w" session) == "$scope" &&
      ${FCC_HUD_WAVE:-} =~ ^[0-9]+-[0-9]+$ && $(meta_get "$w" hud_wave) == "$FCC_HUD_WAVE" &&
-     $(meta_get "$w" kind) =~ ^(lean|planned)$ && $(meta_get "$w" takeover) == off ]] &&
-    valid_policy "$w" || die "not a verified free worker in this session"
+     $(meta_get "$w" kind) =~ ^(lean|planned|planned-design)$ ]] &&
+    valid_policy "$w" || die "not a verified worker in this session"
   case $action in
     stop)
       is_running "$w" || die "worker is not running"
@@ -2489,6 +2491,8 @@ hud_control() {
       (set -C; : > "$w/ctl.stop") 2>/dev/null || die "stop already requested"
       echo "stop requested" ;;
     retry|retry-read)
+      [[ $(meta_get "$w" takeover) == off && $(meta_get "$w" kind) != planned-design ]] ||
+        die "HUD retries require a free-only retry policy"
       is_running "$w" && die "stop the worker and wait for exit first"
       if [[ $action == retry-read ]]; then
         [[ $(meta_get "$w" allow) =~ ^(Read|Glob|Grep)(,(Read|Glob|Grep))*$ &&

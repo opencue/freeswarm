@@ -199,6 +199,8 @@ FAKE
   ln -s /bin/false "$tmp/offline/curl"
   echo "simple | offline | $tmp/read | read | Inspect" > "$tmp/planned"
   PATH="$tmp/offline:$PATH" bin/codex-free-swarm --plan "$tmp/planned"
+  grep -qx takeover=off "$FCC_WORKER_DIR"/*-offline-*/meta
+  grep -qx planned_route=codex "$FCC_WORKER_DIR"/*-offline-*/meta
   [[ $(wc -l < "$HOME/paid-starts") == 3 ]]
   # Deliberately fail both design jobs before any screenshots or reviewer.
   export FCC_CLAUDE_BIN="$tmp/paid-claude"

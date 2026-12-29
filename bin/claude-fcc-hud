@@ -277,7 +277,7 @@ def watch_live():
                     # The action is only clickable when the footer was actually drawn.
                     retry = L("r újra", "r retry")
                     start = len(L(" q vissza    ", " q back    ")) + 1
-                    if (selected and click and data.get("card", {}).get("failed") and
+                    if (selected and click and data.get("card", {}).get("failed") and data["card"].get("controls") and
                             int(click[2]) == len(lines) and retry in lines[-1] and
                             start <= int(click[1]) < start + len(retry)):
                         click, key = None, b"r"
@@ -289,7 +289,8 @@ def watch_live():
                         offset = 0
                     elif click or key in (b"q", b"\x1b"):
                         selected, mode = None, ""
-                    elif selected and data.get("card", {}).get("controls") and key in (b"s", b"r"):
+                    elif (selected and data.get("card", {}).get("controls") and
+                          key == (b"r" if data["card"]["done"] else b"s")):
                         pending = "stop" if key == b"s" else "retry"
                         name = clean(selected)
                         message = f"Confirm {pending} {name}? y / any key cancels"
@@ -1263,7 +1264,8 @@ for worker, info, done, _ in found_workers:
                   "file": focus.get("file"), "part": part, "queued": (worker / "queued").exists(),
                   "read_only": bool(re.fullmatch(r"(Read|Glob|Grep)(,(Read|Glob|Grep))*", allow))
                                and info.get("check") != "1" and bool(done and re.fullmatch(r"[1-9]\d*", done[0])),
-                  "controls": info.get("kind") in ("lean", "planned") and info.get("takeover", "off") == "off",
+                  "controls": info.get("kind") in ("lean", "planned", "planned-design")
+                              and (not done or info.get("takeover", "off") == "off"),
                   "retry": info.get("switched_from"), "blocked": info.get("retry_blocked"),
                   "answer": answer_line(worker / "out.json") if done else "",
                   # A running command is quiet by nature; a silent model is not.

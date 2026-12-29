@@ -124,8 +124,8 @@ wait_for '+1 −1'
 [[ $(tmux capture-pane -ept "$pane") != *$'\033['* ]]
 tmux send-keys -t "$pane" o
 wait_for 'Result'
-tmux send-keys -t "$pane" s
-wait_for 'Confirm stop'
+tmux send-keys -t "$pane" r
+wait_for 'Confirm retry'
 tmux send-keys -t "$pane" q
 echo 0 > "$w/exit"
 tmux set-option -p -t "$pane" @fcc_outcome "$wave:0"
@@ -137,6 +137,8 @@ done
 
 # A failed batch times out too, but not while reading its details.
 echo 1 > "$w/exit"
+sed -i '/^retry_blocked=/d' "$w/meta"
+echo 'allow=Read,Edit,Write' >> "$w/meta"
 tmux set-environment -gu NO_COLOR
 pane=$(FCC_HUD_WAVE="$wave" FCC_HUD_FAILURE_SECONDS=3 bin/codex-free-swarm hud)
 tmux set-option -p -t "$pane" @fcc_outcome "$wave:1"
@@ -145,6 +147,11 @@ tmux send-keys -t "$pane" 1
 wait_for 'Overview'
 sleep 4
 wait_for 'Overview'
+row=$(tmux capture-pane -pt "$pane" | awk '/r retry/{print NR;exit}')
+tmux send-keys -t "$pane" -l $'\033[<0;13;'"$row"'M'
+wait_for 'Confirm retry'
+tmux send-keys -t "$pane" n
+wait_for 'r retry'
 tmux send-keys -t "$pane" d
 wait_for '+1 −1'
 colored=$(tmux capture-pane -ept "$pane")

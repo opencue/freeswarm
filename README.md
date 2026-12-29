@@ -72,8 +72,9 @@ paths and retained edit lines, not net changes to the checkout. tmux signals
 completion or failure (`FCC_HUD_NOTIFY=0` disables it).
 
 Select a worker, then **d** shows its recorded edits (not a
-checkout-wide git diff). **s** requests a stop, **r** relaunches an exited
-worker with its original policy and inputs. A lost worker without an exit
+checkout-wide git diff). **s** requests a stop, including for planned paid
+jobs. **r** relaunches only workers with a free retry policy, using the
+original inputs. A lost worker without an exit
 record must be at least one minute old with no live child. Shell-level routing
 and resource limits are captured when the pane opens, not per worker.
 Click **r retry** on a failed read-only worker for a direct free retry.
