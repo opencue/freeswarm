@@ -982,6 +982,7 @@ take_test() (  # attempt → test host new
       "$$" "$(since "$$")" "$url" "$store" "$sha" "$secs" "$(date +%s)" "$host" > "$ROOT/$id/job" || exit 96
   printf 'owner=%s\ncmd=%s\n' "$(owner)" "$(shown "$2")" >> "$ROOT/$id/job"
   find "$ROOT" -maxdepth 1 \( -name '.tests-20*' -o -name '.tokens-20*' \) -mtime +30 -delete
+  [[ ! -d $ROOT/.plan ]] || find "$ROOT/.plan" -name '.seen-*' -mtime +8 -delete
   echo "$id $host $new"
 ) 9>> "$ROOT/.lock"
 
