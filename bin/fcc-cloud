@@ -128,7 +128,7 @@ def line(d): return (json.dumps(d, separators=(",", ":")) + "\n").encode()
 if what == "clean":
     most, text = int(args[0]), sys.stdin.buffer.read().decode("utf-8", "replace")
     # Control characters, the other line ends, and the marks that turn the direction of a line.
-    text = re.sub("[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]", " ", text).strip()
+    text = re.sub("[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]", " ", text).strip()
     if len(text) > most: print(f"fcc-cloud: the text was cut to {most} characters", file=sys.stderr)
     sys.stdout.buffer.write(text[:most].encode())
 elif what == "message":

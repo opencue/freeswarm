@@ -547,7 +547,7 @@ def clean(text, n=60):
 
 
 # ---- messages to a worker and its open question ----
-MARK_SHOWN = 60  # seconds a "sent" or "arrived" mark stays; "not delivered" stays until the next message
+MARK_SHOWN = 60  # seconds a "sent" or "arrived" mark stays; "not confirmed" stays until the next message
 NOTE_TAIL = 64 << 10
 NOTE_ROOM = 16  # a narrower activity column gets the mark or question on a line of its own
 ESCAPES = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|.)?", re.S)
@@ -622,7 +622,7 @@ def last_mark(folder):
     if state != "failed" and time.time() - min(times.get(key, mtime), mtime) >= MARK_SHOWN:
         return None
     return {"sent": (L("✉ elküldve", "✉ sent"), "36"), "arrived": (L("✓ megérkezett", "✓ arrived"), "32"),
-            "failed": (L("✗ nem ért oda", "✗ not delivered"), "1;31")}[state]
+            "failed": (L("✗ nem igazolt", "✗ not confirmed"), "1;31")}[state]
 
 
 def open_question(folder):

@@ -58,10 +58,10 @@
 #   fcc-worker stop ID|all       # stop worker(s) — no Claude takeover
 #   fcc-worker takeover ID|all   # hand running free worker(s) to Claude now
 #   fcc-worker msg TARGET "text"  # send a message to a running worker, here or in the cloud. TARGET: an id, the name of a
-#                                # running worker (this session's before another's), or `all` running workers of this machine
+#                                # running worker of this session, or `all` running workers of this machine
 #   fcc-worker msg --swarm WORD "text"  # to every running worker that is called WORD or WORD-…
 #                                # One line for each: arrived, waiting, failed or takes no messages (codex, project server).
-#                                # Exit 0 when all got it, else 1. FCC_MSG_WAIT: seconds a worker here has to take it (10)
+#                                # Exit 0 when all got it, 75 when the others only wait, else 1. FCC_MSG_WAIT: seconds a worker here has to take it (10)
 #   fcc-worker questions [--all] # open questions of this session's workers (--all: of every session)
 #   fcc-worker windows           # open Claude windows with a mailbox of cue (cue launch)
 #   fcc-worker tell WINDOW "text" # a message to one of them: its session id or a word of its title, profile or folder name
@@ -1331,7 +1331,9 @@ def question():
         pass
 
 if do == "clean":
-    text = clean(stdin())
+    text = clean(stdin(), None)
+    if len(text) > 2000 and args: print(args[0], file=sys.stderr)
+    text = text[:2000].strip()
     sys.stdout.write(text)
     sys.exit(not text)
 if do == "state":
@@ -2744,7 +2746,8 @@ find_running() {  # TARGET [swarm]
       [[ $name == "$target" || $name == "$target"-* ]] || continue
     elif [[ $id == "$target" ]]; then MATCH=("$row"); return 0
     elif [[ $name != "$target" ]]; then
-      [[ $id != *"$target"* ]] || { part+=("$row"); [[ -z $scope || $session != "$scope" ]] || own+=("$row"); }
+      # Never a word of the name: `fix` must not reach fix-tests when fix itself has just ended.
+      [[ $id != *"$target"* || $name == *"$target"* ]] || { part+=("$row"); [[ -z $scope || $session != "$scope" ]] || own+=("$row"); }
       continue
     fi
     MATCH+=("$row")
@@ -2782,7 +2785,7 @@ cloud_msg() {  # ID TEXT LABEL FILE: hands it to the cloud launcher; FILE gets t
   printf '%s %s\n' "$rc" "${why:-$(t "kilépési kód" "exit") $rc}" > "$4"
 }
 
-# TEXT to every row of MATCH, all at once; one line for each, then how many got it. 0 = all of them.
+# TEXT to every row of MATCH, all at once; one line for each, then how many got it. 0 = all of them, 75 = the others only wait.
 message_matches() {  # TEXT
   local text=$1 label tmp i row place id session name pool="" got=0 rc why mid wait=${FCC_MSG_WAIT:-10} until open=1 state=() line=() mids=()
   label=$(session_id) || return 2
@@ -2858,13 +2861,14 @@ message_matches() {  # TEXT
   done
   rm -rf -- "$tmp"; trap - EXIT
   t "$got / ${#MATCH[@]} megkapta" "$got of ${#MATCH[@]} got it"; echo
-  (( got == ${#MATCH[@]} ))
+  (( got < ${#MATCH[@]} )) || return 0
+  for i in "${!MATCH[@]}"; do [[ ${state[i]} == arrived || ${state[i]} == waiting || ${state[i]} == sent ]] || return 1; done
+  return 75
 }
 
 message_text() {  # WORD... → the text as it is sent
   local text all="$*"
-  text=$(printf '%s' "$all" | msg_tool clean) || die "$(t "üres üzenet" "the message is empty")"
-  (( ${#text} < 2000 || ${#all} <= 2000 )) || echo "fcc-worker: $(t "legfeljebb 2000 karakter megy el" "at most 2000 characters are sent")" >&2
+  text=$(printf '%s' "$all" | msg_tool clean "fcc-worker: $(t "legfeljebb 2000 karakter megy el" "at most 2000 characters are sent")") || die "$(t "üres üzenet" "the message is empty")"
   printf '%s' "$text"
 }
 
@@ -2915,7 +2919,7 @@ cmd_answer() {
   IFS=$'\x1f' read -r place id session name <<< "${MATCH[0]}"
   dir=$(row_dir "$place" "$id")
   q=$(msg_tool question "$dir" 2>/dev/null) || die "$(t "nincs nyitott kérdése" "has no open question"): $id${name:+ ($name)}"
-  message_matches "$text" || return 1
+  message_matches "$text" || return
   msg_tool answered "$dir" "${q%%$'\x1f'*}" 2>/dev/null || true
 }
 

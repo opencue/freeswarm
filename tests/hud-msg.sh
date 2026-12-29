@@ -38,13 +38,13 @@ has '✓ arrived'; hasnt '✉ sent'
 : > "$w/one/messages"; msg "$w/one" 11111111 arrived 61; out=$(hud)
 hasnt 'arrived'
 msg "$w/one" 22222222 sent 3000; msg "$w/one" 22222222 failed 3000; out=$(hud)
-has '✗ not delivered'  # stays until the next message
+has '✗ not confirmed'  # stays until the next message
 msg "$w/one" 33333333 arrived; out=$(hud)
-has '✓ arrived'; hasnt 'not delivered'
+has '✓ arrived'; hasnt 'not confirmed'
 out=$(FCC_LANG=hu hud); has '✓ megérkezett'
 # Nothing to read, or nothing readable.
 for content in '' '{"id":"4","at":1,"sta' 'not json' '[1,2]' '{"id":[1],"state":"failed"}' '{"id":"a","state":{}}'; do
-  printf '%s' "$content" > "$w/one/messages"; out=$(hud); hasnt 'arrived'; hasnt 'delivered'; has 'pnpm test'
+  printf '%s' "$content" > "$w/one/messages"; out=$(hud); hasnt 'arrived'; hasnt 'confirmed'; has 'pnpm test'
   printf '%s' "$content" > "$w/one/question"; out=$(hud); hasnt '❓'; has 'pnpm test'
 done
 rm "$w/one/messages" "$w/one/question"; mkfifo "$w/one/messages" "$w/one/question"; out=$(timeout 10 bash -c 'echo "{\"session_id\":\"s\"}" | bin/claude-fcc-hud'); has 'pnpm test'
@@ -52,7 +52,7 @@ rm "$w/one/messages" "$w/one/question"
 # A line of 1 MB before the last message: only the end of the file is read. Half a line after it is skipped.
 { printf '{"id":"9","at":1,"state":"sent","text":"'; head -c 1048576 /dev/zero | tr '\0' x; printf '"}\n'; } > "$w/one/messages"
 msg "$w/one" 44444444 failed; printf '{"id":"5","sta' >> "$w/one/messages"; out=$(hud)
-has '✗ not delivered'
+has '✗ not confirmed'
 # A clock that runs ahead does not keep a mark for ever.
 rm "$w/one/messages"; msg "$w/one" 55555555 arrived -3600; out=$(hud)
 has '✓ arrived'
@@ -74,7 +74,7 @@ has '❓ Red or blue ?'
 # Several workers: one row each, the oldest question is answered below, and its row comes first.
 for n in two three four five; do worker "$n"; done
 ask "$w/one" 'Newer?' 300 5; ask "$w/four" 'Older?' 300 50; msg "$w/two" 77777777 failed; out=$(hud)
-has '❓ Older?'; has '❓ Newer?'; has '✗ not delivered · running pnpm test'
+has '❓ Older?'; has '❓ Newer?'; has '✗ not confirmed · running pnpm test'
 count 'fcc-worker answer' 1; has 'fcc-worker answer four "…"'
 [[ $(sed -n 2p <<< "$out") == *four* ]]
 out=$(FCC_HUD_ROWS=4 hud); has '❓ Older?'; has 'fcc-worker answer four'
@@ -89,7 +89,7 @@ out=$(FCC_HUD_ROWS=4 hud); has '❓'
 export COLUMNS=120
 # A job that ended shows neither.
 msg "$w/one" 88888888 failed; echo 0 > "$w/one/exit"; echo 0 > "$w/four/exit"; out=$(hud)
-hasnt '❓'; hasnt 'delivered'; hasnt 'fcc-worker answer'
+hasnt '❓'; hasnt 'confirmed'; hasnt 'fcc-worker answer'
 rm -r "$w"; mkdir -p "$w"
 # A cloud job: its messages and question are in .cloud/ID.
 id=1229-101010-shop-ab12
@@ -110,5 +110,5 @@ frame() {  # the lines of the pane, then what the detail view says
 ask "$w/six" 'Which one?' 300; out=$(frame)
 has '❓ Which one?'; has 'fcc-worker answer six'
 rm "$w/six/question"; msg "$w/six" aaaaaaaa failed; out=$(frame)
-has '✗ not delivered · '
+has '✗ not confirmed · '
 echo 'HUD message checks passed'
