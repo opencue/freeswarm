@@ -119,6 +119,18 @@ CLAUDE_CONFIG_DIR=$tmp/p/b/claude run true; [[ $rc == 0 && $(cat "$tmp/profile")
 run true; [[ $rc == 0 && $(cat "$tmp/profile") == none ]] || fail "no profile: $(cat "$tmp/profile")"
 echo "ok: the profile that knows the repository"
 
+# Codex names no account: the one with which authmux opened Claude Code last, if possible in a session that still runs.
+account() { mkdir -p "$tmp/.claude-accounts/$1" "$tmp/.claude-accounts-sessions/$1/$3"; touch "$tmp/.claude-accounts/$1/.credentials.json"
+  printf '{"oauthAccount": {"accountUuid": "%s", "organizationUuid": "o"}}' "$2" > "$tmp/.claude-accounts/$1/.claude.json"; }
+sleep 100 & running=$!; ( : ) & over=$!; wait "$over"
+account one other "20261229T080000000Z-$running"; account two me "20261229T090000000Z-$over"
+run true; [[ $rc == 0 && $(cat "$tmp/profile") == "$tmp/p/a/claude" ]] && grep -q 'on the account one,' "$tmp/err" || fail "a running session first: $(cat "$tmp/profile" "$tmp/err")"
+account two me "20261229T100000000Z-$running"
+run true; [[ $rc == 0 && $(cat "$tmp/profile") == "$tmp/p/b/claude" ]] && grep -q 'on the account two,' "$tmp/err" || fail "the last one opened: $(cat "$tmp/profile" "$tmp/err")"
+CLAUDE_CONFIG_DIR=$tmp/p/a/claude run true; [[ $(cat "$tmp/profile") == "$tmp/p/a/claude" ]] || fail "a Claude session keeps its own account: $(cat "$tmp/profile")"
+kill "$running"; rm -rf "$tmp/.claude-accounts" "$tmp/.claude-accounts-sessions"
+echo "ok: the account with which authmux opened Claude Code"
+
 soon() { for _ in $(seq 50); do ! eval "$1" || return 0; sleep .2; done; return 1; }   # it is cleaned beside the next test
 # The caller was killed without a chance to clean up: the next test does it.
 soon '[[ -z $(ls "$FCC_WORKER_DIR/.cloud") ]]' || fail "a record stays"

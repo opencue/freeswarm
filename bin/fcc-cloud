@@ -31,10 +31,21 @@ account_of() {  # ID
   [[ -d $config ]] || { echo "the account folder of this job is gone: $config"; return 1; }
   as+=("CLAUDE_CONFIG_DIR=$config")
 }
+# Nobody named an account (Codex, a script): the one with which authmux opened Claude Code last, a running session before
+# one that is over. authmux keeps a folder ~/.claude-accounts-sessions/ACCOUNT/TIME-PID for each.
+opened_last() {
+  local d pid live
+  for d in "$HOME"/.claude-accounts-sessions/*/*-*/; do
+    d=${d%/} pid=${d##*-}; [[ -f $HOME/.claude-accounts/$(basename "${d%/*}")/.credentials.json && $pid =~ ^[0-9]+$ ]] || continue
+    live=0; ! kill -0 "$pid" 2>/dev/null || live=1
+    echo "$live ${d##*/} $HOME/.claude-accounts/$(basename "${d%/*}")"
+  done | LC_ALL=C sort | tail -n 1 | cut -d' ' -f3-
+}
 # The profile a session is started with. In a repository that its owner has not opened with this one yet, claude would only ask
 # him; another profile of the same account in which he has said yes to it already is taken then. Without one it still asks him.
 profile() {
   local now=${CLAUDE_CONFIG_DIR:-} store found
+  [[ -n $now ]] || { now=$(opened_last); [[ -z $now ]] || echo "[fcc-cloud] on the account ${now##*/}, with which authmux opened Claude Code last" >&2; }
   [[ -z $now ]] || now=$(realpath -ms -- "$now" || echo "$now")   # the session is started in another folder
   store=$(git rev-parse --path-format=absolute --git-common-dir)
   found=$(python3 -I - "${store%/.git}" "$now" "${FCC_CLAUDE_PROFILES:-$HOME/.config/cue/runtime/*/claude}" 2>/dev/null <<'PY'
