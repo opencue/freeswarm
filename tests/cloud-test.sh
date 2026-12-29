@@ -57,7 +57,7 @@ cat > "$tmp/claude" <<'STUB'
 [ ! -e "$FAKE/trust" ] || { echo "trust this folder"; sleep 15; exit 1; }
 [ ! -e "$FAKE/full" ] || exit 75
 [ ! -e "$FAKE/no-receipt" ] || exit 0
-printf '%s %s %s %s\n' "$1" "$2" "$3" "$(basename "$(git branch --show-current)")" >> "$FAKE/briefs"; echo "${CLAUDE_CONFIG_DIR:-none}" > "$FAKE/profile"
+printf '%s %s %s %s %s %s\n' "$1" "$2" "$3" "$(basename "$(git branch --show-current)")" "$5" "$6" >> "$FAKE/briefs"; echo "${CLAUDE_CONFIG_DIR:-none}" > "$FAKE/profile"
 line=$(grep -m1 '^  bash run.sh$' <<< "$*")
 if [ ! -e "$FAKE/silent" ]; then
   trap '' HUP   # the end of this terminal
@@ -86,6 +86,7 @@ echo '{"oauthAccount": {"accountUuid": "mine", "organizationUuid": "o"}}' > "$HO
 run -d "$repo" 'cat file; echo "it'\''s \"quoted\" $CLAUDE_CODE_REMOTE"; printf "\033[31mred\n"; git status --porcelain'
 [[ $rc == 0 && $(cat "$tmp/out") == $'one\nit\'s "quoted" true\n[31mred' ]] || fail "a pass: $rc $(cat "$tmp/out" "$tmp/err")"
 grep -q -- '--model haiku --cloud' "$tmp/briefs" && grep -q 'exit=0 (.* s in the cloud' "$tmp/err" &&
+  grep -qE -- '--name Tests - hub [0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}$' "$tmp/briefs" &&
   [[ $(ls -A "$tmp"/vm.*/ | grep -v '^\.git$' | tr '\n' ' ') == ".claude run.sh " ]] || fail "model or note: $(cat "$tmp/err")"
 only_hosts && [[ $(hosts | wc -l) == 1 && $(git worktree list | wc -l) == 2 && -z $(git for-each-ref | grep -- -test-) &&
   $(ls .git/fcc-cloud | wc -l) == 1 && -z $(bash "$bin/fcc-cloud" status) ]] || fail "only the machine should stay"
