@@ -6,7 +6,7 @@ gallery=$(realpath "$(dirname "$0")/../bin/fcc-gallery")
 tmp=$(mktemp -d)
 server=
 listener=
-trap '[ -z "$server" ] || kill "$server" 2>/dev/null; [ -z "$listener" ] || kill "$listener" 2>/dev/null; rm -rf -- "$tmp"' EXIT
+trap 'kill $server $listener 2>/dev/null || true; rm -rf -- "$tmp"' EXIT
 export PATH="$tmp/fake:$(getconf PATH)" HOME=$tmp FCC_GALLERY_DIR="$tmp/store" FCC_WORKER_DIR="$tmp/jobs" FCC_LANG=en
 export GIT_CONFIG_GLOBAL="$tmp/gitconfig" FCC_SESSION_ID=owner FAKE=$tmp
 unset TMUX TMUX_PANE FCC_HOME FCC_GALLERY_MAX_BYTES PORT PORTLESS_URL PORTLESS_STATE_DIR
@@ -198,7 +198,7 @@ assert "left out" not in after, "marking as seen makes room"
 assert len(re.findall(r'class="[^"]*new" data-id=', after)) == len(ids) - 1, "only the named one is seen"
 PY
 [ ! -s "$tmp/sent" ] || fail "the photographed address was asked for: $(cat "$tmp/sent")"
-kill "$listener"
+kill "$listener"; listener=
 echo "ok: page, host, token, paths, links, cards, show more, seen"
 
 "$gallery" show
