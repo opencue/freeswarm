@@ -1339,6 +1339,11 @@ if sys.argv[1:] == ["--live"]:
 
 waves = set(wave.split("+"))
 DONE_SHOWN = max([600] + [time.time() - int(w.split("-")[1]) + 5 for w in waves if re.fullmatch(r"\d+-\d{1,12}", w)])
+def shown_for(code):
+    """Seconds a finished worker keeps its row: one that did well goes soon, a failure stays to be seen."""
+    return DONE_SHOWN if wave or code != "0" else 120
+
+
 DONE_ROWS = 3  # at most so many of them; the header counts them all
 RULES = re.compile(r"\[[a-z ]+ rules\]")  # the blocks fcc-worker puts before a swarm task
 
@@ -1389,7 +1394,7 @@ def fit_preview(text):
 
 
 def answer_line(log):
-    """The first line of a finished worker's answer."""
+    """The verdict of a finished worker's answer, else its first line."""
     try:
         with log.open("rb") as fh:
             fh.seek(max(0, log.stat().st_size - TAIL))
@@ -1406,7 +1411,8 @@ def answer_line(log):
         item = ev.get("item") if isinstance(ev.get("item"), dict) else {}
         text = ev.get("result") if ev.get("type") == "result" else item.get("text") if item.get("type") == "agent_message" else None
         if isinstance(text, str) and text.strip():
-            first = next((x for x in text.splitlines() if x.strip(" #*-`>|")), "")
+            lines = [x for x in text.splitlines() if x.strip(" #*-`>|")]
+            first = next((x for x in reversed(lines) if re.match(r"[\W_]*VERDICT\s*:", x)), lines[0] if lines else "")
             return fit_preview(re.sub(r"[*`]|^[#>\s-]+", "", first))
     return ""
 
@@ -1457,6 +1463,8 @@ if ROOT.is_dir():
     # A job that was started again shows its newest worker only.
     newest = {job: worker for worker, _, _, job in found_workers}
     found_workers = [w for w in found_workers if not w[2] or newest[w[3]] == w[0]]
+    # Only now: a good retry that left before this would bring its failed first try back.
+    found_workers = [w for w in found_workers if wave or not w[2] or time.time() - w[2][1] < shown_for(w[2][0])]
 # Failures first, then the latest. The others are counted only: their logs are not read at every refresh.
 unread = [] if wave else sorted((w for w in found_workers if w[2]), key=lambda w: (w[2][0] == "0", -w[2][1]))[DONE_ROWS:]
 for worker, info, done, _ in found_workers:
@@ -1578,7 +1586,7 @@ def server_rows():
         state = info.get("state", "")
         since = int(info["since"]) if re.fullmatch(r"[0-9]{1,12}", info.get("since", "")) else int(now)
         is_open = state in ("queued", "running", "checking")
-        if not is_open and now - since >= DONE_SHOWN:
+        if not is_open and now - since >= shown_for("0" if state == "done" else state):
             continue
         stale |= is_open
         cloud = info.get("script", "").endswith("/fcc-cloud")
