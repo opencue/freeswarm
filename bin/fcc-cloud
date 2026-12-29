@@ -393,8 +393,10 @@ sweep_tests() {
 
 # Tests that may start in a day. A number that cannot be read is no reason to start without an end.
 day_limit() {
-  local n=${FCC_CLOUD_TESTS_DAY:-$(cat "$ROOT/.day" 2>/dev/null)}
-  [[ $n =~ ^[0-9]{1,6}$ ]] && echo $((10#$n)) || echo 1000
+  local n
+  for n in "${FCC_CLOUD_TESTS_DAY:-}" "$(cat "$ROOT/.day" 2>/dev/null)" 1000; do
+    [[ ! $n =~ ^[0-9]{1,6}$ ]] || { echo $((10#$n)); return; }
+  done
 }
 
 # A test does not stand in the line of the jobs: its caller waits elsewhere too, or comes back.
@@ -419,8 +421,11 @@ take_test() (  # SHA SECONDS → id
 cmd_test() {
   local NO_RESULT=96 want="" secs=1800 url sha id dir job="" state rc told store nap="" begun=""
   if [[ ${1:-} == --day && $# -le 2 && ${2:-0} =~ ^[0-9]{1,6}$ ]]; then
-    [[ -z ${2:-} ]] || { mkdir -p "$ROOT" && echo "$2" > "$ROOT/.day"; } || die "the number could not be kept in $ROOT/.day"
-    echo "$(cat "$ROOT/.tests-$(date +%F)" 2>/dev/null | wc -l) of $(day_limit) tests started today"
+    # Renamed into place: a test that starts meanwhile never reads half a number.
+    [[ -z ${2:-} ]] || { mkdir -p "$ROOT" && echo "$2" > "$ROOT/.day.$$" && mv -f "$ROOT/.day.$$" "$ROOT/.day"; } || die "the number could not be kept in $ROOT/.day"
+    dir=$ROOT/.tests-$(date +%F) told=0
+    [[ ! -e $dir ]] || told=$(wc -l < "$dir" 2>/dev/null) || die "cannot count the tests of today in $dir"
+    echo "$told of $(day_limit) tests started today"
     return
   fi
   while [[ ${1:-} == -[st] && -n ${2:-} ]]; do
