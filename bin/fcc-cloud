@@ -1314,7 +1314,7 @@ cmd_fetch() {
 # A finished write job goes back to work, by the way of a handover: the line starts its next session, so a caller that is
 # interrupted leaves it queued. While `fcc-worker loop` works on it, only that loop may do this (FCC_LOOP_ID).
 cmd_fix() {  # ID [--again] [--log] < findings
-  local usage="usage: fcc-worker fix ID [--again] [--log] < FINDINGS" id=${1:-} again=0 part=start dir list state new rc
+  local usage="usage: fcc-worker fix ID [--again] [--log] < FINDINGS" id=${1:-} again=0 part=start dir list state new rc over
   known "$id"; shift; dir=$ROOT/$id list=$(dirname "$ROOT")/.server
   while (( $# )); do
     case $1 in --again) again=1 ;; --log) part=end ;; *) die "$usage" ;; esac; shift
@@ -1322,7 +1322,9 @@ cmd_fix() {  # ID [--again] [--log] < findings
   [[ ! -t 0 ]] || die "$usage"
   [[ -z $(get "$id" kind) && $(get "$id" access) == write ]] || die "$id is no write job: there is nothing to fix"
   state=$(refresh "$id")
-  [[ $state == done || $state == failed ]] || die "$id is $state: only a finished job (done or failed) can be fixed"
+  over='^(done|failed|stopped)$'
+  [[ $state != lost ]] || die "$id is lost, its session may still be at work: fcc-worker stop $id first"
+  [[ $state =~ $over ]] || die "$id is $state: only a job that is over can be fixed"
   new=$dir/findings.$$
   notes report 8000 "$part" > "$new" && [[ -s $new ]] || { rm -f "$new"; die "no findings on stdin"; }
   pull "$id" || { rm -f "$new"; die "GitHub did not answer" 96; }
@@ -1332,7 +1334,7 @@ cmd_fix() {  # ID [--again] [--log] < findings
     flock -w 120 5 || die "a gather is at work, try again" 75   # it would mark the job as taken afterwards
     flock -w 120 4 || die "the state is just being asked for, try again" 75   # an answer from before the fix would end the job again
     state=$(cat "$dir/state" 2>/dev/null)
-    [[ $state == done || $state == failed ]] || die "$id is at work again: another fix was first"
+    [[ $state =~ $over ]] || die "$id is at work again: another fix was first"
     [[ $again == 1 || ! -f $dir/gathered ]] ||
       die "$id is gathered already ($(sed -n 's/^branch=//p' "$dir/gathered")): --again fixes it all the same, then gather it again"
     tip=$(git --git-dir="$(get "$id" store)" rev-parse -q --verify "refs/fcc-cloud/$id") || die "$id has pushed nothing: start it anew"

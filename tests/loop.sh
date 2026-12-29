@@ -23,6 +23,7 @@ echo "$3 $4" >> "$FAKE/tested"
 if [[ -e $FAKE/move ]]; then id=$(cat "$FAKE/move"); rm "$FAKE/move"; bash "$FAKE/work" "$id" done late; fi
 code=$(sed -n 1p "$FAKE/codes" 2>/dev/null); sed -i 1d "$FAKE/codes" 2>/dev/null
 [[ ${code:-0} == 0 ]] || cat "$FAKE/log" 2>/dev/null
+[[ $code != own* ]] || { code=${code#own}; echo "[fcc-cloud] ${3:0:12} exit=$code (1 s in the cloud)" >&2; }
 exit "${code:-0}"
 STUB
 cat > "$tmp/work" <<'STUB'
@@ -49,6 +50,7 @@ chmod +x "$tmp/claude"
 worker=$tmp/bin/fcc-worker
 git init -q --bare "$tmp/hub.git"; repo=$tmp/repo; git init -q "$repo"; cd "$repo"
 echo one > file; git add -A; git commit -qm first; git remote add origin "$tmp/hub.git"; git push -q origin main; base=$(git rev-parse HEAD)
+printf '{"hasCompletedOnboarding":true,"oauthAccount":{"accountUuid":"a"},"projects":{"%s":{"hasTrustDialogAccepted":true}}}' "$repo" > "$tmp/.claude.json"
 printf 'cloud | edit | %s | write | change the file\n' "$repo" > "$tmp/row"
 printf 'cloud | look | %s | read | q\n' "$repo" > "$tmp/read"
 new() {  # → id of a finished job with change1
@@ -152,6 +154,17 @@ sleep 1; bash "$tmp/work" "$id" done change2; rc=0; wait "$one" || rc=$?; [[ $rc
 touch "$tmp/hold"; "$worker" fix "$id" <<< a > "$tmp/a" 2>&1 & one=$!; "$worker" fix "$id" <<< b > "$tmp/b" 2>&1 & two=$!
 n=0; wait "$one" || n=$((n + 1)); wait "$two" || n=$((n + 1)); [[ $n == 1 ]] || fail "two fixes at once: $(cat "$tmp/a" "$tmp/b")"
 echo "ok: one at a time, and a signal leaves a true state"
+
+# The command's own 75 is a red test, not a place that is missing.
+new; echo own75 > "$tmp/codes"; loop "$id" -c x --rounds 1; [[ $rc == 1 ]] && grep -q 'test x: red' "$tmp/out" || fail "its own 75 ($rc)"
+# Nothing found in a job that calls itself failed is no pass: gather would leave it out.
+new; bash "$tmp/work" "$id" failed more; rm "$cloud/$id/state"; echo 'VERDICT: CLEAN' > "$tmp/verdicts"
+loop "$id"; [[ $rc == 1 ]] && grep -q 'calls itself failed' "$tmp/out" || fail "a failed job ($rc)"
+# A fix that was stopped in the line can be sent on.
+new; echo 0 > "$cloud/.max"; fix "$id" <<< a; "$worker" stop "$id" > /dev/null 2>&1; [[ $(cat "$cloud/$id/state") == stopped ]] || fail "not stopped"
+echo 9 > "$cloud/.max"; fix "$id" <<< b; [[ $rc == 0 ]] || fail "fix after a stop ($rc)"
+loop "$id" -c x --rounds 1 < /dev/null; grep -q 'round 1/1: .* is done' "$tmp/out" || fail "after a stop ($rc)"
+echo "ok: its own exit code, a failed job, a stopped fix"
 
 # A copied installation has every helper that fcc-worker calls.
 for f in $(grep -oE 'HELPERS/fcc-[a-z]+' "$src/fcc-worker" | sed 's#.*/##' | sort -u); do
