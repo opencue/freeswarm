@@ -35,6 +35,8 @@
 #                                #   Sonnet (the default) writes code; cloud:haiku for lookups, cloud:opus for security, money and hard bugs
 #   fcc-worker cloud-max [N|auto] # how many cloud rows run at a time; with N this many from now on, `auto`: as many as the plan bears
 #   fcc-worker usage-cloud       # what the cloud jobs seen today have used, by model
+#   fcc-worker sites [check|add|probe] [NAME...]  # websites that cloud workers may open. A swarm sees to the ones its cloud tasks name
+#                                #   (a line `SITES: a.com, b.org`): missing ones are added in the browser before it starts
 #   fcc-worker test [-d DIR] [-s COMMIT] [-t SECONDS] "COMMAND"
 #                                # run one command (a test, a build) in a Claude cloud session and wait: prints its output and ends
 #                                #   with its exit code, both brought back by a script, not by the model. Only a commit that is on
@@ -87,6 +89,7 @@
 #                    `no-memory` (exit 75). Running workers are never stopped.
 #   FCC_SERVER_WORKER  the launcher `server` rows use (default: scripts/server-worker.sh of DIR's repository)
 #   FCC_SERVER_MODEL   its model when the row names none (default sonnet)
+#   FCC_OPUS_REASON    0: a cloud:opus row that writes needs no `MODEL: opus, because <reason>` in its task
 #   FCC_CLOUD_MODEL    the model of `cloud` rows that name none (default sonnet); FCC_CLOUD_MAX: how many run at a time (default 15, or `cloud-max N|auto`; the variable only decides whether a new row starts at once)
 #   FCC_MAX_ACTIVE   free attempts across providers and sessions in one FCC_WORKER_DIR (default 6);
 #                    the rest wait as `queued`. Claude workers do not count.
@@ -536,6 +539,98 @@ owns_conflict() {  # stdin: LINE<TAB>ABSPATH; prints the first overlap (earlier 
     END { exit bad }'
 }
 
+# One name for every worktree and clone of a repository: its origin without scheme, credentials and .git, else its common
+# git directory. As a hash: it is kept in records, only compared, and an odd URL can hold a password anywhere.
+repo_identity() {  # TOPLEVEL
+  local url host
+  url=$(git -C "$1" remote get-url origin 2>/dev/null) || url=""
+  if [[ $url == *://* ]]; then url=${url#*://}; host=${url%%/*}; url=${url#"$host"}; host=${host##*@}; host=${host%:22}; url=${host,,}$url
+  elif [[ $url =~ ^([^/]*@)?([^/:]+):(.*)$ ]]; then host=${BASH_REMATCH[2]}; url=${host,,}/${BASH_REMATCH[3]#/}
+  elif [[ -n $url ]]; then url=$(cd -- "$1" && realpath -m -- "$url"); fi
+  url=${url%/}; url=${url%.git}; url=${url%/}
+  [[ -n $url ]] || url=$(cd -- "$1" && realpath -- "$(git rev-parse --git-common-dir)")
+  printf '%s' "$url" | sha256sum | cut -c1-24
+}
+
+# The OWNS rows against the write workers of every session that are at work or queued (rule: that of owns_conflict).
+# Records are only data. Exit 1 if something was said.
+owns_others() {  # WORD ("warning"|"error") SESSION; stdin: REPO<TAB>PATH<TAB>LINE<TAB>NAME
+  python3 -I -c '
+import os, re, stat, sys, time
+root, word, session = sys.argv[1:4]
+def read(path):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with open(fd, "rb") as handle:
+            text = handle.read(65536) if stat.S_ISREG(os.fstat(fd).st_mode) else b""
+    except OSError:
+        return {}
+    found = {}
+    for key, _, value in (line.partition("=") for line in text.decode("utf-8", "replace").split("\n")):
+        found.setdefault(key, []).append(value)
+    return found
+def last(found, key):
+    return found.get(key, [""])[-1]
+def clean(text):
+    return "".join(c for c in text if c.isprintable())
+def alive(folder, meta):
+    try:
+        with open(os.open(folder + "/pid", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as handle:
+            pid = handle.read(32).strip()
+    except FileNotFoundError:  # just started: the detached worker has not written it yet
+        started = last(meta, "started")
+        return bool(re.fullmatch("[0-9]{1,12}", started)) and 0 <= time.time() - int(started) < 60
+    except OSError:
+        return False
+    if not re.fullmatch(rb"[1-9][0-9]{0,8}", pid):
+        return False
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except OSError:
+        return False
+def workers():
+    with os.scandir(root) as found:
+        for entry in found:
+            # Thousands of finished workers stay in the folder: skip them before any other look.
+            if entry.name.startswith(".") or os.path.exists(entry.path + "/exit") or not entry.is_dir():
+                continue
+            meta = read(entry.path + "/meta")
+            if "owns" in meta and alive(entry.path, meta):
+                queued = os.path.exists(entry.path + "/queued") and not os.path.exists(entry.path + "/active")
+                yield entry.name, meta, meta, queued
+    try:
+        names = os.listdir(root + "/.server")
+    except OSError:
+        return
+    for name in names:
+        if name.startswith(".") and name.endswith(".owns"):  # hidden: the HUD reads every other file as a job
+            job = read(root + "/.server/" + name[1:-5])
+            if last(job, "state") in ("queued", "running", "checking", "unknown"):
+                yield name[1:-5], job, read(root + "/.server/" + name), last(job, "state") == "queued"
+mine = [line.rstrip("\n").split("\t", 3) for line in sys.stdin]
+said = []
+for ident, info, owns, queued in sorted(workers(), key=lambda w: w[0]):
+    seen = set()
+    for repo, path, line, name in mine:
+        if (line, name) in seen or repo != last(owns, "owns_repo"):
+            continue
+        for other in owns.get("owns", []):
+            if path == other or "." in (path, other) or path.startswith(other + "/") or other.startswith(path + "/"):
+                seen.add((line, name))
+                both = other if path == "." or other.startswith(path + "/") else path
+                whose = "an earlier swarm" if session and last(info, "session") == session else "another window"
+                said.append("%s: line %s (%s) and the %s worker %s (of %s) both own %s: whoever is second has to merge" % (
+                    word, line, clean(name), "queued" if queued else "running", clean(last(info, "name") or ident), whose, clean(both)))
+                break
+for text in said[:5]:
+    print(text, file=sys.stderr)
+if len(said) > 5:
+    print("and %d more" % (len(said) - 5), file=sys.stderr)
+sys.exit(1 if said else 0)
+' "$ROOT" "$1" "$2"
+}
+
 canonical_path() {
   # Validate the NUL-delimited result before a command substitution can
   # strip a trailing newline and silently switch to a different directory.
@@ -864,6 +959,8 @@ PY
   [ -n "$role" ] && meta_set "$w" role "$role"
   [ -n "$account" ] && meta_set "$w" account "$account"
   meta_set "$w" dir_id "$dir_id"
+  [[ -z ${FCC_OWNS:-} ]] || grep -E '^owns(_repo)?=' <<< "$FCC_OWNS" >> "$w/meta" || true
+  unset FCC_OWNS  # a swarm the worker starts has its own
   if needs_shots "$w"; then mkdir -m 700 -- "$w/shots"; fi
   # Keep the launch policy outside writable job metadata, even on runs
   # without a check. A retry is not permission to change directory or cost.
@@ -2525,6 +2622,7 @@ server_ask() {  # the same in the background, when it is due and a job is open
 server_result() {  # ID
   local script
   FCC_SERVER_POLL=0 server_refresh
+  [[ -z $(server_get "$1" reason) ]] || printf 'model: opus, because %s\n' "$(server_get "$1" reason)"
   if server_open "$(server_get "$1" state)"; then echo "(no output yet: $(server_get "$1" state) $(on_place "$1"))"; return 0; fi
   script=$(server_launcher "$1") || { echo "(the launcher of this job is gone)"; return 1; }
   # A failed job may still have an answer. `fetch` saves answer and patch and prints both paths; it applies nothing.
@@ -2582,6 +2680,7 @@ cmd_status() {
       [[ ! -f $ROOT/.cloud/${f##*/}/question || $(server_place "${f##*/}") != cloud ]] ||
         ! msg_tool question "$ROOT/.cloud/${f##*/}" >/dev/null 2>&1 || why+=" ❓"
     fi
+    [[ -z $(server_get "${f##*/}" reason) ]] || why+=" (opus: $(server_get "${f##*/}" reason))"
     printf '%-34s %-11s[%s] %s%s\n' "${f##*/}" "$st" "$(server_place "${f##*/}")" "$(server_get "${f##*/}" name)" "$why"
   done
   [ $any = 1 ] || echo "no workers"
@@ -3064,7 +3163,7 @@ cmd_retry() {
   elif [[ $role == bughunter* ]]; then die "missing review diff; not retrying"; fi
   local expected
   expected=$(grep '^input_sha=' "$ROOT/.checks/${w##*/}.policy") || die "missing retry input hashes"
-  FCC_EXPECT_INPUTS="$expected" FCC_EXPECT_DIR_ID=$(meta_get "$w" dir_id) \
+  FCC_OWNS=$(grep -E '^owns(_repo)?=' "$w/meta" || true) FCC_EXPECT_INPUTS="$expected" FCC_EXPECT_DIR_ID=$(meta_get "$w" dir_id) \
     cmd_run -e "${engine:-claude}" -F "${takeover:-on}" ${check:+-c "$check"} -n "$(meta_get "$w" name)-r" -d "$(meta_get "$w" dir)" -a "$(meta_get "$w" allow)" \
     -t "$(meta_get "$w" timeout)" -k "$retry_kind" ${m:+-m "$m"} \
     -x "$(meta_get "$w" adddir)" -R "$role" "${diff[@]}" -P "$w/prompt.txt"
@@ -3088,7 +3187,7 @@ cmd_clean() {
     [ -n "$(find "$w" -mtime +"$((days - 1))" -print 2>/dev/null)" ] || [ "$days" = 0 ] || continue
     # In the cloud a job also has a branch of its own on GitHub.
     [[ $(server_place "${w##*/}") != cloud ]] || bash "$HELPERS/fcc-cloud" clean "${w##*/}" < /dev/null || continue
-    rm -f -- "$w"; n=$((n + 1))
+    rm -f -- "$w" "$ROOT/.server/.${w##*/}.owns"; n=$((n + 1))
   done
   echo "removed $n finished worker(s) older than $days day(s)"
 }
@@ -3104,6 +3203,8 @@ DONE WHEN: <the exact check command and its expected result>
 LIKE THIS: <a file of the repository that already does something similar well>
 EDGE CASES: <empty, wrong or double input, errors, rights: what must happen then>
 NOTES: <context, links, gotchas>
+MODEL: <sonnet; a cloud:opus row that writes needs "MODEL: opus, because <reason>": security, money, data migrations, concurrency, a design decision across several parts, or a bug Sonnet failed on>
+SIZE: <one goal; a task that needs more than about 40 steps or touches unrelated parts is several rows>
 EOF
 }
 
@@ -3124,7 +3225,8 @@ cmd_help() {  # short cheatsheet; the long version is the comment at the top of 
     "fcc-worker run -n NAME -d DIR -a read|write [-c CMD] \"$(t feladat task)\"" \
     "fcc-worker swarm -f tasks.txt [--lean] [-F off] [-w]     # KIND | NAME | DIR | ACCESS | TASK" \
     "fcc-worker review -d DIR [-b BASE]" \
-    "fcc-worker test [-d DIR] \"$(t parancs command)\"     # $(t "egy teszt a Claude felhőjében, kilépési kóddal" "one test in the Claude cloud, with its exit code")"
+    "fcc-worker test [-d DIR] \"$(t parancs command)\"     # $(t "egy teszt a Claude felhőjében, kilépési kóddal" "one test in the Claude cloud, with its exit code")" \
+    "fcc-worker sites                    # $(t "mely weboldalakat érik el a felhős munkások; swarm előtt magától bővül" "which websites cloud workers may open; a swarm adds the missing ones itself")"
   printf '  %s\n' "$(t "KIND server[:MODELL] = a projekt saját szerverén; any = a felhőben, ha a kód fel van töltve, különben itt vagy ott" "KIND server[:MODEL] = on the project's own server; any = in the cloud when the code is on GitHub, else here or there")"
   printf '  %s\n' "$(t "KIND cloud[:MODELL] = saját gép a Claude felhőjében, a tesztjei is ott futnak (feltöltött kódból)" "KIND cloud[:MODEL] = a machine of its own in the Claude cloud, its tests run there too (code that is on GitHub)")"
   printf '\n%s\n' "$(t "Vezérlés (fcc-worker …):" "Control (fcc-worker …):")"
@@ -3388,6 +3490,18 @@ print(summary if len(summary) <= 240 else summary[:239] + "…")
 PY
 }
 
+# Why a row writes with Opus: `MODEL: opus, because <reason>`, a line of a brief file, anywhere in an inline task up to
+# the next full stop. Empty when there is none.
+opus_reason() {  # INLINE TASK
+  local r mark='MODEL: opus, because[[:space:]]+(.*)'
+  if (( $1 )); then
+    [[ $2 =~ $mark ]] || return 0
+    r=${BASH_REMATCH[1]}; r=${r%%.[[:space:]]*}; r=${r%.}
+  else r=$(sed -nE "s/^[[:space:]]*$mark/\1/p" <<< "$2" | head -n 1)
+  fi
+  r=$(trim "${r//[[:cntrl:]]/}"); printf '%s' "${r:0:300}"
+}
+
 # A project may want to look at a swarm's work before it is merged: its scripts/after-swarm.sh gets the ids of the cloud and
 # server workers that may write, once per repository, right after the start. It returns at once and waits by itself.
 after_swarm() {  # ID...
@@ -3412,7 +3526,7 @@ after_swarm() {  # ID...
 # Mixed swarm from a task file. Every line is validated first, so a typo launches nothing.
 cmd_swarm() {
   local plan=0
-  local OPTIND=1 file="" timeout=900 wait_flag=0 check="" opt lean=0 takeover="" rules=1
+  local OPTIND=1 file="" timeout=900 wait_flag=0 check="" opt lean=0 takeover="" rules=1 strict_owns=0
   while getopts "f:t:wc:F:-:" opt; do
     case $opt in
       f) file=$OPTARG ;; t) timeout=$OPTARG ;; w) wait_flag=1 ;;
@@ -3425,6 +3539,7 @@ cmd_swarm() {
            plan) plan=1; wait_flag=1 ;;
            wait) wait_flag=1 ;;
            no-rules) rules=0 ;;
+           strict-owns) strict_owns=1 ;;
            *) die "unknown option --$OPTARG" ;;
          esac ;;
       *) die "bad option" ;;
@@ -3442,7 +3557,7 @@ cmd_swarm() {
   fi
   takeover=${takeover:-on}
   [[ $timeout =~ ^[1-9][0-9]*$ ]] || die "-t must be a positive number of seconds"
-  [ -f "$file" ] || die "usage: fcc-worker swarm -f FILE [--lean] [--no-rules] [-F off] [-t SECONDS] [-w|--wait] [-c CMD]"
+  [ -f "$file" ] || die "usage: fcc-worker swarm -f FILE [--lean] [--no-rules] [--strict-owns] [-F off] [-t SECONDS] [-w|--wait] [-c CMD]"
   local rows
   if (( plan )); then
     rows=$(python3 -I "${worker_path%/*}/fcc-split" --numbered < "$file") || die "invalid planner tasks"
@@ -3450,7 +3565,7 @@ cmd_swarm() {
     rows=$(cat -- "$file") || die "cannot read tasks"
   fi
   local kinds=() names=() dirs=() access=() tasks=() line kind name d acc task n=0
-  local checks=() dir_ids=() linenos=() row_check engine dir_id design_model=claude here=0
+  local checks=() dir_ids=() linenos=() row_check engine dir_id design_model=claude here=0 reasons=() reason inline
   while IFS= read -r line || [ -n "$line" ]; do
     if (( plan )); then n=${line%%$'\t'*}; line=${line#*$'\t'}
     else n=$((n + 1)); fi
@@ -3504,8 +3619,6 @@ cmd_swarm() {
     elif [[ $kind == cloud* ]]; then
       (cd -- "$d" && bash "$HELPERS/fcc-cloud" check < /dev/null) || die "line $n: $d cannot go to the cloud"
       [[ -z $check ]] || echo "note: line $n: -c is not used in the cloud, name the check in the task" >&2
-      # Said, not refused: the owner may have a reason.
-      [[ $kind != cloud:*opus* ]] || printf 'note: line %s: %s\n' "$n" "$(t "kódolni alapból a Sonnet szokott; az Opus biztonságra, pénzre és olyan hibára való, amin a Sonnet elakadt" "Sonnet is the default for coding; Opus is for security, money and bugs Sonnet failed on")" >&2
       row_check=""
     fi
     engine=claude
@@ -3515,7 +3628,9 @@ cmd_swarm() {
     dir_ids+=("$dir_id")
     validate_launch "$name" "$d" "$engine" "$row_check"
     checks+=("$row_check")
+    inline=1
     if [ "${task:0:1}" = @ ]; then
+      inline=0
       local bf="${task:1}"; bf="${bf/#\~/$HOME}"
       [ -f "$bf" ] || die "line $n: no such brief file: $bf"
       task=$(cat "$bf")
@@ -3523,6 +3638,11 @@ cmd_swarm() {
     [ -n "$task" ] || die "line $n: missing TASK"
     local edits=0
     if [[ $acc == write || $acc == full ]] || can_edit "$acc"; then edits=1; fi
+    reason=""
+    if [[ $kind == cloud:*opus* ]] && (( edits )) && [[ ${FCC_OPUS_REASON:-1} != 0 ]]; then
+      reason=$(opus_reason "$inline" "$task")
+      [[ $reason == *[[:alnum:]]* && $reason != '<'* ]] || die "line $n: $(t "cloud:opus csak indoklással ír kódot: írd a feladatba, hogy 'MODEL: opus, because <ok>'. Opus kell biztonsághoz, pénzhez, adatmigrációhoz, párhuzamossághoz, több részt érintő tervezési döntéshez vagy olyan hibához, amin a Sonnet elakadt; különben cloud:sonnet" "cloud:opus writes code only with a reason: add 'MODEL: opus, because <reason>' to the task. Use opus for security, money, data migrations, concurrency, a design decision across several parts, or a bug Sonnet failed on; else cloud:sonnet")"
+    fi
     if [[ $kind == auto ]]; then
       kind=$(planner_kind "$acc" "$task" "$edits")
     fi
@@ -3545,12 +3665,13 @@ cmd_swarm() {
     elif [[ $kind == free || $kind == codex ]] && (( edits )) && looks_visual "$task"; then
       echo "warning: line $n: this looks like visual work; consider KIND design (paid real Claude)" >&2
     fi
-    kinds+=("$kind"); names+=("$name"); dirs+=("$d"); access+=("$acc"); tasks+=("$task"); linenos+=("$n")
+    kinds+=("$kind"); names+=("$name"); dirs+=("$d"); access+=("$acc"); tasks+=("$task"); linenos+=("$n"); reasons+=("$reason")
   done <<< "$rows"
   [ ${#kinds[@]} -gt 0 ] || die "no tasks in $file"
 
   # B. OWNS overlap check — before any worker starts
-  {
+  local owns_rows
+  owns_rows=$(
     local i owns_line owns_paths abs_path
     for i in "${!tasks[@]}"; do
       [[ ${access[$i]} == read ]] && continue
@@ -3571,11 +3692,44 @@ cmd_swarm() {
             abs_path="${dirs[$i]}/$abs_path"
           fi
           abs_path=$(canonical_path -m -- "$abs_path") || die "line ${linenos[$i]}: invalid OWNS path: $abs_path"
-          printf '%d\t%s\n' "${linenos[$i]}" "$abs_path"
+          printf '%d\t%s\t%d\n' "${linenos[$i]}" "$abs_path" "$i"
         done
       done < <(printf '%s\n' "${tasks[$i]}" | grep -E '^[[:space:]]*OWNS:')
     done
-  } | owns_conflict || exit 2
+  ) || exit 2
+  owns_conflict <<< "$owns_rows" || exit 2
+
+  # The same rows against the workers already at work, and what each new record keeps: owns_repo= and owns= lines.
+  local owns_record=() owns_new="" owns_line owns_path top repo
+  while IFS=$'\t' read -r owns_line owns_path i; do
+    [[ -n $owns_path ]] || continue
+    [[ ${access[$i]} == write || ${access[$i]} == full ]] || can_edit "${access[$i]}" || continue
+    top=$(git -C "${dirs[$i]}" rev-parse --show-toplevel 2>/dev/null) || continue
+    if [[ $owns_path == "$top" ]]; then owns_path=.
+    elif [[ $owns_path == "$top"/* ]]; then owns_path=${owns_path#"$top"/}
+    else continue; fi  # outside the repository of the row
+    repo=$(repo_identity "$top")
+    [[ -n ${owns_record[$i]:-} ]] || owns_record[$i]="owns_repo=$repo"
+    owns_record[$i]+=$'\n'"owns=$owns_path"
+    owns_new+="$repo"$'\t'"$owns_path"$'\t'"$owns_line"$'\t'"${names[$i]}"$'\n'
+  done <<< "$owns_rows"
+  if [[ -n $owns_new ]]; then
+    # Two swarms at once: the second looks after the first has written its records.
+    exec 6>> "$ROOT/.owns.lock"
+    owns_new=${owns_new%$'\n'}
+    local session; session=$(session_id 2>/dev/null || true)
+    if (( strict_owns )); then
+      flock -w 60 6 || die "another swarm is still starting its workers, so OWNS cannot be checked: try again"
+      # Only what would refuse the swarm is worth asking the server for: that job may be over by now.
+      if ! owns_others error "$session" <<< "$owns_new" 2>/dev/null; then
+        FCC_SERVER_POLL=0 server_refresh 6>&-
+        owns_others error "$session" <<< "$owns_new" || exit 2
+      fi
+    else  # a warning keeps nobody waiting: the last known states do
+      flock -w 5 6 || echo "note: another swarm is still starting its workers; an overlap with those is not seen here" >&2
+      owns_others warning "$session" <<< "$owns_new" || true
+    fi
+  fi
 
   # Warning: writing rows sharing same DIR without OWNS:
   {
@@ -3605,6 +3759,15 @@ cmd_swarm() {
     done
   }
 
+  # A cloud worker reaches only the sites on the list of its environment: see to those its task names before it starts.
+  {
+    local i cloud_text=
+    for i in "${!tasks[@]}"; do [[ ${kinds[$i]} != cloud* ]] || cloud_text+=${tasks[$i]}$'\n'; done
+    if [[ $cloud_text == *SITES:* || $cloud_text == *http?(s)://* ]]; then
+      FCC_LANG=$(ui_lang) "$HELPERS/fcc-sites" _swarm <<< "$cloud_text" || die "$(t "a felhős munkások nem érnék el a feladat oldalait, ezért nem indult el semmi" "the cloud workers could not open the sites of their tasks, so nothing was started")"
+    fi
+  }
+
   # A. Swarm rules preamble — prefix each task when rules are ON
   if (( rules )); then
     local rules_block design_block
@@ -3626,8 +3789,10 @@ ${tasks[$i]}"
       local model=${FCC_SERVER_MODEL:-sonnet} launcher="" hint="scripts/server-worker.sh status"
       [[ ${kinds[$i]} != cloud* ]] || { model=${FCC_CLOUD_MODEL:-sonnet}; launcher=$HELPERS/fcc-cloud; hint=https://claude.ai/code; }
       [[ ${kinds[$i]} != *:* ]] || model=${kinds[$i]#*:}
-      id=$(server_start "${names[$i]}" "${dirs[$i]}" "${access[$i]}" "$timeout" "$model" "$launcher" <<< "${tasks[$i]}") ||
+      id=$(server_start "${names[$i]}" "${dirs[$i]}" "${access[$i]}" "$timeout" "$model" "$launcher" <<< "${tasks[$i]}" 6>&-) ||
         { failed=1; echo "${kinds[$i]} ${names[$i]} FAILED-TO-START (if the connection broke, it may run there: $hint)" >&2; continue; }
+      [[ -z ${owns_record[$i]:-} ]] || printf '%s\n' "${owns_record[$i]}" > "$ROOT/.server/.$id.owns"
+      [[ -z ${reasons[$i]} ]] || ( flock 8; printf 'reason=%s\n' "${reasons[$i]}" >> "$ROOT/.server/$id" ) 8>> "$ROOT/.server/.write"
       printf '%-12s %-20s %s\n' "${kinds[$i]}" "${names[$i]}" "$id"
       ids+=("$id"); labels+=("${kinds[$i]} ${names[$i]}")
       continue
@@ -3644,7 +3809,7 @@ ${tasks[$i]}"
       esac
     elif (( lean )); then extra+=(-k lean); fi
     [[ -z ${checks[$i]} ]] || extra+=(-c "${checks[$i]}")
-    id=$(FCC_EXPECT_DIR_ID="${dir_ids[$i]}" "$0" run -F "$row_policy" "${extra[@]}" -n "${names[$i]}" -d "${dirs[$i]}" -a "${access[$i]}" -t "$timeout" -P - <<< "${tasks[$i]}") ||
+    id=$(FCC_OWNS=${owns_record[$i]:-} FCC_EXPECT_DIR_ID="${dir_ids[$i]}" "$0" run -F "$row_policy" "${extra[@]}" -n "${names[$i]}" -d "${dirs[$i]}" -a "${access[$i]}" -t "$timeout" -P - <<< "${tasks[$i]}" 6>&-) ||
       { failed=1
         if (( lean )); then ids+=(""); labels+=("${names[$i]}")
         else echo "${kinds[$i]} ${names[$i]} FAILED-TO-START" >&2; fi
@@ -3652,6 +3817,7 @@ ${tasks[$i]}"
     (( lean )) || printf '%-12s %-20s %s\n' "${kinds[$i]}" "${names[$i]}" "$id"
     ids+=("$id"); labels+=("${kinds[$i]} ${names[$i]}")
   done
+  exec 6>&-
   after_swarm "${ids[@]}"
   [ "$wait_flag" = 1 ] || return "$failed"
   # -w: wait until no worker runs. "lost" (no live pid, no exit file) counts as finished,
@@ -3699,6 +3865,7 @@ case "${1:-}" in
   shots) shift; cmd_shots "$@" ;;
   test) shift; cmd_test "$@" ;;
   red) shift; cmd_red "$@" ;;
+  sites) shift; FCC_LANG=$(ui_lang) exec "$HELPERS/fcc-sites" "$@" ;;
   cloud-max) shift; exec bash "$HELPERS/fcc-cloud" max "$@" ;;
   usage-cloud) exec bash "$HELPERS/fcc-cloud" usage ;;
   _exec) shift; cmd_exec "$@" ;;
