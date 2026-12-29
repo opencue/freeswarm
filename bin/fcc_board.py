@@ -12,6 +12,9 @@ import subprocess
 import sys
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fcc_quality import identity
+
 ROOT = Path(os.getenv("FCC_WORKER_DIR") or Path.home() / ".fcc/workers").resolve()
 STATES = ("pending", "starting", "running", "done", "failed", "blocked", "uncertain")
 
@@ -97,10 +100,12 @@ def status(job):
 
 
 def model(info):
-    if info.get("planned_route") == "codex" or info.get("account", "").startswith("codex:"):
-        return "Codex"
-    if info.get("account") or info.get("phase") == "claude" or info.get("model") == "claude":
-        return "Claude"
+    try:
+        provider, _ = identity(info)
+    except ValueError:
+        return "?"
+    if provider != "free":
+        return provider.title()
     return label(info.get("model") or info.get("reserved_model"))
 
 
@@ -117,7 +122,7 @@ def flows(root):
             if recent > 0 and counts["running"] and isinstance(started, (float, int)) and 0 < started < time.time():
                 eta = round((time.time() - started) * (counts["pending"] + counts["running"]) / recent)
             yield dict(id=label(folder.name), mode=label(data["mode"]), counts=dict(counts),
-                       progress_pct=round(100 * done / max(total, 1)), eta_seconds=eta)
+                       progress_pct=100 * done // max(total, 1), eta_seconds=eta)
         except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
             continue
 

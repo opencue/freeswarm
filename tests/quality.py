@@ -12,6 +12,9 @@ author = {"engine": "codex", "model": "a/first"}
 assert identity(author) == identity({"model": "alias/first:free"})
 assert identity(author) != identity({"model": "a/second"})
 assert identity({"planned_route": "claude", "account": "codex:test"}) == ("codex", "")
+assert identity({"planned_route": "codex", "phase": "claude"}) == ("claude", "")
+assert identity({"planned_account": "claude1", "model": "codex"}) == ("codex", "")
+assert identity({"actual_route": "codex", "phase": "claude", "model": "a/first"}) == ("codex", "")
 assert reviewer("economy", {"model": "a/third"}, ["a/first", "a/second"], [author]) == "free:a/second"
 with check.assertRaises(ValueError):
     reviewer("turbo", {"model": "claude"}, [], [{"model": "codex"}])

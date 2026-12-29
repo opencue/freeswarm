@@ -7,13 +7,17 @@ import re
 def identity(meta):
     # The CLI engine can also run free models; only the actual route counts.
     model = meta.get("model") or meta.get("reserved_model") or ""
-    account = meta.get("account") or meta.get("planned_account") or ""
-    author = ("codex" if account.startswith("codex:") else "claude") if account else meta.get("planned_route")
+    author = meta.get("actual_route")
+    account = meta.get("account") or ""
     if not author:
-        if model == "codex":
+        if account:
+            author = "codex" if account.startswith("codex:") else "claude"
+        elif model == "codex":
             author = "codex"
         elif meta.get("phase") == "claude" or model == "claude":
             author = "claude"
+        elif meta.get("planned_route"):
+            author = meta["planned_route"]
         elif model:
             author = "free"
     if author not in ("codex", "claude", "free"):

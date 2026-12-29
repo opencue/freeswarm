@@ -1368,6 +1368,13 @@ $handoff_note"
 $(shots_note "$shots")"
   [ -f "$w/start.mark" ] || touch "$w/start.mark"   # first attempt: later retries count earlier writes too
   local child start now last fd7 codex=0
+  # Record the selected lane on every attempt, not the initial scheduling intent.
+  local actual_route=free
+  if [[ $lane == claude ]]; then
+    actual_route=claude
+    [[ $account != codex:* ]] || actual_route=codex
+  fi
+  meta_set "$w" actual_route "$actual_route" || { ATTEMPT_REASON=metadata; return 0; }
   if { [ "$lane" = fcc ] && [ "$(meta_get "$w" engine)" = codex ]; } || [[ $lane == claude && $account == codex:* ]]; then
     # Codex CLI on the free models. Lean CODEX_HOME = Codex's --bare: no AGENTS.md, skills, MCP,
     # plugins or hooks (with ~/.codex the free model stalled after its first tool call).

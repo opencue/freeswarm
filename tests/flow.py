@@ -33,6 +33,16 @@ if prompt.startswith("Read-only independent review"):
     flag = root/"once"
     result = "PASS" if flag.exists() else "REPAIR: README.md:2 fix typo"
     flag.touch()
+if "multiple-authors" in prompt:
+    if prompt.startswith("Verify the finding"):
+        model = "c/three"
+    elif prompt.startswith("Read-only"):
+        marker = root/"repaired"
+        if marker.exists():
+            model = "alias/one:free"
+        else:
+            result = "REPAIR: README.md:2 fix typo"
+            marker.touch()
 if prompt.startswith("inspect"):
     assert "README.md changed" in prompt
 (w/"meta").write_text(("account=" if model in ("codex:auto", "claude-auto") else "model=") + model)
@@ -117,3 +127,7 @@ else:
     manifest(dict(name="x", task="self-review", access="write"))
     run("start", "self", rc=1)
     assert json.loads((root/".flows/self/state.json").read_text())["jobs"]["x"]["reason"] == "reviewer not independent"
+    manifest(dict(name="x", task="multiple-authors", access="write"))
+    run("start", "multi", rc=1)
+    multi = json.loads((root/".flows/multi/state.json").read_text())["jobs"]["x"]
+    assert multi["reason"] == "reviewer not independent" and len(multi["attempts"]) == 4

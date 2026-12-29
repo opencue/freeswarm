@@ -192,8 +192,8 @@ def observe(spec, job):
 
 def author_info(meta):
     # Keep provider identity, not login names, in the shared checkpoint.
-    info = {k: meta[k] for k in ("model", "reserved_model", "planned_route", "phase") if k in meta}
-    account = meta.get("account") or meta.get("planned_account")
+    info = {k: meta[k] for k in ("model", "reserved_model", "actual_route", "planned_route", "phase") if k in meta}
+    account = meta.get("account")
     if account:
         info["account"] = "codex:auto" if account.startswith("codex:") else "claude-auto"
     return info
@@ -247,7 +247,7 @@ def dispatch(path, specs, state, slots):
                 continue
             try:
                 observe(specs[name], job)
-            except (ValueError, OSError):
+            except (ValueError, OSError, RecursionError):
                 job.update(status="uncertain", reason="invalid or missing worker result")
             if job["status"] != "running":
                 save(path, state)
