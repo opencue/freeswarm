@@ -7,7 +7,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 export PATH="$tmp:$(getconf PATH)" HOME=$tmp FCC_WORKER_DIR="$tmp/jobs" FCC_BIN_DIR="$bin" FCC_SESSION_ID=test FCC_SERVER_POLL=0
 export GIT_CONFIG_GLOBAL="$tmp/gitconfig" FCC_CLAUDE_BIN="$tmp/claude" FCC_CLOUD_ANY_REMOTE=1 FCC_CLOUD_PUMP=1 FAKE=$tmp ANTHROPIC_API_KEY=must-not-reach-it
-unset TMUX TMUX_PANE FCC_CLOUD_MODEL CODEX_THREAD_ID; export FCC_CLOUD_MAX=2
+unset TMUX TMUX_PANE FCC_CLOUD_MODEL FCC_CLOUD_MAX CODEX_THREAD_ID; mkdir -p "$tmp/jobs/.cloud"; echo 2 > "$tmp/jobs/.cloud/.max"
 printf '[user]\n name = t\n email = t@t\n[init]\n defaultBranch = main\n' > "$tmp/gitconfig"
 fail() { echo "FAIL: $*"; exit 1; }
 # Into a file first: grep -q ends early, and pipefail would take the broken pipe for a failure.
@@ -40,6 +40,7 @@ a=$(grep -oE '[0-9]{4}-[0-9]{6}-big-look-[0-9a-f]{4}' <<< "$out") b=$(grep -oE '
 grep -q -- '--model opus --cloud You are a headless worker' "$tmp/briefs" && grep -q -- '--model sonnet --cloud' "$tmp/briefs" || fail "models"
 grep -qF 'what is "in" it, $HOME and `id`?' "$tmp/briefs" || fail "the task did not arrive as written"
 grep -qF "git fetch origin $(git rev-parse HEAD) && git checkout -B fcc-cloud/$a" "$tmp/briefs" || fail "the start commit"
+grep -q 'no change of the environment or its network access' "$tmp/briefs" || fail "the worker may stop with a question"
 grep -q -- '--name hub - edit$' "$tmp/briefs" || fail "the name of a session"
 echo "ok: rows start sessions"
 
@@ -93,13 +94,13 @@ c=$("$worker" swarm -f "$tmp/one" | grep -oE '[0-9]{4}-[0-9]{6}-third-[0-9a-f]{4
 "$worker" stop "$c" | grep -q "stop → $c (cloud)" || fail "stop"
 grep -q 'Stop now.*--cloud session_01Fake' "$tmp/messages" || fail "the message"
 # Overdue, but maybe still at work: the message goes out all the same. A waiting job just leaves the line.
-export FCC_CLOUD_MAX=1
+"$worker" cloud-max 1 > /dev/null
 c=$("$worker" swarm -t 60 -f "$tmp/one" | grep -oE '[0-9]{4}-[0-9]{6}-third-[0-9a-f]{4}'); w=$("$worker" swarm -f "$tmp/one" | grep -oE '[0-9]{4}-[0-9]{6}-third-[0-9a-f]{4}')
 [[ $c != "$w" ]] || fail "ids"
 "$worker" stop "$w" > /dev/null; [[ $(wc -l < "$tmp/messages") == 1 && ! -e $FCC_WORKER_DIR/.cloud/$w/queued ]] || fail "stop of a waiting job"
 sed -i 's/^started=.*/started=1000/' "$FCC_WORKER_DIR/.cloud/$c/job"
 "$worker" stop "$c" > /dev/null; [[ $(wc -l < "$tmp/messages") == 2 ]] || fail "stop of an overdue job sent nothing"
-export FCC_CLOUD_MAX=2
+"$worker" cloud-max 2 > /dev/null
 "$worker" clean --days 0 > /dev/null
 [[ $("$worker" status) == "no workers" && -z $(git ls-remote origin 'refs/heads/fcc-cloud/*') && -z $(git for-each-ref refs/fcc-cloud) ]] || fail "clean left something"
 [[ -n $(git ls-remote origin refs/heads/main) ]] || fail "clean went too far"
@@ -151,18 +152,38 @@ for f in o1 o2; do answer "$(grep -oE '[0-9]{4}-[0-9]{6}-third-[0-9a-f]{4}' "$tm
 grep -q 'account folder of this job is gone' "$tmp/err" || fail "gone: $(cat "$tmp/err")"
 echo "ok: every job runs on its own account"
 
-# KIND any without memory here: the project's server while it is free, else the cloud.
+# The number of places can be changed while jobs wait in line.
+"$worker" clean --days 0 > /dev/null 2>&1 || true
+rm "$FCC_WORKER_DIR/.cloud/.max"; [[ $("$worker" cloud-max) == *" of 15 cloud jobs run" ]] || fail "the default: $("$worker" cloud-max)"
+"$worker" cloud-max 1 > /dev/null
+printf 'cloud | one | %s | read | q\ncloud | two | %s | read | q\n' "$repo" "$repo" > "$tmp/two"
+FCC_CLOUD_MAX=1 "$worker" swarm -f "$tmp/two" > /dev/null; sleep 2; "$worker" _server_refresh
+seen ' two' && "$worker" status | grep -c queued > "$tmp/out" || true; [[ $(cat "$tmp/out") == 1 ]] || fail "one place: $("$worker" status)"
+for n in 0 x 1000; do ! "$worker" cloud-max "$n" > /dev/null 2>&1 || fail "cloud-max $n"; done
+"$worker" cloud-max 2 > /dev/null
+for _ in $(seq 20); do "$worker" _server_refresh; seen queued || break; sleep .5; done
+! seen queued || fail "a new place did not start the waiting job"
+[[ $("$worker" cloud-max) == "2 of 2 cloud jobs run" ]] || fail "cloud-max: $("$worker" cloud-max)"
+"$worker" cloud-max 9 > /dev/null
+echo "ok: cloud-max changes the line that already waits"
+
+# KIND any: the cloud, also with memory here; else here while there is memory, else the project's server.
 export FCC_PROC_MEMINFO="$tmp/meminfo"; echo "MemAvailable: 1000 kB" > "$tmp/meminfo"
 mkdir -p "$tmp/launcher"
 cat > "$tmp/launcher/server-worker.sh" <<'STUB'
 #!/usr/bin/env bash
-case $1 in status) cat "$FAKE/server" ;; swarm) echo 1224-190001-any-00a1 ;; esac
+case $1 in status) ;; swarm) echo 1224-190001-any-00a1 ;; esac
 STUB
 export FCC_SERVER_WORKER="$tmp/launcher/server-worker.sh"
 printf 'any | any | %s | read | q\n' "$repo" > "$tmp/any"
-printf 'x\trunning\t5\t-\tx\n' > "$tmp/server"
-"$worker" swarm -f "$tmp/any" > "$tmp/out"; grep -q '^server ' "$tmp/out" || fail "any with a free server: $(cat "$tmp/out")"
-printf 'x\trunning\t5\t-\tx\ny\tqueued\t5\t-\tx\n' > "$tmp/server"
-"$worker" swarm -f "$tmp/any" > "$tmp/out"; grep -q '^cloud ' "$tmp/out" || fail "any with a busy server: $(cat "$tmp/out")"
+"$worker" swarm -f "$tmp/any" > "$tmp/out"; ! grep -q '^cloud ' "$tmp/out" || fail "any in a folder that is not trusted"
+printf '{"hasCompletedOnboarding":true,"oauthAccount":{"accountUuid":"a"},"projects":{"%s":{"hasTrustDialogAccepted":true}}}' "$repo" > "$tmp/.claude.json"
 echo "MemAvailable: 90000000 kB" > "$tmp/meminfo"
-echo "ok: any finds the free place"
+"$worker" swarm -f "$tmp/any" > "$tmp/out"; grep -q '^cloud ' "$tmp/out" || fail "any: $(cat "$tmp/out")"
+echo "MemAvailable: 1000 kB" > "$tmp/meminfo"; touch new-file
+"$worker" swarm -f "$tmp/any" > "$tmp/out"; ! grep -q '^cloud ' "$tmp/out" || fail "any with a new file that is only here"
+"$worker" stop all > /dev/null 2>&1 || true; rm new-file
+git commit -q --allow-empty -m "not on GitHub"; echo "MemAvailable: 1000 kB" > "$tmp/meminfo"
+"$worker" swarm -f "$tmp/any" > "$tmp/out"; grep -q '^server ' "$tmp/out" || fail "any with a commit that is only here: $(cat "$tmp/out")"
+git reset -q --hard HEAD~1; echo "MemAvailable: 90000000 kB" > "$tmp/meminfo"
+echo "ok: any takes the cloud first"
