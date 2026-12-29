@@ -14,13 +14,13 @@ cleanup() {
   done
   for _ in {1..45}; do
     left=0
-    while read -r _ _ _ h; do
+    while read -r _ _ _ h _; do
       [[ ! -d /fcc-cloud/$h || -e /fcc-cloud/$h/end ]] || left=1
     done < "$tmp/briefs"
     for said in "$tmp"/vm.*.said; do [[ ! -f $said || -s $said ]] || left=1; done
     (( left )) || break; sleep .2
   done
-  while read -r _ _ _ h; do rm -rf -- "/fcc-cloud/${h:?}"; done < "$tmp/briefs"
+  while read -r _ _ _ h _; do rm -rf -- "/fcc-cloud/${h:?}"; done < "$tmp/briefs"
   rm -rf -- "$tmp"
 }
 trap cleanup EXIT
