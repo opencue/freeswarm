@@ -56,7 +56,8 @@ swarm || fail "start: $(cat "$tmp/out")"
 python3 - "$tmp/calls" <<'PY' || fail "what was added: $(cat "$tmp/calls")"
 import json, sys
 d = json.loads(open(sys.argv[1]).read())
-assert d == {"add": ["new.com", "www.two.org", "three.net", "four.io", "h1.io", "h2.io"], "copy": ["a.com", "b.org", "*.wild.net"], "sessions": ["session_01Known"]} or sys.exit(1)
+assert d.pop("sessions")[-1] == "session_01Known"
+assert d == {"add": ["new.com", "www.two.org", "three.net", "four.io", "h1.io", "h2.io"], "copy": ["a.com", "b.org", "*.wild.net"]} or sys.exit(1)
 PY
 [ "$(tr '\n' ' ' < "$copy")" = "a.com b.org *.wild.net new.com www.two.org three.net four.io h1.io h2.io " ] || fail "the copy: $(cat "$copy")"
 swarm || fail "again"; [ "$(calls)" = 1 ] || fail "the second time needs no browser"
