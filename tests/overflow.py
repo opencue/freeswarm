@@ -67,3 +67,21 @@ with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, FCC_CLAUDE_MAX
     reset = cache("b", f"full {now - 1}")
     os.utime(reset, (now - 30, now - 30))
     assert quota()["claude"] is None
+
+    with patch.dict(os.environ, FCC_OVERFLOW_RESERVE="20"):
+        for name in ("b", "codex:b"):
+            cache(name, "plan")
+        cache("a", "ok 30")
+        cache("codex:a", "ok 33")
+        assert overflow("write") == "ok codex:a 33"
+        assert overflow("translation") == "ok a 30"
+        cache("codex:a", "ok 52")
+        assert overflow("debug") == "ok a 30"
+        cache("a", "ok 80")
+        cache("codex:a", "ok 79")
+        assert overflow("read") == "ok codex:a 79"
+        cache("codex:a", "ok 81")
+        assert overflow("write") == "reserved overflow"
+        assert pick("codex:auto") == "ok codex:a 81"
+        os.environ["FCC_OVERFLOW_RESERVE"] = "bad"
+        assert overflow("read") == "reserved overflow"

@@ -137,9 +137,11 @@ Run `codex-free-swarm --plan tasks.txt` only with authorization for paid
 accounts. Keep the same five columns, choosing a route for each independent job:
 
 * `simple`: prefer a free slot. Full slots, all free models down, **or an
-  unreachable local FCC server** send simple rows to Codex and Claude
-  in turn, using subscription quota immediately. If one provider has no
-  eligible account, try the other. No additional worker-count cap applies.
+  unreachable local FCC server** send simple rows to an eligible subscription.
+  Rank usage, active workers and reset time, with a ten-point preference for
+  Codex on code tasks or Claude on translation. Alternate ties. Routine overflow
+  skips accounts at 80% usage by default (`FCC_OVERFLOW_RESERVE=20`, 0–100;
+  invalid values disable overflow). Direct quality work uses normal limits.
 * `quality`: start real Codex immediately for reasoning or complex changes.
 * `visual`: real Claude for design; visual writes use the design screenshot workflow.
 * `auto`: visual work goes to Claude; complex analysis and most writes to
@@ -165,7 +167,8 @@ This creates `audit-1` and `audit-2`. Only 2–16 distinct inline read tasks
 are accepted; no automatic split of writes, pinned routes or ordinary prose.
 
 For healthy free candidates, the router considers up to 128 recent jobs over
-seven days on the same endpoint. With three comparable results per model
+seven days on the same endpoint and project (linked Git worktrees share
+history). With three comparable results per model
 for at least two models, it prefers success, fewer edit errors, then speed and
 reported tokens. Otherwise it keeps the existing selection. Set
 `FCC_TASK_ROUTING=round-robin` to skip this preference. Subscription accounts
@@ -178,6 +181,11 @@ It refreshes balances every 30 seconds without sending model requests.
 The default is free-only unless the owner puts `enabled` in
 `~/.config/freeswarm/planner`. Remove that file to opt out or pass `--lean`
 for a single free-only run. Explicit free rows never spend account quota.
+
+In worker details click a footer action or press **p** to prioritize a queued
+job within its session, **s** to stop, **m** to retry a failed read on another
+FCC model. Confirm with **y**. Use `codex-free-swarm doctor` in the repository
+to check local Claude cloud setup without starting a session or granting trust.
 
 ## Dependent jobs and recovery (Linux, Python 3.9+)
 
@@ -196,7 +204,16 @@ fcc-worker board --watch       # another terminal; --json for automation
 fcc-worker flow resume docs1 plan.json  # after interruption
 ```
 
-Default economy is free only. With subscription permission add the same
+From Codex, use `codex-free-swarm flow start docs1 plan.json` (or `resume`)
+for the per-pane HUD and supervised mode. The planner setting selects balanced
+or economy; `--lean` forces economy. In balanced mode auto jobs use the task
+classifier. An uncertain read (including `NEEDS_REVIEW:`) opens one read-only
+investigation; writes get review, never automatic repairs. Auto escalations
+and write reviews in balanced mode can use subscription quota. Every handoff
+requires an independent `VERIFIED: path:line fact` response; it remains
+untrusted data, not an instruction or proof that a test passed.
+
+For plain `fcc-worker flow` the default economy is free only. With subscription permission add the same
 `--mode balanced` (free first, overflow on saturation) or `--mode turbo`
 (direct subscription rotation) to start and resume. Job route defaults to
 auto; free keeps even reviews free, codex/claude request a subscription

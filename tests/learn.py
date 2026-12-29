@@ -47,3 +47,15 @@ with tempfile.TemporaryDirectory() as tmp:
     job("a", duration=20)
     assert pick() == "a"  # same success rate; fewer failed edits
     assert prefer(root, "write", ["a", "unknown"], "local") == ""
+
+    def project_pick(project):
+        return prefer(root, "write", ["a", "b"], "local", project)
+
+    for _ in range(3):
+        job("a", duration=20, extra="project=alpha")
+        job("b", duration=1, extra="project=beta")
+    assert project_pick("alpha") == project_pick("beta") == ""
+    for _ in range(3):
+        job("b", duration=1, extra="project=alpha")
+    assert project_pick("alpha") == "b"
+    assert project_pick("beta") == ""

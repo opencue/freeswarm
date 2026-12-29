@@ -37,3 +37,21 @@ sessions=(first)
 if phase=claude yield_slot; then exit 1; fi
 touch "${waiting[0]}/exit"
 if yield_slot; then exit 1; fi
+
+meta_get() { [[ $2 != session ]] || echo first; }
+is_queued() { [[ -e $1/queued && ! -e $1/exit ]]; }
+sessions=()
+rm "${waiting[0]}/exit"
+touch "${waiting[0]}/"{queued,ctl.priority}
+yield_slot
+if yielded=1 yield_slot; then exit 1; fi
+if plan_start=1 yield_slot; then exit 1; fi
+touch "${waiting[0]}/ctl.stop"
+if yield_slot; then exit 1; fi
+
+# Exercise the same classifier used by the Codex flow dispatcher.
+[[ $(bin/fcc-worker _flow_classify read <<< "find callers") == simple ]]
+[[ $(bin/fcc-worker _flow_classify read <<< "debug a race condition") == quality ]]
+[[ $(bin/fcc-worker _flow_classify write <<< "change a function") == quality ]]
+[[ $(bin/fcc-worker _flow_classify write <<< "translate labels to German") == simple ]]
+[[ $(bin/fcc-worker _flow_classify read <<< "review the landing page") == visual ]]

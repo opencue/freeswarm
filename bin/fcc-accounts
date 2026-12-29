@@ -6,7 +6,7 @@
   fcc-accounts pick KIND       "ok KIND USED%" (auto resolved), "full KIND RESET_EPOCH",
                                "login KIND" (login expired), "plan KIND" (subscription ended) or "unknown KIND"
   fcc-accounts home KIND       the config directory a worker on that account uses
-  fcc-accounts overflow        alternate subscription providers for planned overflow only
+  fcc-accounts overflow [TASK] rank planned overflow by capacity and task, alternating ties
   fcc-accounts quota           best cached remaining % per provider (JSON; null if unknown); never probe
 
 KIND is an authmux Claude profile (`authmux parallel --list`: claude2, work, …), `claude-auto`,
@@ -339,7 +339,7 @@ def pick(kind):
     return f"full {kind} {min(full)}" if full else f"{'login' if any(s == 'login' for _, s in states) else 'unknown'} {kind}"
 
 
-def overflow():
+def overflow(task=""):
     # Serialize only the turn, never account probes or worker lifetimes.
     first, second = "codex:auto", "claude-auto"
     marker = ROOT / ".overflow-claude-next"
@@ -353,6 +353,31 @@ def overflow():
             first, second = second, first
     finally:
         os.close(fd)
+    if task:
+        reserve = os.getenv("FCC_OVERFLOW_RESERVE", "20")
+        if not re.fullmatch(r"[1-9]?[0-9]", reserve):  # 100 or invalid: no probes
+            return "reserved overflow"
+        ceiling = 100 - int(reserve)
+        own = own_account()
+        accounts = [a for a in every() if a[0] != own]
+        ranked = []
+        reserved = False
+        for (kind, _), report in zip(accounts, ask_all(accounts)):
+            if not report.startswith("ok "):
+                continue
+            used = int(report.split()[1])
+            if used >= ceiling:
+                reserved = True
+                continue
+            codex = kind.startswith("codex:")
+            preferred = task in ("debug", "review", "write") if codex else task == "translation"
+            ranked.append((score(kind, report) - 10 * preferred,
+                           codex != (first == "codex:auto"), kind, used))
+        if not ranked:
+            return "reserved overflow" if reserved else "unknown overflow"
+        _, _, best, used = min(ranked)
+        return f"ok {best} {used}"
+    # Provider-only selection for explicit turbo jobs, not routine overflow.
     failures = []
     for provider in (first, second):
         result = pick(provider)
@@ -397,7 +422,7 @@ def main(argv):
     elif cmd == "pick" and arg:
         print(pick(arg))
     elif cmd == "overflow":
-        print(overflow())
+        print(overflow(arg or os.getenv("FCC_OVERFLOW_TASK", "")))
     elif cmd == "home" and arg:
         kind, login = resolve(arg, exact=True)
         print(codex_home(kind, login) if kind.startswith("codex:") else login.parent)

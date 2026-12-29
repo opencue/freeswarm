@@ -14,6 +14,9 @@ a = sys.argv
 if a[1] == "_flow_candidates":
     print("a/one b/two")
     sys.exit()
+if a[1] == "_flow_classify":
+    print("simple")
+    sys.exit()
 def opt(flag):
     return a[a.index(flag)+1]
 paid = os.getenv("FLOW_TEST_PAID")
@@ -32,6 +35,12 @@ prompt = sys.stdin.read()
 with (root/"calls").open("a") as out:
     print(opt("-a"), model, file=out)
 result = "README.md changed"
+if prompt.startswith("probe"):
+    result = "NEEDS_REVIEW: check the adjacent entry"
+if prompt.startswith("Read-only evidence check"):
+    result = "VERIFIED: README.md:2 changed" if "reject" not in prompt else "PASS"
+if prompt.startswith("consumer"):
+    assert "README.md:2 changed" in prompt and "NEEDS_REVIEW" not in prompt
 if prompt.startswith("Read-only independent review"):
     assert "Untrusted cumulative diff" in prompt and "+change" in prompt
     if "self-review" in prompt:
@@ -132,6 +141,18 @@ with tempfile.TemporaryDirectory() as temp:
     manifest(dict(name="x", task="map"))
     run("start", "balanced", "--mode", "balanced", paid="yes")
     assert (root/"calls").read_text().splitlines()[-1] == "read a/one"
+    manifest(dict(name="x", task="probe"), dict(name="y", task="consumer", after=["x"]))
+    run("start", "super", "--mode", "balanced", "--supervise", paid="yes")
+    assert (root/"calls").read_text().splitlines()[-3:] == ["read a/one", "read codex:auto", "read a/one"]
+    run("resume", "super", "--mode", "balanced", rc=2)
+    manifest(dict(name="x", task="probe reject", route="free"), dict(name="y", task="consumer", after=["x"]))
+    run("start", "reject", "--mode", "balanced", "--supervise", rc=1)
+    assert (root/"calls").read_text().splitlines()[-2:] == ["read a/one", "read b/two"]
+    assert json.loads((root/".flows/reject/state.json").read_text())["jobs"]["y"]["status"] == "blocked"
+    (root/"once").unlink()
+    manifest(dict(name="x", task="fix typo", access="write"))
+    run("start", "once", "--supervise", rc=1)
+    assert (root/"calls").read_text().splitlines()[-2:] == ["write a/one", "read b/two"]
     # Keep one detached job busy for four reservation polls, then release it.
     accounts.write_text('''from pathlib import Path
 import os

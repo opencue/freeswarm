@@ -2,12 +2,16 @@
 # One persistent HUD per Codex pane and thread. Batch lifetime is independent.
 set -euo pipefail
 usage() {
-  echo 'usage: codex-free-swarm [--plan|--lean] [-c CMD] TASKS_FILE | planner status | hud [open|status|close|history|stats|usage]' >&2
+  echo 'usage: codex-free-swarm [--plan|--lean] [-c CMD] TASKS_FILE | flow start|resume ID FILE [--jobs N] | doctor | planner status | hud [open|status|close|history|stats|usage]' >&2
   exit 2
 }
 action=batch
 policy=--lean
 extra=()
+if [[ $# == 1 && $1 == doctor ]]; then
+  script=$(realpath -e -- "$0")
+  exec bash "${script%/*}/fcc-cloud" doctor
+fi
 if [[ ${1:-} == hud ]]; then
   (( $# <= 2 )) || usage
   action=${2:-open}
@@ -25,15 +29,26 @@ else
   if [[ $# == 2 && $1 == planner && $2 == status ]]; then
     if [[ $policy == --plan ]]; then
       echo 'planner: enabled · auto by task · subscription overflow allowed'
+      reserve=${FCC_OVERFLOW_RESERVE-20}
+      [[ $reserve =~ ^(100|[1-9]?[0-9])$ ]] || reserve=100
+      echo "overflow reserve: $reserve% · direct quality and visual jobs use normal account limits"
     else
       echo 'planner: disabled · free only'
     fi
     echo 'free / codex: FCC only · account availability checked at launch'
     exit 0
   fi
-  if [[ ${1:-} == -c && -n ${2:-} ]]; then extra=(-c "$2"); shift 2; fi
-  [[ $# == 1 && -f $1 ]] || usage
-  file=$1
+  if [[ ${1:-} == flow && $# -gt 1 ]]; then
+    [[ $# == 4 || ( $# == 6 && $5 == --jobs && $6 =~ ^[1-9][0-9]*$ ) ]] || usage
+    [[ $2 =~ ^(start|resume)$ && $3 =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ && -f $4 ]] || usage
+    mode=economy
+    [[ $policy != --plan ]] || mode=balanced
+    batch=(flow "$2" "$3" "$(realpath -e -- "$4")" --mode "$mode" --supervise "${@:5}")
+  else
+    if [[ ${1:-} == -c && -n ${2:-} ]]; then extra=(-c "$2"); shift 2; fi
+    [[ $# == 1 && -f $1 ]] || usage
+    batch=(swarm "$policy" -f "$1" "${extra[@]}")
+  fi
 fi
 export FCC_SESSION_ID="${CODEX_THREAD_ID:-${FCC_SESSION_ID:-}}"
 [[ -n $FCC_SESSION_ID && ! $FCC_SESSION_ID =~ [[:cntrl:]] ]] || {
@@ -207,7 +222,7 @@ export FCC_HUD_WAVE="$$-$(date +%s)"
 if monitor=$(hud); then
   export FCC_HUD_READY=1
   result=0
-  "$worker" swarm "$policy" -f "$file" "${extra[@]}" <&0 &
+  "$worker" "${batch[@]}" <&0 &
   child=$!
   trap 'kill -TERM "$child" 2>/dev/null || :' TERM INT HUP
   while :; do
@@ -219,4 +234,4 @@ if monitor=$(hud); then
   tmux set-option -pa -t "$monitor" @fcc_outcome ",$FCC_HUD_WAVE:$result" 2>/dev/null || :
   exit "$result"
 fi
-exec "$worker" swarm "$policy" -f "$file" "${extra[@]}"
+exec "$worker" "${batch[@]}"
