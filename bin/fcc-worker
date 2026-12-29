@@ -3385,7 +3385,7 @@ after_swarm() {  # ID...
     # Never a reason for the swarm itself to fail. A file, not a pipe: the waiter it leaves behind may keep its output open.
     log=$(mktemp) || continue
     # shellcheck disable=SC2086
-    timeout -k 5 20 bash "${hook[$store]}" ${jobs[$store]} < /dev/null > "$log" 2>&1 || printf 'after-swarm.sh failed\n' >&2
+    ( cd -- "${hook[$store]%/scripts/after-swarm.sh}" && exec timeout -k 5 20 bash "${hook[$store]}" ${jobs[$store]} ) < /dev/null > "$log" 2>&1 || printf 'after-swarm.sh failed\n' >&2
     cat -- "$log" >&2; rm -f -- "$log"
   done
 }
