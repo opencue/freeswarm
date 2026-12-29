@@ -139,8 +139,14 @@ printf '#!/usr/bin/env bash\npush %s "FCC-CLOUD %s more" "left: the tests"\n' "$
 msg "$c" <<< "also this"; rm "$tmp/onsay"
 [[ $rc == 1 && $(tail -n 1 "$root/$c/messages") == *'"state":"failed"'* ]] && grep -q 'handed over' "$tmp/err" || fail "a message to a session that handed over: $rc $(cat "$tmp/err")"
 for i in $(seq 40); do [[ $(state "$c") != running ]] || break; sleep 0.5; done
+grep -qF "git diff $(sed -n 's/^base=//p' "$root/$c/job" | tail -n 1))" "$root/$c/brief" || fail "the next session is not told to read the diff of the whole job"
 msg "$c" <<< "also this"; [[ $rc == 0 ]] || fail "a message to the next session: $rc $(cat "$tmp/err")"
 push "$c" "FCC-CLOUD $c asks" "Now this?"; [[ $(state "$c") == running && -s $root/$c/question ]] || fail "a question of the next session"
+push "$c" "FCC-CLOUD $c more"; [[ $(state "$c") == queued && ! -e $root/$c/question ]] || fail "the question of a session that handed over stays open"
+for i in $(seq 40); do [[ $(state "$c") != running ]] || break; sleep 0.5; done
+printf '#!/usr/bin/env bash\nmv "$FAKE/hub.git" "$FAKE/away.git"\n' > "$tmp/onsay"; chmod +x "$tmp/onsay"
+msg "$c" <<< "one more"; rm "$tmp/onsay"; mv "$tmp/away.git" "$tmp/hub.git"
+[[ $rc == 1 && $(tail -n 1 "$root/$c/messages") == *'"state":"failed"'* ]] && grep -q 'may have arrived' "$tmp/err" || fail "GitHub away after the message: $rc $(cat "$tmp/err")"
 push "$c" "FCC-CLOUD $c done"; [[ $(state "$c") == done && ! -e $root/$c/question ]] || fail "the end after a handover"
 echo "ok: a handover"
 for id in "$a" "$b" "$c" "$w"; do bash "$cloud" clean "$id"; [[ ! -e $root/$id ]] || fail "clean"; done
