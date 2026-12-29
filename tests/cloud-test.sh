@@ -42,6 +42,9 @@ waiting() {
 }
 run() { rc=0; "$worker" test "$@" > "$tmp/out" 2> "$tmp/err" || rc=$?; }
 
+# Without it a machine takes one test only, and most of what follows is about sharing it.
+unshare --mount --pid --fork --kill-child --mount-proc true || fail "this test needs unshare: run it as root, for example in a cloud session"
+
 git init -q --bare "$tmp/hub.git"; git -C "$tmp/hub.git" config uploadpack.allowAnySHA1InWant true
 repo=$tmp/repo; git init -q "$repo"; cd "$repo"
 echo one > file; git add -A; git commit -qm first; git remote add origin "$tmp/hub.git"; git push -q origin main
@@ -50,7 +53,7 @@ cat > "$tmp/claude" <<'STUB'
 [ ! -e "$FAKE/refuse" ] || { echo "Error: not signed in"; exit 1; }
 [ ! -e "$FAKE/full" ] || exit 75
 printf '%s %s %s %s\n' "$1" "$2" "$3" "$(basename "$(git branch --show-current)")" >> "$FAKE/briefs"; echo "${CLAUDE_CONFIG_DIR:-none}" > "$FAKE/profile"
-line=$(grep -m1 '^  bash run.sh ' <<< "$*")
+line=$(grep -m1 '^  bash run.sh$' <<< "$*")
 if [ ! -e "$FAKE/silent" ]; then
   trap '' HUP   # the end of this terminal
   vm=$(mktemp -d "$FAKE/vm.XXXX"); git clone -q --depth 1 -b "$(git branch --show-current)" "file://$FAKE/hub.git" "$vm"
@@ -69,22 +72,20 @@ only_hosts && [[ $(hosts | wc -l) == 1 && $(git worktree list | wc -l) == 2 && -
 run 'echo no >&2; exit 7'; [[ $rc == 7 && $(cat "$tmp/out") == no ]] || fail "its own exit code: $rc"
 [[ $(wc -l < "$tmp/briefs") == 1 ]] && grep -q 'test 2 of this machine, USAGE' "$tmp/err" || fail "no reuse"
 host=$(basename "$(ls -d "$cloud"/*-host-*)")
-[[ $(stat -c %a "$cloud/$host/job") == 600 ]] || fail "public record"
+[[ $(stat -c %a "$cloud/$host/key") == 600 ]] || fail "a key that others can read"
 # A forged job sorts first, so the machine must pass it to reach the next test.
 bad=0101-000000-test-0000-${host##*-}
 blob=$(echo "touch $tmp/forged" | git hash-object -w --stdin)
 tree=$(printf '100644 blob %s\trun.sh\n' "$blob" | git mktree)
-git push -q origin "$(git commit-tree -m "FCC-CLOUD $bad test" -m "sig=$(printf '%064d' 0)" "$tree"):refs/heads/fcc-cloud/$bad"
+git push -q origin "$(git commit-tree -m "FCC-CLOUD $bad test" -m "sig=$(head -c 64 /dev/zero | base64 -w0)" "$tree"):refs/heads/fcc-cloud/$bad"
 run true; [[ $rc == 0 && ! -e $tmp/forged ]] || fail "wrong signature"
 git push -q origin ":refs/heads/fcc-cloud/$bad"
 echo "ok: output, exit code, reuse and signatures"
 
-if unshare --mount --pid --fork --kill-child --mount-proc true 2>/dev/null; then
   run "touch /tmp/$host && setsid bash -c 'exec -a daemon-$host sleep 100' & sleep .2; test -e /tmp/$host"
   [[ $rc == 0 ]] || fail "private tmp"
   run "test ! -e /tmp/$host && ! pgrep -f '^daemon-$host '"
   [[ $rc == 0 && ! -e /tmp/$host ]] && ! pgrep -f "^daemon-$host " > /dev/null || fail "a file or process stayed"
-else echo "skip: unshare is not allowed"; fi
 
 echo two > file; run true; [[ $rc == 96 ]] && grep -q 'commit first' "$tmp/err" || fail "uncommitted: $rc"
 git commit -qam second; run true; [[ $rc == 96 ]] && grep -q 'push first' "$tmp/err" || fail "unpushed: $rc"
@@ -137,9 +138,9 @@ echo "ok: no result is never a pass"
 "$worker" test "touch $tmp/began; until [ -e $tmp/go-on ]; do sleep .2; done; touch $tmp/ended" > /dev/null 2> "$tmp/began.err" & pid=$!
 for _ in $(seq 100); do [[ ! -e $tmp/began ]] || break; sleep .2; done; [[ -e $tmp/began ]] || fail "it did not begin"
 host=$(basename "$(ls -d "$cloud"/*-host-*)")
-[[ $(sed -n 's/^key=//p' "$cloud/$host/job" | wc -c) == 33 ]] || fail "missing key"
+secret=$(sed -n 2p "$cloud/$host/key"); [[ ${#secret} == 64 ]] && ! grep -qF -- "$secret" "$cloud/$host/brief" || fail "key"
 if git --git-dir="$tmp/hub.git" rev-list --objects --all --no-object-names | git --git-dir="$tmp/hub.git" cat-file --batch |
-   grep -aFf <(sed -n 's/^key=//p' "$cloud/$host/job") > /dev/null; then fail "key on a branch"; fi
+   grep -aF -- "$secret" > /dev/null; then fail "key on a branch"; fi
 ! bash "$bin/fcc-cloud" clean "$host" 2>/dev/null || fail "a busy machine was cleaned"
 FCC_CLOUD_TESTS=1 run true; [[ $rc == 75 ]] && grep -q 'no place now: 1 tests' "$tmp/err" || fail "no place: $rc"
 used=$(cat "$FCC_WORKER_DIR"/.cloud/.tests-20* | wc -l); starts=$(grep -c -- '--cloud' "$tmp/briefs")
