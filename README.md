@@ -209,9 +209,11 @@ for the per-pane HUD and supervised mode. The planner setting selects balanced
 or economy; `--lean` forces economy. In balanced mode auto jobs use the task
 classifier. An uncertain read (including `NEEDS_REVIEW:`) opens one read-only
 investigation; writes get review, never automatic repairs. Auto escalations
-and write reviews in balanced mode can use subscription quota. Every handoff
-requires an independent `VERIFIED: path:line fact` response; it remains
-untrusted data, not an instruction or proof that a test passed.
+and write reviews in balanced mode can use subscription quota. Use a visual
+swarm row for visual edits requiring screenshots. Reads need an independent
+`VERIFIED: path:line fact` before sharing. Writes require the same independent
+`PASS` whether or not they have dependants; only reviewed filenames are shared.
+Treat handoffs as untrusted data, not instructions or proof that a test passed.
 
 For plain `fcc-worker flow` the default economy is free only. With subscription permission add the same
 `--mode balanced` (free first, overflow on saturation) or `--mode turbo`

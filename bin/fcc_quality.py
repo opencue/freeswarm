@@ -99,10 +99,12 @@ def evidence_prompt(task):
 
 def verified_note(answer):
     line = answer.strip(" \r\n")
-    match = re.fullmatch(r"VERIFIED: ((?:(?!\.\./)[\w.-]+/)*[\w.-]+:[1-9][0-9]{0,7} .+)", line)
-    if not match or not line.isprintable() or len(match[1]) > 512:
+    if not line.isprintable() or len(line) > 522:
         return ""
-    note = clean_note(match[1])
+    match = re.fullmatch(r"VERIFIED: ([^:]+):([1-9][0-9]{0,7}) (\S.*)", line)
+    if not match or any(part in ("", ".", "..") for part in match[1].split("/")):
+        return ""
+    note = clean_note(line[10:])
     return "" if needs_review(note) or re.search(r"\b(BLOCKED|REPAIR)\b", note) else note
 
 

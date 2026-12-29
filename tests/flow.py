@@ -41,6 +41,8 @@ if prompt.startswith("Read-only evidence check"):
     result = "VERIFIED: README.md:2 changed" if "reject" not in prompt else "PASS"
 if prompt.startswith("consumer"):
     assert "README.md:2 changed" in prompt and "NEEDS_REVIEW" not in prompt
+if prompt.startswith("after-write"):
+    assert "Review passed: README.md" in prompt and "README.md changed" not in prompt
 if prompt.startswith("Read-only independent review"):
     assert "Untrusted cumulative diff" in prompt and "+change" in prompt
     if "self-review" in prompt:
@@ -150,9 +152,13 @@ with tempfile.TemporaryDirectory() as temp:
     assert (root/"calls").read_text().splitlines()[-2:] == ["read a/one", "read b/two"]
     assert json.loads((root/".flows/reject/state.json").read_text())["jobs"]["y"]["status"] == "blocked"
     (root/"once").unlink()
-    manifest(dict(name="x", task="fix typo", access="write"))
+    manifest(dict(name="x", task="fix typo", access="write"),
+             dict(name="y", task="after-write", after=["x"]))
     run("start", "once", "--supervise", rc=1)
     assert (root/"calls").read_text().splitlines()[-2:] == ["write a/one", "read b/two"]
+    assert json.loads((root/".flows/once/state.json").read_text())["jobs"]["y"]["status"] == "blocked"
+    run("start", "published", "--supervise")
+    assert (root/"calls").read_text().splitlines()[-3:] == ["write a/one", "read b/two", "read a/one"]
     # Keep one detached job busy for four reservation polls, then release it.
     accounts.write_text('''from pathlib import Path
 import os

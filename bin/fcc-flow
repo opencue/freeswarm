@@ -75,10 +75,8 @@ def route(spec, job, mode):
         return "free"
     if mode == "balanced":
         if spec.get("supervise"):
-            kind = subprocess.check_output([WORKER, "_flow_classify", spec["access"]],
-                                           input=spec["task"], text=True).strip()
             return {"quality": "codex", "review-claude": "claude",
-                    "visual": "claude", "simple": "auto"}[kind]
+                    "visual": "claude", "simple": "auto"}[spec["classification"]]
         return "auto"  # existing atomic free-first reservation, then overflow
     # Turbo starts directly on available subscriptions. Keep the existing
     # per-account usage checks, memory gates and provider rotation.
@@ -203,7 +201,7 @@ def launch(path, state, specs, name):
     check_approvals(specs, jobs)
     prompt = spec["task"]
     if step == "review":
-        review = quality.evidence_prompt if job.get("evidence") else quality.review_prompt
+        review = quality.evidence_prompt if spec["access"] == "read" else quality.review_prompt
         prompt = review(prompt) + quality.context({"author": job["note"]})
         if spec["access"] == "write":
             prompt += evidence(spec, job)
@@ -296,22 +294,23 @@ def observe(spec, job):
             job.update(status="failed", reason=reason)
             return
     if job["step"] == "review":
-        if job.get("evidence"):
+        if spec["access"] == "read":
             note = quality.verified_note(text)
             if not note:
                 job.update(status="failed", note="", reason="verified evidence missing")
                 return
-            job["note"] = note
-            if spec["access"] == "read":
-                job.update(status="done")
-                return
+            job.update(status="done", note=note)
+            return
         reviewed = snapshot(spec)
         if digest(reviewed) != job["review_hash"]:
             raise ValueError("review target changed")
-        verdict = "pass" if job.get("evidence") else quality.verdict(text)
+        verdict = quality.verdict(text)
         job.pop("replace", None)
         job.pop("failed_reviewer", None)
         if verdict == "pass":
+            if supervised:
+                # Only share the reviewed scope, never an author's unverified claims.
+                job["note"] = quality.clean_note("Review passed: " + ", ".join(sorted(reviewed)))
             job["approved"] = {name: digest(value) for name, value in reviewed.items()}
             job.pop("baseline")
             job.update(status="done")
@@ -324,7 +323,7 @@ def observe(spec, job):
     if supervised:
         reading = spec["access"] == "read"
         weak = quality.needs_review(job["note"]) or quality.needs_review(text[:8192])
-        job.update(evidence=spec["publish"] or reading, escalate=weak or not reading)
+        job["escalate"] = weak or not reading
         if reading and (weak or spec["publish"]):
             job.update(status="pending", step="review", author=author_info(metadata(folder)))
             return
@@ -506,6 +505,11 @@ def main():
         if args.supervise:
             quality.evidence_prompt(spec["task"])
             spec.update(supervise=True, publish=spec["name"] in shared)
+            if args.mode == "balanced" and spec["route"] == "auto":
+                spec["classification"] = subprocess.check_output(
+                    [WORKER, "_flow_classify", spec["access"]], input=spec["task"], text=True).strip()
+                if spec["classification"] == "visual" and spec["access"] == "write":
+                    parser.error("visual edits require a visual swarm row with screenshot verification")
         if spec["access"] == "write":
             if not spec.get("files"):
                 parser.error("write jobs require files for scoped review")
