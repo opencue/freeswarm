@@ -1214,6 +1214,7 @@ cmd_test() {
     git --git-dir="$store" cat-file blob "refs/fcc-cloud/$id:log" > "$dir/log" 2>/dev/null; then
     < "$dir/log" LC_ALL=C tr -d '\000-\010\013-\037\177'
     echo "[fcc-cloud] ${sha:0:12} exit=$rc ($(sed -nE 's/^seconds=([0-9]+)$/\1/p' <<< "$told") s in the cloud, test $(sed -nE 's/^number=([0-9]+)$/\1/p' <<< "$told") of this machine, $(grep -xE 'USAGE( [a-z_]+=[0-9]+)+' <<< "$told"))" >&2
+    ( bash "${0%/*}/fcc-red" "$rc" "$sha" "$dir/log" "$1" ) < /dev/null >&2 || true
   else
     git --git-dir="$store" cat-file blob "refs/fcc-cloud/$id:log" 2>/dev/null | LC_ALL=C tr -d '\000-\010\013-\037\177'
     rc=96; echo "[fcc-cloud] no answer from https://claude.ai/code/$(get "$id" session): no result" >&2
