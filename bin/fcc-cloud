@@ -53,6 +53,7 @@ def look(folder):
 me, yes = look(now)
 if not yes and all(me):
     now = next((f for f in sorted(glob.glob(others)) if os.path.exists(f + "/.credentials.json") and look(f) == (me, True)), now)
+    now = now and os.path.abspath(now)
 print(now)
 PY
   ) || found=$now
