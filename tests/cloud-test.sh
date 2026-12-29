@@ -24,6 +24,7 @@ cat > "$tmp/claude" <<'STUB'
 [ ! -e "$FAKE/trust" ] || { echo "trust this folder"; sleep 15; exit 1; }
 [ ! -e "$FAKE/full" ] || { echo 'claudeXai/code/session_fake claude.ai/code/session_'; exit 75; }
 [ ! -e "$FAKE/interrupted" ] || exit 143
+[ ! -e "$FAKE/no-receipt" ] || exit 0
 printf '%s\n' "$*" >> "$FAKE/briefs"; echo "${CLAUDE_CONFIG_DIR:-none}" > "$FAKE/profile"
 line=$(grep -m1 '^  cp run.sh /tmp/' <<< "$*")
 if [ ! -e "$FAKE/silent" ]; then
@@ -213,6 +214,10 @@ echo "ok: detached sessions outlive the caller and still count toward capacity"
 sed -i 's/^started=.*/started=1/' "$expired/job"
 run true
 soon '[[ ! -d $expired ]]' || fail 'old detached receipt never cleaned'
+touch "$tmp/no-receipt"; run --detach true; rm "$tmp/no-receipt"
+[[ $rc == 96 && ! -s $tmp/out && -n $(branches) ]] || fail 'missing receipt discarded a possible launch'
+lost=$(sed -n 's/.*launch uncertain; inspect \([^ ]*\) before.*/\1/p' "$tmp/err")
+bash "$bin/fcc-cloud" clean "$lost" || fail 'cannot recover unconfirmed job'
 touch "$tmp/interrupted"; run --detach true; rm "$tmp/interrupted"
 [[ $rc == 96 && ! -s $tmp/out && -n $(branches) ]] || fail 'uncertain launch was forgotten'
 FCC_CLOUD_TESTS=1 run true; [[ $rc == 75 ]] || fail 'uncertain launch lost its slot'

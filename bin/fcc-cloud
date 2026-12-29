@@ -193,7 +193,9 @@ launch() {  # ID → 0 started, 75 later, 1 refused
   fi
   session=$(grep -aoE 'claude\.ai/code/session_[A-Za-z0-9]+' "$dir/start.log" | head -n 1); session=${session##*/}
   if [[ -z $session ]]; then
-    if detached "$1" && (( rc == 124 || rc >= 128 )); then return "$rc"; fi
+    # No receipt is not a rejection. Only an explicit capacity refusal
+    # proves that a detached launch did not reach the service.
+    if detached "$1" && (( rc != 75 )); then return 96; fi
     [[ $rc == 75 ]] || return 1
     [[ $(get "$1" kind) == test ]] || touch "$dir/queued"
     return 75
@@ -550,7 +552,7 @@ cmd_test() {
       status=$?
       # Reconcile a definite refusal here, even if a signal to the parent
       # is pending until this subshell exits.
-      if (( detach && status != 124 && status < 128 )) &&
+      if (( detach && status != 96 && status < 128 )) &&
           ! grep -aqE 'claude\.ai/code/session_[A-Za-z0-9]+' "$dir/start.log"; then
         rm -f "$dir/detach"
       fi
