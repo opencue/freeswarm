@@ -180,12 +180,18 @@ class RouteUnavailable(Exception):
     pass
 
 
-def launch(path, state, spec):
+def launch(path, state, specs, name):
     jobs = state["jobs"]
-    name = spec["name"]
+    spec = specs[name]
     job = jobs[name]
     step = job["step"]
     access = "read" if step == "review" else spec["access"]
+    try:
+        args = launch_args(route(spec, job, state["mode"]), state["mode"])
+    except (ValueError, subprocess.CalledProcessError) as error:
+        raise RouteUnavailable from error
+    before = snapshot(spec) if access == "write" else None
+    check_approvals(specs, jobs)
     prompt = spec["task"]
     if step == "review":
         prompt = quality.review_prompt(prompt) + quality.context({"author": job["note"]})
@@ -197,12 +203,9 @@ def launch(path, state, spec):
         prompt += quality.context({dep: jobs[dep]["note"] for dep in spec["after"]})
         if access == "write":
             prompt += "\nOnly edit these files: " + json.dumps(spec["files"])
-    try:
-        args = launch_args(route(spec, job, state["mode"]), state["mode"])
-    except (ValueError, subprocess.CalledProcessError) as error:
-        raise RouteUnavailable from error
     if access == "write":
-        before = snapshot(spec)
+        if before != snapshot(spec):
+            raise ValueError("write scope changed during preparation")
         if step == "work":
             job["baseline"] = before
         job["before"] = {name: digest(value) for name, value in before.items()}
@@ -383,7 +386,7 @@ def check_approvals(specs, jobs):
 
 def resume_queue(jobs):
     for job in jobs.values():
-        if job.get("reason") == "missing or ambiguous launch receipt":
+        if job.get("reason") in ("missing or ambiguous launch receipt", "launch not confirmed"):
             job.update(status="starting")
             job.pop("reason")
         if job["status"] == "blocked" or (job["status"] == "failed" and job.get("route_misses")):
@@ -417,7 +420,7 @@ def dispatch(path, specs, state, slots):
             check_approvals(specs, jobs)
             job = jobs[name]
             try:
-                launch(path, state, specs[name])
+                launch(path, state, specs, name)
             except RouteUnavailable:
                 missed.append(job)
                 continue
@@ -493,11 +496,11 @@ def main():
             state = json.loads(path.read_text())
             if state["mode"] != args.mode or state["fingerprint"] != fingerprint or state["jobs"].keys() != specs.keys():
                 parser.error("checkpoint does not match mode, endpoint, directories or manifest")
-            check_approvals(specs, state["jobs"])
             resume_queue(state["jobs"])
             state.update(started=time.time(), initial_done=sum(j["status"] == "done" for j in state["jobs"].values()))
             if args.retry_reads:
                 retry_reads(specs, state["jobs"])
+            check_approvals(specs, state["jobs"])
             save(path, state)
         return dispatch(path, specs, state, args.jobs or len(specs))
     finally:
