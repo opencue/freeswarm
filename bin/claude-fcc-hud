@@ -11,8 +11,12 @@ Three or more workers get one row each: what it does right now, and which part o
 One or two workers also show their task and their last steps below the row. A finished worker stays for ten minutes with
 the first line of its answer.
 
+A running worker also shows for a minute whether the last message to it arrived, and its open question until the
+question is answered or out of time, with the command that answers it.
+
 Reads the status-line JSON on stdin (session_id) and ~/.fcc/workers/<id>/
-(meta, pid, exit, out.json stream-json log) written by ~/.local/bin/fcc-worker.
+(meta, pid, exit, out.json stream-json log, messages, question) written by ~/.local/bin/fcc-worker; a cloud job's
+messages and question are in ~/.fcc/workers/.cloud/<id>/.
 """
 import contextlib
 import hashlib
@@ -20,6 +24,8 @@ import math
 import json
 import os
 import re
+import shlex
+import stat
 import sys
 import time
 import subprocess
@@ -576,6 +582,124 @@ def timer(sec):
 def clean(text, n=60):
     text = " ".join("".join(ch if ch.isprintable() else " " for ch in str(text)[:n * 8 + 200]).split())
     return text[:n]
+
+
+# ---- messages to a worker and its open question ----
+MARK_SHOWN = 60  # seconds a "sent" or "arrived" mark stays; "not confirmed" stays until the next message
+NOTE_TAIL = 64 << 10
+NOTE_ROOM = 16  # a narrower activity column gets the mark or question on a line of its own
+ESCAPES = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|.)?", re.S)
+
+
+def cells(text):
+    """Terminal columns a printable text takes."""
+    import unicodedata
+    return sum(2 if unicodedata.east_asian_width(c) in ("W", "F") else 1
+               for c in text if not unicodedata.combining(c))
+
+
+def fit_cells(text, width):
+    if cells(text) <= width:
+        return text
+    used, end = 0, 0
+    for char in text:
+        used += cells(char)
+        if used > width - 1:
+            break
+        end += 1
+    return text[:end] + "…" if width > 0 else ""
+
+
+def read_end(path):
+    """(the last NOTE_TAIL bytes, whether that is a part only, mtime) of a regular file, or None."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)  # a pipe under this name must not stop the HUD
+        with os.fdopen(fd, "rb") as fh:
+            st = os.fstat(fh.fileno())
+            if not stat.S_ISREG(st.st_mode):
+                return None
+            start = max(0, st.st_size - NOTE_TAIL)
+            fh.seek(start)
+            return fh.read(NOTE_TAIL), start > 0, st.st_mtime
+    except OSError:
+        return None
+
+
+def json_object(raw):
+    try:
+        value = json.loads(raw.decode("utf-8", "replace"))
+    except (ValueError, RecursionError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def number(value):
+    return type(value) in (int, float) and -1e12 < value < 1e12
+
+
+def last_mark(folder):
+    """(text, colour) for the last message in folder/messages, while it is worth showing."""
+    got = read_end(folder / "messages")
+    if not got:
+        return None
+    raw, partial, mtime = got
+    lines = raw.split(b"\n")
+    states, times = {}, {}  # by id, in the order the messages first appear
+    for line in lines[1:] if partial else lines:
+        item = json_object(line)
+        key, state = item.get("id"), item.get("state")
+        if isinstance(key, str) and state in ("sent", "arrived", "failed"):
+            states[key] = state
+            if number(item.get("at")):
+                times[key] = item["at"]
+    if not states:
+        return None
+    key = next(reversed(states))
+    state = states[key]
+    # A time ahead of this clock would keep the mark for ever: the file's own time bounds it.
+    if state != "failed" and time.time() - min(times.get(key, mtime), mtime) >= MARK_SHOWN:
+        return None
+    return {"sent": (L("✉ elküldve", "✉ sent"), "36"), "arrived": (L("✓ megérkezett", "✓ arrived"), "32"),
+            "failed": (L("✗ nem igazolt", "✗ not confirmed"), "1;31")}[state]
+
+
+def open_question(folder):
+    """(asked at, text) of the question a worker waits on."""
+    got = read_end(folder / "question")
+    if not got or got[1]:
+        return None
+    item = json_object(got[0])
+    text, until, at = item.get("text"), item.get("until"), item.get("at")
+    if not (isinstance(text, str) and number(until) and until > time.time()):
+        return None
+    text = clean(ESCAPES.sub(" ", text), 2000)
+    return (at if number(at) else got[2], text) if text else None
+
+
+def notes(folder):
+    return {"ask": open_question(folder), "mark": last_mark(folder)}
+
+
+def note_of(x):
+    """The mark or question of a row, as it reads."""
+    if x.get("ask"):
+        return "❓ " + x["ask"][1]
+    return x["mark"][0] if x.get("mark") else ""
+
+
+def note_cell(x, doing, width):
+    """The activity of a row that has a note, cut to width: (painted, columns taken). A question takes the place of
+    the activity, a mark goes before it."""
+    if x.get("ask"):
+        text = fit_cells(note_of(x), width)
+        return paint(text, "1;33"), cells(text)
+    mark, style = x["mark"]
+    text = fit_cells(mark + (" · " + doing if doing else ""), width)
+    used = cells(text)
+    if not text.startswith(mark):
+        return paint(text, style), used
+    rest = text[len(mark):]
+    return paint(mark, style) + (paint(rest, "33") if x["stuck"] else rest), used
 
 
 SETUP = re.compile(
@@ -1444,9 +1568,11 @@ for worker, info, done, _ in found_workers:
     label = part_label(part, bool(allow) and not re.search(r"\b(Edit|Write)\b", allow))
     # With one row per worker the model moves to the header, and the row keeps the account.
     short = L("Claude átvette", "Claude took over") if why else info.get("account") or "Claude"
+    note = notes(worker) if not done and not (worker / "exit").exists() else {}
     rows.append((shown_name(info.get("name") or worker.name, info.get("dir", "")), model, phase, act, label, quiet,
                  (done[1] if done else time.time()) - started, diag_label(info), think, text, model_raw, sent, info.get("endpoint", "local"),
-                 {"done": done and done[0], "claude": who if claude else "", "short": short, "task": task_line(worker), "ago": time.time() - done[1] if done else 0,
+                 {**note, "id": worker.name,
+                  "done": done and done[0], "claude": who if claude else "", "short": short, "task": task_line(worker), "ago": time.time() - done[1] if done else 0,
                   "worker": worker, "started": started, "batch": info.get("hud_wave"), "route": route_note, "provider": route,
                   "file": focus.get("file"), "part": part, "queued": (worker / "queued").exists(),
                   "priority": (worker / "ctl.priority").is_file(),
@@ -1457,7 +1583,7 @@ for worker, info, done, _ in found_workers:
                   "retry": info.get("switched_from"), "blocked": info.get("retry_blocked"),
                   "answer": answer_line(worker / "out.json") if done else "",
                   # A running command is quiet by nature; a silent model is not.
-                  "stuck": not done and quiet >= QUIET_WARN and not act[-1].startswith(("végrehajtja: ", "⏳", "befejezi"))}))
+                  "stuck": not done and not note.get("ask") and quiet >= QUIET_WARN and not act[-1].startswith(("végrehajtja: ", "⏳", "befejezi"))}))
 
 def cloud_tokens(job):
     """What a finished cloud job has used, all its sessions, from the lines fcc-cloud keeps in .cloud/ID/usage."""
@@ -1505,8 +1631,9 @@ def server_rows():
         if is_open and seen.isdigit() and now - int(seen) >= 300:
             act += L(f" · {timer(now - int(seen))} óta nincs válasz", f" · no answer for {timer(now - int(seen))}")
         model = "Claude " + clean(info.get("model", "") or "sonnet", 20).capitalize() + (" · ☁️" if cloud else L(" · szerver", " · server"))
+        note = notes(ROOT / ".cloud" / record.name) if cloud and is_open else {}
         yield (clean(info.get("name", "") or record.name), model, "claude", [act], part, 0.0, now - since if is_open else 0, "", "", "", "", "", "",
-               {"done": None if is_open else "0" if state == "done" else clean(state, 12), "claude": "", "short": "", "stuck": False,
+               {**note, "id": record.name, "done": None if is_open else "0" if state == "done" else clean(state, 12), "claude": "", "short": "", "stuck": False,
                 "server": True, "waits": state == "queued", "cloud": cloud, "ago": 0 if is_open else now - since,
                 "tokens": cloud_tokens(record.name) if cloud and not is_open else ""})
     # The question takes seconds: asked in the background, at most once a minute for all sessions together.
@@ -1619,15 +1746,32 @@ if shared and not wave:
     rows = [(row[0], "✻ " + row[-1]["short"], *row[2:]) if row[-1]["claude"] == shared else row for row in rows]
 if compact:  # what needs a look comes first, what is over comes last
     rows.sort(key=lambda row: 0 if row[-1]["stuck"] or row[-1]["done"] not in (None, "0") else 1 if row[-1]["done"] is None else 2)
-logo, cells = ("🐝", 2) if "NO_COLOR" not in os.environ else ("●", 1)  # assets/FreeSwarmMark.ttf draws the FreeSwarm logo in its place
+def asked_first(row):
+    return row[-1]["ask"][0] if row[-1].get("ask") else math.inf
+
+
+rows.sort(key=asked_first)  # so a question is not among the rows a low pane hides
+question = next((row[-1] for row in rows if row[-1].get("ask")), None)
+answer_hint = ""
+if question:
+    answer_hint = f'fcc-worker answer {shlex.quote(clean(question["id"], 80))} "…"'
+    if cells(answer_hint) > width:
+        answer_hint = "fcc-worker questions"
+    if cells(L("válasz: ", "answer: ") + answer_hint) <= width:  # in a narrow pane the command alone
+        answer_hint = L("válasz: ", "answer: ") + answer_hint
+logo, logo_w = ("🐝", 2) if "NO_COLOR" not in os.environ else ("●", 1)  # assets/FreeSwarmMark.ttf draws the FreeSwarm logo in its place
 if not wave:
-    print(paint(logo, "35") + " " + paint("FCC swarm", "1;35") + " " + paint(fit("· " + " · ".join(filter(None, [(running or waits or not (ended or broken)) and L(f"{len(running)} fut", f"{len(running)} running"), *notes])), width - cells - len(" FCC swarm ")), "2"))
+    print(paint(logo, "35") + " " + paint("FCC swarm", "1;35") + " " + paint(fit("· " + " · ".join(filter(None, [(running or waits or not (ended or broken)) and L(f"{len(running)} fut", f"{len(running)} running"), *notes])), width - logo_w - len(" FCC swarm ")), "2"))
 # Reserve the header on each redraw. A long-lived pane may have been opened
 # for one worker and now need to show a whole wave, plus diagnostics.
 height = os.environ.get("FCC_HUD_ROWS", "")
 available = int(height) - 1 if not wave and re.fullmatch(r"[1-9][0-9]{0,4}", height) else None
 if available == 0:
     sys.exit(0)
+if available and available > 1 and answer_hint:
+    available -= 1
+elif available == 1:
+    answer_hint = ""
 if available and len(rows) > available:
     hidden = len(rows) - available + 1
     rows = rows[:available - 1]
@@ -1680,6 +1824,7 @@ def phase_meter(x):
 if wave:
     # One physical line per job; click targets follow the same sorted rows.
     rows.sort(key=lambda r: 0 if r[-1]["stuck"] or r[-1]["done"] not in (None, "0") else 1 if r[-1]["done"] is None else 2)
+    rows.sort(key=asked_first)
     total, finished = len(rows), ended + broken
     percent = 100 * finished // total
     elapsed = max(r[-1]["started"] + r[6] for r in rows) - min(r[-1]["started"] for r in rows)
@@ -1741,6 +1886,8 @@ if wave:
             current = "retry blocked: possible edits · " + current
         elif details["retry"]:
             current = "↻ " + current
+        said = (note_of(details) if details.get("ask") else note_of(details) + " · " + current
+                if details.get("mark") else current)  # the detail view wraps it: nothing is cut there
         if details["worker"].name == os.getenv("FCC_HUD_FOCUS"):
             code = details["done"]
             if code == "0":
@@ -1761,10 +1908,10 @@ if wave:
                 fields.append((L("Fájl", "File"), details["file"]))
             if details["answer"]:
                 if details["blocked"] or details["retry"]:
-                    fields.append((L("Állapot", "Activity"), current))
+                    fields.append((L("Állapot", "Activity"), said))
                 fields.append((L("Eredmény", "Result"), details["answer"]))
             else:
-                fields.append((L("Állapot", "Activity"), current))
+                fields.append((L("Állapot", "Activity"), said))
             fields.append((L("Útvonal", "Route"), details["route"]))
             task = re.split(r"\s+OWNS:", re.sub(r"^GOAL:\s*", "", details["task"]), maxsplit=1)[0]
             if task:
@@ -1780,15 +1927,21 @@ if wave:
                     "failed": code not in (None, "0") and not details["blocked"]}
         mark = state_mark(phase == 'claude', False, details)
         if details["done"] is None and not details["stuck"]:
-            if details["queued"] and details["priority"]:
+            if details["queued"] and details["priority"] and not note_of(details):
                 current = "↑ " + current
             glyphs = "◴◷◶◵" if details["queued"] else "◐◓◑◒" if act[-1] == "gondolkodik" else "⠋⠙⠹⠸⠼⠴⠦⠧"
             mark = paint(glyphs[int(time.time()) % len(glyphs)], "33" if details["queued"] else "35")
         meter = phase_meter(details) + " " if width >= 64 else ""
         space = max(1, width - len(job) - len(engine) - len(clock) - 8)
         space = max(1, space - len(meter))
-        lines.append(f"{mark} {job}  {meter}{paint(engine, '36')}  "
-                     f"{color_counts(fit(current, space).ljust(space))}  {clock}")
+        if note_of(details):
+            shown, used = note_cell(details, current, space)
+            shown += " " * max(0, space - used)
+        else:
+            shown = color_counts(fit(current, space).ljust(space))
+        lines.append(f"{mark} {job}  {meter}{paint(engine, '36')}  {shown}  {clock}")
+    if answer_hint:
+        lines.append(paint(fit_cells(answer_hint, width), "33"))
     counts = {}
     for row in running:
         provider = "queued" if row[-1]["queued"] else row[-1]["provider"]
@@ -1805,7 +1958,9 @@ if width < 60:  # the number alone still says where it is
     rows = [(*row[:4], row[4].split(" ")[0], *row[5:]) for row in rows]
     part_w = max((len(row[4]) for row in rows), default=0)
 time_w = max((len(timer(row[6])) for row in rows), default=2)
-now_w = max(0, min(width - 40 - part_w, 90)) if compact else 0  # one row per worker: the rest of the line is what it does
+# one row per worker: the rest of the line is what it does. A mark or question needs that column when no steps fit below.
+columns_row = compact or (per_worker == 1 and any(note_of(row[-1]) for row in rows))
+now_w = max(0, min(width - 40 - part_w, 90)) if columns_row else 0
 room_w = width - len("├─ ◯ ") - len("  ") * (4 if now_w else 3) - part_w - time_w
 name_w = min(max((len(row[0]) for row in rows), default=4), 32, max(4, room_w - 8))
 if now_w:
@@ -1814,15 +1969,33 @@ model_w = min(max((len(row[1]) for row in rows), default=1), max(1, room_w - nam
 if now_w:
     model_w = min(model_w, 24, max(9, room_w // 3))  # "✻ Sonnet 5.6 · claude5" fits from 100 columns
     now_w = max(1, room_w - name_w - model_w)
+spare = math.inf if available is None else available - len(rows)  # lines a narrow pane may add under rows
 for i, (name, model, phase, act, part, quiet, elapsed, diag, think, text, model_raw, sent, endpoint, x) in enumerate(rows):
     last = i == len(rows) - 1
     branch, stem = ("└─", "   ") if last else ("├─", "│  ")
     paid = phase == "claude"
-    print(f"{paint(branch, '2')} {state_mark(paid, model.startswith('✻'), x)} {paint(fit(name, name_w).ljust(name_w), '1')}"
+    note = note_of(x)
+    under = bool(note) and columns_row and now_w < NOTE_ROOM and spare > 0
+    doing = ""
+    if now_w and not note:
+        doing = f"  {paint(fit(now_text(act, quiet, x), now_w).ljust(now_w), '33' if x['stuck'] else '2' if x['done'] else '')}"
+    elif now_w:
+        shown, used = ("", 0) if under else note_cell(x, now_text(act, quiet, x), now_w)
+        doing = "  " + shown + " " * max(0, now_w - used)
+    head = f"{paint(branch, '2')} {state_mark(paid, model.startswith('✻'), x)}"
+    if note and columns_row and not under and now_w < 2:
+        # No column and no line to spare: the note is worth more than the model, the part and the time.
+        short = fit(name, max(4, min(name_w, width // 4)))
+        print(f"{head} {paint(short, '1')}  {note_cell(x, '', max(1, width - len(short) - 7))[0]}")
+        continue
+    print(f"{head} {paint(fit(name, name_w).ljust(name_w), '1')}"
           f"  {paint(fit(model, model_w).ljust(model_w), CLAUDE if model.startswith('✻') else '33' if paid else '36')}"
           f"  {paint(part.ljust(part_w), '36')}"
-          + (f"  {paint(fit(now_text(act, quiet, x), now_w).ljust(now_w), '33' if x['stuck'] else '2' if x['done'] else '')}" if now_w else "")
+          + doing
           + f"  {paint(timer(elapsed), '2')}")
+    if under:
+        spare -= 1
+        print(paint(stem, "2") + "  " + note_cell(x, "", width - 5)[0])
     if x["done"] and not compact and per_worker != 1:
         print(paint(stem, "2") + "  " + paint(fit(now_text(act, quiet, x), width - 5), "2"))
     if per_worker == 1 or compact or x["done"] is not None:
@@ -1863,6 +2036,12 @@ for i, (name, model, phase, act, part, quiet, elapsed, diag, think, text, model_
                 warn = "  ⚠ " + timer(quiet) + L(" csend", " silent")
             now, age = now if isinstance(now, tuple) else (now, "")
             age = "" if warn or not age else "  " + age
+            if note_of(x):
+                warn = "" if x.get("ask") else warn
+                age = "" if x.get("ask") or warn else age
+                shown_now = note_cell(x, now, max(10, room - cells(warn) - cells(age)))[0]
+                print(f"{lead}{paint('▸', '1;35')} {shown_now}{paint(age, '2')}{paint(warn, '33')}")
+                continue
             print(f"{lead}{paint('▸', '1;35')} {fit(now, max(10, room - len(warn) - len(age)))}{paint(age, '2')}{paint(warn, '33')}")
             continue
         mark, body, style = "✓", step, "2"
@@ -1873,3 +2052,5 @@ for i, (name, model, phase, act, part, quiet, elapsed, diag, think, text, model_
         print(f"{lead}{paint(mark, '32' if mark == '✓' else style)} {paint(fit(body, room), style)}")
 if hidden:
     print(paint(L(f"… még {hidden}", f"… {hidden} more"), "2"))
+if answer_hint:
+    print(paint(fit_cells(answer_hint, width), "33"))

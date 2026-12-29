@@ -50,6 +50,7 @@ git show "refs/remotes/origin/fcc-cloud/$a-start:.claude/settings.json" | python
 s = json.load(sys.stdin)
 assert "**/CLAUDE.md" in s["claudeMdExcludes"] and s["hooks"]["PostToolUse"] and not s.get("disableAllHooks")
 assert not {"Bash", "Read", "Edit", "Write", "Glob", "Grep"} & set(s["permissions"]["deny"])' || fail "settings of a job"
+grep -q 'comes with a test that fails without it' "$tmp/briefs" && grep -q 'names the file and line' "$tmp/briefs" || fail "how to work, for a write and a read task"
 grep -q 'no change of the environment or its network access' "$tmp/briefs" || fail "the worker may stop with a question"
 grep -q -- '--name hub - edit$' "$tmp/briefs" || fail "the name of a session"
 echo "ok: rows start sessions"

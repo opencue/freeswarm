@@ -291,8 +291,10 @@ def execute(path: Path, op: str, message: str) -> bool:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             timeout=12,
+            env={**os.environ, "FCC_MSG_WAIT": "5"},
         ).returncode
-        == 0
+        # 75: the message is in the inbox of a worker that has not taken it yet.
+        in ((0, 75) if op == "message" else (0,))
     )
 
 
