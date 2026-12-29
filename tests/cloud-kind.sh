@@ -5,7 +5,7 @@ set -euo pipefail
 bin=$(realpath "$(dirname "$0")/../bin") worker=$(realpath "$(dirname "$0")/../bin/fcc-worker")
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
-export FCC_GALLERY=off
+export FCC_GALLERY=off; unset FCC_GALLERY_DIR FCC_HOME
 export PATH="$tmp:$(getconf PATH)" HOME=$tmp FCC_WORKER_DIR="$tmp/jobs" FCC_BIN_DIR="$bin" FCC_SESSION_ID=test FCC_SERVER_POLL=0
 export GIT_CONFIG_GLOBAL="$tmp/gitconfig" FCC_CLAUDE_BIN="$tmp/claude" FCC_CLOUD_ANY_REMOTE=1 FCC_CLOUD_PUMP=1 FAKE=$tmp ANTHROPIC_API_KEY=must-not-reach-it
 unset TMUX TMUX_PANE FCC_CLOUD_MODEL FCC_CLOUD_MAX FCC_CLOUD_LEAN FCC_CLOUD_STEPS FCC_CLOUD_ROUNDS CODEX_THREAD_ID; mkdir -p "$tmp/jobs/.cloud"; echo 2 > "$tmp/jobs/.cloud/.max"
@@ -32,7 +32,7 @@ STUB
 chmod +x "$tmp/claude"
 answer() {  # ID STATE [FILE TEXT]: what the worker in the cloud does
   rm -rf "$tmp/vm"; git clone -q "$tmp/hub.git" "$tmp/vm"; cd "$tmp/vm"; git checkout -qB "fcc-cloud/$1" "origin/fcc-cloud/$1" 2>/dev/null || git checkout -qB "fcc-cloud/$1" origin/main
-  if [ -n "${3:-}" ]; then echo "$4" > "$3"; git add -A; git commit -q --allow-empty -m "the work"; git push -q origin "HEAD:refs/heads/fcc-cloud/$1"; [ "$2" != half ] || { cd "$repo"; return 0; }; fi
+  if [ -n "${3:-}" ]; then echo "$4" > "$3"; [ -z "${SHOT:-}" ] || { mkdir -p fcc-shots; cp "$SHOT" fcc-shots/; }; git add -A; git commit -q --allow-empty -m "the work"; git push -q origin "HEAD:refs/heads/fcc-cloud/$1"; [ "$2" != half ] || { cd "$repo"; return 0; }; fi
   git commit -q --allow-empty -m "FCC-CLOUD $1 $2" -m "report of $1; it's \"quoted\"" ${USAGE:+-m "$USAGE"}; git push -q origin "HEAD:refs/heads/fcc-cloud/$1"; cd "$repo"
 }
 
@@ -75,11 +75,14 @@ answer "$b" half file two
 out=$("$worker" result "$a")
 [[ $out == *"report of $a; it's \"quoted\""* && $out == *"session_01Fake"* && $out == *"cloud job: done"* && $out != *patch:* ]] || fail "result: $out"
 [[ $("$worker" result "$b") == *"running in the cloud"* ]] || fail "a push without the last commit is not an answer"
-answer "$b" done file two
+convert -size 8x8 xc:red "$tmp/look-390.png"; SHOT="$tmp/look-390.png" answer "$b" done file two
 out=$("$worker" result "$b")
 patch=$(sed -n 's/^patch:  //p' <<< "$out"); [[ -s $patch ]] || fail "patch: $out"
 git apply --3way "$patch" && [[ $(cat file) == two ]] || fail "the patch does not apply"
 [[ $(git status --porcelain) == "M  file" ]] || fail "state after the patch"
+! grep -q fcc-shots "$patch" || fail "pictures in the patch"
+for _ in {1..40}; do ls "$tmp"/.fcc/gallery/items/*.png > /dev/null 2>&1 && break; sleep .25; done
+[[ $(ls "$tmp"/.fcc/gallery/items/*.png | wc -l) == 1 ]] || fail "the picture did not reach the page once"
 echo "ok: answer and patch come back, nothing is applied by itself"
 
 ! "$worker" swarm -f "$tmp/one" > /dev/null 2> "$tmp/err" || fail "uncommitted code"

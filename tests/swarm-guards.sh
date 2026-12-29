@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
-export FCC_GALLERY=off
+export FCC_GALLERY=off; unset FCC_GALLERY_DIR FCC_HOME
 export HOME=$tmp FCC_WORKER_DIR="$tmp/.fcc/workers" FCC_SESSION_ID=test
 mkdir -p "$HOME/.fcc" "$FCC_WORKER_DIR"
 

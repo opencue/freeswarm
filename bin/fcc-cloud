@@ -183,6 +183,11 @@ next_round() (  # ID TIP → queued | failed | nothing (another caller has done 
 ) 9>> "$ROOT/$1/.more"
 
 # The state of a job, from its branch. A finished one stays as it is.
+to_page() {  # ID: its pictures go to the picture page, each once; in the background and without the locks of this process
+  [[ $(get "$1" kind) == test ]] || ! git --git-dir="$(get "$1" store)" rev-parse -q --verify "refs/fcc-cloud/$1" > /dev/null 2>&1 ||
+    setsid -f "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/fcc-gallery" cloud "$1" > /dev/null 2>&1 < /dev/null 7>&- 8>&- 9>&-
+}
+
 refresh() {  # ID → state; 96: no answer
   local id=$1 dir=$ROOT/$1 state="" rc=0 told tip since
   [[ ! -s $dir/state ]] || { cat "$dir/state"; return 0; }
@@ -209,10 +214,7 @@ refresh() {  # ID → state; 96: no answer
   if [[ -z $state ]] && (( $(date +%s) - $(get "$id" started) > $(get "$id" time) + 900 )); then state=lost; fi
   if [[ -n $state ]]; then
     ! detached "$id" || seen_result "$id"
-    # Its pictures go to the picture page. In the background and without the locks of this process.
-    [[ $(get "$id" kind) == test || $state == lost ]] ||
-      setsid -f "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/fcc-gallery" cloud "$id" > /dev/null 2>&1 < /dev/null 7>&- 8>&- 9>&-
-    echo "$state" | tee "$dir/state"; return 0
+    echo "$state" | tee "$dir/state"; to_page "$id"; return 0
   fi
   echo running; return "$rc"
 }
@@ -468,16 +470,17 @@ RULES. They go before the rules that stand in the task, which were written for a
 - Never ask for anything: no question, no permission, no change of the environment or its network access. Such a request waits for a click that nobody makes, and the work stops. If a site is blocked, go on without it and name its domain in the report on a line of its own: BLOCKED: example.com
 - Never write a secret into a file, a commit or the report.
 
+PICTURES, only when the task changed something that can be seen: before the end commit pictures of it into the folder fcc-shots of the repository, before and after, 390 and 1440 wide, as PNG, with names like fcc-shots/page-before-390.png. The owner sees them on a page of their own; they are left out of your patch. Put these lines into your report, in the language the task is written in, for a reader who is no programmer:
+  TASK: what was asked, one sentence
+  RESULT: what became of it, one or two sentences
+  PICTURE <path>: what to look at in it (one line for each picture)
+
 END, always, also when you could not do the task:
   git commit --allow-empty with a message whose first line is exactly
   FCC-CLOUD $1 done
   (or: FCC-CLOUD $1 failed)$more, then an empty line, then your report: the answer, the files you changed, every check you ran with its exit code, what you did not check, and as its last line what this command prints:
   python3 -c 'import glob,json,os;u={};[u.__setitem__(m["id"],m["usage"]) for f in glob.glob((os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"))+"/projects/**/*.jsonl",recursive=True) for l in open(f) for m in [json.loads(l).get("message")] if isinstance(m,dict) and m.get("usage") and m.get("id")];s=lambda k:sum(x.get(k) or 0 for x in u.values());print("USAGE messages=%d output=%d input=%d cache_write=%d cache_read=%d"%(len(u),s("output_tokens"),s("input_tokens"),s("cache_creation_input_tokens"),s("cache_read_input_tokens")))'
   Then: git push origin HEAD:refs/heads/fcc-cloud/$1
-  When the task changed something that can be seen, first commit pictures of it (before and after, 390 and 1440 wide, PNG, names like shots/page-before-390.png), and put these lines into the report, in the language the task is written in, for a reader who is no programmer:
-  TASK: what was asked, one sentence
-  RESULT: what became of it, one or two sentences
-  PICTURE <path>: what to look at in it (one line for each picture)
   This commit is the only thing that is read. Without the push the work is lost. If hooks refuse it, say why in the report and use --no-verify for this last, empty commit only.
 
 TASK:
@@ -1158,6 +1161,7 @@ cmd_result() {
   (( ! PIPESTATUS[0] )) || { echo "(no answer came back)"; [[ -n $(get "$1" session) || ! -f $ROOT/$1/start.log ]] || why_not "$1"; }
   ! detached "$1" || git --git-dir="$store" cat-file blob "refs/fcc-cloud/$1:log" 2>/dev/null | LC_ALL=C tr -d '\000-\010\013-\037\177'   # its output
   [[ -z $(get "$1" session) ]] || echo "session: https://claude.ai/code/$(get "$1" session)"
+  to_page "$1"   # again: a late answer, or a store that was full
 }
 
 cmd_fetch() {
@@ -1167,10 +1171,10 @@ cmd_fetch() {
   store=$(get "$1" store) base=$(get "$1" base)
   git --git-dir="$store" rev-parse -q --verify "$ref" > /dev/null || { echo "nothing was pushed"; return 1; }
   cmd_result "$1" > "$dir/answer.md"; echo "answer: $dir/answer.md"
-  git --git-dir="$store" diff --binary --no-color --no-ext-diff --no-textconv "$base" "$ref" > "$dir/patch"
+  git --git-dir="$store" diff --binary --no-color --no-ext-diff --no-textconv "$base" "$ref" -- ':(exclude)fcc-shots' > "$dir/patch"   # pictures are for the page
   [[ -s $dir/patch ]] || { rm -f "$dir/patch"; return 0; }
   [[ $(get "$1" access) == write ]] || echo "warning: a read task changed files"
-  git --git-dir="$store" diff --stat --no-color --no-ext-diff --no-textconv "$base" "$ref" | tail -n 20
+  git --git-dir="$store" diff --stat --no-color --no-ext-diff --no-textconv "$base" "$ref" -- ':(exclude)fcc-shots' | tail -n 20
   printf 'patch:  %s\napply:  git apply --3way %q\nbranch: fcc-cloud/%s\n' "$dir/patch" "$dir/patch" "$1"
 }
 
