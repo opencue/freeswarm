@@ -45,6 +45,12 @@
 #                                # http(s):// page, at most 6000px tall (own headless google-chrome)
 #   fcc-worker gather ID|NAME|WORD ... [-b BRANCH] [-t TITLE] [--no-pr]
 #                                # finished cloud write jobs of one swarm → one new branch, one pull request (fcc-gather)
+#   fcc-worker fix ID [--again] [--log] < FINDINGS
+#                                # a finished cloud write job goes on from its own commits, with this report about them.
+#                                #   --again: though it was gathered; --log: of a long text keep the end, not the start
+#   fcc-worker loop ID [-c "TEST COMMAND"]... [--rounds N]
+#                                # test and review (cloud:opus) a cloud write job and fix it, until both are good or N checks
+#                                #   (3, at most 5) are used up; merges nothing (fcc-loop)
 #   fcc-worker hud [--watch|--open] # current Codex or Claude session only
 #   fcc-worker review -d DIR [-b BASE] [-f FOCUS] [-t SECONDS] [-x EXTRA_DIR] [-r bughunter|classic]
 #                                # read-only review of DIR's branch vs BASE (origin/main)
@@ -3224,6 +3230,8 @@ cmd_help() {  # short cheatsheet; the long version is the comment at the top of 
   help_row 'msg <id|name|all> "text"' "$(t "üzenet egy futó workernek, a felhőben is" "message a running worker, in the cloud too")"
   help_row 'msg --swarm WORD "text"' "$(t "üzenet minden WORD vagy WORD-… nevű workernek" "message all workers called WORD or WORD-…")"
   help_row 'gather <id|name|word>…' "$(t "kész felhős munkák egy ágra és egy PR-be" "finished cloud jobs into one branch and one PR")"
+  help_row 'fix <id> < report' "$(t "kész felhős munka folytatja a hibajelentéssel" "a finished cloud job goes on with this report")"
+  help_row 'loop <id> [-c CMD]…' "$(t "teszt, átnézés, javítás körben, amíg jó nem lesz" "test, review and fix in turn until it is good")"
   help_row 'questions [--all]' "$(t "a workerek nyitott kérdései (--all: minden munkamenetből)" "open questions of the workers (--all: of every session)")"
   help_row 'answer <id|name> "text"' "$(t "válasz egy worker kérdésére" "answer a worker's question")"
   help_row 'windows' "$(t "nyitott Claude-ablakok, amelyeknek írni lehet (cue)" "open Claude windows that take messages (cue)")"
@@ -3865,6 +3873,8 @@ case "${1:-}" in
   takeover) shift; cmd_takeover "$@" ;;
   msg) shift; cmd_msg "$@" ;;
   gather) shift; exec bash "$HELPERS/fcc-gather" "$@" ;;
+  fix) shift; exec bash "$HELPERS/fcc-cloud" fix "$@" ;;
+  loop) shift; exec bash "$HELPERS/fcc-loop" "$@" ;;
   questions) shift; cmd_questions "$@" ;;
   answer) shift; cmd_answer "$@" ;;
   windows) shift; exec bash "$HELPERS/fcc-cue" windows "$@" ;;
