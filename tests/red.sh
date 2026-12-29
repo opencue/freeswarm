@@ -24,7 +24,11 @@ commit() { echo "$RANDOM$RANDOM" >> file; git commit -qam "${1:-try}"; git push 
 red() { "$worker" red "${rc:-1}" HEAD "$tmp/log" "${cmd:-pnpm test shop}" > "$tmp/out" 2> "$tmp/err" || fail "exit $?: $(cat "$tmp/err")"; [[ ! -s $tmp/out ]] || fail "output"; }
 said() { grep -qF -- "$1" "$tmp/err" || fail "not said: $1: $(cat "$tmp/err")"; }
 jobs() { find "$tmp/jobs/.cloud" -mindepth 1 -maxdepth 1 -name '*-fix-*' 2>/dev/null | wc -l; }
-none() { [[ $(jobs) == "${1:-0}" ]] || fail "$(jobs) workers: $(cat "$tmp/err")"; }
+# The start goes on in the background: wait until it is over, then count.
+none() {
+  for _ in $(seq 100); do ! compgen -G "$tmp/jobs/.red/start-*" > /dev/null || { sleep .2; continue; }; break; done
+  [[ $(jobs) == "${1:-0}" ]] || fail "$(jobs) workers, not ${1:-0}: $(cat "$tmp/err" "$tmp/jobs/.red/failed.log" 2>/dev/null)"
+}
 
 printf '\033[31m FAIL \033[0m test/shop.test.ts > cart > adds one 12ms\nAssertionError: expected 1 to be 2\nTests  1 failed\n' > "$tmp/log"
 red; said "1 test(s) red for the first time"; none
@@ -38,22 +42,36 @@ echo "ok: nothing starts beside a window that goes on"
 
 red; said "red again: test/shop.test.ts > cart > adds one"; none 1
 id=$(basename "$(ls -d "$tmp"/jobs/.cloud/*-fix-*)"); [[ $id == *-fix-feat-shop-chat-* ]] || fail "name: $id"
-said "fcc-worker result $id"
+said "a cloud worker called fix-feat-shop-chat repairs it now"
 for _ in $(seq 50); do grep -q 'red at a second commit' "$tmp/briefs" && break; sleep .2; done
 grep -q -- '--model sonnet --cloud' "$tmp/briefs" && grep -qF -- '- test/shop.test.ts > cart > adds one' "$tmp/briefs" &&
   grep -qF 'expected 1 to be 2' "$tmp/briefs" && grep -qF '  pnpm test shop' "$tmp/briefs" && grep -q 'Never skip, delete or loosen a test' "$tmp/briefs" || fail "brief: $(cat "$tmp/briefs")"
 commit; red; said "$id (Feat/Shop_chat) has it already"; none 1
-git checkout -qb other; commit; red; commit; red; said "has it already"; none 1; git checkout -q Feat/Shop_chat
+git checkout -qb other; commit; red; commit; red; said "has it already"; none 1
 echo "ok: the second time one worker starts, on whatever branch"
 
+rc=0 red; git checkout -q Feat/Shop_chat; commit; red; said "has it already"; none 1   # a pass elsewhere takes no worker away
 rc=0 cmd="pnpm exec vitest run test/shop.test.ts" red; commit; red; said "first time"; none 1
-rc=0 red; commit; red; said "first time"; none 1
-echo "ok: a run that passed starts the count again"
+rc=0 cmd="pnpm test" red; commit; red; said "first time"; none 1
+rc=0 cmd="pnpm typecheck" red; commit; red; said "has it already"; none 1               # its worker is still at work
+echo "ok: a run that passed starts the count again, a run of something else does not"
+
+git checkout -qb twice; printf 'FAILED t.py::both\n' > "$tmp/both"
+"$worker" red 1 HEAD "$tmp/both" pytest 2> /dev/null; commit
+for i in 1 2 3 4; do "$worker" red 1 HEAD "$tmp/both" pytest 2> "$tmp/err.$i" & done; wait
+none 2; [[ $(cat "$tmp"/err.[1-4] | grep -c 'repairs it now') == 1 ]] || fail "not one start: $(cat "$tmp"/err.[1-4])"
+echo "ok: runs that end at the same moment start one worker"
 
 git checkout -qb names
-printf '%s\n' 'FAILED tests/test_a.py::test_one - assert 0' '--- FAIL: TestGo (0.01s)' 'not ok 3 - counts' 'not ok 4 - later # TODO' '✖ node says no (1.5ms)' 'FAIL: a script' \
-  ' FAIL  |web| src/a.test.tsx > b' ' FAIL  test/c.test.ts [ test/c.test.ts ]' 'FAIL src/d.test.js (5.2 s)' 'a FAIL in a sentence' 'ok 5 - fine' > "$tmp/log"
-red; said "8 test(s) red for the first time"
+printf '%b\n' 'FAILED tests/test_a.py::test_one - assert 0' 'FAILED tests/test_a.py::test_p[a b] - x' 'FAILED tests/test_a.py::test_p[a c]' 'ERROR tests/test_a.py::fixture' \
+  '--- FAIL: TestGo (0.01s)' 'FAIL\tpkg/b [build failed]' 'FAIL\tpkg/c\t0.1s' 'not ok 3 - counts' 'not ok 4 - later # TODO' '✖ node says no (1.5ms)' 'FAIL: a script' 'ERROR: test_x (mod.Case)' \
+  ' FAIL  |web| src/a.test.tsx > b' ' FAIL  test/c.test.ts [ test/c.test.ts ]' 'a FAIL in a sentence' 'ok 5 - fine' \
+  'FAIL src/d.test.js (5.2 s)' '  ● cart › adds' '  ● Console' 'FAIL web src/e.test.js' '  ● Test suite failed to run' > "$tmp/log"
+red; said "14 test(s) red for the first time"
+printf 'FAIL src/d.test.js\n  ● cart › removes\n' > "$tmp/log"; commit; red; said "1 test(s) red for the first time"; none 2
+printf 'FAILED t.py::a\033]0;owned\a\033[31mb\001\n' > "$tmp/log"; commit; red; commit; red; said "red again: t.py::ab"
+! LC_ALL=C grep -q $'[\001-\010\033]' "$tmp/err" || fail "control characters"; none 3
+seq -f 'FAILED many.py::t%g' 30 > "$tmp/log"; commit; red; commit; red; said "and 19 more"; none 4; commit; red; said "and 9 more"; none 5
 echo "nothing that names a test" > "$tmp/log"; commit; red; [[ ! -s $tmp/err ]] || fail "said: $(cat "$tmp/err")"
 echo 'FAILED t.py::x' > "$tmp/log"
 for rc in 75 96 124 137 143; do red; [[ ! -s $tmp/err ]] || fail "exit $rc counted"; done; rc=1
@@ -64,16 +82,17 @@ git checkout -q main; red; [[ ! -s $tmp/err ]] || fail "main counted"
 echo "ok: names of tests, no result, off and main"
 
 # A worker that cannot start leaves the test free for the next try.
-git checkout -q names; echo more >> file; git commit -qam "not on GitHub"; red; said "no worker started: "; none 1
-git push -q origin HEAD; red; none 2
+git checkout -q names; echo more >> file; git commit -qam "not on GitHub"; red; said "repairs it now"; none 5
+grep -q "push first" "$tmp/jobs/.red/failed.log" || fail "why it did not start"
+git push -q origin HEAD; red; said "repairs it now"; none 6
 echo "ok: a start that failed is tried again"
 
 # The window hears once that the worker is done.
 printf '#!/usr/bin/env bash\ncat >> "$FAKE/mail"; echo >> "$FAKE/mail"; echo "$*" >> "$FAKE/mail-to"\n' > "$tmp/helper"
-cp -r "$bin" "$tmp/bin"; cp "$tmp/helper" "$tmp/bin/fcc-cue"
+cp -r "$bin" "$tmp/bin"; cp "$tmp/helper" "$tmp/bin/fcc-cue"; export FCC_BIN_DIR="$tmp/bin"
 "$tmp/bin/fcc-worker" _server_refresh; [[ ! -e $tmp/mail ]] || fail "mail before the end"
 git clone -q "$tmp/hub.git" "$tmp/vm"; (cd "$tmp/vm" && git checkout -q "fcc-cloud/$id" 2>/dev/null || git -C "$tmp/vm" checkout -qb "fcc-cloud/$id" origin/Feat/Shop_chat
   cd "$tmp/vm" && git commit -q --allow-empty -m "FCC-CLOUD $id done" -m report && git push -q origin "HEAD:refs/heads/fcc-cloud/$id")
 for _ in 1 2 3; do "$tmp/bin/fcc-worker" _server_refresh; sleep .5; done
-[[ $(cat "$tmp/mail-to") == "send 11111111-window" ]] && grep -q "$id .*test/shop.test.ts > cart > adds one .*done" "$tmp/mail" || fail "mail: $(cat "$tmp/mail" "$tmp/mail-to" 2>&1)"
+[[ $(cat "$tmp/mail-to") == "send 11111111-window" ]] && grep -q "$id .*is over: done.*«test/shop.test.ts > cart > adds one»" "$tmp/mail" || fail "mail: $(cat "$tmp/mail" "$tmp/mail-to" 2>&1)"
 echo "ok: the window hears it once"

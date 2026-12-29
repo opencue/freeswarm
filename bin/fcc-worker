@@ -2500,7 +2500,7 @@ red_done() {  # ID STATE
   mv "$f" "$f.told" 2>/dev/null || return 0
   { read -r session; read -r dir; read -r test; } < "$f.told"
   [[ -n $session ]] || return 0
-  printf '%s\n' "The cloud worker $1 that repairs the red test $test in $dir is over: $2. Read it with: fcc-worker result $1. Read its patch, apply it with git apply, commit and run the test. Do not take it over unread." |
+  printf '%s\n' "The cloud worker $1 that repairs a red test in $dir is over: $2. Read it with: fcc-worker result $1. Read its patch, apply it with git apply, commit and run the test. Do not take it over unread. The test's name, as its output gave it: «$test»" |
     bash "$HELPERS/fcc-cue" send "$session" > /dev/null 2>&1 7>&- &
 }
 # Has the server been asked for this job for $2 seconds without an answer? Nobody asking is not silence.
@@ -3113,7 +3113,7 @@ cmd_test() {  # [-d DIR] + what fcc-cloud test takes
 }
 cmd_red() {  # [-d DIR] + what fcc-red takes
   if [[ ${1:-} == -d ]]; then cd -- "${2:-}" || exit 2; shift 2; fi
-  exec bash "$HELPERS/fcc-red" "$@"
+  exec python3 -I "$HELPERS/fcc-red" "$@"
 }
 
 cmd_help() {  # short cheatsheet; the long version is the comment at the top of this file
