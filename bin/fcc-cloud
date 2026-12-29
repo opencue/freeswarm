@@ -91,11 +91,16 @@ pull() {  # ID
 }
 
 # The state of a job, from its branch. A finished one stays as it is.
+detached() {
+  [[ -f $ROOT/$1/detach ]] &&
+    grep -aqE '^session=session_[A-Za-z0-9]+$|claude\.ai/code/session_[A-Za-z0-9]+' "$ROOT/$1/job" "$ROOT/$1/start.log" 2>/dev/null
+}
+
 refresh() {  # ID → state; 96: no answer
   local id=$1 dir=$ROOT/$1 state="" rc=0
   [[ ! -s $dir/state ]] || { cat "$dir/state"; return 0; }
   # A test is watched by its own caller, so that nobody else asks GitHub for it.
-  if [[ $(get "$id" kind) == test && ! -e $dir/detached && ${WATCHED:-} != "$id" ]]; then alive "$id" && echo running || echo lost; return 0; fi
+  if [[ $(get "$id" kind) == test && ${WATCHED:-} != "$id" ]] && ! detached "$id"; then alive "$id" && echo running || echo lost; return 0; fi
   if [[ -e $dir/queued ]]; then
     if (( $(date +%s) - $(sed -n 's/^started=//p' "$dir/job" | head -n 1) > 43200 )); then rm -f "$dir/queued"; echo lost | tee "$dir/state"; else echo queued; fi
     return 0
@@ -133,7 +138,7 @@ running_jobs() {  # [test]
     d=${d%/}
     [[ -f $d/job && ! -s $d/state && ! -e $d/queued && $(get "$(basename "$d")" kind) == "${1:-}" ]] || continue
     if [[ ${1:-} == test ]]; then
-      if [[ -e $d/detached ]]; then
+      if detached "${d##*/}"; then
         # Bound the slot even when GitHub is unreachable during every sweep.
         (( $(date +%s) <= $(get "${d##*/}" started) + $(get "${d##*/}" time) + 900 )) || continue
       else
@@ -444,7 +449,7 @@ sweep_tests() {
   for d in "$ROOT"/*/; do
     id=$(basename "$d"); [[ $id =~ $ID && $(get "$id" kind) == test ]] || continue
     alive "$id" && continue
-    if [[ -e $d/detached ]]; then
+    if detached "$id"; then
       # The remote session owns this branch. Retain the receipt for a day
       # and never interpret an absent local caller as cancellation.
       local age=$(( $(date +%s) - $(get "$id" started) ))
@@ -528,16 +533,24 @@ cmd_test() {
       else echo lost > "$dir/state"; fi   # it may still stand there: the next test tries again
       die "the job could not be pushed to GitHub"; }
   test_brief "$id" > "$dir/brief"
+  if (( detach )); then
+    # Intent alone owns nothing. launch records acceptance in start.log/job;
+    # an interrupted launch is reconciled by the next sweep, never cancelled.
+    touch "$dir/detach" || { ( cmd_clean "$id" ) >/dev/null; die "cannot retain $id"; }
+    trap 'exit 143' INT TERM HUP
+  fi
   # About three starts at a time: each needs 170 MB of this computer for some seconds. What claude leaves running must not
   # hold the place (7>&-).
   rc=0; ( flock 7; launch "$id" 7>&- ) 7>> "$ROOT/.start$((RANDOM % 3))" || rc=$?
   if (( rc )); then
+    if (( detach )) && detached "$id"; then
+      die "session accepted but receipt uncertain; inspect $id before resubmitting"
+    fi
     why_not "$id" >&2; rm -f "$dir/queued"; ( cmd_clean "$id" ) > /dev/null 2>&1
     (( rc == 75 )) && return 75; die "no cloud session was started"
   fi
   if (( detach )); then
     trap - INT TERM HUP
-    touch "$dir/detached" || die "cannot retain $id; check the session before retrying"
     printf 'detached %s %s https://claude.ai/code/%s\n' "$id" "$sha" "$(get "$id" session)" ||
       die "receipt not delivered; inspect $id before resubmitting"
     return 0

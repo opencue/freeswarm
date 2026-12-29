@@ -200,3 +200,7 @@ for pair in '0 done' '7 failed'; do
 done
 echo "ok: detached sessions outlive the caller and still count toward capacity"
 [[ -f $expired/job ]] || fail 'expired receipt lost before retention ended'
+[[ ! -s $expired/state ]] || fail 'cooldown did not skip another refresh'
+sed -i 's/^started=.*/started=1/' "$expired/job"
+run true
+soon '[[ ! -d $expired ]]' || fail 'old detached receipt never cleaned'
