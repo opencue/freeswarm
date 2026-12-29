@@ -58,6 +58,10 @@ def answer(folder, allow_empty=False):
 
 def route(spec, job, mode):
     requested = spec["route"]
+    if mode == "turbo-max":
+        if job.get("rescue") and job["step"] == "work":
+            return "auto"
+        mode = "turbo"
     if job["step"] == "review" or job.get("replace"):
         policy = "economy" if requested == "free" else mode
         if policy == "balanced" and job.get("escalate"):
@@ -212,12 +216,15 @@ def launch(path, state, specs, name):
     access = "read" if step == "review" else spec["access"]
     try:
         provider = route(spec, job, state["mode"])
-        if state["mode"] == "turbo" and provider in ("auto", "codex", "claude"):
+        mixed = (state["mode"] == "turbo-max" and provider == "auto" and access == "read"
+                 and step == "work" and not job.get("replace"))
+        exact = state["mode"] in ("turbo", "turbo-max") and provider in ("auto", "codex", "claude") and not mixed
+        if exact:
             args = turbo_account(spec, job, provider)
         else:
             args = launch_args(provider, state["mode"])
     except (ValueError, subprocess.CalledProcessError) as error:
-        if isinstance(error, ValueError) and state["mode"] == "turbo" and spec["route"] != "free":
+        if isinstance(error, ValueError) and state["mode"] in ("turbo", "turbo-max") and spec["route"] != "free":
             job.pop("route_misses", None)
             job.update(status="failed", reason="invalid subscription routing")
             print(name, step, job["reason"], flush=True)
@@ -253,7 +260,11 @@ def launch(path, state, specs, name):
     job.pop("worker", None)
     save(path, state)
     env = {**os.environ, "FCC_EXPECT_DIR_ID": spec["identity"]}
-    if state["mode"] == "turbo" and provider in ("auto", "codex", "claude"):
+    if state["mode"] == "turbo-max":
+        env["FCC_FLOW_MAX"] = "1"
+    if mixed:
+        env.update(FCC_FREE_RETRIES="0", FCC_FAST_START="1")
+    if exact:
         env["FCC_FLOW_EXACT"] = "1"
     if access == "write":
         env["FCC_FREE_RETRIES"] = "0"  # only reviewed repairs may start another writer
@@ -467,6 +478,17 @@ def dispatch(path, specs, state, slots, capacity_wait):
                 continue
             try:
                 observe(specs[name], job)
+                if (state["mode"] == "turbo-max" and job["status"] == "failed"
+                        and job["step"] == "work" and not job.get("replace")
+                        and specs[name]["route"] == "auto" and specs[name]["access"] == "read"
+                        and job.get("reason") in ("worker exit 124", "worker exit 125")):
+                    meta = metadata(ROOT / job["worker"])
+                    if (meta.get("reason") in ("stalled", "thinking", "timeout")
+                            and quality.identity(meta)[0] == "free"):
+                        retry_reads(specs, {name: job})
+                        if job["status"] == "pending":
+                            job["rescue"] = True
+                            print(name, "free read stalled; requesting subscription rescue", flush=True)
             except (ValueError, OSError, RuntimeError, KeyError, TypeError, AttributeError):
                 job.update(status="uncertain", reason="invalid or missing worker result")
             if job["status"] != "running":
@@ -512,7 +534,7 @@ def dispatch(path, specs, state, slots, capacity_wait):
             for name in missed:
                 job = jobs[name]
                 job["route_misses"] = job.get("route_misses", 0) + 1
-                if state["mode"] == "turbo" and specs[name]["route"] != "free":
+                if state["mode"] in ("turbo", "turbo-max") and specs[name]["route"] != "free":
                     now = time.monotonic()
                     deadline = waiting.get(name, (now + capacity_wait, 0))[0]
                     if now < deadline:
@@ -539,7 +561,7 @@ def main():
     parser.add_argument("action", choices=["start", "resume"])
     parser.add_argument("id")
     parser.add_argument("file", type=Path)
-    parser.add_argument("--mode", choices=["economy", "balanced", "turbo"], default="economy")
+    parser.add_argument("--mode", choices=["economy", "balanced", "turbo", "turbo-max"], default="economy")
     parser.add_argument("--jobs", type=int)
     parser.add_argument("--capacity-wait", type=int, default=120,
                         help="Turbo: seconds to wait for capacity when idle (default 120)")

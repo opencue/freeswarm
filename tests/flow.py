@@ -81,7 +81,15 @@ if prompt.startswith("fix typo"):
         {"message": {"content": [{"type":"tool_result","tool_use_id":"edit","is_error":False}]}}
     ])
 (w/"out.json").write_text(events + json.dumps(dict(type="result", result=result)))
-if prompt == "hold":
+if prompt == "repeat" and model != "a/one":
+    (w/"exit").write_text("125")
+elif prompt in ("silent", "denial", "stop", "repeat") and model == "a/one":
+    assert os.getenv("FCC_FAST_START") == "1" and os.getenv("FCC_FREE_RETRIES") == "0"
+    (w/"meta").write_text("model=a/one\nreason=stalled\n")
+    (w/"exit").write_text("126" if prompt == "denial" else "125")
+    if prompt == "stop":
+        (w/"ctl.stop").touch()
+elif prompt == "hold":
     (root/"holding").write_text(str(w))
 else:
     (w/"exit").write_text("75" if prompt == "retry" and model == "a/one" else "0")
@@ -155,6 +163,30 @@ print("ok claude7 30" if provider == "claude" or task == "translation" else "ok 
     manifest(dict(name="x", task="translate labels"))
     run("start", "translate", "--mode", "turbo", paid="yes")
     assert (root/"calls").read_text().splitlines()[-1] == "read claude7"
+    manifest(dict(name="x", task="silent"))
+    run("start", "max", "--mode", "turbo-max", paid="yes")
+    recovered = json.loads((root/".flows/max/state.json").read_text())["jobs"]["x"]
+    assert recovered["rescue"] and len(recovered["attempts"]) == 2
+    assert (root/"calls").read_text().splitlines()[-2:] == ["read a/one", "read codex:team"]
+    selector = accounts.read_text()
+    accounts.write_text('print("reserved overflow")')
+    run("start", "pause", "--mode", "turbo-max", "--capacity-wait", "0", paid="yes", rc=1)
+    accounts.write_text(selector)
+    run("resume", "pause", "--mode", "turbo-max", paid="yes")
+    assert len(json.loads((root/".flows/pause/state.json").read_text())["jobs"]["x"]["attempts"]) == 2
+    assert (root/"calls").read_text().splitlines()[-2:] == ["read a/one", "read codex:team"]
+    manifest(dict(name="x", task="repeat"))
+    run("start", "repeat", "--mode", "turbo-max", paid="yes", rc=1)
+    assert len(json.loads((root/".flows/repeat/state.json").read_text())["jobs"]["x"]["attempts"]) == 2
+    for rejected in ("denial", "stop"):
+        manifest(dict(name="x", task=rejected))
+        run("start", rejected, "--mode", "turbo-max", paid="yes", rc=1)
+        assert len(json.loads((root/(".flows/"+rejected+"/state.json")).read_text())["jobs"]["x"]["attempts"]) == 1
+    manifest(dict(name="x", task="map", route="free"))
+    run("start", "max-free", "--mode", "turbo-max")
+    manifest(dict(name="x", task="fix", access="write"))
+    run("start", "max-write", "--mode", "turbo-max", paid="yes")
+    assert (root/"calls").read_text().splitlines()[-2:] == ["write codex:team", "read claude7"]
     manifest(dict(name="recover", task="lost"), dict(name="next", task="map"))
     run("start", "lost", "--jobs", "1")
     assert len(json.loads((root/".flows/lost/state.json").read_text())["jobs"]["recover"]["attempts"]) == 1

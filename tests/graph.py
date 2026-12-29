@@ -36,7 +36,13 @@ with tempfile.TemporaryDirectory() as tmp:
 
     for manifest in (None, {}, {"jobs": []}, {"jobs": "x"}, {"jobs": [job("x")], "check": "no"}):
         reject(manifest)
+    split = validate({"jobs": [job("audit", task=["inspect", "count"]), job("end", after=["audit"])]}, root)
+    assert split["end"]["after"] == ["audit-1", "audit-2"]
+    assert ready(split, states(split, **{"audit-1": "done"})) == ["audit-2"]
+    reject({"jobs": [job("audit", task=["a", "b"]), job("audit-1")]})
     for invalid in (
+        job("x", task=["task"]), job("x", task=["a", "a"]), job("x", task=["a", "b"], route="free"),
+        job("x", task=["a", "b"], access="write", files=["README.md"]),
         None, {"name": "a"}, {"task": "x"}, job("x", task=" "), job("x", task="a\0b"),
         job("../x"), job("-a"), job("x" * 33), job("x", check="anything"), job("x", dir="missing"),
         job("x", dir="file"), job("x", dir="." + "\n"), job("x", after="a"), job("x", after=[[]]),
