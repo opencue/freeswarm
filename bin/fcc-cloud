@@ -109,7 +109,7 @@ launch() {  # ID → 0 started, 75 later, 1 refused
     pid=$!
     # A folder this account has never opened: claude asks whether to trust it. That is for its owner to answer.
     while kill -0 "$pid" 2>/dev/null; do
-      if grep -aqE 'trust.{1,12}this.{1,12}folder' "$dir/start.log"; then
+      if grep -aqE 'trust.{1,12}this.{1,12}(folder|repository)' "$dir/start.log"; then
         kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
         echo "claude does not trust this folder yet: open claude once in $PWD, say yes, then start the row again" > "$dir/start.log"
         return 1

@@ -21,7 +21,7 @@ cat > "$tmp/claude" <<'STUB'
 if [ "$1" = -p ]; then echo "$*" >> "$FAKE/messages"; echo '{"ok": true}'; exit; fi
 [ -t 1 ] || { echo "Error: --cloud requires an interactive terminal."; exit 1; }
 [ -z "${ANTHROPIC_API_KEY:-}" ] || { echo "a key reached the session"; exit 1; }
-[ ! -e "$FAKE/asks" ] || { printf 'No, exit\n Yes, I trust this folder\n'; exec sleep 77; }
+[ ! -e "$FAKE/asks" ] || { printf 'No, exit\n Yes, I trust this repository\n'; exec sleep 77; }
 [ ! -e "$FAKE/full" ] || { echo "no memory"; exit 75; }
 [ ! -e "$FAKE/refuse" ] || { echo "Error: not signed in"; exit 1; }
 printf '%s\n' "$*" >> "$FAKE/briefs"; echo "${CLAUDE_CONFIG_DIR:-default}" >> "$FAKE/accounts"
