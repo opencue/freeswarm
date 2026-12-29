@@ -169,6 +169,18 @@ soon '[[ ! -d /var/tmp/fcc-cloud/$id ]]' || fail "it goes on in the cloud"
 touch "$tmp/go-on"; sleep 1; [[ ! -e $tmp/ended && -z $(tests) ]] || fail "the session brought the branch back, or the command went on"
 echo "ok: places, and a stopped test"
 
+# The machine of a running test is gone: its caller does not wait until the time of the test is over.
+close_hosts
+export FCC_CLOUD_MACHINE_BEAT=1
+"$worker" test 'sleep 60' > /dev/null 2> "$tmp/gone.err" & pid=$!
+soon 'grep -q "has begun there" "$tmp/gone.err"' || fail "it did not start: $(cat "$tmp/gone.err")"
+sleep 6; kill -0 "$pid" || fail "a living machine was given up: $(cat "$tmp/gone.err")"
+for p in $(pgrep -f '^bash run.sh go$'); do [[ $(readlink "/proc/$p/cwd") != "$tmp"/vm.* ]] || kill -9 "$p"; done
+before=$SECONDS rc=0; wait "$pid" || rc=$?
+[[ $rc == 96 ]] && (( SECONDS - before < 20 )) && grep -q 'no answer from' "$tmp/gone.err" || fail "a dead machine: $rc after $((SECONDS - before)) s"
+unset FCC_CLOUD_MACHINE_BEAT; run true; [[ $rc == 0 ]] || fail "after a dead machine: $rc $(cat "$tmp/err")"
+echo "ok: a machine without a sign of life"
+
 # Its branch is deleted by somebody: nothing can come any more, so the caller does not wait until its time is over.
 for word in 'has begun there' 'runs in https'; do   # also before anything was heard from it
   : > "$tmp/gone.err"; "$worker" test 'sleep 60' > /dev/null 2> "$tmp/gone.err" & pid=$!
@@ -213,12 +225,12 @@ close_hosts
 soon '[[ -z $(ls "$FCC_WORKER_DIR/.cloud") ]]' || fail "a record stays"
 touch "$tmp/silent"; "$worker" test true > /dev/null 2>&1 & pid=$!
 for _ in $(seq 50); do ! grep -qs '^session=' "$FCC_WORKER_DIR"/.cloud/*-test-*/job || break; sleep .2; done; kill -9 "$pid"; wait "$pid" 2>/dev/null || true
-rm "$tmp/silent"; FCC_CLOUD_TEST_WARM=2 FCC_CLOUD_TESTS=1 run 'echo free'; [[ $rc == 0 ]] && soon 'only_hosts' || fail "a dead caller holds its place: $rc $(cat "$tmp/err")"
+rm "$tmp/silent"; FCC_CLOUD_TEST_WAIT=5 FCC_CLOUD_TESTS=1 run 'echo free'; [[ $rc == 0 ]] && soon 'only_hosts' || fail "a dead caller holds its place: $rc $(cat "$tmp/err")"
 close_hosts
 git clone -q "$tmp/hub.git" "$tmp/gone"; touch "$tmp/silent"; "$worker" test -d "$tmp/gone" true > /dev/null 2>&1 & pid=$!
 for _ in $(seq 50); do ! grep -qs '^session=' "$FCC_WORKER_DIR"/.cloud/*-test-*/job || break; sleep .2; done; kill -9 "$pid"; wait "$pid" 2>/dev/null || true
 sed -i "s/^caller=.*/caller=$$/" "$FCC_WORKER_DIR"/.cloud/*-test-*/job   # its number belongs to another program now
-rm "$tmp/silent"; rm -rf "$tmp/gone"; FCC_CLOUD_TEST_WARM=2 FCC_CLOUD_TESTS=1 run 'echo free'; [[ $rc == 0 ]] && soon 'only_hosts' || fail "a clone that is gone: $rc $(branches) $(cat "$tmp/err")"
+rm "$tmp/silent"; rm -rf "$tmp/gone"; FCC_CLOUD_TEST_WAIT=5 FCC_CLOUD_TESTS=1 run 'echo free'; [[ $rc == 0 ]] && soon 'only_hosts' || fail "a clone that is gone: $rc $(branches) $(cat "$tmp/err")"
 # Killed during the start: its branch may still arrive, so its record stays for a while, without a place.
 early=$FCC_WORKER_DIR/.cloud/0101-000000-test-0001; mkdir -p "$early"
 printf 'kind=test\ncaller=1\nsince=0\nurl=%s\nstore=%s\nstarted=%s\n' "$tmp/hub.git" "$tmp/gone" "$(date +%s)" > "$early/job"

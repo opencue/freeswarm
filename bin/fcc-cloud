@@ -322,7 +322,7 @@ if timeout 600 git fetch -q origin "$sha" && git checkout -q --detach "$sha"; th
   ! gone || exit 1
   end=$((SECONDS + secs))
   if (( isolated )); then
-    runner=(unshare --mount --pid --fork --kill-child --mount-proc bash -c 'mount --bind "$1" /tmp && export TMPDIR=/tmp && exec bash -c "$2"' bash "$work/tmp" "$cmd")
+    runner=(unshare --mount --pid --fork --kill-child --mount-proc bash -c 'mount --bind "$1" /tmp && export TMPDIR=/tmp || exit 96; bash -c "$2"; exit $?' bash "$work/tmp" "$cmd")
   else runner=(bash -c "$cmd"); fi
   setsid "${runner[@]}" < /dev/null & run=$!
   ( while :; do   # its time is over, or the caller has gone and taken the branch with him
@@ -351,7 +351,7 @@ SCRIPT
 }
 
 host_script() {
-  printf '#!/usr/bin/env bash\nhost=%q idle=%q life=%q\n' "$1" "$idle" "$life"
+  printf '#!/usr/bin/env bash\nhost=%q idle=%q life=%q every=%q\n' "$1" "$idle" "$life" "${FCC_CLOUD_MACHINE_BEAT:-120}"
   cat <<'SCRIPT'
 home=/var/tmp/fcc-cloud/$host
 if [[ $1 != go ]]; then
@@ -370,7 +370,14 @@ repo=$(git rev-parse --absolute-git-dir) || exit 1
 isolated=0
 unshare --mount --pid --fork --kill-child --mount-proc true && isolated=1
 declare -A seen jobs
-count=0 last=0 start=0
+count=0 last=0 start=0 beat=0 own=$(git rev-parse HEAD)
+# The callers see by a new commit on this branch that the machine is still there.
+pulse() {
+  local new
+  beat=$SECONDS
+  new=$(git -c user.name=fcc-cloud -c user.email=fcc-cloud@localhost commit-tree "$own^{tree}" -p "$own" -m "FCC-CLOUD $host open") &&
+    timeout 30 git push -q --no-verify --force-with-lease="refs/heads/fcc-cloud/$host:$own" origin "$new:refs/heads/fcc-cloud/$host" && own=$new
+}
 prepare() (
   mkdir -m 700 "$work" && cd "$work" && mkdir tmp && chmod 1777 tmp &&
     git init -q tree && cd tree && cp "$repo/config" .git/config &&
@@ -388,6 +395,7 @@ while :; do
     kill -0 "${jobs[$id]}" 2>/dev/null || { unset 'jobs[$id]'; last=$SECONDS; }
   done
   busy=${#jobs[@]}
+  (( SECONDS - beat < every )) || pulse
   (( busy || (SECONDS < life && SECONDS - last < idle) )) || break
   refs=$(timeout 30 git ls-remote origin "refs/heads/fcc-cloud/$host" "refs/heads/fcc-cloud/*-test-*-${host##*-}") || { sleep 3; continue; }
   grep -qF $'\t'"refs/heads/fcc-cloud/$host" <<< "$refs" || break
@@ -464,44 +472,35 @@ arriving() {
     (( $(date +%s) - $(get "$1" started) <= grace ))
 }
 
-# Count living callers once, then ask each repository once about all its machines.
-sweep_tests() {
-  local d id h remote refs age quiet now
-  local -A heads=()
+# Who runs where, from the records on this computer alone: it is read under the lock, where nobody may wait for GitHub.
+# A machine whose door is closed gets `state`: its tests end there, no new one comes.
+look() {
+  local d id h now
   now=$(date +%s) open=0 tests=0
-  for d in "$ROOT"/*-test-*/job; do
-    [[ -f $d ]] || continue
-    id=${d%/*}; id=${id##*/}
-    [[ $id =~ $ID && $(get "$id" kind) == test ]] || continue
-    if alive "$id"; then
-      h=$(get "$id" host)
-      [[ -z $h ]] || load[$h]=$(( ${load[$h]:-0} + 1 ))
-      [[ -s ${d%/*}/state ]] || ((++tests))
-    elif ! arriving "$id"; then
-      ( cmd_clean "$id" ) > /dev/null 2>&1 || echo lost > "${d%/*}/state"
-    fi
+  for d in "$ROOT"/*-test-*/; do
+    id=$(basename "$d"); [[ $id =~ $ID && $(get "$id" kind) == test ]] && alive "$id" || continue
+    h=$(get "$id" host); [[ -z $h ]] || load[$h]=$(( ${load[$h]:-0} + 1 ))
+    [[ -s $d/state ]] || tests=$((tests + 1))
   done
-  for d in "$ROOT"/*-host-*; do
-    id=${d##*/}
-    [[ $id =~ $ID && $(get "$id" kind) == host ]] || continue
-    remote=$(get "$id" url)
-    if [[ ! ${heads[$remote]+set} ]]; then
-      heads[$remote]=$(timeout 30 git ls-remote "$remote" 'refs/heads/fcc-cloud/*-host-*' 2>/dev/null) || heads[$remote]=unknown
-    fi
-    refs=${heads[$remote]}
-    age=$((now - $(get "$id" started)))
-    quiet=$((now - $(stat -c %Y "$d/last" 2>/dev/null || get "$id" started)))
-    if [[ -s $d/state ]] || (( age >= $(get "$id" life) - 120 )) ||
-       (( ! ${load[$id]:-0} && quiet >= $(get "$id" idle) - 120 )) ||
-       { ! arriving "$id" && [[ -z $(get "$id" session) || ( $refs != unknown && $refs != *"refs/heads/fcc-cloud/$id"* ) ]]; }; then
-      if (( ! ${load[$id]:-0} )); then
-        ( cmd_clean "$id" ) > /dev/null 2>&1
-        continue
-      fi
-      echo lost > "$d/state"
-    fi
-    ((++open))
-    machines+=("$id")
+  for d in "$ROOT"/*-host-*/; do
+    id=$(basename "$d"); [[ $id =~ $ID && $(get "$id" kind) == host ]] || continue
+    if (( now - $(get "$id" started) >= $(get "$id" life) - 120 )) || { [[ -z $(get "$id" session) ]] && ! arriving "$id"; } ||
+      (( ! ${load[$id]:-0} && now - $(stat -c %Y "$d/last" 2>/dev/null || get "$id" started) >= $(get "$id" idle) - 120 )); then echo lost > "$d/state"; fi
+    [[ -s $d/state ]] || machines+=("$id")
+    [[ -s $d/state && -z ${load[$id]:-} ]] || open=$((open + 1))
+  done
+}
+
+# Tests whose caller is gone, however it ended, and closed machines go together with their branches.
+sweep_tests() {
+  local d id
+  for d in "$ROOT"/*/; do
+    id=$(basename "$d"); [[ $id =~ $ID ]] || continue
+    case $(get "$id" kind) in
+      test) alive "$id" || arriving "$id" || ( cmd_clean "$id" ) > /dev/null 2>&1 ||
+        echo lost 2>/dev/null > "$d/state" ;;   # GitHub or the clone does not answer: it holds no place, and is tried again next time
+      host) [[ ! -s $d/state ]] || ( cmd_clean "$id" ) > /dev/null 2>&1 ;;
+    esac
   done
 }
 
@@ -516,7 +515,7 @@ day_limit() {
 # A test does not stand in the line of the jobs: its caller waits elsewhere too, or comes back.
 take_test() (  # attempt → test host new
   flock 9 || exit 96
-  sweep_tests
+  look
   max=${FCC_CLOUD_TESTS:-25}; [[ $max =~ ^[1-9][0-9]*$ ]] || max=25
   (( tests < max )) || { echo "[fcc-cloud] no place now: $max tests run already" >&2; exit 75; }
   day=$(day_limit) book=$ROOT/.tests-$(date +%F)
@@ -535,7 +534,7 @@ take_test() (  # attempt → test host new
     elif (( ! n )); then spare=$h; fi
   done
   if [[ -z $host ]] || (( least >= 2 && open < limit )); then
-    (( open < limit )) || { [[ -n $spare ]] && ( cmd_clean "$spare" ) > /dev/null 2>&1; } ||
+    (( open < limit )) || { [[ -n $spare ]] && echo lost > "$ROOT/$spare/state"; } ||
       { echo "[fcc-cloud] no place now: $open machines open" >&2; exit 75; }
     new=1
     while :; do
@@ -594,7 +593,7 @@ cmd_test() {
   local NO_RESULT=96 want="" secs=1800 url sha id dir job="" state rc told store nap="" begun=""
   local -A load=()
   local -a machines=()
-  local host new choice attempt session config model=${FCC_CLOUD_TEST_MODEL:-haiku} idle=${FCC_CLOUD_MACHINE_IDLE:-600} life=${FCC_CLOUD_MACHINE_LIFE:-3000}
+  local host new choice attempt session config asked seen sign model=${FCC_CLOUD_TEST_MODEL:-haiku} idle=${FCC_CLOUD_MACHINE_IDLE:-600} life=${FCC_CLOUD_MACHINE_LIFE:-3000}
   [[ $idle =~ ^[1-9][0-9]*$ ]] || idle=600
   [[ $life =~ ^[1-9][0-9]*$ ]] || life=3000
   if [[ ${1:-} == --day && $# -le 2 && ${2:-0} =~ ^[0-9]{1,6}$ ]]; then
@@ -603,10 +602,11 @@ cmd_test() {
     dir=$ROOT/.tests-$(date +%F) told=0
     [[ ! -e $dir ]] || told=$(wc -l < "$dir" 2>/dev/null) || die "cannot count the tests of today in $dir"
     mkdir -p "$ROOT" || return 96
-    ( flock 9; sweep_tests
+    ( flock 9; look
       echo "$told of $(day_limit) tests started today"
       echo "$open machines open, $tests tests on them"
     ) 9>> "$ROOT/.lock"
+    sweep_tests > /dev/null 2>&1
     return
   fi
   while [[ ${1:-} == -[st] && -n ${2:-} ]]; do
@@ -623,6 +623,7 @@ cmd_test() {
   config=${notes##*$'\n'}; notes=${notes%"$config"}
   for attempt in 0 1 2 3; do
     choice=$(take_test "$attempt") || return $?
+    (( attempt )) || sweep_tests > /dev/null 2>&1 < /dev/null &   # beside the test: a GitHub that is slow for others does not hold it up
     read -r id host new <<< "$choice"
     dir=$ROOT/$id; export FCC_CLOUD_OWN=$id
     trap 'trap "" INT TERM HUP; [[ -z $nap ]] || kill "$nap" 2>/dev/null; setsid -f bash -c '"'"'for _ in 1 2 3; do ! bash "$0" clean "$1" || break; sleep 3; done'"'"' "$0" "$id" > /dev/null 2>&1 < /dev/null; exit 143' INT TERM HUP
@@ -645,24 +646,29 @@ cmd_test() {
       die "no cloud session was started"
     fi
     echo "session=$session" >> "$dir/job"
-    SECONDS=0 WATCHED=$id begun=""
+    SECONDS=0 WATCHED=$id begun="" asked=0 seen=0 sign=""
     echo "[fcc-cloud] ${sha:0:12} runs in https://claude.ai/code/$session" >&2
     [[ -z $notes ]] || { printf '%s' "$notes" >&2; notes=""; }
     while :; do
       state=$(refresh "$id")
       [[ -f $dir/job ]] || return 96
       if [[ -z $begun && -n $(git --git-dir="$store" log -1 --no-show-signature --format=%P "refs/fcc-cloud/$id" 2>/dev/null) ]]; then
-        begun=1; touch "$dir/begun"; echo "[fcc-cloud] ${sha:0:12} has begun there" >&2
+        begun=1; touch "$dir/begun" "$ROOT/$host/up"; echo "[fcc-cloud] ${sha:0:12} has begun there" >&2
       fi
       [[ $state == running ]] || break 2
+      # A machine without a sign of life for minutes is gone, and its tests with it.
+      if [[ -n $begun ]] && (( SECONDS - asked >= ${FCC_CLOUD_MACHINE_BEAT:-120} / 2 )); then
+        asked=$SECONDS
+        if told=$(timeout 30 git ls-remote "$url" "refs/heads/fcc-cloud/$host" 2>/dev/null) && [[ $told != "$sign" ]]; then sign=$told seen=$SECONDS; fi
+        (( SECONDS - seen < 4 * ${FCC_CLOUD_MACHINE_BEAT:-120} )) || { state=lost; echo lost > "$ROOT/$host/state"; break 2; }
+      fi
       if [[ -z $begun ]] && { (( SECONDS >= ${FCC_CLOUD_TEST_WAIT:-420} )) ||
-          { (( ! new && SECONDS >= ${FCC_CLOUD_TEST_WARM:-45} )) && ! busy_elsewhere; }; }; then
+          { [[ -e $ROOT/$host/up ]] && (( SECONDS >= ${FCC_CLOUD_TEST_WARM:-45} )) && ! busy_elsewhere; }; }; then
         # The lease and the machine's started push race. Only one can win.
         if withdraw; then
           echo lost > "$ROOT/$host/state"
-          timeout 30 git push -q --no-verify --force-with-lease="refs/heads/fcc-cloud/$host:$(get "$host" job)" "$url" ":refs/heads/fcc-cloud/$host" 2>/dev/null
+          ( FCC_CLOUD_OWN=""; cmd_clean "$host" ) > /dev/null 2>&1
           (( attempt < 3 )) && continue 2
-          ( flock 9; sweep_tests ) 9>> "$ROOT/.lock" > /dev/null 2>&1
           die "no answer from https://claude.ai/code/$session: no result"
         fi
         # If it began meanwhile, stay with it.
@@ -684,7 +690,7 @@ cmd_test() {
     git --git-dir="$store" cat-file blob "refs/fcc-cloud/$id:log" 2>/dev/null | LC_ALL=C tr -d '\000-\010\013-\037\177'
     rc=96; echo "[fcc-cloud] no answer from https://claude.ai/code/$(get "$id" session): no result" >&2
   fi
-  touch "$ROOT/$host/last"
+  [[ ! -d $ROOT/$host ]] || touch "$ROOT/$host/last"
   ( cmd_clean "$id" ) > /dev/null   # what could not be deleted is said, and the next test tries again
   return "$rc"
 }
