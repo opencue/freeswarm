@@ -298,14 +298,18 @@ def pick(kind):
 
 def overflow():
     # Serialize only the turn, never account probes or worker lifetimes.
-    with (ROOT / ".overflow-turn").open("a+") as turn:
-        fcntl.flock(turn, fcntl.LOCK_EX)
-        turn.seek(0)
-        first, second = "codex:auto", "claude-auto"
-        if turn.read() == second:
+    first, second = "codex:auto", "claude-auto"
+    marker = ROOT / ".overflow-claude-next"
+    fd = os.open(ROOT, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            marker.touch(exist_ok=False)
+        except FileExistsError:
+            marker.unlink()
             first, second = second, first
-        turn.truncate(0)
-        turn.write(second)
+    finally:
+        os.close(fd)
     result = pick(first)
     return result if result.startswith("ok ") else pick(second)
 
