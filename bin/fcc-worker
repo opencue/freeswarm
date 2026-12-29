@@ -3369,11 +3369,10 @@ print(summary if len(summary) <= 240 else summary[:239] + "…")
 PY
 }
 
-# Mixed swarm from a task file. Every line is validated first, so a typo launches nothing.
 # A project may want to look at a swarm's work before it is merged: its scripts/after-swarm.sh gets the ids of the cloud and
 # server workers that may write, once per repository, right after the start. It returns at once and waits by itself.
 after_swarm() {  # ID...
-  local id dir top store said
+  local id dir top store log
   local -A hook=() jobs=()
   for id in "$@"; do
     [[ -n $id ]] && is_server_job "$id" && [[ $(server_get "$id" access) == write ]] || continue
@@ -3383,13 +3382,15 @@ after_swarm() {  # ID...
     [[ -n ${hook[$store]:-} || ! -f $top/scripts/after-swarm.sh ]] || hook[$store]=$top/scripts/after-swarm.sh
   done
   for store in "${!hook[@]}"; do
-    # Never a reason for the swarm itself to fail.
+    # Never a reason for the swarm itself to fail. A file, not a pipe: the waiter it leaves behind may keep its output open.
+    log=$(mktemp) || continue
     # shellcheck disable=SC2086
-    said=$(timeout 20 bash "${hook[$store]}" ${jobs[$store]} < /dev/null 2>&1) || said="after-swarm.sh failed: $said"
-    [[ -z $said ]] || printf '%s\n' "$said" >&2
+    timeout -k 5 20 bash "${hook[$store]}" ${jobs[$store]} < /dev/null > "$log" 2>&1 || printf 'after-swarm.sh failed\n' >&2
+    cat -- "$log" >&2; rm -f -- "$log"
   done
 }
 
+# Mixed swarm from a task file. Every line is validated first, so a typo launches nothing.
 cmd_swarm() {
   local plan=0
   local OPTIND=1 file="" timeout=900 wait_flag=0 check="" opt lean=0 takeover="" rules=1
