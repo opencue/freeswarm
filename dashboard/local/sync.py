@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 
 from workers import CONFIG, controls, details, dispatch, metadata, worker_status
+from lanes import snapshot, lane_rows, in_checkout
 
 WORKERS = Path.home() / ".fcc/workers"
 CACHE = Path.home() / ".local/state/swarm-board/sync.json"
@@ -24,14 +25,35 @@ Row = dict[str, object]
 targets: dict[str, tuple[Path, list[str]]] = {}
 
 
-def pull_requests() -> list[Row]:
+def pull_requests(previous: dict[str, Row]) -> tuple[list[Row], list[str]]:
     fields = " ".join(f"pr{n}:pullRequest(number:{n}){{state}}" for n in PRS)
-    if not PRS:
-        return []
+    lanes = config.get("lanes")
+    if not PRS and not lanes:
+        return [], []
     repo_name = config["repo"]
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo_name):
         raise ValueError("Invalid repo")
     owner, name = repo_name.split("/")
+    roots = []
+    if lanes:
+        roots, counts = snapshot(Path(lanes["root"]), repo_name)
+        tracked = {
+            r["pr"]
+            for k, r in previous.items()
+            if k.startswith("gx-")
+            and r.get("repo") == repo_name
+            and r.get("pr")
+            and r["status"] == "review"
+        }
+        info = "{number headRefName isCrossRepository state}"
+        fields += (
+            " open:pullRequests(first:100,states:OPEN,orderBy:{field:UPDATED_AT,direction:DESC}){nodes"
+            + info
+            + "}"
+        )
+        fields += "".join(
+            f" tracked{n}:pullRequest(number:{n})" + info for n in tracked
+        )
     query = '{repository(owner:"' + owner + '",name:"' + name + '"){' + fields + "}}"
     response = subprocess.run(
         ["gh", "api", "graphql", "-f", f"query={query}"],
@@ -41,7 +63,7 @@ def pull_requests() -> list[Row]:
     )
     repo = json.loads(response.stdout)["data"]["repository"]
     states = {"OPEN": "review", "CLOSED": "blocked", "MERGED": "done"}
-    return [
+    rows = [
         dict(
             id=f"pr-{n}",
             run=config.get("run", repo_name),
@@ -55,9 +77,21 @@ def pull_requests() -> list[Row]:
         )
         for n, (agent, title, note) in PRS.items()
     ]
+    if lanes:
+        pulls = [repo[f"tracked{n}"] for n in tracked] + repo["open"]["nodes"]
+        rows.extend(
+            lane_rows(
+                repo_name,
+                lanes["run"],
+                counts,
+                [p for p in pulls if p and p["number"] not in PRS],
+                previous,
+            )
+        )
+    return rows, roots
 
 
-def worker_rows(previous: dict[str, Row], since: int) -> list[Row]:
+def worker_rows(previous: dict[str, Row], since: int, roots: list[str]) -> list[Row]:
     active = {
         k: v
         for k, v in previous.items()
@@ -105,10 +139,14 @@ def worker_rows(previous: dict[str, Row], since: int) -> list[Row]:
                 if extra["project"] != "FCC" and re.fullmatch(r"[\w .-]{1,60}", name)
                 else "Helyi ügynökfeladat"
             )
+            run = f"FreeSwarm · {group}"
+            if config.get("lanes") and in_checkout(fields.get("dir", ""), roots):
+                run = config["lanes"]["run"]
+                extra["project"] = config["repo"]
             rows.append(
                 dict(
                     id=key,
-                    run=f"FreeSwarm · {group}",
+                    run=run,
                     agent=f"FCC · {key[-6:]}",
                     title=title,
                     status=status,
@@ -151,21 +189,35 @@ def main() -> None:
         config_file.exists() and config_file.stat().st_mtime > state.get("since", 0)
     ):
         try:
-            prs = pull_requests()
-            rows = [r for r in rows if not r["id"].startswith("pr-")] + prs
+            prs, roots = pull_requests(previous | state.get("pending", {}))
+            state["roots"] = roots
+            rows = [
+                r
+                for r in rows
+                if not r["id"].startswith(("pr-", "gx-"))
+                or r["status"] in ("done", "blocked")
+            ] + prs
             state["github"] = now + (
-                86400 if all(r["status"] == "done" for r in prs) else 180
+                90
+                if config.get("lanes")
+                else 86400
+                if all(r["status"] == "done" for r in prs)
+                else 180
             )
         except (OSError, subprocess.SubprocessError, KeyError, TypeError, ValueError):
             print("GitHub nem elérhető, a korábbi állapot megmarad.", file=sys.stderr)
             state["github"] = now + 90
     targets.clear()
     try:
-        rows.extend(worker_rows(previous | state.get("pending", {}), since))
+        rows.extend(
+            worker_rows(
+                previous | state.get("pending", {}), since, state.get("roots", [])
+            )
+        )
     except OSError:
         targets.clear()
         print("A helyi FreeSwarm-állapot nem elérhető.", file=sys.stderr)
-        rows = [row for row in rows if row["id"].startswith("pr-")]
+        rows = [row for row in rows if row["id"].startswith(("pr-", "gx-"))]
         rows.extend(
             row
             for key, row in (previous | state.get("pending", {})).items()
@@ -195,7 +247,11 @@ def main() -> None:
     for row in confirmed:
         previous[row["id"]] = pending.pop(row["id"])
     keep = {row["id"] for row in rows}
-    saved = {k: row for k, row in previous.items() if k.startswith("pr-") or k in keep}
+    saved = {
+        k: row
+        for k, row in previous.items()
+        if k.startswith(("pr-", "gx-")) or k in keep
+    }
     state.update(
         rows=saved, since=now, pending=pending, rejected=rejected, retry=not retry
     )
