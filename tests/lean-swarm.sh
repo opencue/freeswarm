@@ -137,6 +137,87 @@ bin/fcc-worker swarm --lean -f "$HOME/tasks" > "$tmp/summary"
 tail -2 "$HOME/received" | cmp - "$tmp/brief"
 grep -q ' done check=- | read ok' "$tmp/summary"
 [[ ! -e $HOME/regular-read ]]
+
+# Planner dispatch: no real account, no network. A busy free slot is not a
+# failed attempt and must never enqueue or start the free client first.
+(
+  export FCC_CODEX_BIN="$tmp/paid-codex"
+  cat > "$tmp/fcc-accounts" <<'PY'
+import os, sys
+cmd, account = sys.argv[1:]
+if cmd == "pick":
+    assert account in ("codex:auto", "claude-auto")
+    selected = "claude2" if account == "claude-auto" else "codex:fake"
+    print(f"full {account} 1" if os.getenv("NO_PLAN") else f"ok {selected} 1")
+elif cmd == "home":
+    assert account in ("codex:fake", "claude2")
+    print(os.environ["HOME"])
+else:
+    assert cmd == "check"
+PY
+  cat > "$FCC_CODEX_BIN" <<'FAKE'
+#!/usr/bin/env bash
+set -eu
+[[ $CODEX_HOME == "$HOME" && $* == *"-s read-only"* ]]
+cat >/dev/null
+echo codex >> "$HOME/paid-starts"
+echo '{"type":"item.completed","item":{"type":"command_execution","command":"ls"}}'
+echo '{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}'
+echo '{"type":"turn.completed"}'
+FAKE
+  chmod +x "$FCC_CODEX_BIN"
+  echo "auto | lookup | $tmp/read | read | Find the heading" > "$tmp/planned"
+  if bin/fcc-worker swarm --lean -f "$tmp/planned"; then exit 1; fi
+  if bin/fcc-worker swarm --plan -F off -f "$tmp/planned"; then exit 1; fi
+  bin/codex-free-swarm --plan "$tmp/planned"
+  [[ ! -e $HOME/paid-starts ]]
+  mkdir -p "$HOME/.config/freeswarm"
+  echo enabled > "$HOME/.config/freeswarm/planner"
+  echo "auto | hard | $tmp/read | read | Investigate race conditions" > "$tmp/planned"
+  if bin/codex-free-swarm --lean "$tmp/planned"; then exit 1; fi
+  bin/codex-free-swarm "$tmp/planned"
+  rm "$HOME/.config/freeswarm/planner"
+  [[ $(wc -l < "$HOME/paid-starts") == 1 ]]
+  mkdir "$FCC_WORKER_DIR/busy"
+  echo $$ > "$FCC_WORKER_DIR/busy/pid"
+  touch "$FCC_WORKER_DIR/busy/active" "$FCC_WORKER_DIR/busy/meta"
+  echo "simple | overflow | $tmp/read | read | Find the heading" > "$tmp/planned"
+  export FCC_MAX_ACTIVE=1
+  timeout 30 bin/codex-free-swarm --plan "$tmp/planned"
+  grep -qx planned_route=codex "$FCC_WORKER_DIR"/*-overflow-*/meta
+  rc=0
+  NO_PLAN=1 timeout 30 bin/codex-free-swarm --plan "$tmp/planned" || rc=$?
+  [[ $rc == 1 && $(wc -l < "$HOME/paid-starts") == 2 ]]
+  rm "$FCC_WORKER_DIR/busy/active"
+  # A failure after a free launch must not cause paid replay.
+  echo "simple | refused | $tmp/denied | read | Inspect" > "$tmp/planned"
+  if FCC_CLAUDE_BIN=/bin/false bin/codex-free-swarm --plan "$tmp/planned"; then exit 1; fi
+  if grep -qx phase=claude "$FCC_WORKER_DIR"/*-refused-*/meta; then exit 1; fi
+  [[ $(wc -l < "$HOME/paid-starts") == 2 ]]
+  mkdir "$tmp/offline"
+  ln -s /bin/false "$tmp/offline/systemctl"
+  ln -s /bin/false "$tmp/offline/curl"
+  echo "simple | offline | $tmp/read | read | Inspect" > "$tmp/planned"
+  PATH="$tmp/offline:$PATH" bin/codex-free-swarm --plan "$tmp/planned"
+  grep -qx takeover=off "$FCC_WORKER_DIR"/*-offline-*/meta
+  grep -qx planned_route=codex "$FCC_WORKER_DIR"/*-offline-*/meta
+  [[ $(wc -l < "$HOME/paid-starts") == 3 ]]
+  # Deliberately fail both design jobs before any screenshots or reviewer.
+  export FCC_CLAUDE_BIN="$tmp/paid-claude"
+  cat > "$FCC_CLAUDE_BIN" <<'FAKE'
+#!/usr/bin/env bash
+read -r request
+[[ $CLAUDE_CONFIG_DIR == "$HOME" && -z ${ANTHROPIC_API_KEY:-} ]] || exit 2
+echo claude >> "$HOME/visual-starts"
+exit 1
+FAKE
+  chmod +x "$FCC_CLAUDE_BIN"
+  printf 'visual | inspectui | %s | read | inspect\nauto | designui | %s | write | redesign the landing page\n' "$tmp/read" "$tmp/write" > "$tmp/planned"
+  if bin/codex-free-swarm --plan "$tmp/planned"; then exit 1; fi
+  grep -qx kind=planned-design "$FCC_WORKER_DIR"/*-designui-*/meta
+  grep -qx kind=planned "$FCC_WORKER_DIR"/*-inspectui-*/meta
+  [[ $(wc -l < "$HOME/visual-starts") == 2 && $(wc -l < "$HOME/paid-starts") == 3 ]]
+)
 bin/fcc-worker swarm -F off -w -f "$HOME/tasks" > "$tmp/summary"
 [[ -e $HOME/regular-read ]]
 

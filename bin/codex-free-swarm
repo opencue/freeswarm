@@ -2,16 +2,26 @@
 # One persistent HUD per Codex pane and thread. Batch lifetime is independent.
 set -euo pipefail
 usage() {
-  echo 'usage: codex-free-swarm [-c CMD] TASKS_FILE | hud [open|status|close|history|stats|usage]' >&2
+  echo 'usage: codex-free-swarm [--plan|--lean] [-c CMD] TASKS_FILE | hud [open|status|close|history|stats|usage]' >&2
   exit 2
 }
 action=batch
+policy=--lean
 extra=()
 if [[ ${1:-} == hud ]]; then
   (( $# <= 2 )) || usage
   action=${2:-open}
   case $action in open|status|close|history|stats|usage) ;; *) usage ;; esac
 else
+  case ${1:-} in
+    --plan|--lean) policy=$1; shift ;;
+    *)
+      # Only the owner's opt-in outside the checkout can change the default.
+      pref="$HOME/.config/freeswarm/planner"
+      if [[ -f $pref && ! -L $pref && -O $pref && -r $pref && $(<"$pref") == enabled ]]; then
+        policy=--plan
+      fi ;;
+  esac
   if [[ ${1:-} == -c && -n ${2:-} ]]; then extra=(-c "$2"); shift 2; fi
   [[ $# == 1 && -f $1 ]] || usage
   file=$1
@@ -188,7 +198,7 @@ export FCC_HUD_WAVE="$$-$(date +%s)"
 if monitor=$(hud); then
   export FCC_HUD_READY=1
   result=0
-  "$worker" swarm --lean -f "$file" "${extra[@]}" <&0 &
+  "$worker" swarm "$policy" -f "$file" "${extra[@]}" <&0 &
   child=$!
   trap 'kill -TERM "$child" 2>/dev/null || :' TERM INT HUP
   while :; do
@@ -200,4 +210,4 @@ if monitor=$(hud); then
   tmux set-option -pa -t "$monitor" @fcc_outcome ",$FCC_HUD_WAVE:$result" 2>/dev/null || :
   exit "$result"
 fi
-exec "$worker" swarm --lean -f "$file" "${extra[@]}"
+exec "$worker" swarm "$policy" -f "$file" "${extra[@]}"
