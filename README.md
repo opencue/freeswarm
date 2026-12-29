@@ -214,7 +214,9 @@ Never include secrets; filtering is best effort. Reviews do not replace repo gat
 The foreground coordinator checkpoints under `$FCC_WORKER_DIR/.flows`.
 Stopping it does not stop detached workers. Resume with the same plan and
 directories; inspect uncertain jobs manually. Add `--retry-reads` on resume
-to retry eligible failed auto/free reads once on another model, never writers.
+to retry eligible failed auto/free reads once on another model or retry a
+failed reviewer without repeating its writer. If routing fails before launch
+three times, plain resume tries the route again.
 The board covers the latest 256 workers and 32 flows in this worker root.
 ETA extrapolates completed jobs; rankings describe observed outcomes, not
 proof that a model is superior.

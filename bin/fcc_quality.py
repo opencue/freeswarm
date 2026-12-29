@@ -54,7 +54,7 @@ def context(notes):
     for name, note in notes.items():
         value = clean_note(note)
         if value and re.fullmatch(r"[a-zA-Z0-9_.-]{1,48}", name) and not _SECRET.search(name):
-            entry = json.dumps([name, value])
+            entry = json.dumps([name, value], ensure_ascii=False)
             if sum(map(len, entries)) + len(entry) > 1800:
                 break
             entries.append(entry)

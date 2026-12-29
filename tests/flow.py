@@ -16,7 +16,9 @@ if a[1] == "_flow_candidates":
     sys.exit()
 def opt(flag):
     return a[a.index(flag)+1]
-assert opt("-F") == "off" and opt("-k") == "lean"
+paid = os.getenv("FLOW_TEST_PAID")
+assert opt("-F") == ("on" if paid else "off")
+assert opt("-k") == ("planned" if paid else "lean")
 root = Path(os.environ["FCC_WORKER_DIR"])
 w = root / ("0101-000000-" + opt("-n") + "-1")
 w.mkdir()
@@ -31,7 +33,7 @@ if prompt.startswith("Read-only independent review"):
     flag.touch()
 if prompt.startswith("inspect"):
     assert "README.md changed" in prompt
-(w/"meta").write_text("model=" + model)
+(w/"meta").write_text(("account=" if model in ("codex:auto", "claude-auto") else "model=") + model)
 (w/"out.json").write_text(json.dumps(dict(type="result", result=result)))
 (w/"exit").write_text("75" if prompt == "retry" and model == "a/one" else "0")
 print(w.name)
@@ -40,7 +42,6 @@ print(w.name)
 with tempfile.TemporaryDirectory() as temp:
     base = Path(temp)
     root = base/"workers"
-    root.mkdir()
     (base/"work").mkdir()
     for name in ("fcc-flow", "fcc_graph.py", "fcc_quality.py"):
         shutil.copy(Path(__file__).resolve().parents[1]/"bin"/name, base/name)
@@ -49,9 +50,10 @@ with tempfile.TemporaryDirectory() as temp:
     worker.chmod(0o700)
     plan = base/"plan.json"
 
-    def run(action, key, *opts, rc=0):
+    def run(action, key, *opts, rc=0, paid=""):
         result = subprocess.run([sys.executable, "-I", base/"fcc-flow", action, key, plan, *opts],
-                                env={**os.environ, "FCC_WORKER_DIR": str(root)}, timeout=25)
+                                env={**os.environ, "FCC_WORKER_DIR": str(root), "FCC_ROUTE_ID": "local",
+                                     "FLOW_TEST_PAID": paid}, timeout=25)
         assert result.returncode == rc, result
 
     def manifest(*jobs):
@@ -78,3 +80,13 @@ with tempfile.TemporaryDirectory() as temp:
     manifest(dict(name="x", task="inspect", route="codex"))
     run("start", "forbidden", rc=2)
     assert not (root/".flows/forbidden").exists()
+    accounts = base/"fcc-accounts"
+    accounts.write_text('print("full")')
+    manifest(dict(name="x", task="fix", access="write"))
+    run("start", "turbo", "--mode", "turbo", rc=1, paid="yes")
+    accounts.write_text('print("ok codex:auto")')
+    run("resume", "turbo", "--mode", "turbo", paid="yes")
+    assert (root/"calls").read_text().splitlines()[-2:] == ["write codex:auto", "read claude-auto"]
+    manifest(dict(name="x", task="map"))
+    run("start", "balanced", "--mode", "balanced", paid="yes")
+    assert (root/"calls").read_text().splitlines()[-1] == "read a/one"
