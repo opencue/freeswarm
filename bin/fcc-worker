@@ -61,7 +61,7 @@
 #                                # running worker of this session, or `all` running workers of this machine
 #   fcc-worker msg --swarm WORD "text"  # to every running worker that is called WORD or WORD-…
 #                                # One line for each: arrived, waiting, failed or takes no messages (codex, project server).
-#                                # Exit 0 when all got it, 75 when the others only wait, else 1. FCC_MSG_WAIT: seconds a worker here has to take it (10)
+#                                # Exit 0 when all got it, 75 when the others only wait (their lines say whether to send it again), else 1. FCC_MSG_WAIT: seconds a worker here has to take it (10)
 #   fcc-worker questions [--all] # open questions of this session's workers (--all: of every session)
 #   fcc-worker windows           # open Claude windows with a mailbox of cue (cue launch)
 #   fcc-worker tell WINDOW "text" # a message to one of them: its session id or a word of its title, profile or folder name
@@ -2732,11 +2732,12 @@ running_rows() {
 }
 row_dir() { [[ $1 == cloud ]] && printf '%s\n' "$ROOT/.cloud/$2" || printf '%s\n' "$ROOT/$2"; }  # PLACE ID
 
-# Sets MATCH, the rows TARGET means: an id, else a name, else a part of one id. With `swarm`: all that are called WORD or
+# Sets MATCH, the rows TARGET means: a whole id, else a whole name. A part of either is only told, never taken: when a worker
+# has just ended, its name can be a part of the id of another one, and that would get the message. With `swarm`: all that are called WORD or
 # WORD-…. Inside a session only its own workers are meant; one of another session needs its whole id.
 MATCH=()
 find_running() {  # TARGET [swarm]
-  local target=$1 mode=${2:-one} scope row place id session name part=() own=() mine=() foreign=0 sessions=" " ids=""
+  local target=$1 mode=${2:-one} scope row place id session name part="" mine=() foreign=0 sessions=" " ids=""
   scope=$(session_id) || return 2
   [[ -n $target ]] || die "$(t "hiányzik a worker neve vagy azonosítója" "the name or id of a worker is missing")"
   MATCH=()
@@ -2746,24 +2747,21 @@ find_running() {  # TARGET [swarm]
       [[ $name == "$target" || $name == "$target"-* ]] || continue
     elif [[ $id == "$target" ]]; then MATCH=("$row"); return 0
     elif [[ $name != "$target" ]]; then
-      # Never a word of the name: `fix` must not reach fix-tests when fix itself has just ended.
-      [[ $id != *"$target"* || $name == *"$target"* ]] || { part+=("$row"); [[ -z $scope || $session != "$scope" ]] || own+=("$row"); }
+      [[ $id != *"$target"* ]] || part+=$'\n'"  $id  $name"
       continue
     fi
     MATCH+=("$row")
     [[ $sessions == *" $session "* ]] || sessions+="$session "
     [[ -z $scope || $session != "$scope" ]] || mine+=("$row")
   done < <(running_rows)
-  if [[ -z $scope ]]; then (( ${#MATCH[@]} )) || MATCH=(${part[@]+"${part[@]}"})
-  elif (( ${#mine[@]} )); then MATCH=("${mine[@]}"); sessions=" one "
-  elif (( ${#own[@]} )); then MATCH=("${own[@]}")
-  else MATCH+=(${part[@]+"${part[@]}"}); foreign=${#MATCH[@]}; fi
+  if (( ${#mine[@]} )); then MATCH=("${mine[@]}"); sessions=" one "
+  elif [[ -n $scope ]]; then foreign=${#MATCH[@]}; fi
   if (( ! ${#MATCH[@]} )); then
     local st=""
     if is_server_job "$target"; then st=$(server_get "$target" state); ! server_open "$st" || st=$(cat "$ROOT/.cloud/$target/state" 2>/dev/null) || st=""
     elif [[ $target != */* && $target != .* && -d $ROOT/$target ]]; then st=$(state_of "$ROOT/$target"); fi
     [[ -z $st ]] || die "$(t "már nem fut" "not running any more"): $target ($st)"
-    die "$(t "nincs ilyen futó worker" "no running worker matches"): '$target'"
+    die "$(t "nincs ilyen nevű vagy azonosítójú futó worker" "no running worker has this name or id"): '$target'${part:+$'\n'$(t "ezekre gondoltál?" "did you mean one of these?")$part}"
   fi
   for row in "${MATCH[@]}"; do IFS=$'\x1f' read -r place id session name <<< "$row"; ids+=$'\n'"  $id  $name"; done
   if (( foreign )); then
@@ -2862,7 +2860,10 @@ message_matches() {  # TEXT
   rm -rf -- "$tmp"; trap - EXIT
   t "$got / ${#MATCH[@]} megkapta" "$got of ${#MATCH[@]} got it"; echo
   (( got < ${#MATCH[@]} )) || return 0
-  for i in "${!MATCH[@]}"; do [[ ${state[i]} == arrived || ${state[i]} == waiting || ${state[i]} == sent ]] || return 1; done
+  for i in "${!MATCH[@]}"; do
+    [[ ${state[i]} == arrived || ${state[i]} == waiting || ${state[i]} == sent ]] || return 1
+    [[ ${state[i]} != sent || ! -e $ROOT/$(cut -d$'\x1f' -f2 <<< "${MATCH[$i]}")/inbox.closed ]] || return 1
+  done
   return 75
 }
 

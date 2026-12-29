@@ -95,7 +95,7 @@ echo "ok: two at once, old lines, answer, end"
 
 # The model has its result, but the worker still runs: nobody promises that the message gets there.
 late=$(start late); for _ in $(seq 100); do [[ -e $jobs/$late/inbox.closed ]] && break; sleep .1; done
-FCC_MSG_WAIT=1 run msg late "do not deploy"; want 75 "a model that has finished"
+FCC_MSG_WAIT=1 run msg late "do not deploy"; want 1 "a model that has finished"
 [[ $out == *"waiting → $late (late): its model has finished"* && $out != *"by itself"* ]] || fail "$out"
 for _ in $(seq 150); do [[ -f $jobs/$late/exit && $(last_state "$jobs/$late") == failed ]] && break; sleep .1; done
 [[ $(cat "$jobs/$late/exit") == 0 && $(last_state "$jobs/$late") == failed ]] || fail "a message nobody read: $(cat "$jobs/$late/messages")"
@@ -125,7 +125,9 @@ run msg twin hi; [[ $out == *"-twin-3"* && $out != *"-twin-4"* && ! -e $jobs/122
 FCC_SESSION_ID=third run msg twin hi; want 2 "two of others"; [[ $out == *"-twin-3"*"-twin-4"* ]] || fail "$out"
 local_worker 1229-100000-fix-tests-8 fix-tests mine; mkdir "$jobs/1229-100000-fix-9"; printf 'name=fix\nsession=mine\nengine=claude\n' > "$jobs/1229-100000-fix-9/meta"; echo 0 > "$jobs/1229-100000-fix-9/exit"
 run msg fix hi; want 2 "a worker that has ended"; [[ ! -e $jobs/1229-100000-fix-tests-8/inbox ]] || fail "its sibling got the message"
-run msg tests-8 hi; want 75 "a part of the id"; [[ -s $jobs/1229-100000-fix-tests-8/inbox ]] || fail "$out"
+for part in tests-8 8 1229 0-fix; do run msg "$part" hi; want 2 "a part of an id: $part"; [[ $out == *"did you mean"*"1229-100000-fix-tests-8"* && ! -e $jobs/1229-100000-fix-tests-8/inbox ]] || fail "$out"; done
+ask "$jobs/1229-100000-fix-tests-8" "Drop it?"; run answer 8 yes; want 2 "an answer by a part"; [[ ! -e $jobs/1229-100000-fix-tests-8/inbox ]] || fail "$out"; rm "$jobs/1229-100000-fix-tests-8/question"
+run msg 1229-100000-fix-tests-8 hi; want 75 "its whole id"; [[ -s $jobs/1229-100000-fix-tests-8/inbox ]] || fail "$out"
 local_worker 1229-100000-alone-7 alone other
 run msg alone hi; want 2 "only another session has it"; [[ $out == *"another session"*"1229-100000-alone-7"* && ! -e $jobs/1229-100000-alone-7/inbox ]] || fail "$out"
 run msg --swarm alone hi; want 2 "a swarm of another session"; [[ ! -e $jobs/1229-100000-alone-7/inbox ]] || fail "$out"
