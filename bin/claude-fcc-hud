@@ -1432,7 +1432,7 @@ def server_rows():
         seen = info.get("seen", "")
         if is_open and seen.isdigit() and now - int(seen) >= 300:
             act += L(f" · {timer(now - int(seen))} óta nincs válasz", f" · no answer for {timer(now - int(seen))}")
-        model = "Claude " + clean(info.get("model", "") or "sonnet", 20).capitalize() + (L(" · felhő", " · cloud") if cloud else L(" · szerver", " · server"))
+        model = "Claude " + clean(info.get("model", "") or "sonnet", 20).capitalize() + (" · ☁️" if cloud else L(" · szerver", " · server"))
         yield (clean(info.get("name", "") or record.name), model, "claude", [act], part, 0.0, now - since if is_open else 0, "", "", "", "", "", "",
                {"done": None if is_open else "0" if state == "done" else clean(state, 12), "claude": "", "short": "", "stuck": False,
                 "server": True, "waits": state == "queued", "cloud": cloud, "ago": 0 if is_open else now - since})
