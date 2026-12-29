@@ -62,7 +62,10 @@ free | test | /path/to/test-copy | write | Create only tests/retry.sh with Write
    of this batch and hand it back to the coordinator. Purely mechanical edits in
    UI files (renames, bulk text replacement) stay on `free`. The batch HUD closes
    ten seconds after success and stays open on failure. Click a worker or press
-   its row number (1–9) in the HUD for logs; q returns to the summary.
+   its row number (1–9) in the HUD for logs; d toggles recorded edits, q returns
+   to the summary. s stops, r relaunches an exited worker (confirm with y).
+   c toggles compact mode. h/m/t show history, stats and usage; after closing
+   use `codex-free-swarm hud history`, `hud stats` or `hud usage`.
 5. Check the exit status, one-line summaries, actual diffs and tests. Fetch
    `fcc-worker result ID` only for missing evidence or a blocker. If a new
    file is missing, request Write, not Edit. Retry only an unresolved slice

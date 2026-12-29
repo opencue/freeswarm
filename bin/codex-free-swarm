@@ -2,7 +2,7 @@
 # One persistent HUD per Codex pane and thread. Batch lifetime is independent.
 set -euo pipefail
 usage() {
-  echo 'usage: codex-free-swarm [-c CMD] TASKS_FILE | hud [open|status|close]' >&2
+  echo 'usage: codex-free-swarm [-c CMD] TASKS_FILE | hud [open|status|close|history|stats|usage]' >&2
   exit 2
 }
 action=batch
@@ -10,7 +10,7 @@ extra=()
 if [[ ${1:-} == hud ]]; then
   (( $# <= 2 )) || usage
   action=${2:-open}
-  case $action in open|status|close) ;; *) usage ;; esac
+  case $action in open|status|close|history|stats|usage) ;; *) usage ;; esac
 else
   if [[ ${1:-} == -c && -n ${2:-} ]]; then extra=(-c "$2"); shift 2; fi
   [[ $# == 1 && -f $1 ]] || usage
@@ -24,6 +24,9 @@ export FCC_SESSION_ID="${CODEX_THREAD_ID:-${FCC_SESSION_ID:-}}"
 script=$(realpath -e -- "$0")
 [[ $script == /* ]] || exit 1
 worker=${script%/*}/fcc-worker
+case $action in
+  history|stats|usage) exec "${script%/*}/claude-fcc-hud" --report "$action" ;;
+esac
 
 # The short-lived shell issuing a batch is not the lifetime of the Codex
 # client. Use its ancestor when it belongs to this pane, else the pane PID.
@@ -105,6 +108,7 @@ hud() (
   # opened it. All input paths are absolute; use a stable cwd for restarts.
   launch=(/usr/bin/env "FCC_SESSION_ID=$FCC_SESSION_ID" "FCC_WORKER_DIR=$root" "FCC_HOME=$home" "FCC_LANG=${FCC_LANG:-en}"
           "FCC_HUD_CLIENT_PID=$(client_pid "$leader_pid")" "FCC_HUD_LEADER=$TMUX_PANE" "FCC_HUD_AUTO=${FCC_HUD_WAVE:-}"
+          "FCC_HUD_NOTIFY=${FCC_HUD_NOTIFY:-1}" "FCC_HUD_COMPACT=${FCC_HUD_COMPACT:-0}"
           "FCC_HUD_INPUT_USD_PER_M=${FCC_HUD_INPUT_USD_PER_M:-}" "FCC_HUD_OUTPUT_USD_PER_M=${FCC_HUD_OUTPUT_USD_PER_M:-}"
           "FCC_HUD_CLOSE_SECONDS=${FCC_HUD_CLOSE_SECONDS:-10}" "$worker" hud --watch)
 

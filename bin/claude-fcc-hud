@@ -49,6 +49,11 @@ def watch_live():
     tty.setcbreak(0)
     print("\033[?1049h\033[?25l\033[?7l\033[?1000h\033[?1006h", end="", flush=True)
     previous = wave = selected = deadline = None
+    compact = os.getenv("FCC_HUD_COMPACT") == "1"
+    mode = message = pending = ""
+    reports = {b"h": "history", b"t": "usage", b"m": "stats"}
+    snapshot = []
+    notified = None
     offset = first = 0
     try:
         while True:
@@ -68,11 +73,15 @@ def watch_live():
             current = (panes[pane][5:] or [os.environ["FCC_HUD_AUTO"]])[0]
             if wave != current:
                 wave, selected, deadline = current, None, None
+                mode = pending = message = ""
+                notified = None
                 first = 0
+                typical = history(ROOT, scope, "duration")
             outcomes = dict(item.split(":", 1) for item in "".join(panes[pane][6:]).split(",") if ":" in item)
             results = [outcomes.get(batch) for batch in wave.split("+")]
             frame = subprocess.run([__file__, "--frame", wave], input=json.dumps({"session_id": scope}),
-                                   capture_output=True, text=True, env={**os.environ, "COLUMNS": str(width)})
+                                   capture_output=True, text=True, env={**os.environ, "COLUMNS": str(width),
+                                                                      "FCC_HUD_TYPICAL": str(typical)})
             if frame.returncode:
                 data = {"lines": ["FCC swarm · retrying display…"], "ids": []}
             else:
@@ -81,18 +90,31 @@ def watch_live():
             failure = next((rc for rc in results if rc and rc != "0"), None)
             if failure and not data.get("failed"):
                 lines[0] = "FCC swarm · " + L("futási hiba", "batch failed") + " · exit " + failure
-            if selected:
-                entries = hud_log(ROOT, scope, selected) or ["—"]
+            state = "failed" if failure or data.get("failed") else "complete" if data.get("success") else ""
+            if state and all(results) and state != notified and not data.get("running"):
+                notified = state
+                if os.getenv("FCC_HUD_NOTIFY") != "0":
+                    subprocess.run(["tmux", "display-message", "-t", leader, "-d", "4000",
+                                    f"FCC swarm · {state} · {len(ids)} workers"], stderr=subprocess.DEVNULL)
+            if mode:
+                entries = snapshot
+                title = f"FCC · {mode} · q back · ↑ ↓"
+                if selected:
+                    entries = hud_log(ROOT, scope, selected, mode == "diff") or ["No recorded events"]
+                    title = message or f"FCC · q back · d diff/log · s stop · r retry · {clean(selected)}"
                 entries = [part for entry in entries
                            for part in textwrap.wrap(entry, width if entry.isascii() else max(1, width // 2))] or ["—"]
                 offset = min(offset, max(0, len(entries) - height + 1))
                 end = len(entries) - offset
-                lines = ["FCC · q / click: back · ↑ ↓ " + clean(selected), *entries[max(0, end-height+1):end]]
-            target = min(12, max(2, room+height-8), 12 if selected else len(lines))
+                lines = [title, *entries[max(0, end-height+1):end]]
+            elif compact:
+                lines = lines[:1]
+                ids = []
+            target = min(12, max(2, room+height-8), 12 if mode else 1 if compact else max(2, len(lines)))
             if not zoom and (x, cols, y+room+1) == (left, width, top) and height != target:
                 subprocess.run(["tmux", "resize-pane", "-t", leader, "-y", str(max(1, room+height-target))],
                                stderr=subprocess.DEVNULL)
-            if not selected and len(lines) > height:
+            if not mode and not compact and len(lines) > height:
                 count = max(1, height-2)
                 first = min(first, max(0, len(ids)-count))
                 lines = [lines[0], *lines[1+first:1+first+count], f"  ↑ ↓ {first+1}–{first+count}/{len(ids)}"]
@@ -103,7 +125,7 @@ def watch_live():
             if (width, height, screen) != previous:
                 print("\033[H\033[2J" + screen, end="", flush=True)
                 previous = width, height, screen
-            if data.get("success") and all(rc == "0" for rc in results) and not selected:
+            if data.get("success") and all(rc == "0" for rc in results) and not mode:
                 if deadline is None:
                     deadline = time.monotonic() + delay
                 if time.monotonic() >= deadline:
@@ -120,25 +142,46 @@ def watch_live():
                     return
                 click = re.search(rb"\x1b\[<0;\d+;(\d{1,5})M", key)
                 move = key.count(b"k") + key.count(b"\x1b[A") - key.count(b"j") - key.count(b"\x1b[B")
-                if selected:
+                confirm, pending, message = pending, "", ""
+                if mode:
                     if click or key in (b"q", b"\x1b"):
-                        selected = None
+                        selected, mode = None, ""
+                    elif selected and key == b"d":
+                        mode, offset = ("diff" if mode == "log" else "log"), 0
+                    elif selected and key in (b"s", b"r"):
+                        pending = "stop" if key == b"s" else "retry"
+                        message = f"Confirm {pending} {clean(selected)}? y / any key cancels"
+                    elif confirm and key == b"y" and selected in ids:
+                        batch = data.get("batches", {}).get(selected)
+                        if batch in wave.split("+"):
+                            result = subprocess.run([here / "fcc-worker", "_hud_control", confirm, selected],
+                                                    env={**os.environ, "FCC_HUD_WAVE": batch},
+                                                    stdin=subprocess.DEVNULL, capture_output=True, text=True)
+                            message = clean(result.stderr or result.stdout, width)
+                            if confirm == "retry" and result.returncode == 0:
+                                notified = None
                     elif move:
                         offset = max(0, offset + move)
+                elif key in reports:
+                    mode, offset = reports[key], 0
+                    snapshot = history(ROOT, scope, mode)
+                elif key == b"c" or (compact and click):
+                    compact = not compact
                 elif move:
                     first = max(0, first - move)
                 elif click or re.fullmatch(rb"[1-9]", key):
                     index = int(click[1])-2 if click else int(key)-1
                     if 0 <= index < len(ids):
-                        selected, offset = ids[index], 0
+                        selected, mode, offset = ids[index], "log", 0
     finally:
         termios.tcsetattr(0, termios.TCSANOW, original)
         print("\033[?1006l\033[?1000l\033[?7h\033[?25h\033[?1049l", end="", flush=True)
 
 
 wave = sys.argv[2] if len(sys.argv) == 3 and sys.argv[1] == "--frame" else ""
+report = sys.argv[2] if len(sys.argv) == 3 and sys.argv[1] == "--report" else ""
 try:
-    session = os.environ.get("FCC_SESSION_ID") if sys.argv[1:] == ["--live"] else json.load(sys.stdin).get("session_id")
+    session = os.environ.get("FCC_SESSION_ID") if report or sys.argv[1:] == ["--live"] else json.load(sys.stdin).get("session_id")
 except (ValueError, AttributeError):
     session = None
 if not isinstance(session, str) or not session:
@@ -152,7 +195,7 @@ def meta(path):
             k, sep, v = line.partition("=")
             if sep:
                 out[k] = v
-    except OSError:
+    except (OSError, UnicodeError):
         pass
     return out
 
@@ -674,7 +717,46 @@ def diag_label(info):
     return d
 
 
-def hud_log(root, scope, worker_id):
+def edit_diff(data):
+    """Reconstruct only acknowledged edits, never read paths from tool calls."""
+    from difflib import unified_diff
+    calls, lines = {}, []
+    for raw in data.splitlines():
+        try:
+            event = json.loads(raw)
+            for block in event.get("message", {}).get("content", []):
+                if block.get("type") == "tool_use" and block.get("name") in ("Edit", "MultiEdit", "Write"):
+                    calls[block["id"]] = (block["name"], block["input"])
+                if block.get("type") != "tool_result":
+                    continue
+                tool, args = calls.pop(block["tool_use_id"])
+                path = args["file_path"]
+                receipt = event.get("tool_use_result") or {}
+                if block.get("is_error") is not False and not (
+                        "is_error" not in block and receipt.get("filePath") == path
+                        and isinstance(receipt.get("structuredPatch"), list)):
+                    continue
+                lines.append(f"{tool} · {clean(path, 200)}")
+                if tool == "Write":
+                    lines.append("Written content (snapshot)")
+                    lines.extend(args["content"].splitlines()[:400])
+                else:
+                    for edit in args["edits"] if tool == "MultiEdit" else [args]:
+                        old, new = edit["old_string"], edit["new_string"]
+                        lines.extend(unified_diff(old.splitlines()[:400], new.splitlines()[:400],
+                                                  "before", "after", lineterm=""))
+                        if len(lines) >= 400:
+                            break
+                if len(lines) >= 400:
+                    break
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+            continue
+        if len(lines) >= 400:
+            break
+    return ["".join(c if c.isprintable() else " " for c in line[:500]) for line in lines[:400]]
+
+
+def hud_log(root, scope, worker_id, changes=False):
     """Keep the terminal inert even when the worker emitted escape sequences."""
     worker = root / worker_id
     if not re.fullmatch(r"[\w.-]+", worker_id) or worker_id in (".", "..") or worker.is_symlink():
@@ -683,10 +765,13 @@ def hud_log(root, scope, worker_id):
         if (worker / "meta").is_symlink() or meta(worker / "meta").get("session") != scope:
             return []
         with open(worker / "out.json", "rb", opener=lambda path, flags: os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as handle:
-            handle.seek(max(0, os.fstat(handle.fileno()).st_size - 65536))
-            data = handle.read(65536)
+            limit = 2**20 if changes else 65536
+            handle.seek(max(0, os.fstat(handle.fileno()).st_size - limit))
+            data = handle.read(limit)
     except (OSError, UnicodeError):
         return []
+    if changes:
+        return edit_diff(data)
     lines = []
     for raw in data.decode(errors="replace").splitlines()[-100:]:
         try:
@@ -742,6 +827,72 @@ def hud_savings(inp, out):
     if all(math.isfinite(rate) and 0 <= rate < 1e9 for rate in rates):
         return (inp * rates[0] + out * rates[1]) / 1_000_000
 
+
+def history(root, scope, mode):
+    """Same-session records, ordered by start time, never by the worker ID."""
+    from datetime import date
+    today = date.today()
+    waves, models, workers = {}, {}, {}
+    periods = {"Today": [], "Last 7 days": []}
+    for job in root.iterdir() if root.is_dir() else ():
+        if job.is_symlink() or not job.is_dir() or (job / "meta").is_symlink():
+            continue
+        try:
+            info = meta(job / "meta")
+            batch = info.get("hud_wave")
+            if not batch or info.get("session") != scope or info.get("kind") != "lean":
+                continue
+            start = int(info["started"])
+            age = (today - date.fromtimestamp(start)).days
+            end = job / "exit"
+            if end.is_symlink() or not end.is_file():
+                continue
+            ok = end.read_text().strip() == "0"
+            duration = max(0, end.stat().st_mtime - start)
+        except (KeyError, ValueError, OSError, OverflowError):
+            continue
+        name, model = clean(info.get("name", job.name)), clean(info.get("model") or "auto", 100)
+        if mode in ("history", "duration"):
+            waves.setdefault(clean(batch), []).append((start, name, model, ok, duration))
+        elif mode == "stats":
+            for group, key in ((models, model), (workers, name)):
+                group.setdefault(key, []).append((ok, duration))
+        elif 0 <= age < 7:
+            usage = None if (job / "out.json").is_symlink() else hud_usage(job)
+            periods["Last 7 days"].append(usage)
+            if age == 0:
+                periods["Today"].append(usage)
+    lines = []
+    if mode == "duration":
+        from statistics import median
+        samples = sorted((start, duration) for jobs in waves.values()
+                         for start, _, _, ok, duration in jobs if ok and duration > 0)
+        return int(median(d for _, d in samples[-30:])) if samples else 0
+    if mode == "history":
+        for batch, jobs in sorted(waves.items(), key=lambda item: min(item[1])[0])[-30:]:
+            stamp = time.strftime("%m-%d %H:%M", time.localtime(min(jobs)[0]))
+            lines.append(f"{stamp} · {batch} · {sum(j[3] for j in jobs)}/{len(jobs)} ok")
+            for _, name, model, ok, duration in sorted(jobs):
+                lines.append(f"  {'✓' if ok else '✗'} {name} · {alias(model)} · {timer(duration)}")
+    elif mode == "stats":
+        for title, group in (("Model", models), ("Worker", workers)):
+            for key, jobs in sorted(group.items()):
+                avg = sum(t for _, t in jobs) / len(jobs)
+                lines.append(f"{title} {key} · {sum(ok for ok, _ in jobs)}/{len(jobs)} ok · avg {timer(avg)}")
+    else:
+        for label, jobs in periods.items():
+            measured = [u for u in jobs if u]
+            inp, out, partial = map(sum, zip(*measured)) if measured else (0, 0, 0)
+            mark = "+" if partial or len(measured) != len(jobs) else ""
+            savings = hud_savings(inp, out)
+            estimate = f" · ≈${savings:.3f} saved" if savings is not None and measured else ""
+            lines.append(f"{label}: {inp + out:,}{mark} tok · {len(measured)}/{len(jobs)} reported{estimate}")
+    return lines or ["No completed workers in this session"]
+
+
+if report:
+    print(*history(ROOT, session, report), sep="\n")
+    sys.exit(0)
 
 if sys.argv[1:] == ["--live"]:
     watch_live()
@@ -906,7 +1057,8 @@ for worker, info, done, _ in found_workers:
     rows.append((shown_name(info.get("name") or worker.name, info.get("dir", "")), model, phase, act, label, quiet,
                  (done[1] if done else time.time()) - started, diag_label(info), think, text, model_raw, sent, info.get("endpoint", "local"),
                  {"done": done and done[0], "claude": who if claude else "", "short": short, "task": task_line(worker), "ago": time.time() - done[1] if done else 0,
-                  "worker": worker, "started": started,
+                  "worker": worker, "started": started, "batch": info.get("hud_wave"),
+                  "retry": info.get("switched_from"), "blocked": info.get("retry_blocked"),
                   "answer": answer_line(worker / "out.json") if done else "",
                   # A running command is quiet by nature; a silent model is not.
                   "stuck": not done and quiet >= QUIET_WARN and not act[-1].startswith(("végrehajtja: ", "⏳", "befejezi"))}))
@@ -1092,7 +1244,14 @@ if wave:
     alert = f" · {broken} " + L("hiba", "failed") if broken else ""
     if stuck:
         alert += f" · {stuck} " + L("elakadt", "stuck")
-    summary = f"FCC swarm · {finished}/{total} {percent}%{alert} · {timer(elapsed)}{stats}"
+    eta = ""
+    if running:
+        typical = os.getenv("FCC_HUD_TYPICAL", "")
+        remaining = int(typical) - min(r[6] for r in running) if re.fullmatch(r"\d{1,9}", typical) else 0
+        if remaining < 1 and finished:
+            remaining = elapsed * len(running) / finished
+        eta = " · ETA " + ("~" + timer(remaining) if remaining >= 1 else "—")
+    summary = f"FCC swarm · {finished}/{total} {percent}%{alert} · {timer(elapsed)}{eta}{stats}"
     if len(summary) + 11 <= width:
         summary = summary.replace(f"{percent}%", f"{bar} {percent}%", 1)
     lines = [paint(fit(summary, width), "1;31" if broken else "1;33" if stuck else "1;32" if ended == total else "1;35")]
@@ -1102,11 +1261,16 @@ if wave:
         engine = fit(clean(model or "auto"), min(22, max(5, width // 5)))
         clock = timer(duration)
         current = clean(now_text(act, quiet, details), width)
+        if details["blocked"]:
+            current = "retry blocked: possible edits · " + current
+        elif details["retry"]:
+            current = "↻ " + current
         space = max(1, width - len(job) - len(engine) - len(clock) - 8)
         lines.append(f"{state_mark(phase == 'claude', False, details)} {job}  {paint(engine, '36')}  "
                      f"{fit(current, space).ljust(space)}  {clock}")
     print(json.dumps({"lines": lines, "ids": [r[-1]["worker"].name for r in rows],
-                      "success": ended == total, "failed": broken > 0}))
+                      "batches": {r[-1]["worker"].name: r[-1]["batch"] for r in rows},
+                      "running": len(running), "success": ended == total, "failed": broken > 0}))
     sys.exit(0)
 
 # One column each for name, model, part and time. In a narrow pane the model gives way first, then the name.

@@ -759,6 +759,28 @@ if d.get("endpoint","local")==os.environ["FCC_ROUTE_ID"]:
     print(sum(1 for m in sys.argv[2:] if d["states"][m]["state"]=="ok"))' "$cache_file" "${arr[@]}" 2>/dev/null || echo 0)
       [ "${okn:-0}" -ge 2 ] && arr=("${arr[@]:0:$okn}")
       model="${arr[$((running % ${#arr[@]}))]}"
+      # Only prefer a model within the healthy pool. claim_slot can still
+      # spill to a free provider if the preferred one is occupied.
+      if [[ $kind == lean && ${okn:-0} -ge 2 && ${FCC_TASK_ROUTING:-auto} != round-robin ]]; then
+        local task_type=read preferred
+        can_edit "$allow" && task_type=write
+        preferred=$(python3 -I - "$cache_file" "$task_type" "${arr[@]}" <<'PY'
+import json, os, sys
+with open(sys.argv[1]) as f:
+    cache = json.load(f)
+states = cache["states"]
+pool = sys.argv[3:]
+if cache.get("endpoint", "local") == os.environ["FCC_ROUTE_ID"] and all(states[m]["state"] == "ok" for m in pool):
+    if sys.argv[2] == "write":
+        print(next((m for m in pool if "code" in m.lower()), pool[0]))
+    else:
+        timed = [m for m in pool if isinstance(states[m].get("seconds"), (float, int)) and states[m]["seconds"] > 0]
+        if timed:
+            print(min(timed, key=lambda m: states[m]["seconds"]))
+PY
+        ) || preferred=""
+        [[ -z $preferred ]] || model=$preferred
+      fi
     fi
   fi
 
@@ -859,6 +881,15 @@ cmd_exec() {
   [ "$(meta_get "$w" pinned)" = 1 ] && tries=0
   while [ "$lane" = fcc ] && [ "$tries" -gt 0 ] && { [ "$takeover" != off ] || [ "$kind" = lean ]; } &&
         case "$reason" in stalled|thinking|timeout|failed|notools|nowrites|missing-edit|write-failed|check|screenshots) true ;; *) false ;; esac; do
+    # A stalled writer may already have changed the checkout. Never start a
+    # second free attempt automatically if we saw a write or cannot tell.
+    if [[ $kind == lean && $reason =~ ^(stalled|thinking|timeout)$ ]] && can_edit "$allow"; then
+      if [[ ! -r $w/out.json || ! -f $w/start.mark ]] || wrote_files "$w" ||
+         grep -aqE '"name"[[:space:]]*:[[:space:]]*"(Edit|MultiEdit|Write|NotebookEdit)"|"file_change"' "$w/out.json"; then
+        meta_set "$w" retry_blocked "possible edits"
+        break
+      fi
+    fi
     tries=$((tries - 1))
     next=$(candidates "${tried[@]}" | awk '{print $1}')
     [ -n "$next" ] || break
@@ -2387,6 +2418,33 @@ cmd_takeover() {
   [ $n -gt 0 ] || die "no running free worker matches '${1:-}'"
 }
 
+hud_control() {
+  local action=$1 id=$2 w="$ROOT/$2" scope other
+  scope=$(session_id) || return 2
+  [[ $id =~ ^[a-zA-Z0-9_.-]+$ && $id != .* && -d $w && ! -L $w &&
+     -n $scope && $(meta_get "$w" session) == "$scope" &&
+     ${FCC_HUD_WAVE:-} =~ ^[0-9]+-[0-9]+$ && $(meta_get "$w" hud_wave) == "$FCC_HUD_WAVE" &&
+     $(meta_get "$w" kind) == lean && $(meta_get "$w" takeover) == off ]] &&
+    valid_policy "$w" || die "not a verified free worker in this session"
+  case $action in
+    stop)
+      is_running "$w" || die "worker is not running"
+      # cmd_stop accepts substring matches and 'all'; the HUD never does.
+      (set -C; : > "$w/ctl.stop") || die "stop already requested"
+      echo "stop requested" ;;
+    retry)
+      [[ -s $w/exit ]] || die "stop the worker and wait for exit first"
+      exec 9< "$ROOT"
+      flock -w 2 9 || die "busy, retry later"
+      for other in "$ROOT"/*/; do
+        [[ ! -s $other/exit && -f $other/meta && $(meta_get "$other" dir_id) == "$(meta_get "$w" dir_id)" ]] || continue
+        die "another task may be active in that directory"
+      done
+      cmd_retry "$id" 9<&- ;;
+    *) die "unknown HUD action" ;;
+  esac
+}
+
 cmd_retry() {
   local id=${1:?ID}; shift
   [[ $id != */* && $id != . && $id != .. ]] || die "invalid worker id"
@@ -3002,6 +3060,7 @@ case "${1:-}" in
   result) shift; cmd_result "$@" ;;
   log) shift; cmd_log "$@" ;;
   _server_refresh) server_refresh ;;
+  _hud_control) shift; hud_control "$@" ;;
   stop) shift; cmd_stop "$@" ;;
   takeover) shift; cmd_takeover "$@" ;;
   msg) shift; cmd_msg "$@" ;;

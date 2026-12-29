@@ -168,6 +168,8 @@ if bin/fcc-worker swarm --lean -F '' -f "$HOME/tasks" 2>/dev/null; then exit 1; 
 sed 's/| write |/| --unknown |/' "$HOME/tasks" > "$tmp/invalid"
 if bin/fcc-worker swarm --lean -f "$tmp/invalid" 2>/dev/null; then exit 1; fi
 ! compgen -G "$FCC_WORKER_DIR/*-reader-*" >/dev/null || exit 1
+printf '{"ts":%s,"states":{"a/one":{"state":"ok","seconds":2},"b/two":{"state":"ok","seconds":0.2}}}\n' "$(date +%s)" > "$FCC_DIAG_CACHE"
+export FCC_HUD_WAVE=123-456
 output=$(bin/fcc-worker swarm --lean -f "$HOME/tasks" -c 'test -s marker && test -z "${FCC_TEST_SECRET:-}" && ! touch from-check 2>/dev/null')
 mapfile -t lines <<< "$output"
 [[ ${#lines[@]} == 2 && ${lines[0]} == *' done check=- '* && ${lines[1]} == *' done check=pass '* ]]
@@ -177,6 +179,16 @@ for line in "${lines[@]}"; do
 done
 grep -qx -- '-Fon' "$FCC_WORKER_DIR"/*-reader-*/prompt.txt
 grep -qx 'allow=Read,Glob,Grep' "$FCC_WORKER_DIR"/*-reader-*/meta
+reader=${lines[0]%% *}
+grep -qx 'model=b/two' "$FCC_WORKER_DIR/$reader/meta"
+grep -qx 'model=a/one' "$FCC_WORKER_DIR/${lines[1]%% *}/meta"
+if FCC_SESSION_ID=other bin/fcc-worker _hud_control retry "$reader"; then exit 1; fi
+if FCC_HUD_WAVE=456-123 bin/fcc-worker _hud_control retry "$reader"; then exit 1; fi
+again=$(bin/fcc-worker _hud_control retry "$reader")
+for _ in {1..100}; do [[ -s $FCC_WORKER_DIR/$again/exit ]] && break; sleep .1; done
+grep -qx 0 "$FCC_WORKER_DIR/$again/exit"
+grep -qx takeover=off "$FCC_WORKER_DIR/$again/meta"
+unset FCC_HUD_WAVE
 [[ ! -e "$tmp/read/marker" && ! -e "$tmp/write/from-check" && ! -e "$tmp/write/unexpected-import" ]]
 id=${lines[1]%% *}
 [[ $(bin/fcc-worker result "$id" | wc -c) -gt 4000 ]]

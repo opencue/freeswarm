@@ -22,6 +22,18 @@ d = json.load(sys.stdin)
 assert d["success"] and d["ids"] == ["abc"], d
 assert all(s in d["lines"][0] for s in ("1/1", "100%", "3,000 tok", "$0.010 saved")), d
 assert "gpt-oss" in d["lines"][1], d'
+cp "$w/exit" "$FCC_WORKER_DIR/other/"
+cp "$w/out.json" "$FCC_WORKER_DIR/other/"
+[[ $(bin/codex-free-swarm hud history) == *"1/1 ok"* ]]
+[[ $(bin/codex-free-swarm hud stats) == *"Worker abc · 1/1 ok"* ]]
+[[ $(bin/codex-free-swarm hud usage) == *'Last 7 days: 3,000 tok · 1/1 reported · ≈$0.010 saved'* ]]
+mkdir "$FCC_WORKER_DIR/running"
+cp "$w/meta" "$FCC_WORKER_DIR/running/"
+echo $$ > "$FCC_WORKER_DIR/running/pid"
+FCC_HUD_TYPICAL=60 frame | grep -q 'ETA ~'
+if FCC_SESSION_ID=different FCC_HUD_WAVE="$wave" bin/fcc-worker _hud_control stop running; then exit 1; fi
+[[ ! -e $FCC_WORKER_DIR/running/ctl.stop ]]
+rm -r "$FCC_WORKER_DIR/running"
 mkdir "$FCC_WORKER_DIR/lost"
 sed "s/$wave/778-$epoch/" "$w/meta" > "$FCC_WORKER_DIR/lost/meta"
 echo 2147483647 > "$FCC_WORKER_DIR/lost/pid"
@@ -38,7 +50,7 @@ assert not d["success"] and d["failed"] and "failed" in d["lines"][0], d'
 command -v tmux >/dev/null || exit 0
 socket=$tmp/tmux.sock
 trap 'tmux -S "$socket" kill-server 2>/dev/null || :; rm -rf -- "$tmp"' EXIT
-TMUX_PANE=$(tmux -S "$socket" -f /dev/null new-session -dP -x 110 -y 35 -F '#{pane_id}' 'sleep 40')
+TMUX_PANE=$(tmux -S "$socket" -f /dev/null new-session -dP -x 110 -y 35 -F '#{pane_id}' 'sleep 100')
 export TMUX_PANE TMUX="$socket,1,0"
 pane=$(FCC_HUD_WAVE="$wave" FCC_HUD_CLOSE_SECONDS=1 bin/codex-free-swarm hud)
 wait_for() {
@@ -52,8 +64,25 @@ tmux set-option -p -t "$pane" @fcc_outcome "$wave:1"
 wait_for 'failed'
 sleep 2
 [[ $(tmux display-message -pt "$pane" '#{pane_height}') == 2 ]]
+tmux send-keys -t "$pane" c
+sleep 2
+[[ $(tmux display-message -pt "$pane" '#{pane_height}') == 1 ]]
+tmux send-keys -t "$pane" c
+wait_for 'gpt-oss'
+tmux send-keys -t "$pane" h
+wait_for '0/1 ok'
+tmux send-keys -t "$pane" q
+wait_for 'failed'
+cat >> "$w/out.json" <<'JSON'
+{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit","id":"a","input":{"file_path":"a.py","old_string":"old","new_string":"updated"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"a","is_error":false}]}}
+JSON
 tmux send-keys -t "$pane" -l $'\033[<0;4;2M'
 wait_for 'result: finished'
+tmux send-keys -t "$pane" d
+wait_for '+updated'
+tmux send-keys -t "$pane" s
+wait_for 'Confirm stop'
 tmux send-keys -t "$pane" q
 echo 0 > "$w/exit"
 tmux set-option -p -t "$pane" @fcc_outcome "$wave:0"
