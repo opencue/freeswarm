@@ -226,7 +226,7 @@ def watch_live():
                         selected, mode = None, ""
                     elif selected and key in (b"s", b"r"):
                         pending = "stop" if key == b"s" else "retry"
-                        name = data.get("card", {}).get("name") or clean(selected)
+                        name = clean(selected)
                         message = f"Confirm {pending} {name}? y / any key cancels"
                     elif confirm and key == b"y" and selected in ids:
                         batch = data.get("batches", {}).get(selected)
@@ -848,7 +848,7 @@ def hud_log(root, scope, worker_id, changes=False):
         if (worker / "meta").is_symlink() or meta(worker / "meta").get("session") != scope:
             return []
         with open(worker / "out.json", "rb", opener=lambda path, flags: os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as handle:
-            limit = 2**20 if changes else 65536
+            limit = 2**20
             offset = max(0, os.fstat(handle.fileno()).st_size - limit)
             if offset and not changes:
                 handle.seek(offset - 1)
@@ -886,7 +886,7 @@ def hud_log(root, scope, worker_id, changes=False):
                 raw = "✗ " + str(error)
             elif kind == "item.completed":
                 item = event["item"]
-                raw = item.get("text") or item.get("command") or item.get("type", "")
+                raw = item.get("text") or item.get("command") or item.get("message") or item.get("type", "")
             elif kind == "user":
                 for block in event["message"]["content"]:
                     if block.get("type") == "tool_result" and block.get("is_error"):
@@ -895,7 +895,7 @@ def hud_log(root, scope, worker_id, changes=False):
             else:
                 continue
         except json.JSONDecodeError:
-            if not raw.strip() or raw.lstrip().startswith(("{", "[")):
+            if not raw.strip() or raw.lstrip().startswith("{"):
                 continue
         except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
             continue
@@ -1403,7 +1403,7 @@ if wave:
                 head += paint("  · " + meta_text, "36")
             else:
                 fields.insert(0, (L("Modell", "Model"), meta_text))
-            card = {"head": head, "fields": fields, "done": code is not None, "name": job}
+            card = {"head": head, "fields": fields, "done": code is not None}
         space = max(1, width - len(job) - len(engine) - len(clock) - 8)
         lines.append(f"{state_mark(phase == 'claude', False, details)} {job}  {paint(engine, '36')}  "
                      f"{fit(current, space).ljust(space)}  {clock}")
