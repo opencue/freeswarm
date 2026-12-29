@@ -37,7 +37,7 @@ QUIET_WARN = 90  # seconds without a new stream event → show a stall warning
 VERBS = {"Read": "olvas", "Edit": "ír", "MultiEdit": "ír", "Write": "ír", "NotebookEdit": "ír",
          "Bash": "futtat", "Grep": "keres", "Glob": "keres", "WebFetch": "web", "WebSearch": "web",
          "TodoWrite": "tervez"}
-REASONS = {"timeout": "időtúllépés", "stalled": "elakadt", "thinking": "csak gondolkodott", "failed": "hiba", "review": "review-ellenőrzés", "nofree": "nincs élő ingyenes modell", "denied": "tiltott eszköz", "notools": "nem hívott eszközt", "nowrites": "nem írt fájlt", "manual": "kézi átvétel"}
+REASONS = {"timeout": "időtúllépés", "stalled": "elakadt", "thinking": "csak gondolkodott", "failed": "hiba", "review": "review-ellenőrzés", "nofree": "nincs élő ingyenes modell", "denied": "tiltott eszköz", "notools": "nem hívott eszközt", "nowrites": "nem írt fájlt", "max-turns": "elérte a lépéskorlátot", "manual": "kézi átvétel"}
 
 color = "NO_COLOR" not in os.environ
 
@@ -248,7 +248,7 @@ def watch_live():
                 data = json.loads(frame.stdout)
             lines, ids = data["lines"], data["ids"]
             failure = next((rc for rc in results if rc and rc != "0"), None)
-            if failure and not data.get("failed"):
+            if failure and not data.get("failed") and not data.get("held"):
                 lines[0] = "FCC swarm · " + L("futási hiba", "batch failed") + " · exit " + failure
             state = "failed" if failure or data.get("failed") else "complete" if data.get("success") else ""
             finished = state and settled and data.get("finished")
@@ -1473,6 +1473,16 @@ def just_done(worker):
     return (code, when) if code and time.time() - when < DONE_SHOWN else None
 
 
+def held_back(worker):
+    """Exit 75 from the memory gate: nothing went wrong, it was not started."""
+    try:
+        meta = dict(l.split("=", 1) for l in (worker / "meta").read_text(errors="replace").splitlines() if "=" in l)
+        return ((worker / "exit").read_text().strip() == "75"
+                and meta.get("waiting_reason", "").startswith("low memory"))
+    except OSError:
+        return False
+
+
 def unseen(exit_file):
     try:
         return time.time() - os.stat(exit_file).st_mtime < DONE_SHOWN
@@ -1589,6 +1599,7 @@ for worker, info, done, _ in found_workers:
                   "controls": info.get("kind") in ("lean", "planned", "planned-design")
                               and (not done or info.get("takeover", "off") == "off"),
                   "retry": info.get("switched_from"), "blocked": info.get("retry_blocked"),
+                  "held": bool(done) and held_back(worker),
                   "answer": answer_line(worker / "out.json") if done else "",
                   # A running command is quiet by nature; a silent model is not.
                   "stuck": not done and not note.get("ask") and quiet >= QUIET_WARN and not act[-1].startswith(("végrehajtja: ", "⏳", "befejezi"))}))
@@ -1739,7 +1750,8 @@ groups = [L("ingyenes", "free") if row[2] != "claude" else "Codex" if row[1].sta
 mix = ", ".join(f"{groups.count(g)} {g}" for g in (L("ingyenes", "free"), "Claude", "Codex") if g in groups)
 stuck = sum(row[-1]["stuck"] for row in rows)
 ended = sum(row[-1]["done"] == "0" for row in rows)
-broken = len(rows) - len(running) - waits - ended + sum(w[2][0] != "0" for w in unread)
+held = sum(row[-1].get("held", False) for row in rows) + sum(held_back(w[0]) for w in unread)
+broken = len(rows) - len(running) - waits - ended - held + sum(w[2][0] != "0" for w in unread)
 ended += sum(w[2][0] == "0" for w in unread)
 over = sorted((row for row in rows if row[-1]["done"] is not None), key=lambda row: (row[-1]["done"] == "0", row[-1].get("ago", 0)))
 if not wave:
@@ -1749,6 +1761,7 @@ models = {row[-1]["claude"] for row in rows} - {"", "Claude"}
 shared = next(iter(models)) if compact and len(models) == 1 else ""
 in_line = {row[-1].get("cloud") for row in rows if row[-1].get("waits")}
 notes = [mix, waits and (L(f"{waits} vár a szerveren", f"{waits} waiting on the server") if in_line == {False} else L(f"{waits} sorban vár", f"{waits} waiting")), broken and L(f"{broken} hibázott", f"{broken} failed"),
+         held and L(f"{held} visszatartva: kevés memória", f"{held} held back: low memory"),
          stuck and L(f"{stuck} elakadt", f"{stuck} stuck"), ended and L(f"{ended} kész", f"{ended} done"), shared.removeprefix("Claude ")]
 if shared and not wave:
     rows = [(row[0], "✻ " + row[-1]["short"], *row[2:]) if row[-1]["claude"] == shared else row for row in rows]
@@ -1769,7 +1782,7 @@ if question:
         answer_hint = L("válasz: ", "answer: ") + answer_hint
 logo, logo_w = ("🐝", 2) if "NO_COLOR" not in os.environ else ("●", 1)  # assets/FreeSwarmMark.ttf draws the FreeSwarm logo in its place
 if not wave:
-    print(paint(logo, "35") + " " + paint("FCC swarm", "1;35") + " " + paint(fit("· " + " · ".join(filter(None, [(running or waits or not (ended or broken)) and L(f"{len(running)} fut", f"{len(running)} running"), *notes])), width - logo_w - len(" FCC swarm ")), "2"))
+    print(paint(logo, "35") + " " + paint("FCC swarm", "1;35") + " " + paint(fit("· " + " · ".join(filter(None, [(running or waits or not (ended or broken or held)) and L(f"{len(running)} fut", f"{len(running)} running"), *notes])), width - logo_w - len(" FCC swarm ")), "2"))
 # Reserve the header on each redraw. A long-lived pane may have been opened
 # for one worker and now need to show a whole wave, plus diagnostics.
 height = os.environ.get("FCC_HUD_ROWS", "")
@@ -1793,6 +1806,8 @@ rows = [(row[0], "✻ " + re.sub(r"^Claude (?=[A-Z])", "", row[1]), *row[2:]) if
 
 
 def state_mark(paid, claude, x):
+    if x.get("held"):
+        return paint("▲", "33")
     if x["done"] is not None:
         return paint("✓", "32") if x["done"] == "0" else paint("✗", "31")
     return paint("▲", "33") if x["stuck"] else paint("●", CLAUDE if claude else "33" if paid else "35")
@@ -1803,6 +1818,8 @@ def now_text(act, quiet, x):
     used = " · " + x["tokens"] if x.get("tokens") else ""
     if x.get("server") and x["done"] not in (None, "0"):
         return (L("leállítva", "stopped") if x["done"] == "stopped" else L("nem sikerült", "did not succeed")) + used
+    if x.get("held"):
+        return L("visszatartva: kevés memória, újra lehet próbálni", "held back: low memory, can be retried") + used
     if x["done"] is not None:
         said = L("kész", "done") if x["done"] == "0" else L(f"hibával állt le (kód {x['done']})", f"failed (exit {x['done']})")
         if x.get("ago", 0) >= 60:
@@ -1822,7 +1839,7 @@ def now_text(act, quiet, x):
 def phase_meter(x):
     # Stages, not a fictional percentage of time or tokens consumed.
     if x["done"] is not None:
-        return "████" if x["done"] == "0" else "░░░✗"
+        return "████" if x["done"] == "0" else "░░░▲" if x.get("held") else "░░░✗"
     if x["queued"]:
         return "░░░░"
     step = {"write": 1, "check": 2, "end": 3}.get(x["part"], 0)
@@ -1833,7 +1850,7 @@ if wave:
     # One physical line per job; click targets follow the same sorted rows.
     rows.sort(key=lambda r: 0 if r[-1]["stuck"] or r[-1]["done"] not in (None, "0") else 1 if r[-1]["done"] is None else 2)
     rows.sort(key=asked_first)
-    total, finished = len(rows), ended + broken
+    total, finished = len(rows), ended + broken + held
     percent = 100 * finished // total
     elapsed = max(r[-1]["started"] + r[6] for r in rows) - min(r[-1]["started"] for r in rows)
     bar = "█" * (percent // 10) + "░" * (10 - percent // 10)
@@ -1847,6 +1864,8 @@ if wave:
         if savings is not None and not any(r[2] == "claude" for r in rows):
             stats += f" · ≈${savings:.3f} " + L("spórolás", "saved")
     alert = f" · {broken} " + L("hiba", "failed") if broken else ""
+    if held:
+        alert += f" · {held} " + L("visszatartva: kevés memória", "held back: low memory")
     if stuck:
         alert += f" · {stuck} " + L("elakadt", "stuck")
     eta = ""
@@ -1878,7 +1897,7 @@ if wave:
     summary = f"FCC swarm · {finished}/{total} {percent}%{alert} · {timer(elapsed)}{eta}{stats}"
     if len(summary) + 11 <= width:
         summary = summary.replace(f"{percent}%", f"{bar} {percent}%", 1)
-    lines = [paint(fit(summary, width), "1;31" if broken else "1;33" if stuck else "1;32" if ended == total else "1;35")]
+    lines = [paint(fit(summary, width), "1;31" if broken else "1;33" if stuck or held else "1;32" if ended == total else "1;35")]
     card = {}
     for row, tokens in zip(rows, usage):
         name, model, phase, act, stage, quiet, duration, *_, details = row
@@ -1900,6 +1919,8 @@ if wave:
             code = details["done"]
             if code == "0":
                 status, style = L("✓ KÉSZ", "✓ DONE"), "1;32"
+            elif details.get("held"):
+                status, style = L("▲ VISSZATARTVA", "▲ HELD BACK"), "1;33"
             elif code is not None:
                 status, style = L("✗ HIBA ", "✗ FAILED ") + clean(code, 8), "1;31"
             elif details["stuck"]:
@@ -1957,7 +1978,8 @@ if wave:
     print(json.dumps({"lines": lines, "counts": counts, "card": card, "ids": [r[-1]["worker"].name for r in rows],
                       "batches": {r[-1]["worker"].name: r[-1]["batch"] for r in rows},
                       "finished": all(r[-1]["done"] is not None for r in rows),
-                      "running": len(running), "success": ended == total, "failed": broken > 0}))
+                      "running": len(running), "success": ended == total, "failed": broken + held > 0,
+                      "held": held > 0 and not broken}))
     sys.exit(0)
 
 # One column each for name, model, part and time. In a narrow pane the model gives way first, then the name.

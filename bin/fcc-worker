@@ -1467,7 +1467,7 @@ run_attempt() {
   local w=$1 lane=$2 timeout=$3 model=$4 allow=$5 adddir=$6
   local stall=${FCC_STALL:-150} preamble lean_prompt=""
   if [[ $(meta_get "$w" kind) =~ ^(lean|planned)$ ]]; then
-    lean_prompt="Only the assigned task in $PWD. No delegation, commits, pushes or secrets. Use only granted tools; respect denials. Create a requested new file with Write; Edit needs an existing file. Return one line (160 characters): files or finding, evidence, blocker."
+    lean_prompt="Only the assigned task in $PWD. No delegation, commits, pushes or secrets. Use only granted tools; respect denials. The file tools see only this folder${adddir:+ and $adddir}. Create a requested new file with Write; Edit needs an existing file. Return one line (160 characters): files or finding, evidence, blocker."
   fi
   preamble="You are a headless worker. Do exactly the task below inside $(pwd) and nothing else. \
 Do not spawn agents, subagents, workflows or other workers. Do not commit or push. \
@@ -1517,8 +1517,8 @@ End with a short report: files changed, commands run, what is verified, what is 
                CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 ENABLE_TOOL_SEARCH=false
                DISABLE_AUTOUPDATER=1 DISABLE_ERROR_REPORTING=1 CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1)
     if [ -n "$lean_prompt" ]; then
-      local turns=${FCC_LEAN_MAX_TURNS:-12}
-      [[ $turns =~ ^[1-9][0-9]*$ ]] || turns=12
+      local turns=${FCC_LEAN_MAX_TURNS:-24}
+      [[ $turns =~ ^[1-9][0-9]*$ ]] || turns=24
       lane_args+=(--max-turns "$turns")
       prompt_flag=--system-prompt
       preamble=$lean_prompt
@@ -1709,14 +1709,20 @@ print(o+i, 1 if hit else 0, 1 if think else 0)' "$w/out.json" "$off" "$fast" 2>/
     if [ "$rc" -eq 2 ] && [ "$(meta_get "$w" kind)" = review ] && grep -aqE 'VERDICT: (CLEAN|BLOCKED)' "$w/out.json"; then rc=0; fi
     # BugHunter reviews the diff in its prompt and is told to use no tools: zero calls is correct.
     case "$(meta_get "$w" role)" in bughunter*) [ "$rc" -eq 3 ] && rc=0 ;; esac
-    if [[ -n $lean_prompt && ( $rc == 2 || $rc == 4 ) ]]; then ATTEMPT_REASON=denied
+    # A task with the line `TOOLS: none` asks for an answer alone: no tool call and no changed file is right.
+    local limit_hit=0 reads_only=0 answered=0 asked_none=0
+    read -r limit_hit reads_only answered < <(result_facts "$w/out.json")
+    if [[ $rc == 3 && $answered == 1 ]] && grep -Eqx 'TOOLS: none[[:space:]]*' <<< "$trusted_prompt"; then rc=0 asked_none=1; fi
+    # The turn limit is its own reason. A refused Read, Glob or Grep alone does not undo a good lean result.
+    if [[ -n $lean_prompt && $limit_hit == 1 && $reads_only == 1 ]]; then ATTEMPT_REASON=max-turns
+    elif [[ -n $lean_prompt && ( $rc == 4 || ( $rc == 2 && $reads_only != 1 ) ) ]]; then ATTEMPT_REASON=denied
     elif [ "$ATTEMPT_CODE" -ne 0 ] || [ "$rc" -eq 1 ] || [ "$rc" -eq 4 ]; then ATTEMPT_REASON=failed
     elif (( watch_edits && failures )); then ATTEMPT_REASON=missing-edit
     elif (( watch_edits )) && [[ $writes == failed ]]; then ATTEMPT_REASON=write-failed
     elif [ "$rc" -eq 2 ]; then meta_set "$w" denied_calls "$(grep -a '"type":"result"' "$w/out.json" | tail -1 | python3 -I -c 'import json,sys; print(len(json.loads(sys.stdin.read()).get("permission_denials") or []))' 2>/dev/null)"
     elif [ "$rc" -eq 3 ]; then ATTEMPT_REASON=notools; fi
     # A free write task that reports "done" without changing anything made it up.
-    if [[ -z $ATTEMPT_REASON && $lane == fcc && ${FCC_REQUIRE_WRITES:-1} != 0 ]]; then
+    if [[ -z $ATTEMPT_REASON && $lane == fcc && ${FCC_REQUIRE_WRITES:-1} != 0 ]] && (( ! asked_none )); then
       if (( watch_edits )); then
         [[ $writes == wrote ]] || ATTEMPT_REASON=nowrites
       elif can_edit "$allow" && [[ $(meta_get "$w" kind) != review ]] && ! wrote_files "$w"; then
@@ -1924,6 +1930,16 @@ calls=sum(1 for l in lines for e in [json.loads(l)] if e.get("type")=="assistant
           for b in (e.get("message") or {}).get("content") or [] if b.get("type")=="tool_use")
 calls+=d.get("tool_calls") or 0   # -e codex: counted by codex_result
 sys.exit(3 if calls==0 else 0)' "$1" 2>/dev/null
+}
+
+# Of the result in $1: ended at the turn limit, no tool but Read, Glob or Grep was refused, has an answer (each 0/1).
+result_facts() {
+  python3 -I -c 'import json,sys
+d=json.loads([l for l in open(sys.argv[1],errors="replace").read().splitlines() if l.strip()][-1])
+denied=d.get("permission_denials") or []
+print(int(d.get("subtype")=="error_max_turns"),
+      int(all(isinstance(x,dict) and x.get("tool_name") in ("Read","Glob","Grep") for x in denied)),
+      int(bool(str(d.get("result") or "").strip())))' "$1" 2>/dev/null || echo 0 0 0
 }
 
 safe_stall_retry() {
@@ -2552,7 +2568,10 @@ cmd_status() {
     is_queued "$w" && st=queued
     why=""
     [[ $st != queued && $st != no-memory ]] || why=$(meta_get "$w" waiting_reason)
-    [[ $why != "low memory"* ]] || st="$st ($why)"
+    if [[ $why == "low memory"* ]]; then
+      [[ $st != no-memory ]] || why+="; $(t "a memória hiánya tartotta vissza, újra lehet próbálni" "held back for lack of memory, can be retried")"
+      st="$st ($why)"
+    fi
     ask=""
     [[ ! -f $w/question ]] || ! is_running "$w" || ! msg_tool question "$w" >/dev/null 2>&1 || ask=" ❓"
     line=$(printf '%-34s %-11s%s %s' "${w##*/}" "$st" "$(model_short "$w")" "$(task_head "$w/prompt.txt")")
@@ -2567,6 +2586,9 @@ cmd_status() {
       server_silent "${f##*/}" 300 && why+=" (no answer from the $(server_place "${f##*/}") for $(( SILENT / 60 )) min)"
       [[ ! -f $ROOT/.cloud/${f##*/}/question || $(server_place "${f##*/}") != cloud ]] ||
         ! msg_tool question "$ROOT/.cloud/${f##*/}" >/dev/null 2>&1 || why+=" ❓"
+    fi
+    if [[ $st == lost && $(server_place "${f##*/}") == cloud ]] && bash "$HELPERS/fcc-cloud" partial "${f##*/}" 2>/dev/null; then
+      why=" ($(t "részmunka van az ágon" "partial work is on the branch"): git fetch origin fcc-cloud/${f##*/})"
     fi
     printf '%-34s %-11s[%s] %s%s\n' "${f##*/}" "$st" "$(server_place "${f##*/}")" "$(server_get "${f##*/}" name)" "$why"
   done
@@ -3410,7 +3432,8 @@ cmd_swarm() {
     rows=$(cat -- "$file") || die "cannot read tasks"
   fi
   local kinds=() names=() dirs=() access=() tasks=() line kind name d acc task n=0
-  local checks=() dir_ids=() linenos=() row_check engine dir_id design_model=claude here=0
+  local checks=() dir_ids=() linenos=() row_check engine dir_id design_model=claude here=0 why
+  local -A doctored=()   # folders the cloud's doctor has passed, so that each is asked once
   while IFS= read -r line || [ -n "$line" ]; do
     if (( plan )); then n=${line%%$'\t'*}; line=${line#*$'\t'}
     else n=$((n + 1)); fi
@@ -3452,7 +3475,7 @@ cmd_swarm() {
     if [[ $kind == any ]]; then
       # The cloud first: it costs no memory here. It and the server only get committed code: with uncommitted
       # changes or new files the row waits for memory here instead. A folder Claude does not trust yet stays here too.
-      if [[ -z $(git -C "$d" status --porcelain --untracked-files=normal 2>/dev/null) ]] && (cd -- "$d" && bash "$HELPERS/fcc-cloud" check && bash "$HELPERS/fcc-cloud" doctor) < /dev/null > /dev/null 2>&1; then kind=cloud
+      if [[ -z $(git -C "$d" status --porcelain --untracked-files=normal 2>/dev/null) ]] && (cd -- "$d" && bash "$HELPERS/fcc-cloud" check && bash "$HELPERS/fcc-cloud" doctor) < /dev/null > /dev/null 2>&1; then kind=cloud doctored[$d]=1
       elif room_here "$here" || [[ -n $(git -C "$d" status --porcelain 2>/dev/null) ]] || ! server_script "$d" > /dev/null; then kind=claude
       else kind=server; fi
       [[ $kind != claude ]] || here=$((here + 1))
@@ -3463,6 +3486,10 @@ cmd_swarm() {
       row_check=""
     elif [[ $kind == cloud* ]]; then
       (cd -- "$d" && bash "$HELPERS/fcc-cloud" check < /dev/null) || die "line $n: $d cannot go to the cloud"
+      if [[ -z ${doctored[$d]:-} ]]; then
+        why=$(cd -- "$d" && bash "$HELPERS/fcc-cloud" doctor < /dev/null 2>&1) || die "line $n: $d cannot go to the cloud: ${why//$'\n'/; }"
+        doctored[$d]=1
+      fi
       [[ -z $check ]] || echo "note: line $n: -c is not used in the cloud, name the check in the task" >&2
       # Said, not refused: the owner may have a reason.
       [[ $kind != cloud:*opus* ]] || printf 'note: line %s: %s\n' "$n" "$(t "kódolni alapból a Sonnet szokott; az Opus biztonságra, pénzre és olyan hibára való, amin a Sonnet elakadt" "Sonnet is the default for coding; Opus is for security, money and bugs Sonnet failed on")" >&2
