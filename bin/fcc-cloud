@@ -365,7 +365,8 @@ if [[ $1 != go ]]; then
     fi
     exec bash "$0" wait
   fi
-  for _ in {1..110}; do [[ ! -e $home/end ]] || { echo FINISHED; exit; }; sleep 5; done
+  # 50 minutes: each time the model has to call again, it reads all it knows once more.
+  for _ in {1..600}; do [[ ! -e $home/end ]] || { echo FINISHED; exit; }; sleep 5; done
   echo "STILL RUNNING"; exit
 fi
 trap 'touch "$home/end"' EXIT
@@ -428,7 +429,7 @@ done
 SCRIPT
 }
 
-# Only Bash is left; a denied tool is not even described to the model.
+# Only Bash is left; a denied tool is not even described to the model. One call of it may take 55 minutes instead of 10.
 test_settings() {
   cat <<'JSON'
 {"permissions": {"deny": ["Agent", "Task", "Skill", "Edit", "Write", "NotebookEdit", "Read", "Glob", "Grep", "WebFetch", "WebSearch",
@@ -436,7 +437,8 @@ test_settings() {
   "CronCreate", "CronDelete", "CronList", "EnterPlanMode", "ExitPlanMode", "EnterWorktree", "ExitWorktree", "ListConnectors", "ListPlugins",
   "ListSkills", "SearchSkills", "SavePlugin", "SearchMcpRegistry", "SuggestConnectors", "McpTaskCheck", "McpTaskResumePolling",
   "McpTaskShowQuestion", "PushNotification", "RemoteTrigger", "TaskCreate", "TaskGet", "TaskList", "TaskOutput", "TaskStop", "TaskUpdate",
-  "ToolSearch", "ListMcpResourcesTool", "ReadMcpResourceTool", "ReadMcpResourceDirTool"]}, "disableAllHooks": true, "includeGitInstructions": false}
+  "ToolSearch", "ListMcpResourcesTool", "ReadMcpResourceTool", "ReadMcpResourceDirTool"]}, "disableAllHooks": true, "includeGitInstructions": false,
+  "env": {"BASH_DEFAULT_TIMEOUT_MS": "3300000", "BASH_MAX_TIMEOUT_MS": "3300000"}}
 JSON
 }
 
@@ -459,7 +461,7 @@ test_commit() {  # ID [SHA COMMAND SECONDS]
 
 test_brief() {
   cat <<BRIEF
-Run this with the Bash tool and its timeout set to 600000:
+Run this with the Bash tool and its timeout set to 3300000:
 
   bash run.sh
 
