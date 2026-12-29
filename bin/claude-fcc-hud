@@ -155,11 +155,9 @@ def watch_live():
                         batch = data.get("batches", {}).get(selected)
                         if batch in wave.split("+"):
                             result = subprocess.run([here / "fcc-worker", "_hud_control", confirm, selected],
-                                                    env={**os.environ, "FCC_HUD_WAVE": batch},
+                                                    env={**os.environ, "FCC_HUD_WAVE": batch, "FCC_HUD_READY": "1"},
                                                     stdin=subprocess.DEVNULL, capture_output=True, text=True)
                             message = clean(result.stderr or result.stdout, width)
-                            if confirm == "retry" and result.returncode == 0:
-                                notified = None
                     elif move:
                         offset = max(0, offset + move)
                 elif key in reports:

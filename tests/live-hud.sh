@@ -48,6 +48,21 @@ d = json.load(sys.stdin)
 assert not d["success"] and d["failed"] and "failed" in d["lines"][0], d'
 
 command -v tmux >/dev/null || exit 0
+unset FCC_URL FCC_DIAG_CACHE FCC_BIN_DIR FREESWARM_BIN
+export PATH="$tmp:$PATH" FCC_CLAUDE_BIN="$tmp/fake" FCC_FREE_RETRIES=0
+export FCC_MAX_LOAD_PER_CPU=0 FCC_MIN_FREE_MB=0
+ln -s /bin/true "$tmp/systemctl"
+ln -s /bin/false "$tmp/systemd-run"
+mkdir -p "$HOME/.fcc" "$tmp/task"
+printf '{"ts":%s,"states":{"a/one":{"state":"ok"}}}\n' "$epoch" > "$HOME/.fcc/diag.json"
+cat > "$tmp/fake" <<'FAKE'
+#!/usr/bin/env bash
+read -r task
+if [[ ! -e started ]]; then touch started; exec sleep 45; fi
+echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"read","name":"Read"}]}}'
+echo '{"type":"result","is_error":false,"result":"ok"}'
+FAKE
+chmod +x "$tmp/fake"
 socket=$tmp/tmux.sock
 trap 'tmux -S "$socket" kill-server 2>/dev/null || :; rm -rf -- "$tmp"' EXIT
 TMUX_PANE=$(tmux -S "$socket" -f /dev/null new-session -dP -x 110 -y 35 -F '#{pane_id}' 'sleep 100')
@@ -91,6 +106,32 @@ for _ in {1..70}; do
   sleep .1
 done
 [[ $(tmux list-panes | wc -l) == 1 ]]
+
+# The real control handler must target one verified worker, then create a
+# separate free retry without recursively opening a monitor.
+control=888-$epoch
+id=$(FCC_HUD_READY=1 FCC_HUD_WAVE="$control" bin/fcc-worker run -F off -k lean -n control -d "$tmp/task" -a read inspect)
+pane=$(FCC_HUD_WAVE="$control" bin/codex-free-swarm hud)
+wait_for 'control'
+for _ in {1..100}; do [[ -f $tmp/task/started ]] && break; sleep .1; done
+[[ -f $tmp/task/started ]]
+tmux send-keys -t "$pane" 1
+wait_for 's stop'
+tmux send-keys -t "$pane" s
+wait_for 'Confirm stop'
+tmux send-keys -t "$pane" y
+wait_for 'stop requested'
+[[ -f $FCC_WORKER_DIR/$id/ctl.stop ]]
+for _ in {1..120}; do [[ -s $FCC_WORKER_DIR/$id/exit ]] && break; sleep .1; done
+grep -qx 130 "$FCC_WORKER_DIR/$id/exit"
+tmux send-keys -t "$pane" r
+wait_for 'Confirm retry'
+tmux send-keys -t "$pane" y
+wait_for 'control-r-'
+for _ in {1..120}; do compgen -G "$FCC_WORKER_DIR/*-control-r-*/exit" >/dev/null && break; sleep .1; done
+grep -qx 0 "$FCC_WORKER_DIR"/*-control-r-*/exit
+[[ $(tmux list-panes | wc -l) == 2 ]]
+bin/codex-free-swarm hud close
 
 # Exercise the real launcher without starting any provider.
 cp bin/codex-free-swarm "$tmp/"

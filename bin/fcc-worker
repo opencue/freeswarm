@@ -2442,7 +2442,7 @@ hud_control() {
     stop)
       is_running "$w" || die "worker is not running"
       # cmd_stop accepts substring matches and 'all'; the HUD never does.
-      (set -C; : > "$w/ctl.stop") || die "stop already requested"
+      (set -C; : > "$w/ctl.stop") 2>/dev/null || die "stop already requested"
       echo "stop requested" ;;
     retry)
       [[ -s $w/exit ]] || die "stop the worker and wait for exit first"
