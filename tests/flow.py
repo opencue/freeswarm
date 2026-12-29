@@ -117,7 +117,7 @@ with tempfile.TemporaryDirectory() as temp:
     for focus, goals in [
         ("Trace the hot path and identify a measurable bottleneck.", ("Slow checkout", "Lassú a webshop")),
         ("Trace the failure path and identify a falsifiable root cause.", ("Checkout error", "Nem működik a kosár")),
-        ("Trace the relevant implementation and its callers.", ("Map checkout", "Kosár áttekintése")),
+        ("Trace the relevant implementation and its callers.", ("Map debug logging", "Kosár áttekintése")),
     ]:
         for goal in goals:
             trace, checks = auto_plan(goal)["jobs"]
@@ -352,3 +352,8 @@ else:
     failed_id = json.loads(failed.stdout.splitlines()[0])["id"]
     jobs = json.loads((root/".flows"/failed_id/"state.json").read_text())["jobs"]
     assert set(jobs) == {"trace", "checks"} and all(j["status"] == "failed" for j in jobs.values())
+    paid = subprocess.check_output([cli, "turbo", goal], cwd=base/"work", env={**env, "FLOW_TEST_PAID": "yes"},
+                                   text=True, timeout=25)
+    assert json.loads(paid.splitlines()[0])["mode"] == "turbo-max"
+    assert sorted((root/"calls").read_text().splitlines()[-4:]) == ["read a/one"]*2 + ["read codex:team"]*2
+    assert paid.count("README.md:2 changed") == 2 and "README.md changed" not in paid

@@ -564,7 +564,7 @@ def auto_plan(goal):
     focus = "Trace the relevant implementation and its callers."
     if re.search(r"slow|latency|performance|lassú|lassul|gyorsít", goal, re.I):
         focus = "Trace the hot path and identify a measurable bottleneck."
-    elif re.search(r"bug|fail|error|hib[aá]|nem működ|crash", goal, re.I):
+    elif re.search(r"\b(?:bugs?\b|fail|errors?\b|hib[aá]|nem működ|crash)", goal, re.I):
         focus = "Trace the failure path and identify a falsifiable root cause."
     tasks = {"trace": focus, "checks": "Find existing regression coverage and one missing test case."}
     return {"jobs": [
