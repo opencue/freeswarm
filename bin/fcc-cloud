@@ -81,7 +81,9 @@ cmd_status() {
 running_jobs() {  # [test]
   local d n=0
   for d in "$ROOT"/*/; do
-    [[ -f $d/job && ! -s $d/state && ! -e $d/queued && $(get "$(basename "$d")" kind) == "${1:-}" ]] && n=$((n + 1))
+    [[ -f $d/job && ! -s $d/state && ! -e $d/queued && $(get "$(basename "$d")" kind) == "${1:-}" ]] || continue
+    [[ ${1:-} != test ]] || alive "$(basename "$d")" || continue   # nobody waits for it any more
+    n=$((n + 1))
   done
   echo "$n"
 }
@@ -262,7 +264,7 @@ say() {  # STATE FILE TEXT: the newest commit of the branch. With the lease noth
 echo > "$work/none"
 say started "$work/none" "" || { sleep 10; say started "$work/none" ""; } || { sleep 20; say started "$work/none" ""; } ||
   { echo "FINISHED, not started: nobody waits for it" > "$work/end"; exit 1; }
-gone() { local there; there=$(timeout 15 git ls-remote origin "$branch" 2>/dev/null) && [ -z "$there" ] && touch "$work/gone"; }
+gone() { local there t=$((${end:-SECONDS + 15} - SECONDS)); (( t > 0 && t < 15 )) || t=15; there=$(timeout "$t" git ls-remote origin "$branch" 2>/dev/null) && [ -z "$there" ] && touch "$work/gone"; }
 if git fetch -q origin "$sha" && git worktree add -q --detach "$work/tree" "$sha"; then
   ! gone || { echo "FINISHED, not started: nobody waits for it" > "$work/end"; exit 1; }
   end=$((SECONDS + secs))
@@ -347,7 +349,7 @@ take_test() (  # SHA SECONDS → id
 ) 9>> "$ROOT/.lock"
 
 cmd_test() {
-  local NO_RESULT=96 want="" secs=1800 url sha id dir job="" state rc told store nap="" begun="" sweep
+  local NO_RESULT=96 want="" secs=1800 url sha id dir job="" state rc told store nap="" begun=""
   while [[ ${1:-} == -[st] && -n ${2:-} ]]; do
     if [[ $1 == -s ]]; then want=$2; else secs=$2; fi; shift 2
   done
@@ -355,7 +357,7 @@ cmd_test() {
   cmd_check "$want"
   store=$(git rev-parse --path-format=absolute --git-common-dir)
   mkdir -p "$ROOT"
-  sweep_tests > /dev/null 2>&1 < /dev/null & sweep=$!   # beside the test: a GitHub that is slow for others does not hold it up
+  sweep_tests > /dev/null 2>&1 < /dev/null &   # beside the test: a GitHub that is slow for others does not hold it up
   id=$(take_test "$sha" "$secs") || { rc=$?; echo "[fcc-cloud] no place now: ${FCC_CLOUD_TESTS:-6} tests run already" >&2; return "$rc"; }
   dir=$ROOT/$id
   # Stopped: the record and the branch go, which also makes the session push nothing more.
@@ -401,7 +403,6 @@ cmd_test() {
     rc=96; echo "[fcc-cloud] no answer from https://claude.ai/code/$(get "$id" session): no result" >&2
   fi
   ( cmd_clean "$id" ) > /dev/null   # what could not be deleted is said, and the next test tries again
-  wait "$sweep" || true
   return "$rc"
 }
 
