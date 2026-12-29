@@ -39,6 +39,11 @@ def paint(value, style):
     return f"\033[{style}m{value}\033[0m" if color and value else value
 
 
+def color_counts(text):
+    # Apply ANSI only after wrapping and padding, never to the measured text.
+    return re.sub(r"(\+\d+) (−\d+)", lambda m: paint(m[1], "32") + " " + paint(m[2], "31"), text)
+
+
 def wrap_cells(text, width):
     """Wrap by terminal columns, not by whether a line contains non-ASCII."""
     import unicodedata
@@ -79,13 +84,24 @@ def worker_view(card, mode, entries, width, height, offset, message):
             if body:
                 body.append("")
             parts = list(wrap_cells(value, width-13))
+            if label == L("Állapot", "Activity"):
+                parts = [color_counts(part) for part in parts]
             body.append("  " + paint(label.ljust(11), "1;36") + parts[0])
             body.extend(" " * 13 + part for part in parts[1:])
     else:
-        for entry in entries:
-            style = "32" if entry.startswith("+") else "31" if entry.startswith("-") else "36" if entry.startswith("@@") else ""
+        if mode == "diff":
+            added = sum(kind == "+" for kind, _ in entries)
+            removed = sum(kind == "-" for kind, _ in entries)
+            counts = f" +{added} −{removed}"
+            if (added or removed) and len(hits) + len(counts) <= width:
+                bar += color_counts(counts)
+        for item in entries:
+            kind, entry = item if mode == "diff" else ("", item)
+            style = {"+": "32", "-": "31", "@": "36"}.get(kind)
             for part in wrap_cells(entry, width-3):
-                body.append("  " + (paint(part, style) if mode == "diff" and style else part))
+                if mode == "log":
+                    part = color_counts(part)
+                body.append("  " + (paint(part, style) if style else part))
     if not body:
         body = ["  " + paint(L("Nincs rögzített adat.", "Nothing recorded."), "2")]
     size = max(1, height-3)
@@ -832,25 +848,27 @@ def edit_diff(data, truncated=False):
                         "is_error" not in block and receipt.get("filePath") == path
                         and isinstance(receipt.get("structuredPatch"), list)):
                     continue
-                chunk = [f"{tool} · {clean(path, 200)}"]
+                chunk = [("", f"{tool} · {clean(path, 200)}")]
                 if tool == "Write":
-                    chunk.append("Written content (snapshot)")
-                    chunk.extend(args["content"].splitlines()[:100])
+                    chunk.append(("", "Written content (snapshot)"))
+                    chunk.extend(("", line) for line in args["content"].splitlines()[:100])
                 else:
                     for edit in args["edits"] if tool == "MultiEdit" else [args]:
                         old, new = edit["old_string"], edit["new_string"]
                         before, after = old.splitlines(), new.splitlines()
                         truncated |= max(len(before), len(after)) > 400
-                        chunk.extend(unified_diff(before[:400], after[:400], f"a/{path}", f"b/{path}", lineterm=""))
+                        diff = unified_diff(before[:400], after[:400], f"a/{path}", f"b/{path}", lineterm="")
+                        # Only the first two records are filenames. Code can itself start with ++ or --.
+                        chunk.extend(("" if i < 2 else line[:1], line) for i, line in enumerate(diff))
                         if len(chunk) >= 100:
                             break
                 truncated |= len(chunk) >= 100 or len(lines) + len(chunk) > 400
                 lines.extend(chunk[:100])
         except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
             continue
-    out = ["".join(c if c.isprintable() else " " for c in line[:500]) for line in lines]
-    if truncated or len(lines) >= 400 or any(len(line) > 500 for line in lines):
-        out.append("… Partial edit log: some events or lines omitted")
+    out = [(kind, "".join(c if c.isprintable() else " " for c in line[:500])) for kind, line in lines]
+    if truncated or len(lines) >= 400 or any(len(line) > 500 for _, line in lines):
+        out.append(("", "… Partial edit log: some events or lines omitted"))
     return out
 
 
@@ -1421,7 +1439,7 @@ if wave:
             card = {"head": head, "fields": fields, "done": code is not None}
         space = max(1, width - len(job) - len(engine) - len(clock) - 8)
         lines.append(f"{state_mark(phase == 'claude', False, details)} {job}  {paint(engine, '36')}  "
-                     f"{fit(current, space).ljust(space)}  {clock}")
+                     f"{color_counts(fit(current, space).ljust(space))}  {clock}")
     print(json.dumps({"lines": lines, "card": card, "ids": [r[-1]["worker"].name for r in rows],
                       "batches": {r[-1]["worker"].name: r[-1]["batch"] for r in rows},
                       "finished": all(r[-1]["done"] is not None for r in rows),
