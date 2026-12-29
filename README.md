@@ -51,6 +51,28 @@ rate is flat, including cache reads and writes; no cache discounts are applied.
 Click a worker (tmux mouse forwarding) or focus the panel and press 1–9
 to see its log. Scroll with ↑/↓; click or press q to return.
 Success closes after 10 seconds (`FCC_HUD_CLOSE_SECONDS`); failures stay open.
+In the focused live pane, **c** toggles a one-line summary (`FCC_HUD_COMPACT=1`
+starts collapsed). **h** shows history, **m** model/worker success counts and
+average times, **t** today's and rolling seven-day usage. After closing use
+`codex-free-swarm hud history`, `hud stats` or `hud usage`. Reports include
+retained completed lean workers from this session, by local start date. History
+lists the last 30 waves. Token figures use the latest report of the final attempt.
+ETA uses recent successful durations or wave throughput; — means not enough
+data. tmux signals completion or failure (`FCC_HUD_NOTIFY=0` disables it).
+
+Select a worker, then **d** switches between its log and recorded edits (not a
+checkout-wide git diff). **s** requests a stop, **r** relaunches an exited
+worker with its original policy and inputs. A lost worker without an exit
+record must be at least one minute old with no live child. Shell-level routing
+and resource limits are captured when the pane opens, not per worker.
+Confirm with **y**; other keys
+cancel. A manual retry is a new worker, not a reversal of existing changes or
+of the original batch exit code. Check partial writes before retrying.
+Lean jobs prefer healthy low-latency models for reads and coding models for
+writes (`FCC_TASK_ROUTING=round-robin` restores rotation). The existing free
+retry limit (`FCC_FREE_RETRIES`, default 1) applies to stalled jobs; possible
+edits block automatic stall retries. Pinned models are never rotated.
+
 Monitors opened manually before a batch stay open until closed. Repeated launches
 reuse it; closing it never stops workers or another pane's HUD. Modern tmux
 can restart a failed viewer in place (with a crash-loop guard). After

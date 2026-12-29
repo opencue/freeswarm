@@ -22,6 +22,18 @@ d = json.load(sys.stdin)
 assert d["success"] and d["ids"] == ["abc"], d
 assert all(s in d["lines"][0] for s in ("1/1", "100%", "3,000 tok", "$0.010 saved")), d
 assert "gpt-oss" in d["lines"][1], d'
+cp "$w/exit" "$FCC_WORKER_DIR/other/"
+cp "$w/out.json" "$FCC_WORKER_DIR/other/"
+[[ $(bin/codex-free-swarm hud history) == *"1/1 ok"* ]]
+[[ $(bin/codex-free-swarm hud stats) == *"Worker abc · 1/1 ok"* ]]
+[[ $(bin/codex-free-swarm hud usage) == *'Last 7 days: 3,000 tok · 1/1 reported · ≈$0.010 saved'* ]]
+mkdir "$FCC_WORKER_DIR/running"
+cp "$w/meta" "$FCC_WORKER_DIR/running/"
+echo $$ > "$FCC_WORKER_DIR/running/pid"
+FCC_HUD_TYPICAL=60 frame | grep -q 'ETA ~'
+if FCC_SESSION_ID=different FCC_HUD_WAVE="$wave" bin/fcc-worker _hud_control stop running; then exit 1; fi
+[[ ! -e $FCC_WORKER_DIR/running/ctl.stop ]]
+rm -r "$FCC_WORKER_DIR/running"
 mkdir "$FCC_WORKER_DIR/lost"
 sed "s/$wave/778-$epoch/" "$w/meta" > "$FCC_WORKER_DIR/lost/meta"
 echo 2147483647 > "$FCC_WORKER_DIR/lost/pid"
@@ -36,10 +48,27 @@ d = json.load(sys.stdin)
 assert not d["success"] and d["failed"] and "failed" in d["lines"][0], d'
 
 command -v tmux >/dev/null || exit 0
+unset FCC_URL FCC_DIAG_CACHE FCC_BIN_DIR FREESWARM_BIN
+export PATH="$tmp:$PATH" FCC_CLAUDE_BIN="$tmp/fake" FCC_FREE_RETRIES=0
+export FCC_MAX_LOAD_PER_CPU=0 FCC_MIN_FREE_MB=0
+ln -s /bin/true "$tmp/systemctl"
+ln -s /bin/false "$tmp/systemd-run"
+mkdir -p "$HOME/.fcc" "$tmp/task"
+printf '{"ts":%s,"states":{"a/one":{"state":"ok"}}}\n' "$epoch" > "$HOME/.fcc/diag.json"
+cat > "$tmp/fake" <<'FAKE'
+#!/usr/bin/env bash
+read -r task
+if [[ ! -e started ]]; then touch started; exec sleep 45; fi
+echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"read","name":"Read"}]}}'
+echo '{"type":"result","is_error":false,"result":"ok"}'
+FAKE
+chmod +x "$tmp/fake"
 socket=$tmp/tmux.sock
 trap 'tmux -S "$socket" kill-server 2>/dev/null || :; rm -rf -- "$tmp"' EXIT
-TMUX_PANE=$(tmux -S "$socket" -f /dev/null new-session -dP -x 110 -y 35 -F '#{pane_id}' 'sleep 40')
+TMUX_PANE=$(tmux -S "$socket" -f /dev/null new-session -dP -x 110 -y 35 -F '#{pane_id}' 'sleep 100')
 export TMUX_PANE TMUX="$socket,1,0"
+# Simulate a tmux server started before this shell selected its worker binary.
+tmux set-environment -g FCC_CLAUDE_BIN /bin/false
 pane=$(FCC_HUD_WAVE="$wave" FCC_HUD_CLOSE_SECONDS=1 bin/codex-free-swarm hud)
 wait_for() {
   for _ in {1..70}; do
@@ -52,8 +81,25 @@ tmux set-option -p -t "$pane" @fcc_outcome "$wave:1"
 wait_for 'failed'
 sleep 2
 [[ $(tmux display-message -pt "$pane" '#{pane_height}') == 2 ]]
+tmux send-keys -t "$pane" c
+sleep 2
+[[ $(tmux display-message -pt "$pane" '#{pane_height}') == 1 ]]
+tmux send-keys -t "$pane" c
+wait_for 'gpt-oss'
+tmux send-keys -t "$pane" h
+wait_for '0/1 ok'
+tmux send-keys -t "$pane" q
+wait_for 'failed'
+cat >> "$w/out.json" <<'JSON'
+{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit","id":"a","input":{"file_path":"a.py","old_string":"old","new_string":"updated"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"untracked-read"},{"type":"tool_result","tool_use_id":"a","is_error":false}]}}
+JSON
 tmux send-keys -t "$pane" -l $'\033[<0;4;2M'
 wait_for 'result: finished'
+tmux send-keys -t "$pane" d
+wait_for '+updated'
+tmux send-keys -t "$pane" s
+wait_for 'Confirm stop'
 tmux send-keys -t "$pane" q
 echo 0 > "$w/exit"
 tmux set-option -p -t "$pane" @fcc_outcome "$wave:0"
@@ -62,6 +108,32 @@ for _ in {1..70}; do
   sleep .1
 done
 [[ $(tmux list-panes | wc -l) == 1 ]]
+
+# The real control handler must target one verified worker, then create a
+# separate free retry without recursively opening a monitor.
+control=888-$epoch
+id=$(FCC_HUD_READY=1 FCC_HUD_WAVE="$control" bin/fcc-worker run -F off -k lean -n control -d "$tmp/task" -a read inspect)
+pane=$(FCC_HUD_WAVE="$control" bin/codex-free-swarm hud)
+wait_for 'control'
+for _ in {1..100}; do [[ -f $tmp/task/started ]] && break; sleep .1; done
+[[ -f $tmp/task/started ]]
+tmux send-keys -t "$pane" 1
+wait_for 's stop'
+tmux send-keys -t "$pane" s
+wait_for 'Confirm stop'
+tmux send-keys -t "$pane" y
+wait_for 'stop requested'
+[[ -f $FCC_WORKER_DIR/$id/ctl.stop ]]
+for _ in {1..120}; do [[ -s $FCC_WORKER_DIR/$id/exit ]] && break; sleep .1; done
+grep -qx 130 "$FCC_WORKER_DIR/$id/exit"
+tmux send-keys -t "$pane" r
+wait_for 'Confirm retry'
+tmux send-keys -t "$pane" y
+wait_for 'control-r-'
+for _ in {1..120}; do compgen -G "$FCC_WORKER_DIR/*-control-r-*/exit" >/dev/null && break; sleep .1; done
+grep -qx 0 "$FCC_WORKER_DIR"/*-control-r-*/exit
+[[ $(tmux list-panes | wc -l) == 2 ]]
+bin/codex-free-swarm hud close
 
 # Exercise the real launcher without starting any provider.
 cp bin/codex-free-swarm "$tmp/"

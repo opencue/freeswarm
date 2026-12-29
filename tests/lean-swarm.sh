@@ -16,6 +16,9 @@ echo 'open("unexpected-import", "w").close()' > "$tmp/write/json.py"
 ln -s /bin/true "$tmp/systemctl"
 ln -s /bin/false "$tmp/systemd-run"
 ln -s /bin/true "$tmp/tmux"
+# Keep automatic probes after a stall away from the fixture's model pool.
+exec {diag_lock}>"$HOME/.fcc/diag.lock"
+flock "$diag_lock"
 printf '{"ts":%s,"states":{"a/one":{"state":"ok"},"b/two":{"state":"ok"}}}\n' "$(date +%s)" > "$FCC_DIAG_CACHE"
 cat > "$tmp/missing.jsonl" <<'JSON'
 {"type":"assistant","message":{"content":[{"type":"tool_use","id":"tool_1","name":"Edit","input":{"file_path":"/fixture/lean-swarm.sh","old_string":"","new_string":""}}]}}
@@ -53,6 +56,11 @@ IFS= read -r task
 [[ $ANTHROPIC_API_KEY == fcc-local && $* != *--bare* && $* == *"--max-turns 8"* ]]
 [[ $* == *"--system-prompt "* && $* == *"--permission-mode dontAsk"* ]]
 case ${PWD##*/} in
+  stallchanged)
+    head -1 "$HOME/missing.jsonl"
+    sleep 30 ;;
+  stallclean)
+    sleep 30 ;;
   read)
     [[ $* == *"--tools Read Glob Grep"* && $* != *Bash* ]]
     echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"read","name":"Read"}]}}' ;;
@@ -168,6 +176,8 @@ if bin/fcc-worker swarm --lean -F '' -f "$HOME/tasks" 2>/dev/null; then exit 1; 
 sed 's/| write |/| --unknown |/' "$HOME/tasks" > "$tmp/invalid"
 if bin/fcc-worker swarm --lean -f "$tmp/invalid" 2>/dev/null; then exit 1; fi
 ! compgen -G "$FCC_WORKER_DIR/*-reader-*" >/dev/null || exit 1
+printf '{"ts":%s,"states":{"a/coder":{"state":"ok","seconds":2},"b/two":{"state":"ok","seconds":0.2}}}\n' "$(date +%s)" > "$FCC_DIAG_CACHE"
+export FCC_HUD_WAVE=123-456
 output=$(bin/fcc-worker swarm --lean -f "$HOME/tasks" -c 'test -s marker && test -z "${FCC_TEST_SECRET:-}" && ! touch from-check 2>/dev/null')
 mapfile -t lines <<< "$output"
 [[ ${#lines[@]} == 2 && ${lines[0]} == *' done check=- '* && ${lines[1]} == *' done check=pass '* ]]
@@ -177,6 +187,33 @@ for line in "${lines[@]}"; do
 done
 grep -qx -- '-Fon' "$FCC_WORKER_DIR"/*-reader-*/prompt.txt
 grep -qx 'allow=Read,Glob,Grep' "$FCC_WORKER_DIR"/*-reader-*/meta
+reader=${lines[0]%% *}
+grep -qx 'model=b/two' "$FCC_WORKER_DIR/$reader/meta"
+grep -qx 'model=a/coder' "$FCC_WORKER_DIR/${lines[1]%% *}/meta"
+if FCC_SESSION_ID=other bin/fcc-worker _hud_control retry "$reader"; then exit 1; fi
+if FCC_HUD_WAVE=456-123 bin/fcc-worker _hud_control retry "$reader"; then exit 1; fi
+conflict="$FCC_WORKER_DIR/conflict"
+mkdir "$conflict"
+cp "$FCC_WORKER_DIR/$reader/meta" "$conflict/meta"
+echo $$ > "$conflict/pid"
+retry_denied() {
+  if bin/fcc-worker _hud_control retry "$reader"; then exit 1; fi
+  ! compgen -G "$FCC_WORKER_DIR/*-reader-r-*" >/dev/null || exit 1
+}
+retry_denied
+echo 2147483647 > "$conflict/pid"
+echo "started=$(date +%s)" >> "$conflict/meta"
+retry_denied
+echo started=1 >> "$conflict/meta"
+echo $$ > "$conflict/child"
+retry_denied
+echo 2147483647 > "$conflict/child"
+again=$(bin/fcc-worker _hud_control retry "$reader")
+rm -r "$conflict"
+for _ in {1..100}; do [[ -s $FCC_WORKER_DIR/$again/exit ]] && break; sleep .1; done
+grep -qx 0 "$FCC_WORKER_DIR/$again/exit"
+grep -qx takeover=off "$FCC_WORKER_DIR/$again/meta"
+unset FCC_HUD_WAVE
 [[ ! -e "$tmp/read/marker" && ! -e "$tmp/write/from-check" && ! -e "$tmp/write/unexpected-import" ]]
 id=${lines[1]%% *}
 [[ $(bin/fcc-worker result "$id" | wc -c) -gt 4000 ]]
@@ -231,6 +268,14 @@ terminal unresolved 1 1
 terminal recheck 0 2
 terminal failed 3 2
 terminal startup 3 1
+mkdir "$tmp/stallchanged" "$tmp/stallclean"
+for job in stallchanged stallclean; do
+  echo "free | $job | $tmp/$job | write | edit marker" > "$tmp/stall-task"
+  if FCC_STALL=3 bin/fcc-worker swarm --lean -f "$tmp/stall-task" > "$tmp/summary"; then exit 1; fi
+done
+terminal stallchanged 125 1
+grep -qx 'retry_blocked=possible edits' "$FCC_WORKER_DIR"/*-stallchanged-*/meta
+terminal stallclean 125 2
 for d in "$FCC_WORKER_DIR"/*-*/; do
   grep -qx 'takeover=off' "$d/meta"
   [[ ! -e $d/active && ! -e $d/queued ]]

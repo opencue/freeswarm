@@ -759,6 +759,28 @@ if d.get("endpoint","local")==os.environ["FCC_ROUTE_ID"]:
     print(sum(1 for m in sys.argv[2:] if d["states"][m]["state"]=="ok"))' "$cache_file" "${arr[@]}" 2>/dev/null || echo 0)
       [ "${okn:-0}" -ge 2 ] && arr=("${arr[@]:0:$okn}")
       model="${arr[$((running % ${#arr[@]}))]}"
+      # Only prefer a model within the healthy pool. claim_slot can still
+      # spill to a free provider if the preferred one is occupied.
+      if [[ $kind == lean && ${okn:-0} -ge 2 && ${FCC_TASK_ROUTING:-auto} != round-robin ]]; then
+        local task_type=read preferred
+        can_edit "$allow" && task_type=write
+        preferred=$(python3 -I - "$cache_file" "$task_type" "${arr[@]}" <<'PY'
+import json, os, sys
+with open(sys.argv[1]) as f:
+    cache = json.load(f)
+states = cache["states"]
+pool = sys.argv[3:]
+if cache.get("endpoint", "local") == os.environ["FCC_ROUTE_ID"] and all(states[m]["state"] == "ok" for m in pool):
+    if sys.argv[2] == "write":
+        print(next((m for m in pool if "code" in m.rsplit("/", 1)[-1].lower()), ""))
+    else:
+        timed = [m for m in pool if isinstance(states[m].get("seconds"), (float, int)) and states[m]["seconds"] > 0]
+        if timed:
+            print(min(timed, key=lambda m: states[m]["seconds"]))
+PY
+        ) || preferred=""
+        [[ -z $preferred ]] || model=$preferred
+      fi
     fi
   fi
 
@@ -859,6 +881,14 @@ cmd_exec() {
   [ "$(meta_get "$w" pinned)" = 1 ] && tries=0
   while [ "$lane" = fcc ] && [ "$tries" -gt 0 ] && { [ "$takeover" != off ] || [ "$kind" = lean ]; } &&
         case "$reason" in stalled|thinking|timeout|failed|notools|nowrites|missing-edit|write-failed|check|screenshots) true ;; *) false ;; esac; do
+    # A stalled writer may already have changed the checkout. Never start a
+    # second free attempt automatically if we saw a write or cannot tell.
+    if [[ $kind == lean && $reason =~ ^(stalled|thinking|timeout)$ ]] && can_edit "$allow"; then
+      if ! safe_stall_retry "$w"; then
+        meta_set "$w" retry_blocked "possible edits"
+        break
+      fi
+    fi
     tries=$((tries - 1))
     next=$(candidates "${tried[@]}" | awk '{print $1}')
     [ -n "$next" ] || break
@@ -1633,6 +1663,19 @@ calls+=d.get("tool_calls") or 0   # -e codex: counted by codex_result
 sys.exit(3 if calls==0 else 0)' "$1" 2>/dev/null
 }
 
+safe_stall_retry() {
+  [[ -r $1/out.json && -f $1/start.mark ]] || return 1
+  if grep -aqE '"name"[[:space:]]*:[[:space:]]*"(Edit|MultiEdit|Write|NotebookEdit)"|"file_change"' "$1/out.json"; then
+    return 1
+  else
+    [[ $? == 1 ]] || return 1
+  fi
+  local changed
+  changed=$(find "$PWD" \( -path "$(cd "$1" && pwd -P)" -o -name node_modules -o -name .git \) -prune \
+            -o -type f -newer "$1/start.mark" -print -quit 2>/dev/null) || return 1
+  [[ -z $changed ]]
+}
+
 # Did this attempt change anything? A write-tool call, or any file under the task dir
 # (not node_modules/.git) newer than the attempt's start mark.
 wrote_files() {
@@ -2387,6 +2430,47 @@ cmd_takeover() {
   [ $n -gt 0 ] || die "no running free worker matches '${1:-}'"
 }
 
+hud_control() {
+  local action=$1 id=$2 w="$ROOT/$2" scope other
+  scope=$(session_id) || return 2
+  [[ $id =~ ^[a-zA-Z0-9_.-]+$ && $id != .* && -d $w && ! -L $w &&
+     -n $scope && $(meta_get "$w" session) == "$scope" &&
+     ${FCC_HUD_WAVE:-} =~ ^[0-9]+-[0-9]+$ && $(meta_get "$w" hud_wave) == "$FCC_HUD_WAVE" &&
+     $(meta_get "$w" kind) == lean && $(meta_get "$w" takeover) == off ]] &&
+    valid_policy "$w" || die "not a verified free worker in this session"
+  case $action in
+    stop)
+      is_running "$w" || die "worker is not running"
+      # cmd_stop accepts substring matches and 'all'; the HUD never does.
+      (set -C; : > "$w/ctl.stop") 2>/dev/null || die "stop already requested"
+      echo "stop requested" ;;
+    retry)
+      is_running "$w" && die "stop the worker and wait for exit first"
+      exec 9< "$ROOT"
+      flock -w 2 9 || die "busy, retry later"
+      local dir_id started child
+      dir_id=$(meta_get "$w" dir_id)
+      for other in "$ROOT"/*/; do
+        [[ ! -s $other/exit && -f $other/meta && $(meta_get "${other%/}" dir_id) == "$dir_id" ]] || continue
+        if ! is_running "${other%/}"; then
+          # A lost supervisor can leave a live tool process group behind.
+          if [[ -s $other/child ]]; then
+            child=$(<"$other/child")
+            [[ $child =~ ^[1-9][0-9]*$ ]] || die "unknown child state"
+            if kill -0 "$child" 2>/dev/null || kill -0 -- "-$child" 2>/dev/null; then
+              die "worker child is still active"
+            fi
+          fi
+          started=$(meta_get "${other%/}" started)
+          [[ $started =~ ^[0-9]{1,11}$ ]] && (( $(date +%s) - 10#$started >= 60 )) && continue
+        fi
+        die "another task may be active in that directory"
+      done
+      cmd_retry "$id" 9<&- ;;
+    *) die "unknown HUD action" ;;
+  esac
+}
+
 cmd_retry() {
   local id=${1:?ID}; shift
   [[ $id != */* && $id != . && $id != .. ]] || die "invalid worker id"
@@ -3002,6 +3086,7 @@ case "${1:-}" in
   result) shift; cmd_result "$@" ;;
   log) shift; cmd_log "$@" ;;
   _server_refresh) server_refresh ;;
+  _hud_control) shift; hud_control "$@" ;;
   stop) shift; cmd_stop "$@" ;;
   takeover) shift; cmd_takeover "$@" ;;
   msg) shift; cmd_msg "$@" ;;
