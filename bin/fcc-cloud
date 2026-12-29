@@ -356,7 +356,9 @@ say() {  # STATE FILE TEXT: the newest commit of the branch. With the lease noth
   local tree new
   tree=$(printf '100644 blob %s\tlog\n' "$(git hash-object -w "$2")" | git mktree) &&
     new=$(git commit-tree "$tree" -p "$last" -m "FCC-CLOUD $id $1" -m "$3") &&
-    timeout 120 git push -q --no-verify --force-with-lease="$branch:$last" origin "$new:$branch" 2> "$work/push" && last=$new
+    timeout 120 git push -q --no-verify --force-with-lease="$branch:$last" origin "$new:$branch" 2> "$work/push" ||
+    [ "$(timeout 30 git ls-remote origin "$branch" 2> /dev/null | cut -f1)" = "${new:-none}" ] || return 1   # it had arrived, only the answer was lost
+  last=$new
 }
 # Nothing runs before the caller can see that it does: he may have gone meanwhile, and asked somewhere else.
 echo > "$work/none"; text=; [ -n "$apart" ] || text=alone=1   # no other test may come to this machine
@@ -368,7 +370,7 @@ if timeout 600 flock "$repo/fcc-cloud.lock" git --git-dir="$repo" -c gc.auto=0 -
      origin "+$sha:refs/fcc-cloud/$sha" && git checkout -q --detach "$sha"; then
   ! gone || exit 1
   end=$((SECONDS + secs))
-  if [ -n "$apart" ]; then runner=(unshare --mount --pid --fork --kill-child --mount-proc bash "$apart" "$work" "$cmd" "$number")
+  if [ -n "$apart" ]; then runner=(bash "$apart" "$work" "$cmd" "$number")
   else runner=(bash -c "$cmd"); touch "$work/ready"; fi
   setsid "${runner[@]}" < /dev/null & run=$!
   ( while :; do   # its time is over, or the caller has gone and taken the branch with him
@@ -398,9 +400,11 @@ SCRIPT
 }
 
 host_script() {
-  printf '#!/usr/bin/env bash\nhost=%q idle=%q life=%q every=%q pub=%q\n' "$1" "$idle" "$life" "$beat" "$(openssl pkey -in "$ROOT/$1/key" -pubout)"
+  printf '#!/usr/bin/env bash\nhost=%q idle=%q life=%q every=%q per=%q pub=%q\n' "$1" "$idle" "$life" "$beat" "$per" "$(openssl pkey -in "$ROOT/$1/key" -pubout)"
   cat <<'SCRIPT'
-home=/var/tmp/fcc-cloud/$host
+base=/fcc-cloud   # beside the folders that each test gets for itself
+[[ -w / ]] || base=/var/tmp/fcc-cloud
+home=$base/$host
 if [[ $1 != go ]]; then
   if [[ $1 != wait ]]; then
     if mkdir -p "${home%/*}" && mkdir -m 700 "$home" 2>/dev/null; then
@@ -415,31 +419,80 @@ fi
 trap 'touch "$home/end"' EXIT
 printf '%s\n' "$pub" > "$home/pub"
 repo=$(git rev-parse --absolute-git-dir) || exit 1
-# Each test begins with the machine as it was, and what it changes goes with it: settings, users, home folders, installed programs.
-# /var is shared: the folders of the tests lie there, and a project may keep a cache in it. Process numbers differ, for programs
-# name their temporary files by them.
-cat > "$home/apart" <<'APART'
-for d in etc home root usr opt; do   # DIR COMMAND NUMBER
-  [ -d "/$d" ] || continue
+# Each test begins with the machine as it was, and what it changes goes with it: settings, users, home folders, programs, data.
+# It has its own processes, memory files and ports. Only $FCC_CLOUD_CACHE is shared, for what a project wants to keep; process
+# numbers differ, for programs name their temporary files by them.
+export FCC_CLOUD_CACHE=$base/cache
+mkdir -p "$FCC_CLOUD_CACHE" && chmod 1777 "$FCC_CLOUD_CACHE"
+net=77; while cut -f2 /proc/net/route | grep -q "$(printf %02X "$net")0A$"; do ((net++)); done
+proxy=$(sed -nE 's#^http://(127\.0\.0\.1|localhost):([0-9]+)/?$#\2#p' <<< "${https_proxy:-}")   # the only way to GitHub in a session
+{ printf 'net=%q proxy=%q\n' "$net" "$proxy"; cat <<'APART'; } > "$home/apart"
+if [ -z "${4:-}" ]; then   # DIR COMMAND NUMBER
+  unshare --net sleep infinity & space=$!
+  python3 "${0%/*}/net.py" "$space" "$net" $(($3 % 250 + 1)) || { kill "$space"; exit 96; }
+  nsenter --net="/proc/$space/ns/net" unshare --mount --ipc --pid --fork --kill-child --mount-proc bash "$0" "$@" inside
+  rc=$?; kill "$space"; exit "$rc"
+fi
+if [ -n "$proxy" ]; then
+  echo 1 > /proc/sys/net/ipv4/conf/all/route_localnet &&
+    iptables -w -t nat -A OUTPUT -d 127.0.0.1 -p tcp --dport "$proxy" -j DNAT --to-destination "10.$net.$(($3 % 250 + 1)).1:$proxy" &&
+    iptables -w -t nat -A POSTROUTING -o eth0 -j MASQUERADE || exit 96
+fi
+for d in etc home root usr opt var run srv; do
+  [ -d "/$d" ] && [ ! -L "/$d" ] || continue
   mkdir -p "$1/over/$d" "$1/over/.$d" && chmod --reference="/$d" "$1/over/$d" && chown --reference="/$d" "$1/over/$d" &&
     mount -t overlay overlay -o "lowerdir=/$d,upperdir=$1/over/$d,workdir=$1/over/.$d" "/$d" || exit 96
 done
-mount --bind "$1/tmp" /tmp && export TMPDIR=/tmp || exit 96
+mount --bind "$1/tmp" /tmp && export TMPDIR=/tmp && mount -t tmpfs -o mode=1777,size=75% tmpfs /dev/shm || exit 96
 { echo $(($3 * 20000 % $(cat /proc/sys/kernel/pid_max))) > /proc/sys/kernel/ns_last_pid; } 2> /dev/null
 touch "$1/ready"
 bash -c "$2"; exit $?
 APART
-mkdir -p "$home/try/tmp"; apart=
-unshare --mount --pid --fork --kill-child --mount-proc bash "$home/apart" "$home/try" true 1 && apart=$home/apart
+cat > "$home/net.py" <<'NET'
+# PID NET N: joins the network of PID to this one, 10.NET.N.1 here, 10.NET.N.2 there. The machine has no `ip`.
+import ctypes, os, socket, struct, sys, time
+pid, net, n = map(int, sys.argv[1:])
+near, far = b'fcc%d.%d' % (net, n), b'eth0'
+here, there = bytes([10, net, n, 1]), bytes([10, net, n, 2])
+space = f'/proc/{pid}/ns/net'
+while os.readlink(space) == os.readlink('/proc/self/ns/net'): time.sleep(.01)
+def attr(kind, data): return struct.pack('HH', 4 + len(data), kind) + data + b'\0' * (-len(data) % 4)
+def ask(kind, flags, body):
+    with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 0) as s:
+        s.send(struct.pack('IHHII', 16 + len(body), kind, flags | 5, 1, 0) + body)
+        error = struct.unpack('i', s.recv(65536)[16:20])[0]
+        if error: raise OSError(-error, os.strerror(-error), kind)
+def link(index=0, up=0): return struct.pack('BxHiII', 0, 0, index, up, up)
+def address(name, ip):
+    index = socket.if_nametoindex(name.decode())
+    ask(20, 0x600, struct.pack('BBBBi', 2, 24, 0, 0, index) + attr(2, ip) + attr(1, ip))
+    ask(16, 0, link(index, 1))
+peer = link() + attr(3, far + b'\0') + attr(19, struct.pack('I', pid))
+ask(16, 0x600, link() + attr(3, near + b'\0') + attr(18, attr(1, b'veth') + attr(2, attr(1, peer))))
+address(near, here)
+if os.fork() == 0:
+    if ctypes.CDLL(None).setns(os.open(space, os.O_RDONLY), 0): os._exit(1)
+    ask(16, 0, link(1, 1))
+    address(far, there)
+    ask(24, 0x600, struct.pack('BBBBBBBBI', 2, 0, 0, 0, 254, 3, 0, 1, 0) + attr(5, here))
+    os._exit(0)
+sys.exit(os.waitstatus_to_exitcode(os.wait()[1]))
+NET
+apart=
+mkdir -p "$home/try/tmp"
+{ echo 1 > /proc/sys/net/ipv4/ip_forward && iptables -w -t nat -A POSTROUTING -s "10.$net.0.0/16" ! -d "10.$net.0.0/16" -j MASQUERADE &&
+  { [[ -z $proxy ]] || { echo 1 > /proc/sys/net/ipv4/conf/all/route_localnet &&
+    iptables -w -t nat -A PREROUTING -s "10.$net.0.0/16" -p tcp -m addrtype --dst-type LOCAL --dport "$proxy" -j DNAT --to-destination "127.0.0.1:$proxy"; }; }; } &&
+  bash "$home/apart" "$home/try" 'timeout 30 git ls-remote origin HEAD > /dev/null' 0 && apart=$home/apart
 rm -rf "$home/try"
 declare -A seen jobs
-count=0 last=0 start=0 beat=0 own=$(git rev-parse HEAD)
+count=0 last=0 start=0 beat=0 own=$(git rev-parse HEAD) sent=
 # The callers see by a new commit on this branch that the machine is still there.
 pulse() {
   local new
   beat=$SECONDS
   new=$(git -c user.name=fcc-cloud -c user.email=fcc-cloud@localhost commit-tree "$own^{tree}" -p "$own" -m "FCC-CLOUD $host open") &&
-    timeout 30 git push -q --no-verify --force-with-lease="refs/heads/fcc-cloud/$host:$own" origin "$new:refs/heads/fcc-cloud/$host" && own=$new
+    timeout 30 git push -q --no-verify --force-with-lease="refs/heads/fcc-cloud/$host:$own" origin "$new:refs/heads/fcc-cloud/$host" && own=$new || sent=$new
 }
 prepare() (
   mkdir -m 700 "$work" && cd "$work" && mkdir tmp && chmod 1777 tmp &&
@@ -464,12 +517,13 @@ while :; do
   (( busy || (SECONDS < life && SECONDS - last < idle) )) || break
   refs=$(timeout 30 git ls-remote origin "refs/heads/fcc-cloud/$host" "refs/heads/fcc-cloud/*-test-*-${host##*-}") || { sleep 3; continue; }
   grep -qF $'\t'"refs/heads/fcc-cloud/$host" <<< "$refs" || break
+  [[ -z $sent ]] || ! grep -q "^$sent" <<< "$refs" || own=$sent   # the push had arrived, only the answer was lost
   while read -r tip ref; do
     id=${ref##*/}
     [[ $id =~ ^[0-9]{4}-[0-9]{6}-test-[a-f0-9]{4}-[a-f0-9]{4}$ && -z ${seen[$id]:-} ]] || continue
-    (( SECONDS < life )) || break
+    (( SECONDS < life && busy < per )) || break
     (( ! busy || (SECONDS - start >= 5 && $(awk '/^MemAvailable:/ {print $2}' /proc/meminfo) > 4500*1024) )) || break
-    work=/var/tmp/fcc-cloud/$id
+    work=$base/$id
     if prepare; then
       (( SECONDS < life )) || { rm -rf -- "$work"; break; }
       seen[$id]=1 start=$SECONDS
@@ -590,9 +644,8 @@ take_test() (  # attempt → test host new
     n=$(touch "$book" && wc -l < "$book") || { echo "[fcc-cloud] cannot count the tests of today in $book" >&2; exit 96; }
     (( n < day )) || { echo "[fcc-cloud] no more tests today: all $day are used up (more: fcc-worker test --day N)" >&2; exit 75; }
   fi
-  limit=${FCC_CLOUD_MACHINES:-5} least=${FCC_CLOUD_PER_MACHINE:-5} host="" spare="" new=0
+  limit=${FCC_CLOUD_MACHINES:-5} least=$per host="" spare="" new=0
   [[ $limit =~ ^[1-9][0-9]*$ ]] || limit=5
-  [[ $least =~ ^[1-9][0-9]*$ ]] || least=5
   for h in "${machines[@]}"; do
     [[ ! -s $ROOT/$h/state ]] || continue
     n=${load[$h]:-0}
@@ -659,10 +712,11 @@ cmd_test() {
   local NO_RESULT=96 want="" secs=1800 url sha id dir job="" state rc told store nap="" begun=""
   local -A load=()
   local -a machines=()
-  local host new choice attempt session config asked seen sign model=${FCC_CLOUD_TEST_MODEL:-haiku} idle=${FCC_CLOUD_MACHINE_IDLE:-1200} life=${FCC_CLOUD_MACHINE_LIFE:-10800} beat=${FCC_CLOUD_MACHINE_BEAT:-120}
+  local host new choice attempt session config asked seen sign model=${FCC_CLOUD_TEST_MODEL:-haiku} idle=${FCC_CLOUD_MACHINE_IDLE:-1200} life=${FCC_CLOUD_MACHINE_LIFE:-10800} beat=${FCC_CLOUD_MACHINE_BEAT:-120} per=${FCC_CLOUD_PER_MACHINE:-5}
   [[ $idle =~ ^[1-9][0-9]*$ ]] || idle=1200
   [[ $life =~ ^[1-9][0-9]*$ ]] || life=10800
   [[ $beat =~ ^[1-9][0-9]*$ ]] || beat=120
+  [[ $per =~ ^[1-9][0-9]*$ ]] || per=5
   if [[ ${1:-} == --day && $# -le 2 && ${2:-0} =~ ^[0-9]{1,6}$ ]]; then
     # Renamed into place: a test that starts meanwhile never reads half a number.
     [[ -z ${2:-} ]] || { mkdir -p "$ROOT" && echo "$2" > "$ROOT/.day.$$" && mv -f "$ROOT/.day.$$" "$ROOT/.day"; } || die "the number could not be kept in $ROOT/.day"

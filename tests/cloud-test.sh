@@ -3,8 +3,8 @@
 # says in a clone of its own, GitHub a local repository: no network, no model.
 set -euo pipefail
 bin=$(realpath "$(dirname "$0")/../bin") worker=$(realpath "$(dirname "$0")/../bin/fcc-worker")
-# The fake remote must stay visible inside a private /tmp.
-tmp=$(mktemp -d /var/tmp/cloud-test.XXXXXX)
+# The fake remote must be the same folder inside a test, which has its own /tmp, /var and home.
+tmp=$(mktemp -d /cloud-test.XXXXXX)
 cloud=$tmp/jobs/.cloud
 cleanup() {
   git --git-dir="$tmp/hub.git" for-each-ref --format='%(refname)' refs/heads/fcc-cloud | while read -r ref; do
@@ -13,12 +13,12 @@ cleanup() {
   for _ in {1..45}; do
     left=0
     while read -r _ _ _ h; do
-      [[ ! -d /var/tmp/fcc-cloud/$h || -e /var/tmp/fcc-cloud/$h/end ]] || left=1
+      [[ ! -d /fcc-cloud/$h || -e /fcc-cloud/$h/end ]] || left=1
     done < "$tmp/briefs"
     for said in "$tmp"/vm.*.said; do [[ ! -f $said || -s $said ]] || left=1; done
     (( left )) || break; sleep .2
   done
-  while read -r _ _ _ h; do rm -rf -- "/var/tmp/fcc-cloud/${h:?}"; done < "$tmp/briefs"
+  while read -r _ _ _ h; do rm -rf -- "/fcc-cloud/${h:?}"; done < "$tmp/briefs"
   rm -rf -- "$tmp"
 }
 trap cleanup EXIT
@@ -103,14 +103,24 @@ echo "ok: output, exit code, reuse and signatures"
   [[ $rc == 0 ]] || fail "private tmp"
   run "test ! -e /tmp/$host && ! pgrep -f '^daemon-$host '"
   [[ $rc == 0 && ! -e /tmp/$host ]] && ! pgrep -f "^daemon-$host " > /dev/null || fail "a file or process stayed"
-  # Settings, home folders and programs of the machine are as they were for each test, and no two have the same process numbers.
+  # The machine is as it was for each test, and no two have the same process numbers.
   first=0
   for _ in 1 2; do
-    run "for d in etc home root usr opt; do test ! -e /\$d/$host && touch /\$d/$host || exit 9; done; stat -c %a /root >&2; echo \$\$"
-    [[ $rc == 0 && -z $(ls -d /{etc,home,root,usr,opt}/"$host" 2>/dev/null) ]] && grep -qx "$(stat -c %a /root)" "$tmp/out" &&
+    run "for d in etc home root usr opt var run srv dev/shm; do test ! -e /\$d/$host && touch /\$d/$host || exit 9; done; stat -c %a /root >&2; echo \$\$"
+    [[ $rc == 0 && -z $(ls -d /{etc,home,root,usr,opt,var,run,srv,dev/shm}/"$host" 2>/dev/null) ]] && grep -qx "$(stat -c %a /root)" "$tmp/out" &&
       (( $(tail -n1 "$tmp/out") > first + 10000 )) || fail "a change stayed, or the same process numbers: $rc $first $(cat "$tmp/out" "$tmp/err")"
     first=$(tail -n1 "$tmp/out")
   done
+  run "touch \$FCC_CLOUD_CACHE/$host"; run "rm \$FCC_CLOUD_CACHE/$host"; [[ $rc == 0 ]] || fail "the shared folder: $rc $(cat "$tmp/out")"
+  # Two at once with the same port, on one machine.
+  port='import socket, time; s = socket.socket(); s.bind(("", 8765)); s.listen(); socket.create_connection(("127.0.0.1", 8765)); time.sleep(9)'
+  for n in 1 2; do "$worker" test "python3 -c '$port'" > "$tmp/out$n" 2> "$tmp/err$n" & eval "p$n=$!"; done
+  wait "$p1" && wait "$p2" && [[ $(hosts | wc -l) == 1 ]] || fail "the same port: $(cat "$tmp"/{out,err}[12])"
+  # Every push of the machine arrives, and none of its answers.
+  printf '#!/bin/sh\n%s "$@"; r=$?; [ "$1$CLAUDE_CODE_REMOTE" != pushtrue ] || [ ! -e "$FAKE/lost" ] || exit 1; exit $r\n' "$(command -v git)" > "$tmp/git"
+  chmod +x "$tmp/git"; touch "$tmp/lost"; close_hosts; export FCC_CLOUD_MACHINE_BEAT=1
+  run 'sleep 7; echo there'; [[ $rc == 0 && $(cat "$tmp/out") == there ]] || fail "lost answers of GitHub: $rc $(cat "$tmp/out" "$tmp/err")"
+  rm "$tmp/lost" "$tmp/git"; unset FCC_CLOUD_MACHINE_BEAT; close_hosts
 
 echo two > file; run true; [[ $rc == 96 ]] && grep -q 'commit first' "$tmp/err" || fail "uncommitted: $rc"
 git commit -qam second; run true; [[ $rc == 96 ]] && grep -q 'push first' "$tmp/err" || fail "unpushed: $rc"
@@ -193,7 +203,7 @@ for _ in $(seq 100); do ! grep -q 'has begun there$' "$tmp/began.err" || break; 
 grep -q 'has begun there$' "$tmp/began.err" || fail "nobody was told that it began"
 kill "$pid"; wait "$pid" 2>/dev/null || true
 soon 'only_hosts' || fail "a stopped test left something"
-soon '[[ ! -d /var/tmp/fcc-cloud/$id ]]' || fail "it goes on in the cloud"
+soon '[[ ! -d /fcc-cloud/$id ]]' || fail "it goes on in the cloud"
 touch "$tmp/go-on"; sleep 1; [[ ! -e $tmp/ended && -z $(tests) ]] || fail "the session brought the branch back, or the command went on"
 # Stopped by name: only this test ends, its machine takes the next one.
 starts=$(wc -l < "$tmp/briefs"); "$worker" test 'sleep 60' > /dev/null 2> "$tmp/err" & pid=$!
@@ -205,7 +215,7 @@ echo "ok: places, and a stopped test"
 
 # A test that could not be kept apart did not run. A machine that never can takes one test, and nobody waits for a second.
 close_hosts; run true; host=$(basename "$(ls -d "$cloud"/*-host-*)")
-mv "/var/tmp/fcc-cloud/$host/apart" "$tmp/apart"; run true; mv "$tmp/apart" "/var/tmp/fcc-cloud/$host/apart"
+mv "/fcc-cloud/$host/apart" "$tmp/apart"; run true; mv "$tmp/apart" "/fcc-cloud/$host/apart"
 [[ $rc == 96 ]] && grep -q 'did not run' "$tmp/out" && ! grep -q 'exit=' "$tmp/err" || fail "not kept apart: $rc $(cat "$tmp/out" "$tmp/err")"
 close_hosts; printf '#!/bin/sh\nexit 1\n' > "$tmp/unshare"; chmod +x "$tmp/unshare"
 starts=$(wc -l < "$tmp/briefs") before=$SECONDS
@@ -290,6 +300,6 @@ echo "ok: a dead caller holds no place"
 close_hosts
 FCC_CLOUD_MACHINE_IDLE=5 run true; [[ $rc == 0 ]] || fail "short idle"
 host=$(basename "$(ls -d "$cloud"/*-host-*)")
-soon '[[ -e /var/tmp/fcc-cloud/$host/end ]]' || fail "idle machine stayed"
+soon '[[ -e /fcc-cloud/$host/end ]]' || fail "idle machine stayed"
 run --day; [[ $rc == 0 && -z $(branches) && ! -d $cloud/$host && $(git worktree list | wc -l) == 1 ]] || fail "idle record stayed"
 echo "ok: idle machine ends and is cleaned"
