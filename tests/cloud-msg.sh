@@ -134,16 +134,18 @@ msg "$a" <<< x; [[ $rc == 2 ]] || fail "a job that has ended: $rc"
 b=$(start other); push "$b" "FCC-CLOUD $a asks" "of another job"; [[ $(state "$b") == running && ! -e $root/$b/question ]] || fail "the question of another job"
 push "$b" "FCC-CLOUD $b asks" "mine"; state "$b" > /dev/null; [[ -s $root/$b/question ]] || fail "its own question"
 rm -f "$tmp"/argv.*; bash "$cloud" stop "$b"; [[ $(sent) == "'Stop now: start nothing more, push nothing more.'" && $(cat "$root/$b/state") == stopped && ! -e $root/$b/question ]] || fail "stop"
+# Running, and with its session: before that, a message is told to try again in a minute.
+next_session() { local i; for i in $(seq 40); do [[ $(state "$c") != running || -z $(sed -n 's/^session=//p' "$root/$c/job" | tail -n 1) ]] || return 0; sleep 0.5; done; fail "the next session did not start"; }
 c=$(start long)   # its session hands over in the moment the message comes
 printf '#!/usr/bin/env bash\npush %s "FCC-CLOUD %s more" "left: the tests"\n' "$c" "$c" > "$tmp/onsay"; chmod +x "$tmp/onsay"; export tmp; export -f push
 msg "$c" <<< "also this"; rm "$tmp/onsay"
 [[ $rc == 1 && $(tail -n 1 "$root/$c/messages") == *'"state":"failed"'* ]] && grep -q 'handed over' "$tmp/err" || fail "a message to a session that handed over: $rc $(cat "$tmp/err")"
-for i in $(seq 40); do [[ $(state "$c") != running ]] || break; sleep 0.5; done
+next_session
 grep -qF "git diff $(sed -n 's/^base=//p' "$root/$c/job" | tail -n 1))" "$root/$c/brief" || fail "the next session is not told to read the diff of the whole job"
 msg "$c" <<< "also this"; [[ $rc == 0 ]] || fail "a message to the next session: $rc $(cat "$tmp/err")"
 push "$c" "FCC-CLOUD $c asks" "Now this?"; [[ $(state "$c") == running && -s $root/$c/question ]] || fail "a question of the next session"
 push "$c" "FCC-CLOUD $c more"; [[ $(state "$c") == queued && ! -e $root/$c/question ]] || fail "the question of a session that handed over stays open"
-for i in $(seq 40); do [[ $(state "$c") != running ]] || break; sleep 0.5; done
+next_session
 printf '#!/usr/bin/env bash\nmv "$FAKE/hub.git" "$FAKE/away.git"\n' > "$tmp/onsay"; chmod +x "$tmp/onsay"
 msg "$c" <<< "one more"; rm "$tmp/onsay"; mv "$tmp/away.git" "$tmp/hub.git"
 [[ $rc == 1 && $(tail -n 1 "$root/$c/messages") == *'"state":"failed"'* ]] && grep -q 'may have arrived' "$tmp/err" || fail "GitHub away after the message: $rc $(cat "$tmp/err")"

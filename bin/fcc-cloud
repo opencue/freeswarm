@@ -1283,7 +1283,7 @@ cmd_msg() {  # ID [--from LABEL] < text
   rm -f "$dir/.said.$mid"
   if [[ -n $why ]]; then
     notes message "$dir" "$mid" failed "${from:-owner}"
-    die "$why; write to it at https://claude.ai/code/$(get "$1" session)" 1
+    die "$why; write to it at https://claude.ai/code/$was" 1
   fi
   # Only the session that has handed over got it, perhaps after it wrote down what is left.
   state=$(refresh "$1") || rc=$?
@@ -1309,7 +1309,7 @@ cmd_stop() {
   [[ -n $(get "$1" session) ]] || die "$1 is just starting, try again in a minute" 1
   local as was; was=$(get "$1" session); account_of "$1" >&2 || die "stop it at https://claude.ai/code/$was" 1
   say "$was" "Stop now: start nothing more, push nothing more." "$ROOT/$1/stop.json" ||
-    die "the message did not arrive; stop it at https://claude.ai/code/$(get "$1" session)" 1
+    die "the message did not arrive; stop it at https://claude.ai/code/$was" 1
   # It may have handed over before it read the message: then its successor is the one to stop.
   ( flock 9; [[ $(get "$1" session) == "$was" ]] && echo stopped > "$ROOT/$1/state" ) 9>> "$ROOT/$1/.more" || { cmd_stop "$1"; return; }
   question "$1"
