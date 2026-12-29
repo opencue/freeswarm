@@ -115,8 +115,8 @@ run msg busy hello; want 75 waiting; [[ $out == *"waiting → 1229-100000-busy-2
 run msg busy $' \n\t'; want 2 "an empty text"
 run msg busy "$(printf 'x%.0s' $(seq 2000))"; [[ $out != *"at most 2000"* ]] || fail "exactly 2000 is not too long"
 run msg busy "$(printf 'ő%.0s' $(seq 2500))"; [[ $out == *"at most 2000"* ]] || fail "no word about the cut"
-run msg busy "$(printf 'x%.0s' $(seq 1999)) DO NOT DEPLOY"; [[ $out == *"at most 2000"* ]] || fail "no word about a cut at a blank"
  [[ $(tail -n 1 "$jobs/1229-100000-busy-2/inbox" | python3 -c 'import sys; print(len(sys.stdin.buffer.read().decode().strip()))') == 2000 ]] || fail "length"
+run msg busy "$(printf 'x%.0s' $(seq 1999)) DO NOT DEPLOY"; [[ $out == *"at most 2000"* ]] || fail "no word about a cut at a blank"
 echo "ok: ended, waiting, broken line, empty and long text"
 
 # Names: this session first; several need an id.
