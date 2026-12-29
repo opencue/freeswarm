@@ -9,6 +9,17 @@ Use `codex-free-swarm`, not OMX Team, native subagents or plain `fcc-worker swar
 (which permits paid takeover). Codex owns planning, integration and verification.
 Offload the implementation and evidence gathering, not the decisions.
 
+**Planner routing when the owner authorizes subscription use:** choose the
+route before launch and use `codex-free-swarm --plan tasks.txt` instead of
+the free-only command below. Use `simple` for lookups and mechanical changes
+(free slot first, real Codex if full), `quality` for complex logic, debugging
+or review (real Codex immediately), `visual` for design (real Claude, screenshot
+workflow for writes), `auto` for classification by task and access. Do not
+downgrade difficult jobs to fill idle slots. Verify availability; report an
+unavailable account rather than selecting another login. Do not replay a failed
+write. Without authorization or for explicit free-only requests, use the lean
+instructions below. Explicit `free` and `codex` rows always stay on FCC.
+
 **FCC Swarm HUD:** Do not open a "waiting for workers" pane at Codex startup.
 Let the first FCC swarm launch open its HUD automatically below this Codex.
 
@@ -66,7 +77,8 @@ free | test | /path/to/test-copy | write | Create only tests/retry.sh with Write
    details or reports. Click a worker or press
    its row number (1–9) to see its overview. Click a tab or press o for overview,
    l for log and d for recorded edits. q returns
-   to the summary. s stops, r relaunches an exited worker (confirm with y).
+   to the summary. s stops, r relaunches an exited free worker (confirm with y).
+   Click r retry for a one-click retry of a failed read-only free worker.
    c toggles compact mode. h/m/t show history, stats and usage; after closing
    use `codex-free-swarm hud history`, `hud stats` or `hud usage`.
 5. Check the exit status, one-line summaries, actual diffs and tests. Fetch

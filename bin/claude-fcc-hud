@@ -77,14 +77,15 @@ def worker_view(card, mode, entries, width, height, offset, message):
         bar += paint(tab, "1;30;46" if key == mode[0] else "2;37")
     head = card.get("head", "FCC · —")
     footer = L(" q vissza", " q back")
-    footer += L("    r újra", "    r retry") if card.get("done") else L("    s leállítás", "    s stop")
+    if card.get("controls"):
+        footer += L("    r újra", "    r retry") if card.get("done") else L("    s leállítás", "    s stop")
     body = []
     if mode == "overview":
         for label, value in card.get("fields", []):
             if body:
                 body.append("")
             parts = list(wrap_cells(value, width-13))
-            if label == L("Állapot", "Activity"):
+            if label in (L("Állapot", "Activity"), L("Változások", "Changes")):
                 parts = [color_counts(part) for part in parts]
             body.append("  " + paint(label.ljust(11), "1;36") + parts[0])
             body.extend(" " * 13 + part for part in parts[1:])
@@ -115,7 +116,7 @@ def worker_view(card, mode, entries, width, height, offset, message):
     if height < 4:
         lines = [message or head, *visible]
         hits = {}
-    return lines, offset, hits, min(12, max(4, len(body)+3)) if mode == "overview" else 12
+    return lines, offset, hits, min(12, max(4, len(body)+3))
 
 
 def watch_live():
@@ -166,6 +167,7 @@ def watch_live():
                 notified = None
                 first = 0
                 typical = history(ROOT, scope, "duration")
+                totals = {}
             outcomes = dict(item.split(":", 1) for item in "".join(panes[pane][6:]).split(",") if ":" in item)
             results = [outcomes.get(batch) for batch in wave.split("+")]
             frame = subprocess.run([__file__, "--frame", wave], input=json.dumps({"session_id": scope}),
@@ -182,6 +184,28 @@ def watch_live():
                 lines[0] = "FCC swarm · " + L("futási hiba", "batch failed") + " · exit " + failure
             state = "failed" if failure or data.get("failed") else "complete" if data.get("success") else ""
             finished = state and all(results) and data.get("finished")
+            if finished or selected:
+                for worker_id in ids if finished else [selected]:
+                    if not finished or worker_id not in totals:
+                        files = set()
+                        diff = hud_log(ROOT, scope, worker_id, True, files)
+                        totals[worker_id] = (files, sum(k == "+" for k, _ in diff),
+                                             sum(k == "-" for k, _ in diff))
+                if selected and selected in totals and data.get("card"):
+                    files, added, removed = totals[selected]
+                    if files:
+                        data["card"]["fields"].insert(0, (L("Változások", "Changes"),
+                            change_summary(len(files), added, removed) + " · " + clean(", ".join(sorted(files)), 160)))
+            if not finished:
+                totals.clear()
+            elif totals and not mode and not compact:
+                files = set().union(*(s[0] for s in totals.values()))
+                if files:
+                    summary = change_summary(len(files), sum(s[1] for s in totals.values()),
+                                             sum(s[2] for s in totals.values()))
+                    # Preserve the row-to-worker mapping; use spare header space only.
+                    if len(re.sub(r"\x1b\[[0-9;]*m", "", lines[0])) + len(summary) + 10 <= width:
+                        lines[0] += " · " + color_counts(summary)
             if finished and state != notified:
                 deadline = None
                 notified = state
@@ -208,12 +232,15 @@ def watch_live():
                 deadline = None
             hits, detail_height = {}, 12
             if selected:
+                if message == "stop requested" and data.get("card", {}).get("done"):
+                    message = ""
                 entries = [] if mode == "overview" else hud_log(ROOT, scope, selected, mode == "diff")
                 lines, offset, hits, detail_height = worker_view(
                     data.get("card", {}), mode, entries, width, height, offset, message)
             elif mode:
                 title = f"FCC · {mode} · q back · ↑ ↓"
                 entries = [part for entry in snapshot for part in wrap_cells(entry, width)] or ["—"]
+                detail_height = max(2, len(entries) + 1)
                 offset = min(offset, max(0, len(entries) - height + 1))
                 end = len(entries) - offset
                 lines = [title, *entries[max(0, end-height+1):end]]
@@ -247,13 +274,22 @@ def watch_live():
                 move = key.count(b"k") + key.count(b"\x1b[A") - key.count(b"j") - key.count(b"\x1b[B")
                 confirm, pending, message = pending, "", ""
                 if mode:
+                    # The action is only clickable when the footer was actually drawn.
+                    retry = L("r újra", "r retry")
+                    start = len(L(" q vissza    ", " q back    ")) + 1
+                    if (selected and click and data.get("card", {}).get("failed") and
+                            int(click[2]) == len(lines) and retry in lines[-1] and
+                            start <= int(click[1]) < start + len(retry)):
+                        click, key = None, b"r"
+                        if data["card"].get("read_only"):
+                            confirm, key = "retry-read", b"y"
                     tab = hits.get(int(click[1])) if click and int(click[2]) == 2 else None
                     if selected and (tab or key in (b"o", b"l", b"d")):
                         mode = {"o": "overview", "l": "log", "d": "diff"}[tab or key.decode()]
                         offset = 0
                     elif click or key in (b"q", b"\x1b"):
                         selected, mode = None, ""
-                    elif selected and key in (b"s", b"r"):
+                    elif selected and data.get("card", {}).get("controls") and key in (b"s", b"r"):
                         pending = "stop" if key == b"s" else "retry"
                         name = clean(selected)
                         message = f"Confirm {pending} {name}? y / any key cancels"
@@ -594,7 +630,7 @@ def next_part(part, tool, command=""):
     return part
 
 
-def activity(log, model=None):
+def activity(log, model=None, focus=None):
     """(steps, part of the job, seconds since last event, thinking tail, text tail) from a stream-json log tail."""
     try:
         st = log.stat()
@@ -673,6 +709,8 @@ def activity(log, model=None):
             for b in blocks:
                 if isinstance(b, dict) and b.get("type") == "tool_use":
                     a = b.get("input")
+                    if focus is not None and isinstance(a, dict) and a.get("file_path"):
+                        focus["file"] = clean(a["file_path"], 160)
                     part = next_part(part, b.get("name"), a.get("command") if isinstance(a, dict) else "")
             if blocks and isinstance(blocks[-1], dict) and blocks[-1].get("type") == "tool_use":
                 push("végrehajtja: " + (describe(blocks[-1]) or "?"))
@@ -711,6 +749,8 @@ def activity(log, model=None):
             elif kind == "file_change" and done:
                 part = "write"
                 files = [Path(str(c.get("path", ""))).name for c in it.get("changes") or []]
+                if focus is not None and files:
+                    focus["file"] = clean(", ".join(files), 160)
                 push("végrehajtja: Edit " + clean(", ".join(f for f in files if f) or "?", 50))
                 push("vár a modellre")
             elif kind == "mcp_tool_call":
@@ -823,7 +863,12 @@ def diag_label(info):
     return d
 
 
-def edit_diff(data, truncated=False):
+def change_summary(count, added, removed):
+    unit = L("fájl", "file" if count == 1 else "files")
+    return f"{count} {unit}" + (f" · +{added} −{removed}" if added or removed else "")
+
+
+def edit_diff(data, truncated=False, files=None):
     """Reconstruct only acknowledged edits, never read paths from tool calls."""
     from collections import deque
     from difflib import unified_diff
@@ -831,6 +876,11 @@ def edit_diff(data, truncated=False):
     for raw in data.splitlines():
         try:
             event = json.loads(raw)
+            if files is not None and event.get("type") == "item.completed":
+                item = event.get("item") or {}
+                if item.get("type") == "file_change" and item.get("status") == "completed":
+                    files.update(c["path"] for c in item.get("changes", [])
+                                 if isinstance(c, dict) and isinstance(c.get("path"), str))
             for block in event.get("message", {}).get("content", []):
                 if not isinstance(block, dict):
                     continue
@@ -848,6 +898,8 @@ def edit_diff(data, truncated=False):
                         "is_error" not in block and receipt.get("filePath") == path
                         and isinstance(receipt.get("structuredPatch"), list)):
                     continue
+                if files is not None and isinstance(path, str):
+                    files.add(path)
                 chunk = [("", f"{tool} · {clean(path, 200)}")]
                 if tool == "Write":
                     chunk.append(("", "Written content (snapshot)"))
@@ -872,7 +924,7 @@ def edit_diff(data, truncated=False):
     return out
 
 
-def hud_log(root, scope, worker_id, changes=False):
+def hud_log(root, scope, worker_id, changes=False, files=None):
     """Keep the terminal inert even when the worker emitted escape sequences."""
     worker = root / worker_id
     if not re.fullmatch(r"[\w.-]+", worker_id) or worker_id in (".", "..") or worker.is_symlink():
@@ -893,7 +945,7 @@ def hud_log(root, scope, worker_id, changes=False):
     except (OSError, UnicodeError):
         return []
     if changes:
-        return edit_diff(data, offset > 0)
+        return edit_diff(data, offset > 0, files)
     lines = []
     for raw in data.decode(errors="replace").splitlines()[-100:]:
         try:
@@ -982,7 +1034,7 @@ def history(root, scope, mode):
         try:
             info = meta(job / "meta")
             batch = info.get("hud_wave")
-            if not batch or info.get("session") != scope or info.get("kind") != "lean":
+            if not batch or info.get("session") != scope or info.get("kind") not in ("lean", "planned", "planned-design"):
                 continue
             start = int(info["started"])
             age = (today - date.fromtimestamp(start)).days
@@ -1178,9 +1230,14 @@ for worker, info, done, _ in found_workers:
                  else "Codex · " + info["account"][6:] if info.get("account", "").startswith("codex:")
                  else f"{who} · {info['account']}" if info.get("account")
                  else who if who != "Claude" else f"Claude · {os.environ.get('FCC_CLAUDE_MODEL', 'sonnet')}")
+        if info.get("planned_route") == "codex" or info.get("account", "").startswith("codex:"):
+            model = "Codex · " + os.getenv("FCC_CODEX_MODEL", "plan")
+        elif info.get("kind") in ("planned", "planned-design"):
+            model = "Claude · " + os.getenv("FCC_CLAUDE_MODEL", "sonnet")
     elif info.get("engine") == "codex":
         model = f"Codex · {model}" if model else "Codex"
     think = text = ""
+    focus = {}
     if (worker / "queued").exists():
         try: since = time.time() - float((worker / "queued").read_text().strip())
         except (OSError, ValueError): since = 0.0
@@ -1190,7 +1247,7 @@ for worker, info, done, _ in found_workers:
     elif "kind" not in info:  # launched by an older fcc-worker: plain JSON, no live events
         act, part, quiet = ["régi formátum — csak a végén látszik"], "", 0.0
     else:
-        act, part, quiet, think, text = activity(worker / "out.json", model_raw)
+        act, part, quiet, think, text = activity(worker / "out.json", model_raw, focus)
     sent = ""
     try:
         lines = [l.strip() for l in (worker / "inbox.sent").read_text(errors="replace").splitlines() if l.strip()]
@@ -1205,6 +1262,9 @@ for worker, info, done, _ in found_workers:
                  (done[1] if done else time.time()) - started, diag_label(info), think, text, model_raw, sent, info.get("endpoint", "local"),
                  {"done": done and done[0], "claude": who if claude else "", "short": short, "task": task_line(worker), "ago": time.time() - done[1] if done else 0,
                   "worker": worker, "started": started, "batch": info.get("hud_wave"),
+                  "file": focus.get("file"), "part": part, "queued": (worker / "queued").exists(),
+                  "read_only": bool(allow) and not re.search(r"\b(Edit|Write|Bash)\b", allow),
+                  "controls": info.get("kind") in ("lean", "planned") and info.get("takeover", "off") == "off",
                   "retry": info.get("switched_from"), "blocked": info.get("retry_blocked"),
                   "answer": answer_line(worker / "out.json") if done else "",
                   # A running command is quiet by nature; a silent model is not.
@@ -1367,6 +1427,16 @@ def now_text(act, quiet, x):
     return f"{timer(quiet)}{L(' csend', ' silent')} · {doing}" if x["stuck"] else doing
 
 
+def phase_meter(x):
+    # Stages, not a fictional percentage of time or tokens consumed.
+    if x["done"] is not None:
+        return "████" if x["done"] == "0" else "░░░✗"
+    if x["queued"]:
+        return "░░░░"
+    step = {"write": 1, "check": 2, "end": 3}.get(x["part"], 0)
+    return "█" * step + "▸" + "░" * (3 - step)
+
+
 if wave:
     # One physical line per job; click targets follow the same sorted rows.
     rows.sort(key=lambda r: 0 if r[-1]["stuck"] or r[-1]["done"] not in (None, "0") else 1 if r[-1]["done"] is None else 2)
@@ -1389,21 +1459,31 @@ if wave:
     eta = ""
     if running:
         typical = os.getenv("FCC_HUD_TYPICAL", "")
-        remaining = int(typical) - min(r[6] for r in running) if re.fullmatch(r"\d{1,9}", typical) else 0
-        if remaining < 1 and finished:
-            remaining = elapsed * len(running) / finished
+        from statistics import median
+        samples = [r[6] for r in rows if r[-1]["done"] == "0" and r[6] > 0]
+        if re.fullmatch(r"[1-9]\d{0,8}", typical):
+            samples.append(int(typical))
+        # Parallel jobs finish with the slowest remaining job, not their sum.
+        remaining = max((median(samples) - (0 if r[-1]["queued"] else r[6])
+                         for r in running), default=0) if samples else 0
         eta = " · ETA " + ("~" + timer(remaining) if remaining >= 1 else "—")
+    if finished == total:
+        alert = f" · {ended} " + L("kész", "ok") + alert
     summary = f"FCC swarm · {finished}/{total} {percent}%{alert} · {timer(elapsed)}{eta}{stats}"
     if len(summary) + 11 <= width:
         summary = summary.replace(f"{percent}%", f"{bar} {percent}%", 1)
     lines = [paint(fit(summary, width), "1;31" if broken else "1;33" if stuck else "1;32" if ended == total else "1;35")]
     card = {}
     for row, tokens in zip(rows, usage):
-        name, model, phase, act, _, quiet, duration, *_, details = row
+        name, model, phase, act, stage, quiet, duration, *_, details = row
         job = fit(clean(name), min(20, max(5, width // 5)))
         engine = fit(clean(model or "auto"), min(22, max(5, width // 5)))
         clock = timer(duration)
         current = clean(now_text(act, quiet, details), width)
+        if details["file"] and details["done"] is None:
+            filename = os.path.basename(details["file"])
+            if filename and filename not in current[:30]:
+                current = filename + " · " + current
         if details["blocked"]:
             current = "retry blocked: possible edits · " + current
         elif details["retry"]:
@@ -1422,6 +1502,10 @@ if wave:
             if tokens:
                 meta_text += f" · {tokens[0]+tokens[1]:,}{'+' if tokens[2] else ''} tok"
             fields = []
+            if stage and code is None:
+                fields.append((L("Szakasz", "Stage"), stage))
+            if details["file"] and code is None:
+                fields.append((L("Fájl", "File"), details["file"]))
             if details["answer"]:
                 if details["blocked"] or details["retry"]:
                     fields.append((L("Állapot", "Activity"), current))
@@ -1436,9 +1520,17 @@ if wave:
                 head += paint("  · " + meta_text, "36")
             else:
                 fields.insert(0, (L("Modell", "Model"), meta_text))
-            card = {"head": head, "fields": fields, "done": code is not None}
+            card = {"head": head, "fields": fields, "done": code is not None,
+                    "controls": details["controls"], "read_only": details["read_only"],
+                    "failed": code not in (None, "0") and not details["blocked"]}
+        mark = state_mark(phase == 'claude', False, details)
+        if details["done"] is None and not details["stuck"]:
+            glyphs = "◴◷◶◵" if details["queued"] else "◐◓◑◒" if act[-1] == "gondolkodik" else "⠋⠙⠹⠸⠼⠴⠦⠧"
+            mark = paint(glyphs[int(time.time()) % len(glyphs)], "33" if details["queued"] else "35")
+        meter = phase_meter(details) + " " if width >= 64 else ""
         space = max(1, width - len(job) - len(engine) - len(clock) - 8)
-        lines.append(f"{state_mark(phase == 'claude', False, details)} {job}  {paint(engine, '36')}  "
+        space = max(1, space - len(meter))
+        lines.append(f"{mark} {job}  {meter}{paint(engine, '36')}  "
                      f"{color_counts(fit(current, space).ljust(space))}  {clock}")
     print(json.dumps({"lines": lines, "card": card, "ids": [r[-1]["worker"].name for r in rows],
                       "batches": {r[-1]["worker"].name: r[-1]["batch"] for r in rows},

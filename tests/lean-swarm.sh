@@ -137,6 +137,54 @@ bin/fcc-worker swarm --lean -f "$HOME/tasks" > "$tmp/summary"
 tail -2 "$HOME/received" | cmp - "$tmp/brief"
 grep -q ' done check=- | read ok' "$tmp/summary"
 [[ ! -e $HOME/regular-read ]]
+
+# Planner dispatch: no real account, no network. A busy free slot is not a
+# failed attempt and must never enqueue or start the free client first.
+(
+  export FCC_CODEX_BIN="$tmp/paid-codex"
+  cat > "$tmp/fcc-accounts" <<'PY'
+import os, sys
+cmd, account = sys.argv[1:]
+if cmd == "pick":
+    assert account == "codex:auto"
+    print("full codex:auto 1" if os.getenv("NO_PLAN") else "ok codex:fake 1")
+elif cmd == "home":
+    assert account == "codex:fake"
+    print(os.environ["HOME"])
+else:
+    assert cmd == "check"
+PY
+  cat > "$FCC_CODEX_BIN" <<'FAKE'
+#!/usr/bin/env bash
+set -eu
+[[ $CODEX_HOME == "$HOME" && $* == *"-s read-only"* ]]
+cat >/dev/null
+echo codex >> "$HOME/paid-starts"
+echo '{"type":"item.completed","item":{"type":"command_execution","command":"ls"}}'
+echo '{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}'
+echo '{"type":"turn.completed"}'
+FAKE
+  chmod +x "$FCC_CODEX_BIN"
+  echo "auto | lookup | $tmp/read | read | Find the heading" > "$tmp/planned"
+  if bin/fcc-worker swarm --lean -f "$tmp/planned"; then exit 1; fi
+  if bin/fcc-worker swarm --plan -F off -f "$tmp/planned"; then exit 1; fi
+  bin/codex-free-swarm --plan "$tmp/planned"
+  [[ ! -e $HOME/paid-starts ]]
+  echo "auto | hard | $tmp/read | read | Debug a race condition" > "$tmp/planned"
+  bin/codex-free-swarm --plan "$tmp/planned"
+  [[ $(wc -l < "$HOME/paid-starts") == 1 ]]
+  mkdir "$FCC_WORKER_DIR/busy"
+  echo $$ > "$FCC_WORKER_DIR/busy/pid"
+  touch "$FCC_WORKER_DIR/busy/active" "$FCC_WORKER_DIR/busy/meta"
+  echo "simple | overflow | $tmp/read | read | Find the heading" > "$tmp/planned"
+  export FCC_MAX_ACTIVE=1
+  timeout 30 bin/codex-free-swarm --plan "$tmp/planned"
+  grep -qx planned_route=codex "$FCC_WORKER_DIR"/*-overflow-*/meta
+  rc=0
+  NO_PLAN=1 timeout 30 bin/codex-free-swarm --plan "$tmp/planned" || rc=$?
+  [[ $rc == 1 && $(wc -l < "$HOME/paid-starts") == 2 ]]
+  rm "$FCC_WORKER_DIR/busy/active"
+)
 bin/fcc-worker swarm -F off -w -f "$HOME/tasks" > "$tmp/summary"
 [[ -e $HOME/regular-read ]]
 

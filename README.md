@@ -63,15 +63,21 @@ average times, **t** today's and rolling seven-day usage. After closing use
 `codex-free-swarm hud history`, `hud stats` or `hud usage`. Reports include
 retained completed lean workers from this session, by local start date. History
 lists the last 30 waves. Token figures use the latest report of the final attempt.
-ETA uses recent successful durations or wave throughput; — means not enough
-data. tmux signals completion or failure (`FCC_HUD_NOTIFY=0` disables it).
+The small bars track stages (read, edit, check, report), not a percent of
+work. The animated marker distinguishes waiting, thinking and working. ETA
+uses the longest estimated remainder across parallel jobs, based on successful
+durations; — means insufficient data or an overrun. The overview includes
+the last known file and recorded changes. Final totals count distinct recorded
+paths and retained edit lines, not net changes to the checkout. tmux signals
+completion or failure (`FCC_HUD_NOTIFY=0` disables it).
 
 Select a worker, then **d** shows its recorded edits (not a
 checkout-wide git diff). **s** requests a stop, **r** relaunches an exited
 worker with its original policy and inputs. A lost worker without an exit
 record must be at least one minute old with no live child. Shell-level routing
 and resource limits are captured when the pane opens, not per worker.
-Confirm with **y**; other keys
+Click **r retry** on a failed read-only worker for a direct free retry.
+For writes or keyboard actions confirm with **y**; other keys
 cancel. A manual retry is a new worker, not a reversal of existing changes or
 of the original batch exit code. Check partial writes before retrying.
 Lean jobs prefer healthy low-latency models for reads and coding models for
@@ -123,6 +129,22 @@ where the ID is the first 24 hex digits of the URL's SHA-256 without trailing
 slashes. Run `fcc-diag` to see the required configuration path. Without its
 own `.env` a new endpoint uses server defaults, never local credentials or
 the default server's health history.
+
+## Planner mode (uses subscription quota)
+
+Run `codex-free-swarm --plan tasks.txt` only with authorization for paid
+accounts. Keep the same five columns, choosing a route for each independent job:
+
+* `simple`: prefer a free slot; if full at reservation, use real Codex instead of queuing.
+* `quality`: start real Codex immediately for reasoning or complex changes.
+* `visual`: real Claude for design; visual writes use the design screenshot workflow.
+* `auto`: infer visual work, then complex analysis or writes, otherwise simple.
+* `free` and `codex` still pin free-only execution, including the FCC Codex CLI.
+
+The planner checks account availability before use. If no eligible account
+is available the row fails, never silently using the current login. Load and
+memory limits still apply. A failed free attempt does not authorize paid replay.
+Without `--plan` the launcher remains free-only.
 
 ## Lean mode: no paid takeover
 

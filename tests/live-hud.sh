@@ -22,6 +22,7 @@ d = json.load(sys.stdin)
 assert d["success"] and d["ids"] == ["abc"], d
 assert all(s in d["lines"][0] for s in ("1/1", "100%", "3,000 tok", "$0.010 saved")), d
 assert "gpt-oss" in d["lines"][1], d'
+frame | grep -q '1 ok'
 cp "$w/exit" "$FCC_WORKER_DIR/other/"
 cp "$w/out.json" "$FCC_WORKER_DIR/other/"
 [[ $(bin/codex-free-swarm hud history) == *"1/1 ok"* ]]
@@ -30,6 +31,11 @@ cp "$w/out.json" "$FCC_WORKER_DIR/other/"
 mkdir "$FCC_WORKER_DIR/running"
 cp "$w/meta" "$FCC_WORKER_DIR/running/"
 echo $$ > "$FCC_WORKER_DIR/running/pid"
+echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"r","name":"Read","input":{"file_path":"src/active.py"}}]}}' > "$FCC_WORKER_DIR/running/out.json"
+FCC_HUD_FOCUS=running frame | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+assert "active.py" in str(d["card"]["fields"]) and "▸" in d["lines"][1], d'
 FCC_HUD_TYPICAL=60 frame | grep -q 'ETA ~'
 if FCC_SESSION_ID=different FCC_HUD_WAVE="$wave" bin/fcc-worker _hud_control stop running; then exit 1; fi
 [[ ! -e $FCC_WORKER_DIR/running/ctl.stop ]]
@@ -103,6 +109,7 @@ JSON
 tmux send-keys -t "$pane" -l $'\033[<0;4;2M'
 wait_for 'Overview'
 wait_for 'possible edits'
+wait_for '1 file'
 wait_for 'finished'
 tmux send-keys -t "$pane" -l $'\033[<0;17;2M'
 wait_for 'Árvíztűrő tükörfúrógép → this full sentence fits across the worker panel without wrapping.'
@@ -166,13 +173,12 @@ wait_for 's stop'
 tmux send-keys -t "$pane" s
 wait_for 'Confirm stop'
 tmux send-keys -t "$pane" y
-wait_for 'stop requested'
+wait_for 'r retry'
 [[ -f $FCC_WORKER_DIR/$id/ctl.stop ]]
 for _ in {1..120}; do [[ -s $FCC_WORKER_DIR/$id/exit ]] && break; sleep .1; done
 grep -qx 130 "$FCC_WORKER_DIR/$id/exit"
-tmux send-keys -t "$pane" r
-wait_for 'Confirm retry'
-tmux send-keys -t "$pane" y
+row=$(tmux capture-pane -pt "$pane" | awk '/r retry/{print NR;exit}')
+tmux send-keys -t "$pane" -l $'\033[<0;13;'"$row"'M'
 wait_for 'control-r-'
 for _ in {1..120}; do compgen -G "$FCC_WORKER_DIR/*-control-r-*/exit" >/dev/null && break; sleep .1; done
 grep -qx 0 "$FCC_WORKER_DIR"/*-control-r-*/exit

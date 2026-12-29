@@ -335,7 +335,7 @@ PY
 }
 
 # Is this a design worker that has to deliver screenshots?
-needs_shots() { [[ $(meta_get "$1" kind) == design ]] && can_edit "$(meta_get "$1" allow)"; }
+needs_shots() { [[ $(meta_get "$1" kind) =~ ^(planned-)?design$ ]] && can_edit "$(meta_get "$1" allow)"; }
 
 # A second real Claude looks at the screenshots: task, reference and images only, never the
 # worker's answer. Sets CRITIC_VERDICT PASS|FIX|none|stopped and writes $w/critic.txt.
@@ -638,8 +638,19 @@ cmd_run() {
   # One field per line in the launch record. User-supplied values must
   # never introduce another setting before the snapshot is taken.
   [[ ! $kind$role$allow$model_override =~ [[:cntrl:]] ]] || die "invalid control character in job settings"
-  if [ "$kind" = lean ]; then
-    takeover=off
+  local strict_account=0
+  if [[ $kind == planned-design ]]; then
+    [[ $model_override == claude-auto || $model_override =~ ^claude[0-9]+$ ]] || die "planned design requires a Claude account"
+    strict_account=1
+  fi
+  if [[ $kind == lean || $kind == planned ]]; then
+    if [[ $kind == lean ]]; then takeover=off
+    else
+      [[ $takeover == on && ( -z $model_override || $model_override == codex:auto || $model_override == claude-auto || $model_override == codex:* ) ]] ||
+        die "invalid planned launch"
+      strict_account=1
+      [[ -n $model_override ]] || takeover=off
+    fi
     lean_access "$allow" || die "invalid lean tool list"
     case "$allow" in
       read) allow="Read,Glob,Grep" ;;
@@ -650,7 +661,7 @@ cmd_run() {
     read) allow="Read,Glob,Grep,Bash,WebFetch,WebSearch,TodoWrite" ;;   # full shell (tests, builds, any CLI); told not to edit
     write|full) allow="Read,Glob,Grep,Edit,MultiEdit,Write,NotebookEdit,Bash,WebFetch,WebSearch,TodoWrite" ;;
   esac
-  [[ $kind != design ]] || ! can_edit "$allow" || [[ ,$allow, =~ ,Bash[,\(] ]] ||
+  [[ ! $kind =~ ^(planned-)?design$ ]] || ! can_edit "$allow" || [[ ,$allow, =~ ,Bash[,\(] ]] ||
     die "a design worker that may edit needs Bash to take its screenshots; add Bash to ACCESS (or use write)"
   local prompt="${1:-}"
   # Large review prompts stay off argv, including on manual retries.
@@ -684,9 +695,12 @@ cmd_run() {
   fi
   validate_launch "$name" "$dir" "$engine" "$check"
   # A manually started FCC (--no-systemd) has no service to query.
-  { [[ $FCC_ROUTE_ID == local ]] && systemctl --user is-active --quiet fcc-server 2>/dev/null; } ||
-    curl -fs --max-time 3 -o /dev/null -- "$FCC_URL/v1/models" ||
-    die "fcc-server is not running (start fcc-server or its systemd user service)"
+  if [[ $model_override != claude ]] &&
+     ! { [[ $FCC_ROUTE_ID == local ]] && systemctl --user is-active --quiet fcc-server 2>/dev/null; } &&
+     ! curl -fs --max-time 3 -o /dev/null -- "$FCC_URL/v1/models"; then
+    [[ $kind == planned ]] || die "fcc-server is not running (start fcc-server or its systemd user service)"
+    account=codex:auto; model_override=claude; takeover=on
+  fi
   # FCC silently routes an unknown model to its default: reject a pinned -m it does not list.
   if [ -n "$model_override" ] && [ "$model_override" != claude ]; then
     local known; known=$(python3 -I - "${FCC_URL:-http://127.0.0.1:8082}" "$model_override" <<'PY' 2>/dev/null
@@ -714,6 +728,7 @@ PY
           plan) state=$(t "előfizetése lejárt vagy rendezetlen" "has no active subscription") ;;
           *) state=$(t "kerete nem olvasható ki" "usage could not be read") ;;
         esac
+        (( ! strict_account )) || die "$name: $account unavailable ($state)"
         echo "$account $state — $(t "a munkamenet saját Claude-fiókján indul" "starting on this session's own Claude account"): $name" >&2
         account="" ;;
     esac
@@ -761,7 +776,7 @@ if d.get("endpoint","local")==os.environ["FCC_ROUTE_ID"]:
       model="${arr[$((running % ${#arr[@]}))]}"
       # Only prefer a model within the healthy pool. claim_slot can still
       # spill to a free provider if the preferred one is occupied.
-      if [[ $kind == lean && ${okn:-0} -ge 2 && ${FCC_TASK_ROUTING:-auto} != round-robin ]]; then
+      if [[ $kind =~ ^(lean|planned)$ && ${okn:-0} -ge 2 && ${FCC_TASK_ROUTING:-auto} != round-robin ]]; then
         local task_type=read preferred
         can_edit "$allow" && task_type=write
         preferred=$(python3 -I - "$cache_file" "$task_type" "${arr[@]}" <<'PY'
@@ -860,13 +875,33 @@ cmd_exec() {
     meta_set "$w" check_result error; echo 3 > "$w/exit"; return
   fi
   set +e
-  local lane=fcc reason=""
+  local lane=fcc reason="" plan_start=0 planned_account=""
+  # Planning is a start decision, never permission to replay a failed task on a paid model.
+  if [[ $kind == planned ]]; then
+    takeover=off
+    [[ $model == claude ]] || plan_start=1
+  fi
   [ "$model" = claude ] && [ "$kind" != lean ] && lane=claude
   if [ "$lane" = fcc ] && [ "$takeover" != off ] && free_all_down; then
     lane=claude; meta_set "$w" takeover_reason nofree
   fi
   if [ "$lane" = fcc ]; then
-    claim_slot "$w" || { echo $? > "$w/exit"; return; }
+    local reservation=0
+    if (( plan_start )) && [[ -z $(candidates) ]] && free_all_down; then reservation=77
+    else claim_slot "$w" || reservation=$?
+    fi
+    if (( plan_start && reservation == 77 )) && [[ ! -e $w/ctl.stop ]]; then
+      local availability unused
+      read -r availability planned_account unused <<< "$(accounts pick codex:auto)" || true
+      if [[ $availability != ok || $planned_account != codex:* ]]; then
+        meta_set "$w" reason no-codex-capacity
+        echo 75 > "$w/exit"; return
+      fi
+      [[ ! -e $w/ctl.stop ]] || { echo 130 > "$w/exit"; return; }
+      lane=claude
+      meta_set "$w" planned_route codex
+    elif (( reservation )); then echo "$reservation" > "$w/exit"; return
+    fi
   fi
   model=$(meta_get "$w" model)
   if [ "$lane" = fcc ] && [ "$takeover" != off ] && [ -f "$w/ctl.takeover" ]; then  # taken over while queued
@@ -939,7 +974,7 @@ cmd_exec() {
     (( ATTEMPT_LAUNCHED )) || mv -f "$w/first.json" "$w/out.json" 2>/dev/null
   fi
   [[ -z $reason ]] && needs_shots "$w" && design_review "$w" "$dir" "$paid"
-  [ "$kind" = lean ] && meta_set "$w" reason "$reason"
+  [[ $kind == lean || $kind == planned ]] && meta_set "$w" reason "$reason"
   if [[ $reason == screenshots ]]; then
     meta_set "$w" design_result no-shots
     meta_set "$w" reason "no valid screenshots: $SHOTS_PROBLEM"
@@ -1238,7 +1273,7 @@ PY
 run_attempt() {
   local w=$1 lane=$2 timeout=$3 model=$4 allow=$5 adddir=$6
   local stall=${FCC_STALL:-150} preamble lean_prompt=""
-  if [ "$(meta_get "$w" kind)" = lean ]; then
+  if [[ $(meta_get "$w" kind) =~ ^(lean|planned)$ ]]; then
     lean_prompt="Only the assigned task in $PWD. No delegation, commits, pushes or secrets. Use only granted tools; respect denials. Create a requested new file with Write; Edit needs an existing file. Return one line (160 characters): files or finding, evidence, blocker."
   fi
   preamble="You are a headless worker. Do exactly the task below inside $(pwd) and nothing else. \
@@ -1259,13 +1294,20 @@ End with a short report: files changed, commands run, what is verified, what is 
   local bin=${FCC_CLAUDE_BIN:-$HOME/.local/bin/claude}
   local lane_env=(env -u ANTHROPIC_BASE_URL -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN)
   local account; account=$(meta_get "$w" account)
+  if [[ $lane == claude && -n ${planned_account:-} ]]; then account=$planned_account; fi
   local account_home=""
   if [[ $lane == claude && -n $account ]]; then
     # Never fall through to another account when this one is gone.
     account_home=$(accounts home "$account" 2>> "$w/stderr.log") || account_home=/dev/null
+    if [[ $kind == planned* && ! -d $account_home ]]; then
+      ATTEMPT_REASON=account-unavailable; return 0
+    fi
     [[ $account == codex:* ]] || lane_env+=("${ACCOUNT_ENV[@]}" CLAUDE_CONFIG_DIR="$account_home")
   fi
   local lane_args=(--strict-mcp-config) prompt_flag=--append-system-prompt
+  if [[ $lane == claude && $kind == planned ]]; then
+    lane_args+=(--permission-mode dontAsk --tools "${tools[@]%%(*}")
+  fi
   if [ "$lane" = fcc ]; then
     # --bare removes Write, Glob and Grep even when --allowedTools names them.
     # Keep the actual tools for writers and lean workers without loading user
@@ -2000,7 +2042,8 @@ claim_slot() {
       return 0
     else
       case $? in
-        75) MEM_SINCE="" ;;   # held back by the slots now, not by memory
+        75) (( plan_start )) && return 77   # distinct from memory timeout (75)
+            MEM_SINCE="" ;;   # held back by the slots now, not by memory
         76) ;;                # another waiter started first
         *) echo 'Could not reserve a provider slot' >&2; return 2 ;;
       esac
@@ -2436,7 +2479,7 @@ hud_control() {
   [[ $id =~ ^[a-zA-Z0-9_.-]+$ && $id != .* && -d $w && ! -L $w &&
      -n $scope && $(meta_get "$w" session) == "$scope" &&
      ${FCC_HUD_WAVE:-} =~ ^[0-9]+-[0-9]+$ && $(meta_get "$w" hud_wave) == "$FCC_HUD_WAVE" &&
-     $(meta_get "$w" kind) == lean && $(meta_get "$w" takeover) == off ]] &&
+     $(meta_get "$w" kind) =~ ^(lean|planned)$ && $(meta_get "$w" takeover) == off ]] &&
     valid_policy "$w" || die "not a verified free worker in this session"
   case $action in
     stop)
@@ -2444,8 +2487,13 @@ hud_control() {
       # cmd_stop accepts substring matches and 'all'; the HUD never does.
       (set -C; : > "$w/ctl.stop") 2>/dev/null || die "stop already requested"
       echo "stop requested" ;;
-    retry)
+    retry|retry-read)
       is_running "$w" && die "stop the worker and wait for exit first"
+      if [[ $action == retry-read ]]; then
+        [[ $(meta_get "$w" allow) =~ ^(Read|Glob|Grep)(,(Read|Glob|Grep))*$ &&
+           -f $w/exit && ! -L $w/exit && $(<"$w/exit") =~ ^[1-9][0-9]*$ ]] &&
+          ! has_check "$w" || die "one-click retry requires a failed read-only worker"
+      fi
       exec 9< "$ROOT"
       flock -w 2 9 || die "busy, retry later"
       local dir_id started child
@@ -2502,8 +2550,11 @@ cmd_retry() {
   fi
   [[ -n $(meta_get "$w" dir_id) ]] || die "older worker without directory identity; verify the directory and start a new run"
   same_task_dir "$w" "$(meta_get "$w" dir)" || die "task directory changed or unverified; not retrying"
-  local engine takeover role diff=()
+  local engine takeover role retry_kind diff=()
   engine=$(meta_get "$w" engine); takeover=$(meta_get "$w" takeover)
+  retry_kind=$(meta_get "$w" kind)
+  # A retry cannot re-authorize a planner decision to consume a subscription.
+  if [[ $retry_kind == planned && $takeover == off ]]; then retry_kind=lean; fi
   role=$(meta_get "$w" role)
   if [[ -f $w/diff.patch ]]; then diff=(-D "$w/diff.patch")
   elif [[ $role == bughunter* ]]; then die "missing review diff; not retrying"; fi
@@ -2511,7 +2562,7 @@ cmd_retry() {
   expected=$(grep '^input_sha=' "$ROOT/.checks/${w##*/}.policy") || die "missing retry input hashes"
   FCC_EXPECT_INPUTS="$expected" FCC_EXPECT_DIR_ID=$(meta_get "$w" dir_id) \
     cmd_run -e "${engine:-claude}" -F "${takeover:-on}" ${check:+-c "$check"} -n "$(meta_get "$w" name)-r" -d "$(meta_get "$w" dir)" -a "$(meta_get "$w" allow)" \
-    -t "$(meta_get "$w" timeout)" -k "$(meta_get "$w" kind)" ${m:+-m "$m"} \
+    -t "$(meta_get "$w" timeout)" -k "$retry_kind" ${m:+-m "$m"} \
     -x "$(meta_get "$w" adddir)" -R "$role" "${diff[@]}" -P "$w/prompt.txt"
 }
 
@@ -2818,6 +2869,7 @@ PY
 
 # Mixed swarm from a task file. Every line is validated first, so a typo launches nothing.
 cmd_swarm() {
+  local plan=0
   local OPTIND=1 file="" timeout=900 wait_flag=0 check="" opt lean=0 takeover="" rules=1
   while getopts "f:t:wc:F:-:" opt; do
     case $opt in
@@ -2828,6 +2880,7 @@ cmd_swarm() {
          takeover=$OPTARG ;;
       -) case $OPTARG in
            lean) lean=1; wait_flag=1 ;;
+           plan) plan=1; wait_flag=1 ;;
            wait) wait_flag=1 ;;
            no-rules) rules=0 ;;
            *) die "unknown option --$OPTARG" ;;
@@ -2837,6 +2890,11 @@ cmd_swarm() {
   done
   shift "$((OPTIND - 1))"
   [[ $# == 0 ]] || die "unexpected swarm argument: $1"
+  if (( plan )); then
+    [[ $lean == 0 && -z $takeover ]] || die "--plan conflicts with --lean and -F"
+    [[ $FCC_ROUTE_ID == local ]] || die "--plan needs the local FCC endpoint"
+    lean=1  # same validation, wait and compact results; only planner rows may use accounts
+  fi
   if (( lean )); then
     [[ $takeover != on ]] || die "--lean conflicts with -F on"
     takeover=${takeover:-off}
@@ -2854,6 +2912,8 @@ cmd_swarm() {
     local paid=0
     case "$kind" in
       free|codex) ;;
+      auto|simple|quality|visual)
+        (( plan )) || die "line $n: $kind requires --plan" ;;
       claude) paid=1 ;;
       any|server|server:*|cloud|cloud:*) paid=1
         (( ! lean )) || die "line $n: $kind is paid Claude, not for --lean"
@@ -2917,6 +2977,13 @@ cmd_swarm() {
     [ -n "$task" ] || die "line $n: missing TASK"
     local edits=0
     if [[ $acc == write || $acc == full ]] || can_edit "$acc"; then edits=1; fi
+    if [[ $kind == auto ]]; then
+      if looks_visual "$task"; then kind=visual
+      elif (( edits )) || grep -qiE '\b(architect(ure)?|debug|security|migration|race condition|root cause|refactor|audit|hibakeresés|biztonság)\b' <<< "$task"; then kind=quality
+      else kind=simple
+      fi
+    fi
+    if [[ $kind == visual ]] && (( edits )); then kind=design; design_model=claude-auto; fi
     if [[ $kind == design ]]; then
       local type ref path refs
       refs=$(printf '%s\n' "$task" | design_refs)
@@ -3023,9 +3090,18 @@ ${tasks[$i]}"
       continue
     fi
     case "${kinds[$i]}" in free) extra=() ;; codex) extra=(-e codex) ;; design) extra=(-m "$design_model" -k design) ;; *) extra=(-m "${kinds[$i]}") ;; esac
-    if (( lean )); then extra+=(-k lean); fi
+    local row_policy=$takeover
+    if (( plan )); then
+      case "${kinds[$i]}" in
+        simple)  extra=(-k planned); row_policy=on ;;
+        quality) extra=(-k planned -m codex:auto); row_policy=on ;;
+        visual)  extra=(-k planned -m claude-auto); row_policy=on ;;
+        design)  extra=(-k planned-design -m claude-auto); row_policy=on ;;
+        *) extra+=(-k lean) ;;
+      esac
+    elif (( lean )); then extra+=(-k lean); fi
     [[ -z ${checks[$i]} ]] || extra+=(-c "${checks[$i]}")
-    id=$(FCC_EXPECT_DIR_ID="${dir_ids[$i]}" "$0" run -F "$takeover" "${extra[@]}" -n "${names[$i]}" -d "${dirs[$i]}" -a "${access[$i]}" -t "$timeout" -P - <<< "${tasks[$i]}") ||
+    id=$(FCC_EXPECT_DIR_ID="${dir_ids[$i]}" "$0" run -F "$row_policy" "${extra[@]}" -n "${names[$i]}" -d "${dirs[$i]}" -a "${access[$i]}" -t "$timeout" -P - <<< "${tasks[$i]}") ||
       { failed=1
         if (( lean )); then ids+=(""); labels+=("${names[$i]}")
         else echo "${kinds[$i]} ${names[$i]} FAILED-TO-START" >&2; fi
