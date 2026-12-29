@@ -184,7 +184,9 @@ for a single free-only run. Explicit free rows never spend account quota.
 
 In worker details click a footer action or press **p** to prioritize a queued
 job within its session, **s** to stop, **m** to retry a failed read on another
-FCC model. Confirm with **y**. Use `codex-free-swarm doctor` in the repository
+FCC model. Confirm those actions with **y**. Clicking **r** on a failed,
+read-only worker without a check starts a free retry immediately.
+Use `codex-free-swarm doctor` in the repository
 to check local Claude cloud setup without starting a session or granting trust.
 
 ## Dependent jobs and recovery (Linux, Python 3.9+)

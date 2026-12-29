@@ -40,11 +40,13 @@ if prompt.startswith("probe"):
 if prompt.startswith("Read-only evidence check"):
     result = "VERIFIED: README.md:2 changed" if "reject" not in prompt else "PASS"
 if prompt.startswith("consumer"):
-    assert "README.md:2 changed" in prompt and "NEEDS_REVIEW" not in prompt
+    assert "README.md:2 changed" in prompt and "check the adjacent entry" not in prompt
 if prompt.startswith("after-write"):
     assert "Review passed: README.md" in prompt and "README.md changed" not in prompt
 if prompt.startswith("Read-only independent review"):
     assert "Untrusted cumulative diff" in prompt and "+change" in prompt
+    if "mutate-review" in prompt:
+        (Path(opt("-d"))/"README.md").write_text("unexpected edit")
     if "self-review" in prompt:
         model = "alias/one:free"
     flag = root/"once"
@@ -159,6 +161,12 @@ with tempfile.TemporaryDirectory() as temp:
     assert json.loads((root/".flows/once/state.json").read_text())["jobs"]["y"]["status"] == "blocked"
     run("start", "published", "--supervise")
     assert (root/"calls").read_text().splitlines()[-3:] == ["write a/one", "read b/two", "read a/one"]
+    for rejected in ("self-review", "mutate-review"):
+        manifest(dict(name="x", task=rejected, access="write"),
+                 dict(name="y", task="after-write", after=["x"]))
+        run("start", "guard-" + rejected, "--supervise", rc=1)
+        jobs = json.loads((root/".flows"/("guard-" + rejected)/"state.json").read_text())["jobs"]
+        assert jobs["y"]["status"] == "blocked" and not jobs["y"]["attempts"]
     # Keep one detached job busy for four reservation polls, then release it.
     accounts.write_text('''from pathlib import Path
 import os

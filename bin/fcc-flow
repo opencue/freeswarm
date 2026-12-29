@@ -304,7 +304,7 @@ def observe(spec, job):
         reviewed = snapshot(spec)
         if digest(reviewed) != job["review_hash"]:
             raise ValueError("review target changed")
-        verdict = "pass" if job.get("evidence") else quality.verdict(text)
+        verdict = quality.verdict(text)
         job.pop("replace", None)
         job.pop("failed_reviewer", None)
         if verdict == "pass":
