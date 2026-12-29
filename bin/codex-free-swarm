@@ -40,7 +40,7 @@ else
     echo 'free / codex: FCC only · account availability checked at launch'
     exit 0
   fi
-  if [[ ${1:-} == auto ]]; then
+  if [[ ${1:-} == auto && ( $# -gt 1 || $policy == --turbo-max ) ]]; then
     (( $# >= 2 )) || usage
     shift
     mode=economy

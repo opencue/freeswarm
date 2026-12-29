@@ -11,6 +11,8 @@ FAKE = r'''#!/usr/bin/env python3
 import json, os, sys
 from pathlib import Path
 a = sys.argv
+if a[1] == "flow":
+    os.execv(sys.executable, [sys.executable, "-I", str(Path(a[0]).with_name("fcc-flow")), *a[2:]])
 if a[1] == "_flow_task":
     print("translation" if "translate" in sys.stdin.read() else a[2])
     sys.exit()
@@ -103,7 +105,7 @@ with tempfile.TemporaryDirectory() as temp:
     base = Path(temp)
     root = base/"workers"
     (base/"work").mkdir()
-    for name in ("fcc-flow", "fcc_graph.py", "fcc_quality.py"):
+    for name in ("fcc", "codex-free-swarm", "fcc-flow", "fcc_graph.py", "fcc_quality.py"):
         shutil.copy(Path(__file__).resolve().parents[1]/"bin"/name, base/name)
     worker = base/"fcc-worker"
     worker.write_text(FAKE)
@@ -290,14 +292,21 @@ else:
     env = {**os.environ, "FCC_WORKER_DIR": str(root), "FCC_ROUTE_ID": "local", "FLOW_TEST_PAID": ""}
     before = (root/"calls").read_text()
     goal = "Miért lassú a webshop?"
-    cli = Path(__file__).resolve().parents[1]/"bin/fcc"
+    cli = base/"fcc"
+    env.update(TMUX="", TMUX_PANE="")
+    flows = set((root/".flows").iterdir())
+    for bad in ["   ", "a"*1601, "password=example"]:
+        rejected = subprocess.run([cli, bad], cwd=base/"work", env=env, capture_output=True, timeout=5)
+        assert rejected.returncode and b"non-sensitive goal" in rejected.stderr
+    subprocess.check_call([cli, "--preview", "a"*1600], cwd=base/"work", env=env, timeout=5)
     for flags, mode in [([], "economy"), (["turbo"], "turbo-max")]:
         preview = subprocess.check_output([cli, *flags, "--preview", goal], cwd=base/"work", env=env, text=True)
         info = json.loads(preview)
         assert info["mode"] == mode and info["access"] == "read" and info["reviews"] == 2
         assert info["estimated_prompt_tokens"] > 0
     assert (root/"calls").read_text() == before
-    result = subprocess.check_output([sys.executable, "-I", base/"fcc-flow", "--mode", "economy", "--", "auto", goal],
+    assert set((root/".flows").iterdir()) == flows
+    result = subprocess.check_output([cli, goal],
                                      cwd=base/"work", env=env, text=True, timeout=25)
     assert "README.md:2 changed" in result and "README.md changed" not in result
     assert sorted((root/"calls").read_text()[len(before):].splitlines()) == ["read a/one"]*2 + ["read b/two"]*2

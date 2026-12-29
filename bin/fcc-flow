@@ -596,7 +596,6 @@ def main():
     else:
         if not args.file or args.preview:
             parser.error("start/resume require a manifest; --preview is only for auto")
-        manifest, base = json.loads(args.file.read_text()), args.file.resolve().parent
     if not 0 <= args.capacity_wait <= 86400:
         parser.error("--capacity-wait must be between 0 and 86400 seconds")
     if not graph.NAME.fullmatch(args.id) or (args.jobs is not None and args.jobs < 1):
@@ -605,6 +604,8 @@ def main():
         parser.error("--retry-reads requires resume")
     if args.mode != "economy" and os.getenv("FCC_ROUTE_ID", "local") != "local":
         parser.error("subscription flows require local FCC")
+    if not automatic:
+        manifest, base = json.loads(args.file.read_text()), args.file.resolve().parent
     specs = graph.validate(manifest, base)
     table = list(graph.mounts())
     logs = graph.regions(ROOT, table)

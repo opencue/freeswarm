@@ -1459,6 +1459,7 @@ $task" > "$w/out.json" 2>> "$w/stderr.log" &
     deadline=$(FCC_PROJECT_DIR="$(meta_get "$w" project)" python3 -I "${worker_path%/*}/fcc-learn" \
       --startup "$(meta_get "$w" task_class)" "$model" 2>/dev/null) || deadline=25
     [[ $deadline =~ ^(1[5-9]|2[0-9]|30)$ ]] || deadline=25
+    meta_set "$w" first_progress ""
     meta_set "$w" startup_limit "$deadline"
   fi
   local watch_edits=0 hinted=0 failures=0 scanned=0 writes=""
