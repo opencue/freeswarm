@@ -224,6 +224,25 @@ for _ in {1..70}; do
 done
 [[ $(tmux list-panes | wc -l) == 1 ]]
 
+# A launcher may disappear before it writes @fcc_outcome. Do not close
+# between workers while it is alive, but retire its completed orphan HUD.
+sleep 20 &
+launcher=$!
+orphan=$launcher-$epoch
+sed -i "s/^hud_wave=.*/hud_wave=$orphan/" "$w/meta"
+pane=$(FCC_HUD_WAVE="$orphan" FCC_HUD_CLOSE_SECONDS=1 bin/codex-free-swarm hud)
+wait_for '100%'
+sleep 2
+[[ $(bin/codex-free-swarm hud status) == "$pane" ]]
+kill "$launcher"
+wait "$launcher" || :
+for _ in {1..70}; do
+  [[ $(tmux list-panes | wc -l) == 1 ]] && break
+  sleep .1
+done
+[[ $(tmux list-panes | wc -l) == 1 ]] || { echo 'finished orphan HUD stayed open' >&2; exit 1; }
+sed -i "s/^hud_wave=.*/hud_wave=$wave/" "$w/meta"
+
 # A failed batch times out too, but not while reading its details.
 echo 1 > "$w/exit"
 sed -i '/^retry_blocked=/d' "$w/meta"
