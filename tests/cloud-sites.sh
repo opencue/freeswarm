@@ -49,7 +49,7 @@ row 'read it. SITES: a.com, x.wild.net. Then https://b.org/page?x=1'
 swarm || fail "start: $(cat "$tmp/out")"
 [ -z "$(calls)" ] || fail "the browser was opened for nothing"
 
-# Missing ones: named inline, in an address; prose, private and odd names stay out.
+# Missing ones: named inline. Prose, private and odd names stay out; one that is only in an address is told, not added.
 row 'SITES: new.com, `www.Two.org`, 10.0.0.1, *.all.com, box.local and three.net. Write it. See https://four.io/x), http://localhost:3000 http://192.168.1.1/ https://user@evil.com/ https://$HOST.io/ https://h1.io, https://h2.io.'
 swarm || fail "start: $(cat "$tmp/out")"
 [ "$(calls)" = 1 ] || fail "one visit to the browser"
@@ -57,9 +57,10 @@ python3 - "$tmp/calls" <<'PY' || fail "what was added: $(cat "$tmp/calls")"
 import json, sys
 d = json.loads(open(sys.argv[1]).read())
 assert d.pop("sessions")[-1] == "session_01Known"
-assert d == {"add": ["new.com", "www.two.org", "three.net", "four.io", "h1.io", "h2.io"], "copy": ["a.com", "b.org", "*.wild.net"]} or sys.exit(1)
+assert d == {"add": ["new.com", "www.two.org", "three.net"], "copy": ["a.com", "b.org", "*.wild.net"]} or sys.exit(1)
 PY
-[ "$(tr '\n' ' ' < "$copy")" = "a.com b.org *.wild.net new.com www.two.org three.net four.io h1.io h2.io " ] || fail "the copy: $(cat "$copy")"
+[ "$(tr '\n' ' ' < "$copy")" = "a.com b.org *.wild.net new.com www.two.org three.net " ] || fail "the copy: $(cat "$copy")"
+grep -q "SITES: four.io, h1.io, h2.io" "$tmp/out" || fail "no word about the addresses: $(cat "$tmp/out")"
 swarm || fail "again"; [ "$(calls)" = 1 ] || fail "the second time needs no browser"
 
 # Without a sign-in: a SITES: name stops the swarm before any worker, an address does not.
@@ -70,7 +71,8 @@ grep -q 'later.com' "$tmp/out" && [ "$(ls "$tmp/jobs" | wc -l)" = "$before" ] ||
 ! grep -q later.com "$copy" || fail "the copy claims a site that was not added"
 FCC_CLOUD_SITES=off swarm || fail "the switch"
 row 'see https://later.com/x'; swarm || fail "an address stopped the swarm: $(cat "$tmp/out")"
-grep -q 'not signed in' "$tmp/out" || fail "no warning"
+grep -q 'SITES: later.com' "$tmp/out" || fail "no warning"
+seq -f 'https://n%g.com' 100 | "$sites" _swarm 2> /dev/null || fail "many addresses stopped it"
 
 # Two at once add one after the other and lose nothing.
 rm "$tmp/signed-out"
@@ -86,4 +88,6 @@ seq -f 'n%g.com' 100 | xargs "$sites" add 2> /dev/null && fail "a hundred at onc
 
 # Rows that are not in the cloud ask nothing.
 printf 'SITES: elsewhere.com' | FCC_CLOUD_SITES=off "$sites" _swarm || fail "off"
+# An installed copy has the helper too.
+grep -qw fcc-sites "$bin/../scripts/commands.sh" || fail "not installed"
 echo "ok: cloud sites"

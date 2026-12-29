@@ -36,7 +36,7 @@
 #   fcc-worker cloud-max [N|auto] # how many cloud rows run at a time; with N this many from now on, `auto`: as many as the plan bears
 #   fcc-worker usage-cloud       # what the cloud jobs seen today have used, by model
 #   fcc-worker sites [check|add|probe] [NAME...]  # websites that cloud workers may open. A swarm sees to the ones its cloud tasks name
-#                                #   (a line `SITES: a.com, b.org`, or an address): missing ones are added in the browser before it starts
+#                                #   (a line `SITES: a.com, b.org`): missing ones are added in the browser before it starts
 #   fcc-worker test [-d DIR] [-s COMMIT] [-t SECONDS] "COMMAND"
 #                                # run one command (a test, a build) in a Claude cloud session and wait: prints its output and ends
 #                                #   with its exit code, both brought back by a script, not by the model. Only a commit that is on

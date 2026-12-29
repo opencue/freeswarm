@@ -7,9 +7,10 @@
   fcc-worker sites probe [-d DIR] NAME...   ask from a cloud machine whether they answer
 
 A cloud session only reaches the sites on the list "Allowed domains" of its environment on claude.ai/code. A task names what it
-needs on a line `SITES: www.sec.gov, nvidianews.nvidia.com`; the addresses (https://...) in a task count as well. `fcc-worker
-swarm` runs this for its cloud rows. What is missing is added in the browser (ego-browser, signed in to claude.ai), and the
-list is read back after a reload. It only ever adds single public names: nothing is removed, no wildcards, never full access.
+needs on a line `SITES: www.sec.gov, nvidianews.nvidia.com`. `fcc-worker swarm` runs this for its cloud rows. What is missing is
+added in the browser (ego-browser, signed in to claude.ai), and the list is read back after a reload. It only ever adds single
+public names: nothing is removed, no wildcards, never full access. A site that is only in an address (https://...) of a task may
+come from a quoted text, so it is named in a warning and never added. One list: made for one cloud environment of one account.
 
 FCC_CLOUD_SITES=off skips the check. Copy of the list: ~/.fcc/cloud-sites.txt (FCC_HOME moves it).
 """
@@ -165,7 +166,7 @@ try {
   if (!old) throw new Error('the list "Allowed domains" was not found (signed in to claude.ai? is there a session of the environment?)')
   const have = new Set(words(old))
   // A field that shows only a part would drop the rest when it is saved.
-  if (copy.filter((n) => !have.has(n)).length > copy.length / 2) throw new Error('the page shows a much shorter list than the copy here, nothing was changed')
+  if (copy.filter((n) => !have.has(n)).length > copy.length / 2) throw new Error('the page shows a much shorter list than the copy here, nothing was changed (if you shortened it yourself, delete ~/.fcc/cloud-sites.txt)')
   const missing = add.filter((n) => !have.has(n))
   if (missing.length) {
     const next = old.trimEnd() + '\n' + missing.join('\n')
@@ -215,14 +216,18 @@ def browser(add):
 
 
 def ensure(named, met=()):
-    """0 when every named site is allowed. A site only met in an address is added too, but its absence stops nothing."""
-    wanted = [*named, *met]
-    if not missing(wanted, known()):
+    """0 when every named site is allowed. A site only met in an address may come from a quoted text: a warning, no more."""
+    only_met = missing(met, known())
+    if only_met:
+        some = ", ".join(only_met[:20])
+        say(f"csak címben szerepel, a felhős munkás nem éri el: {some}. Ha kell neki, írd a feladatba: SITES: {some}",
+            f"only in an address, the cloud worker cannot open it: {some}. If it needs it, write into the task: SITES: {some}")
+    if not missing(named, known()):
         return 0
     os.makedirs(HOME, exist_ok=True)
     with open(os.path.join(HOME, "cloud-sites.lock"), "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)   # another swarm may be adding the same ones
-        add = missing(wanted, known())
+        add = missing(named, known())
         gone = [n for n in add if not public(n)]
         if gone:
             say(f"nem létező vagy nem nyilvános név, nem veszem fel: {', '.join(gone)}", f"no such public site, not added: {', '.join(gone)}")
