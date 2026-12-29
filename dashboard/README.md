@@ -44,9 +44,12 @@ In `~/.config/swarm-board/config.json`, opt into **relative edited file names an
   "projects": {"/path/to/trusted/checkout": "Shop"},
   "comparisonPerMillion": [1, 4],
   "repo": "your-org/your-repo",
+  "lanes": {"root": "/path/to/trusted/checkout", "run": "Shop · live"},
   "run": "Shop",
   "prs": {"123": ["API", "Cart changes", "Review requested"]}
 }
 ```
+
+Optional `lanes` groups FCC jobs from registered Git worktrees with [GitGuardex](https://github.com/opencue/gitguardex) lock counts and same-repository agent PRs. Requires `gx`, Git and authenticated `gh` on the timer PATH. Every 90 seconds it reads active locks and up to 100 recently updated open PRs, and follows tracked PRs to closure. Running means a branch holds locks, not that an agent process is alive. PRs listed in `prs` stay in their original run. Paired readers see branch-derived titles, not local paths. File telemetry still requires explicit `projects` entries. No extra agents are launched, no paid routing or mobile permissions enabled.
 
 Check `systemctl --user status swarm-board.timer` and `journalctl --user -u swarm-board.service`. Disable synchronization with `systemctl --user disable --now swarm-board.timer`. Stopping sync does not delete stored history or remove the deployment.
