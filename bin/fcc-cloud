@@ -357,6 +357,8 @@ number=$1 apart=$2 last=$3 repo=$4
 # The result goes out from a repository of its own: a test may do what it likes with the folder and the repository it runs in.
 cp -r tree/.git own && own() { git --git-dir="$work/own" "$@"; } || exit 1
 export GIT_AUTHOR_NAME=fcc-cloud GIT_AUTHOR_EMAIL=fcc-cloud@localhost GIT_COMMITTER_NAME=fcc-cloud GIT_COMMITTER_EMAIL=fcc-cloud@localhost
+# One date for all: what is said again is the same commit, also when it had arrived the first time and GitHub's answer was lost.
+GIT_AUTHOR_DATE="$(date +%s) +0000"; export GIT_AUTHOR_DATE GIT_COMMITTER_DATE=$GIT_AUTHOR_DATE
 branch=refs/heads/fcc-cloud/$id rc=none   # not a code of the command: no result
 
 say() {  # STATE FILE TEXT: the newest commit of the branch. With the lease nothing comes back that the caller has deleted.
@@ -379,7 +381,7 @@ if timeout 600 flock "$repo/fcc-cloud.lock" git --git-dir="$repo" -c gc.auto=0 -
   end=$((SECONDS + secs))
   if [ -n "$apart" ]; then runner=(bash "$apart" "$work" "$cmd" "$number")
   else runner=(env -C tree bash -c "$cmd"); touch "$work/ready"; fi
-  setsid "${runner[@]}" < /dev/null & run=$!
+  env -u GIT_AUTHOR_DATE -u GIT_COMMITTER_DATE setsid "${runner[@]}" < /dev/null & run=$!
   ( while :; do   # its time is over, or the caller has gone and taken the branch with him
       (( SECONDS < end )) || { touch "$work/late"; break; }
       sleep $((end - SECONDS < every ? end - SECONDS : every))
