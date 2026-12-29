@@ -355,7 +355,7 @@ def overflow(task=""):
         os.close(fd)
     if task:
         reserve = os.getenv("FCC_OVERFLOW_RESERVE", "20")
-        if not re.fullmatch(r"100|[1-9]?[0-9]", reserve):
+        if not re.fullmatch(r"[1-9]?[0-9]", reserve):  # 100 or invalid: no probes
             return "reserved overflow"
         ceiling = 100 - int(reserve)
         own = own_account()

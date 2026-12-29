@@ -104,6 +104,8 @@ for reason in no-codex-capacity no-subscription-capacity; do
   [[ $(bin/codex-free-swarm hud usage) == *"Unavailable: —"* ]]
   [[ $(bin/codex-free-swarm hud usage) != *"FCC overflow:"* ]]
 done
+echo 'capacity_reason=reserve' >> "$paid/meta"
+FCC_HUD_FOCUS=overflow frame | grep -q 'Quota reserved for priority work'
 rm -r "$paid"
 mkdir "$FCC_WORKER_DIR/running"
 cp "$w/meta" "$FCC_WORKER_DIR/running/"

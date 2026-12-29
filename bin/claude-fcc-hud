@@ -1342,6 +1342,8 @@ for worker, info, done, _ in found_workers:
     if wave:
         if route == "Unavailable":
             route_note = L("Nincs szabad előfizetéses hely", "No subscription capacity")
+            if info.get("capacity_reason") == "reserve":
+                route_note = L("Fenntartott keret", "Quota reserved for priority work")
         elif route in ("Codex", "Claude"):
             model = who or route
             if why:
