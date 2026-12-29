@@ -444,14 +444,16 @@ if [ -n "$proxy" ]; then
     /usr/sbin/iptables -w -t nat -A OUTPUT -d 127.0.0.1 -p tcp --dport "$proxy" -j DNAT --to-destination "10.$net.$(($3 % 250 + 1)).1:$proxy" &&
     /usr/sbin/iptables -w -t nat -A POSTROUTING -o eth0 -j MASQUERADE || exit 96
 fi
-for d in etc home root usr opt var run srv; do
-  [ -d "/$d" ] && [ ! -L "/$d" ] || continue
+for d in /*/; do
+  d=${d%/} d=${d#/}
+  case $d in proc|sys|dev|tmp) continue ;; esac
+  [ ! -L "/$d" ] && [ "/$d" != "${1%/*}" ] || continue
   mkdir -p "$1/over/$d" "$1/over/.$d" && chmod --reference="/$d" "$1/over/$d" && chown --reference="/$d" "$1/over/$d" &&
     mount -t overlay overlay -o "lowerdir=/$d,upperdir=$1/over/$d,workdir=$1/over/.$d" "/$d" || exit 96
 done
-# Of the folders of the tests it sees its own and the shared one.
+# Of the folders of the tests it sees its own and the shared one. Beside the folders of / it can make no others.
 mkdir "$1/view" && mount -t tmpfs tmpfs "$1/view" && mkdir "$1/view/${1##*/}" "$1/view/cache" && mount --bind "$1" "$1/view/${1##*/}" &&
-  mount --bind "$FCC_CLOUD_CACHE" "$1/view/cache" && mount --rbind "$1/view" "${1%/*}" || exit 96
+  mount --bind "$FCC_CLOUD_CACHE" "$1/view/cache" && mount --rbind "$1/view" "${1%/*}" && mount -o remount,bind,ro / || exit 96
 [ ! -d "$1/tree" ] || cd "$1/tree" || exit 96
 mount --bind "$1/tmp" /tmp && export TMPDIR=/tmp && mount -t tmpfs -o mode=1777,size=75% tmpfs /dev/shm || exit 96
 { echo $(($3 * 20000 % $(cat /proc/sys/kernel/pid_max))) > /proc/sys/kernel/ns_last_pid; } 2> /dev/null
@@ -725,8 +727,11 @@ room() {
   (( n < limit ))
 }
 
-# What the test machines have used today. Each line is a machine's sum so far, so the highest of each machine counts.
-day_tokens() { awk '$2 + 0 > most[$1] { most[$1] = $2 + 0 } END { for (h in most) n += most[h]; printf "%d", n }' "$ROOT/.tokens-$(date +%F)" 2> /dev/null || echo 0; }
+# What the test machines have used today. Each line is a machine's sum so far: its highest one counts, without that of yesterday.
+day_tokens() {
+  { sed 's/^/0 /' "$ROOT/.tokens-$(date -d yesterday +%F)"; sed 's/^/1 /' "$ROOT/.tokens-$(date +%F)"; } 2> /dev/null |
+    awk '$1 { today[$2] } $3 + 0 > most[$1, $2] { most[$1, $2] = $3 + 0 } END { for (h in today) n += most[1, h] - most[0, h]; printf "%d", n }'
+}
 
 cmd_test() {
   local NO_RESULT=96 want="" secs=1800 url sha id dir job="" state rc told store nap="" begun=""

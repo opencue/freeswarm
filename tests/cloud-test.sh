@@ -5,8 +5,8 @@ set -euo pipefail
 # The machines set up networks: in one that goes with this test.
 [[ -n ${CLOUD_TEST_NET:-} ]] || ! unshare --net true 2> /dev/null || CLOUD_TEST_NET=1 exec unshare --net bash "$0"
 bin=$(realpath "$(dirname "$0")/../bin") worker=$(realpath "$(dirname "$0")/../bin/fcc-worker")
-# The fake remote must be the same folder inside a test, which has its own /tmp, /var and home.
-tmp=$(mktemp -d /cloud-test.XXXXXX)
+# The fake remote must be the same folder inside a test: only the shared one is.
+mkdir -p /fcc-cloud/cache && chmod 1777 /fcc-cloud/cache && tmp=$(mktemp -d /fcc-cloud/cache/cloud-test.XXXXXX)
 cloud=$tmp/jobs/.cloud
 cleanup() {
   git --git-dir="$tmp/hub.git" for-each-ref --format='%(refname)' refs/heads/fcc-cloud | while read -r ref; do
@@ -94,7 +94,9 @@ run 'echo no >&2; exit 7'; [[ $rc == 7 && $(cat "$tmp/out") == no ]] || fail "it
 mkdir -p "$HOME/.claude/projects/p"
 echo '{"message": {"id": "m1", "usage": {"input_tokens": 2, "output_tokens": 77, "cache_creation_input_tokens": 1000, "cache_read_input_tokens": 500}}}' > "$HOME/.claude/projects/p/s.jsonl"
 run true; run true; run --day; grep -qx '1579 tokens used by the machines today' "$tmp/out" || fail "the tokens of the day: $(cat "$tmp/out")"
-rm -r "$HOME/.claude/projects"
+host=$(basename "$(ls -d "$cloud"/*-host-*)")
+echo "$host 579" > "$cloud/.tokens-$(date -d yesterday +%F)"; run --day; grep -qx '1000 tokens used by the machines today' "$tmp/out" || fail "a machine open since yesterday: $(cat "$tmp/out")"
+rm -r "$HOME/.claude/projects" "$cloud/.tokens-$(date -d yesterday +%F)"
 host=$(basename "$(ls -d "$cloud"/*-host-*)")
 [[ $(stat -c %a "$cloud/$host/key") == 600 ]] || fail "a key that others can read"
 # A forged job sorts first, so the machine must pass it to reach the next test.
@@ -113,8 +115,8 @@ echo "ok: output, exit code, reuse and signatures"
   # The machine is as it was for each test, and no two have the same process numbers.
   first=0
   for _ in 1 2; do
-    run "for d in etc home root usr opt var run srv dev/shm; do test ! -e /\$d/$host && touch /\$d/$host || exit 9; done; stat -c %a /root >&2; echo \$\$"
-    [[ $rc == 0 && -z $(ls -d /{etc,home,root,usr,opt,var,run,srv,dev/shm}/"$host" 2>/dev/null) ]] && grep -qx "$(stat -c %a /root)" "$tmp/out" &&
+    run "for d in etc home root usr opt var run srv mnt dev/shm; do test ! -e /\$d/$host && touch /\$d/$host || exit 9; done; ! touch /$host 2> /dev/null || exit 8; stat -c %a /root >&2; echo \$\$"
+    [[ $rc == 0 && -z $(ls -d /{etc,home,root,usr,opt,var,run,srv,mnt,dev/shm}/"$host" 2>/dev/null) ]] && grep -qx "$(stat -c %a /root)" "$tmp/out" &&
       (( $(tail -n1 "$tmp/out") > first + 10000 )) || fail "a change stayed, or the same process numbers: $rc $first $(cat "$tmp/out" "$tmp/err")"
     first=$(tail -n1 "$tmp/out")
   done
