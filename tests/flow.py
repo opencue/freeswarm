@@ -54,6 +54,12 @@ if prompt.startswith("inspect"):
 (w/"meta").write_text(("account=" if model in ("codex:auto", "claude-auto") else "model=") + model)
 edit = dict(type="item.completed", item=dict(type="file_change", status="completed", changes=[dict(path="README.md")]))
 events = json.dumps(edit) + "\n" if opt("-a") == "write" else ""
+if prompt == "fix typo":
+    events = "".join(json.dumps(event) + "\n" for event in [
+        {"tool_use_result": "unrelated", "message": {"content": [{"type":"tool_result","tool_use_id":"read"}]}},
+        {"message": {"content": [{"type":"tool_use","id":"edit","name":"Edit","input":{"file_path":"README.md"}}]}},
+        {"message": {"content": [{"type":"tool_result","tool_use_id":"edit","is_error":False}]}}
+    ])
 (w/"out.json").write_text(events + json.dumps(dict(type="result", result=result)))
 if prompt == "hold":
     (root/"holding").write_text(str(w))

@@ -144,8 +144,11 @@ def check_targets(spec, folder, changed):
                     calls[block["id"]] = block["input"]["file_path"]
                 if isinstance(block, dict) and block.get("type") == "tool_result":
                     target = calls.pop(block.get("tool_use_id"), None)
+                    if not target:
+                        continue
                     receipt = event.get("tool_use_result") or {}
-                    confirmed = receipt.get("filePath") == target and isinstance(receipt.get("structuredPatch"), list)
+                    confirmed = (isinstance(receipt, dict) and receipt.get("filePath") == target
+                                 and isinstance(receipt.get("structuredPatch"), list))
                     if target and (block.get("is_error") is False or ("is_error" not in block and confirmed)):
                         touched.add((root / target).resolve())
     if not changed or touched - allowed or not {root / name for name in changed} <= touched:
@@ -356,22 +359,26 @@ def retry_reads(specs, jobs):
 def check_approvals(specs, jobs):
     # An ordered later writer supersedes the earlier snapshot only for its
     # own targets. In-flight changes are checked by that writer's review.
-    latest = {}
+    latest, busy = {}, set()
+    table = list(graph.mounts())
     for name in graph._order(specs):
         job, spec = jobs[name], specs[name]
-        if spec["access"] != "write" or "label" not in job:
+        if spec["access"] != "write":
             continue
         for target in spec["files"]:
-            key = Path(spec["dir"]) / target
-            latest[key] = (name, target)
+            key = graph.regions(Path(spec["dir"]) / target, table)[0]
+            if job["status"] == "done":
+                latest[key] = (name, target)
+            elif "baseline" in job and job["status"] in ("starting", "running", "pending"):
+                busy.add(key)
+    for key in busy:
+        latest.pop(key, None)
     for name in {owner for owner, _ in latest.values()}:
         job = jobs[name]
-        if job["status"] != "done":
-            continue
         targets = [target for owner, target in latest.values() if owner == name]
         current = snapshot(dict(specs[name], files=targets))
         if any(digest(current[t]) != job["approved"][t] for t in targets):
-            raise ValueError("approved files changed; inspect before resuming")
+            raise ValueError("approved files changed; inspect before continuing")
 
 
 def resume_queue(jobs):
@@ -407,6 +414,7 @@ def dispatch(path, specs, state, slots):
         for name in graph.ready(specs, jobs):
             if active >= slots:
                 break
+            check_approvals(specs, jobs)
             job = jobs[name]
             try:
                 launch(path, state, specs[name])
@@ -430,6 +438,7 @@ def dispatch(path, specs, state, slots):
             save(path, state)
         if not any(j["status"] in ("running", "pending") for j in jobs.values()):
             save(path, state)
+            check_approvals(specs, jobs)
             return int(any(j["status"] != "done" for j in jobs.values()))
         time.sleep(1)
 
