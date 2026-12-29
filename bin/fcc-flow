@@ -109,12 +109,13 @@ def snapshot(spec):
         if not target.is_file() or target.stat().st_nlink != 1:
             raise ValueError("expected regular unlinked file")
         with target.open("rb") as stream:
+            mode = oct(os.fstat(stream.fileno()).st_mode & 0o7777)
             raw = stream.read(remaining + 1)
         remaining -= len(raw)
         if remaining < 0 or b"\0" in raw:
             raise ValueError("write scope exceeds text budget")
-        result[name] = raw.decode()
-        if quality._SECRET.search(result[name]) or quality._SECRET.search(name):
+        result[name] = dict(mode=mode, text=raw.decode())
+        if quality._SECRET.search(result[name]["text"]):
             raise ValueError("sensitive write target")
     return result
 
@@ -167,8 +168,9 @@ def evidence(spec, job):
     for name, old in job["baseline"].items():
         new = current[name]
         if old != new:
-            diff.append(json.dumps(dict(path=name, created=old is None, deleted=new is None)))
-            diff.extend(difflib.unified_diff((old or "").splitlines(True), (new or "").splitlines(True),
+            diff.append(json.dumps(dict(path=name, old_mode=old and old["mode"], new_mode=new and new["mode"])))
+            diff.extend(difflib.unified_diff((old or {}).get("text", "").splitlines(True),
+                                             (new or {}).get("text", "").splitlines(True),
                                              fromfile=name, tofile=name))
     text = json.dumps(diff, ensure_ascii=False)
     if not diff or len(text.encode()) > 32000 or any(quality._SECRET.search(line) for line in diff):

@@ -106,7 +106,12 @@ with tempfile.TemporaryDirectory() as temp:
     run("resume", "docs")
     run("resume", "docs")
     assert (root/"calls").read_text().splitlines() == ["write a/one", "read b/two"] * 2 + ["read a/one"]
-    (base/"work/README.md").write_text("unexpected edit")
+    target = base/"work/README.md"
+    mode = target.stat().st_mode & 0o777
+    target.chmod(mode ^ 0o100)
+    run("resume", "docs", rc=1)
+    target.chmod(mode)
+    target.write_text("unexpected edit")
     run("resume", "docs", rc=1)
     manifest(dict(name="x", task="retry"), dict(name="y", task="inspect", after=["x"]))
     run("resume", "docs", rc=2)
