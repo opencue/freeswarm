@@ -91,13 +91,21 @@ wait_for '0/1 ok'
 tmux send-keys -t "$pane" q
 wait_for 'failed'
 cat >> "$w/out.json" <<'JSON'
+{"type":"assistant","message":{"content":[{"type":"text","text":"Árvíztűrő tükörfúrógép → this full sentence fits across the worker panel without wrapping."}]}}
 {"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit","id":"a","input":{"file_path":"a.py","old_string":"old","new_string":"updated"}}]}}
 {"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"untracked-read"},{"type":"tool_result","tool_use_id":"a","is_error":false}]}}
 JSON
 tmux send-keys -t "$pane" -l $'\033[<0;4;2M'
+wait_for 'Overview'
+wait_for 'finished'
+[[ $(tmux capture-pane -pt "$pane") != *'tool_result'* ]]
+tmux send-keys -t "$pane" -l $'\033[<0;17;2M'
+wait_for 'Árvíztűrő tükörfúrógép → this full sentence fits across the worker panel without wrapping.'
 wait_for 'result: finished'
 tmux send-keys -t "$pane" d
 wait_for '+updated'
+tmux send-keys -t "$pane" o
+wait_for 'Result'
 tmux send-keys -t "$pane" s
 wait_for 'Confirm stop'
 tmux send-keys -t "$pane" q

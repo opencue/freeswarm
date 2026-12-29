@@ -32,11 +32,80 @@ VERBS = {"Read": "olvas", "Edit": "ír", "MultiEdit": "ír", "Write": "ír", "No
          "TodoWrite": "tervez"}
 REASONS = {"timeout": "időtúllépés", "stalled": "elakadt", "thinking": "csak gondolkodott", "failed": "hiba", "review": "review-ellenőrzés", "nofree": "nincs élő ingyenes modell", "denied": "tiltott eszköz", "notools": "nem hívott eszközt", "nowrites": "nem írt fájlt", "manual": "kézi átvétel"}
 
+color = "NO_COLOR" not in os.environ
+
+
+def paint(value, style):
+    return f"\033[{style}m{value}\033[0m" if color and value else value
+
+
+def wrap_cells(text, width):
+    """Wrap by terminal columns, not by whether a line contains non-ASCII."""
+    import unicodedata
+    width = max(1, width)
+    if not text:
+        yield ""
+    while text:
+        cells = space = 0
+        for i, char in enumerate(text):
+            if not unicodedata.combining(char):
+                cells += 2 if unicodedata.east_asian_width(char) in ("W", "F") else 1
+            if cells > width:
+                cut = space or max(1, i)
+                yield text[:cut].rstrip()
+                text = text[cut:]
+                break
+            if char == " " and i and text[i-1] != " ":
+                space = i + 1
+        else:
+            yield text
+            break
+
+
+def worker_view(card, mode, entries, width, height, offset, message):
+    tabs = {"o": L("Áttekintés", "Overview"), "l": L("Napló", "Log"), "d": "Diff"}
+    bar, hits = "", {}
+    for key, label in tabs.items():
+        tab = f" {key} {label} "
+        column = len(hits) + 1
+        hits.update(dict.fromkeys(range(column, column + len(tab)), key))
+        bar += paint(tab, "1;30;46" if key == mode[0] else "2;37")
+    head = card.get("head", "FCC · —")
+    footer = L(" q vissza", " q back")
+    footer += L("    r újra", "    r retry") if card.get("done") else L("    s leállítás", "    s stop")
+    body = []
+    if mode == "overview":
+        for label, value in card.get("fields", []):
+            if body:
+                body.append("")
+            parts = list(wrap_cells(value, width-13))
+            body.append("  " + paint(label.ljust(11), "1;36") + parts[0])
+            body.extend(" " * 13 + part for part in parts[1:])
+    else:
+        for entry in entries:
+            style = "32" if entry.startswith("+") else "31" if entry.startswith("-") else "36" if entry.startswith("@@") else ""
+            for part in wrap_cells(entry, width-3):
+                body.append("  " + (paint(part, style) if mode == "diff" and style else part))
+    if not body:
+        body = ["  " + paint(L("Nincs rögzített adat.", "Nothing recorded."), "2")]
+    size = max(1, height-3)
+    offset = min(offset, max(0, len(body)-size))
+    start = offset if mode == "overview" else max(0, len(body)-size-offset)
+    if len(body) > size:
+        footer += f"    ↑↓ {start+1}–{start+size}/{len(body)}"
+    visible = body[start:start+size]
+    hint = paint(message, "1;33") if message else paint(footer, "2")
+    lines = [head, bar, *visible, hint]
+    if height < 4:
+        lines = [message or head, *visible]
+        hits = {}
+    return lines, offset, hits, min(12, max(4, len(body)+3)) if mode == "overview" else 12
+
+
 def watch_live():
     """Interactive mode runs only inside the Codex-owned tmux split."""
     import select
     import termios
-    import textwrap
     import tty
 
     pane, leader = os.environ["TMUX_PANE"], os.environ["FCC_HUD_LEADER"]
@@ -81,7 +150,8 @@ def watch_live():
             results = [outcomes.get(batch) for batch in wave.split("+")]
             frame = subprocess.run([__file__, "--frame", wave], input=json.dumps({"session_id": scope}),
                                    capture_output=True, text=True, env={**os.environ, "COLUMNS": str(width),
-                                                                      "FCC_HUD_TYPICAL": str(typical)})
+                                                                      "FCC_HUD_TYPICAL": str(typical),
+                                                                      "FCC_HUD_FOCUS": selected or ""})
             if frame.returncode:
                 data = {"lines": ["FCC swarm · retrying display…"], "ids": []}
             else:
@@ -96,24 +166,28 @@ def watch_live():
                 if os.getenv("FCC_HUD_NOTIFY") != "0":
                     subprocess.run(["tmux", "display-message", "-t", leader, "-d", "4000",
                                     f"FCC swarm · {state} · {len(ids)} workers"], stderr=subprocess.DEVNULL)
-            if mode:
-                entries = snapshot
+            hits, detail_height = {}, 12
+            if selected:
+                entries = [] if mode == "overview" else hud_log(ROOT, scope, selected, mode == "diff")
+                lines, offset, hits, detail_height = worker_view(
+                    data.get("card", {}), mode, entries, width, height, offset, message)
+            elif mode:
                 title = f"FCC · {mode} · q back · ↑ ↓"
-                if selected:
-                    entries = hud_log(ROOT, scope, selected, mode == "diff") or ["No recorded events"]
-                    title = message or f"FCC · q back · d diff/log · s stop · r retry · {clean(selected)}"
-                entries = [part for entry in entries
-                           for part in (textwrap.wrap(entry, width if entry.isascii() else max(1, width // 2)) or [""])] or ["—"]
+                entries = [part for entry in snapshot for part in wrap_cells(entry, width)] or ["—"]
                 offset = min(offset, max(0, len(entries) - height + 1))
                 end = len(entries) - offset
                 lines = [title, *entries[max(0, end-height+1):end]]
             elif compact:
                 lines = lines[:1]
                 ids = []
-            target = min(12, max(2, room+height-8), 12 if mode else 1 if compact else max(2, len(lines)))
+            target = min(12, max(2, room+height-8), detail_height if mode else 1 if compact else max(2, len(lines)))
             if not zoom and (x, cols, y+room+1) == (left, width, top) and height != target:
                 subprocess.run(["tmux", "resize-pane", "-t", leader, "-y", str(max(1, room+height-target))],
                                stderr=subprocess.DEVNULL)
+                if selected and (resized := os.get_terminal_size().lines) != height:
+                    height = resized
+                    lines, offset, hits, _ = worker_view(
+                        data.get("card", {}), mode, entries, width, height, offset, message)
             if not mode and not compact and len(lines) > height:
                 count = max(1, height-2)
                 first = min(first, max(0, len(ids)-count))
@@ -140,17 +214,20 @@ def watch_live():
                 key = os.read(0, 256)
                 if not key:
                     return
-                click = re.search(rb"\x1b\[<0;\d+;(\d{1,5})M", key)
+                click = re.search(rb"\x1b\[<0;(\d{1,5});(\d{1,5})M", key)
                 move = key.count(b"k") + key.count(b"\x1b[A") - key.count(b"j") - key.count(b"\x1b[B")
                 confirm, pending, message = pending, "", ""
                 if mode:
-                    if click or key in (b"q", b"\x1b"):
+                    tab = hits.get(int(click[1])) if click and int(click[2]) == 2 else None
+                    if selected and (tab or key in (b"o", b"l", b"d")):
+                        mode = {"o": "overview", "l": "log", "d": "diff"}[tab or key.decode()]
+                        offset = 0
+                    elif click or key in (b"q", b"\x1b"):
                         selected, mode = None, ""
-                    elif selected and key == b"d":
-                        mode, offset = ("diff" if mode == "log" else "log"), 0
                     elif selected and key in (b"s", b"r"):
                         pending = "stop" if key == b"s" else "retry"
-                        message = f"Confirm {pending} {clean(selected)}? y / any key cancels"
+                        name = data.get("card", {}).get("name") or clean(selected)
+                        message = f"Confirm {pending} {name}? y / any key cancels"
                     elif confirm and key == b"y" and selected in ids:
                         batch = data.get("batches", {}).get(selected)
                         if batch in wave.split("+"):
@@ -159,7 +236,7 @@ def watch_live():
                                                     stdin=subprocess.DEVNULL, capture_output=True, text=True)
                             message = clean(result.stderr or result.stdout, width)
                     elif move:
-                        offset = max(0, offset + move)
+                        offset = max(0, offset + (-move if mode == "overview" else move))
                 elif key in reports:
                     mode, offset = reports[key], 0
                     snapshot = history(ROOT, scope, mode)
@@ -168,9 +245,9 @@ def watch_live():
                 elif move:
                     first = max(0, first - move)
                 elif click or re.fullmatch(rb"[1-9]", key):
-                    index = int(click[1])-2 if click else int(key)-1
+                    index = int(click[2])-2 if click else int(key)-1
                     if 0 <= index < len(ids):
-                        selected, mode, offset = ids[index], "log", 0
+                        selected, mode, offset = ids[index], "overview", 0
     finally:
         termios.tcsetattr(0, termios.TCSANOW, original)
         print("\033[?1006l\033[?1000l\033[?7h\033[?25h\033[?1049l", end="", flush=True)
@@ -792,11 +869,23 @@ def hud_log(root, scope, worker_id, changes=False):
                         lines.append(clean(block.get("text", ""), 500))
                 continue
             if kind == "result":
-                raw = f"{kind}: {event.get('result', '')}"
-            elif kind == "stream_event":
+                result = clean(event.get("result", ""), 4000)
+                if lines and lines[-1] and result.startswith(lines[-1]):
+                    lines.pop()
+                lines.append(f"result: {result}")
+                continue
+            elif kind == "item.completed":
+                item = event["item"]
+                raw = item.get("text") or item.get("command") or item.get("type", "")
+            elif kind == "user":
+                for block in event["message"]["content"]:
+                    if block.get("type") == "tool_result" and block.get("is_error"):
+                        lines.append("✗ " + clean(block.get("content", ""), 300))
+                continue
+            else:
                 continue
         except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
-            pass
+            continue
         lines.append(clean(raw, 500))
     return lines[-100:]
 
@@ -926,7 +1015,7 @@ def task_line(worker):
             rules = True
         elif not rules:
             line = re.sub(r"^(?:task|feladat)(?: \w{1,2})?:\s*", "", re.sub(r"^[#\s]+|^\s*[-*] ", "", line), flags=re.I)
-            return "" if line.startswith("@") else clean(line, 200)
+            return "" if line.startswith("@") else fit_preview(line)
     return ""
 
 
@@ -951,6 +1040,11 @@ def job_of(worker, info):
     return info.get("session"), re.sub(r"(?:-r)+$", "", info.get("name", "")), info.get("dir"), task
 
 
+def fit_preview(text):
+    preview = clean(text, 201)
+    return preview if len(preview) <= 200 else preview[:199].rsplit(" ", 1)[0] + "…"
+
+
 def answer_line(log):
     """The first line of a finished worker's answer."""
     try:
@@ -970,7 +1064,7 @@ def answer_line(log):
         text = ev.get("result") if ev.get("type") == "result" else item.get("text") if item.get("type") == "agent_message" else None
         if isinstance(text, str) and text.strip():
             first = next((x for x in text.splitlines() if x.strip(" #*-`>|")), "")
-            return clean(re.sub(r"[*`]|^[#>\s-]+", "", first), 200)
+            return fit_preview(re.sub(r"[*`]|^[#>\s-]+", "", first))
     return ""
 
 
@@ -1125,11 +1219,6 @@ if not rows:
 
 columns = os.environ.get("COLUMNS", "")
 width = max(30, int(columns) - 4) if re.fullmatch(r"[0-9]{1,5}", columns) else 100
-color = "NO_COLOR" not in os.environ
-
-
-def paint(value, style):
-    return f"\033[{style}m{value}\033[0m" if color and value else value
 
 
 def fit(value, n):
@@ -1262,7 +1351,8 @@ if wave:
     if len(summary) + 11 <= width:
         summary = summary.replace(f"{percent}%", f"{bar} {percent}%", 1)
     lines = [paint(fit(summary, width), "1;31" if broken else "1;33" if stuck else "1;32" if ended == total else "1;35")]
-    for row in rows:
+    card = {}
+    for row, tokens in zip(rows, usage):
         name, model, phase, act, _, quiet, duration, *_, details = row
         job = fit(clean(name), min(20, max(5, width // 5)))
         engine = fit(clean(model or "auto"), min(22, max(5, width // 5)))
@@ -1272,10 +1362,37 @@ if wave:
             current = "retry blocked: possible edits · " + current
         elif details["retry"]:
             current = "↻ " + current
+        if details["worker"].name == os.getenv("FCC_HUD_FOCUS"):
+            code = details["done"]
+            if code == "0":
+                status, style = L("✓ KÉSZ", "✓ DONE"), "1;32"
+            elif code is not None:
+                status, style = L("✗ HIBA ", "✗ FAILED ") + clean(code, 8), "1;31"
+            elif details["stuck"]:
+                status, style = L("▲ ELAKADT", "▲ STALLED"), "1;33"
+            else:
+                status, style = L("● FUT", "● RUNNING"), "1;35"
+            meta_text = f"{engine} · {clock}"
+            if tokens:
+                meta_text += f" · {tokens[0]+tokens[1]:,}{'+' if tokens[2] else ''} tok"
+            fields = []
+            if details["answer"]:
+                fields.append((L("Eredmény", "Result"), details["answer"]))
+            else:
+                fields.append((L("Állapot", "Activity"), current))
+            task = re.split(r"\s+OWNS:", re.sub(r"^GOAL:\s*", "", details["task"]), maxsplit=1)[0]
+            if task:
+                fields.append((L("Feladat", "Task"), task))
+            head = " " + paint(status, style) + "  " + paint(job, "1;37")
+            if len(status + job + meta_text) + 6 <= width:
+                head += paint("  · " + meta_text, "36")
+            else:
+                fields.insert(0, (L("Modell", "Model"), meta_text))
+            card = {"head": head, "fields": fields, "done": code is not None, "name": job}
         space = max(1, width - len(job) - len(engine) - len(clock) - 8)
         lines.append(f"{state_mark(phase == 'claude', False, details)} {job}  {paint(engine, '36')}  "
                      f"{fit(current, space).ljust(space)}  {clock}")
-    print(json.dumps({"lines": lines, "ids": [r[-1]["worker"].name for r in rows],
+    print(json.dumps({"lines": lines, "card": card, "ids": [r[-1]["worker"].name for r in rows],
                       "batches": {r[-1]["worker"].name: r[-1]["batch"] for r in rows},
                       "running": len(running), "success": ended == total, "failed": broken > 0}))
     sys.exit(0)
