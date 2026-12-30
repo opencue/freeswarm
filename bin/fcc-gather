@@ -80,6 +80,17 @@ for target in "${targets[@]}"; do
 done
 # In the order they were started.
 mapfile -t ids < <(for id in "${ids[@]}"; do printf '%s %s\n' "$(sed -n 's/^started=//p' "$ROOT/$id/job" | head -n 1)" "$id"; done | sort -k1,1n -k2 | cut -d' ' -f2)
+# One that was started from the changes of others comes after them, also when the clock says nothing, or when one between is not taken.
+sorted=("${ids[@]}") ids=()
+declare -A placed=()
+place() {  # ID
+  local before
+  [[ -z ${placed[$1]:-} ]] || return 0
+  placed[$1]=1
+  for before in $(get "$1" after); do place "$before"; done
+  [[ -z ${seen[$1]:-} ]] || ids+=("$1")
+}
+for id in "${sorted[@]}"; do place "$id"; done
 
 left=() take=() busy=0
 leave() { left+=("\`$(get "$1" name | clean)\` (\`$1\`): $2"); echo "left out: $(get "$1" name | clean) ($1): $2"; }  # ID WHY

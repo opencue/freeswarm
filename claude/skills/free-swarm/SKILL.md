@@ -212,6 +212,7 @@ only if FCC is unavailable or its review fails.
 
 - Start each task brief with `fcc-worker brief NAME` to get the skeleton (GOAL, OWNS, DO NOT TOUCH, DONE WHEN, NOTES).
 - Give every writing worker an `OWNS:` line listing its files; paths must be disjoint — overlapping or nested paths abort the swarm before any worker starts.
+- A cloud write row that builds on others gets a line `AFTER: name[, name]` in its task: it starts by itself, from their changes, when those cloud write rows of the same file are done. Give each cloud write row its `OWNS:` line; two may own the same file only when one comes `AFTER:` the other. Look at the plan with `fcc-worker swarm -f FILE --plan` first: with a cloud row in the file it starts nothing (a file with only free or planner rows is started by it).
 - Workers do not run full typecheck/test/build suites; the coordinator runs them once at the end.
 - New workers queue automatically while the host is overloaded (1-min load / CPU > `FCC_MAX_LOAD_PER_CPU` (default 2.5) or MemAvailable < `FCC_MIN_FREE_MB` (default 3072)).
 - Swarm rules are prepended to every task by default; use `--no-rules` to disable or `FCC_SWARM_RULES_FILE` to supply custom rules. `design` rows also get design rules (`FCC_DESIGN_RULES_FILE` replaces them; `--no-rules` drops both).
