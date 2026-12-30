@@ -4,7 +4,7 @@ set -euo pipefail
 here=$(realpath "$(dirname "$0")/../bin")
 tmp=$(mktemp -d); trap 'rm -rf -- "$tmp"' EXIT
 export PATH="$tmp/fake:$(getconf PATH)" HOME=$tmp FCC_GALLERY_DIR="$tmp/store" FCC_WORKER_DIR="$tmp/jobs" FCC_LANG=en FAKE=$tmp TMPDIR=$tmp
-export FCC_SWARM_PAGE_POLL=0.2 FCC_SESSION_ID=owner
+export FCC_SWARM_PAGE_POLL=0.2 FCC_SESSION_ID=owner FCC_CLAUDE_BIN="$tmp/fake/claude"
 unset FCC_HOME FCC_BIN_DIR FREESWARM_BIN CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID
 fail() { echo "FAIL: $*"; cat "$tmp/out" "$tmp/err" 2>/dev/null; exit 1; }
 mkdir -p "$tmp/fake" "$tmp/jobs"
@@ -19,6 +19,11 @@ cat > "$tmp/fake/ego-browser" <<'SH'
 #!/bin/sh
 cat > "$FAKE/ego.js"
 echo 'FCC_SWARM_PAGE {"space": 7, "name": "Haszno Artifactok", "tab": "T1", "url": "https://haszno.com/app/sajat-oldalak?ownPage=x"}'
+SH
+cat > "$tmp/fake/claude" <<'SH'
+#!/bin/sh
+cat > "$FAKE/asked"; echo x >> "$FAKE/claude.log"
+[ -e "$FAKE/says" ] && cat "$FAKE/says" || exit 1
 SH
 chmod +x "$tmp"/fake/*
 job() {  # ID TASK ANSWER [EXIT]
@@ -74,4 +79,16 @@ job 0101-000003-slow 'Wait' 'Late answer'; sleep 60 & echo $! > "$tmp/jobs/0101-
 kill "$sleeper"; [[ -e $tmp/ended ]] || fail "did not wait"
 ! "$here/fcc-swarm-page" --no-wait 0101-999999-none > "$tmp/out" 2> "$tmp/err" || fail "a page of nothing"
 [[ $("$here/fcc-worker" page auto) == off && $("$here/fcc-worker" page auto on) == on && $("$here/fcc-worker" page auto) == on && $("$here/fcc-worker" page auto off) == off ]] || fail "the switch"
+
+# The title in words: asked once, without a secret in the question; anything that is no title leaves the names.
+job 0101-000004-a 'Paint the door, token=QQhunter2hunter2' 'Red.' 0; job 0101-000005-b 'Paint the wall' 'Red.' 0
+two=(0101-000004-a 0101-000005-b)
+printf 'Sure! Here it is:\nA title\n' > "$tmp/says"
+[[ $("$here/fcc-worker" page --title-only "${two[@]}") == 'Swarm: a, b' ]] || fail "an explanation became the title"
+echo '"The house gets painted."' > "$tmp/says"; : > "$tmp/claude.log"
+for _ in 1 2; do [[ $("$here/fcc-worker" page --title-only "${two[@]}") == 'The house gets painted' ]] || fail "the title in words"; done
+[[ $(wc -l < "$tmp/claude.log") == 1 ]] || fail "asked twice"
+grep -q 'Paint the wall' "$tmp/asked" && ! grep -q QQhunter2 "$tmp/asked" || fail "what the question holds"
+"$here/fcc-swarm-page" --no-show "${two[@]}" > "$tmp/out" 2> "$tmp/err" || fail "page with a title in words"
+python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["title"] == "The house gets painted"' "$tmp/sent.json" || fail "title of the page"
 echo "ok: waits, refuses nothing, off until switched on"
