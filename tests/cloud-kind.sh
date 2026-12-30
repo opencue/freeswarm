@@ -224,6 +224,7 @@ for _ in $(seq 20); do "$worker" _server_refresh; seen queued || break; sleep .5
 echo "ok: cloud-max changes the line that already waits"
 
 # A review does not stand behind work that writes, though that came earlier.
+for j in $("$worker" status | grep -oE '^[0-9]{4}-[0-9]{6}-(one|two)-[0-9a-f]{4}'); do answer "$j" done; done; "$worker" _server_refresh
 "$worker" clean --days 0 > /dev/null 2>&1 || true
 "$worker" cloud-max 1 > /dev/null
 printf 'cloud | busy | %s | read | q\n' "$repo" > "$tmp/line"; FCC_CLOUD_MAX=1 "$worker" swarm -f "$tmp/line" > /dev/null
