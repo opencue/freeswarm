@@ -234,7 +234,14 @@ seen ' look (0 before it)' && seen ' early (1 before it)' || fail "the order in 
 "$worker" cloud-max 2 > /dev/null
 for _ in $(seq 20); do "$worker" _server_refresh; seen 'running .* look' && break; sleep .5; done
 seen 'running .* look' && seen 'queued .* early' || fail "the review waited: $("$worker" status)"
-"$worker" cloud-max 9 > /dev/null
+early=$(grep -oE '[0-9]{4}-[0-9]{6}-early-[0-9a-f]{4}' "$tmp/seen" | head -1)
+printf 'cloud | late | %s | read | q\n' "$repo" > "$tmp/line"; FCC_CLOUD_MAX=1 "$worker" swarm -f "$tmp/line" > /dev/null
+# After two hours it is no longer passed.
+sed -i "s/^started=.*/started=$(($(date +%s) - 7300))/" "$FCC_WORKER_DIR/.cloud/$early/job"; "$worker" cloud-max 3 > /dev/null
+for _ in $(seq 20); do "$worker" _server_refresh; seen 'running .* early' && break; sleep .5; done
+seen 'running .* early' && seen 'queued .* late' || fail "it is passed for ever: $("$worker" status)"
+for j in $("$worker" status | grep -oE '^[0-9]{4}-[0-9]{6}-(busy|early|look|late)-[0-9a-f]{4}'); do "$worker" stop "$j" > /dev/null; done
+"$worker" clean --days 0 > /dev/null 2>&1 || true; "$worker" cloud-max 9 > /dev/null
 echo "ok: a review goes first"
 
 # `auto` goes by what the status line tells of the plan: kept per account, the highest number of a window, nothing once it has started again.

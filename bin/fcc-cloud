@@ -318,15 +318,18 @@ running_jobs() {  # [test]
   done
   echo "$n"
 }
-next_job() {  # the one that has waited longest, those that only read (reviews) first: they are short, and finished work waits for them. A test does not wait here
-  local d other=""
+next_job() {  # the one that has waited longest, those that only read (reviews) first: they are short, and finished work waits for them.
+  # What has waited two hours goes with them, so that it is not passed for ever. A test does not wait here.
+  local d id since other=""
   for d in "$ROOT"/*/; do
-    [[ ! -e $d/queued || -s $d/state || ! -f $d/job || -n $(get "$(basename "$d")" kind) ]] || {
-      [[ $(get "$(basename "$d")" access) != read ]] || { basename "$d"; return 0; }
-      other=${other:-$d}
+    id=$(basename "$d")
+    [[ ! -e $d/queued || -s $d/state || ! -f $d/job || -n $(get "$id" kind) ]] || {
+      since=$(get "$id" queued_at); since=${since:-$(get "$id" started)}
+      [[ $(get "$id" access) != read ]] && (( $(date +%s) - ${since:-0} < 7200 )) || { echo "$id"; return 0; }
+      other=${other:-$id}
     }
   done
-  [[ -n $other ]] && basename "$other"
+  [[ -n $other ]] && echo "$other"
 }
 
 # Cloud jobs that may run at a time. The kept number is read at every start, so it also counts for a line that already waits.

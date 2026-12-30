@@ -2587,7 +2587,7 @@ server_put() {  # ID STATE SINCE AHEAD
 # long, so `status` and the HUD run it in the background (server_ask) and show the last known state. No answer leaves
 # that as it is: an unreachable machine is not a failed job.
 server_refresh() {
-  local stamp=$ROOT/.server/.asked now last=0 f id script out seen="" asked=" " answered=" " state secs since ahead
+  local stamp=$ROOT/.server/.asked now last=0 f id script out seen="" asked=" " answered=" " first="" state secs since ahead
   [[ -d $ROOT/.server ]] || return 0
   exec 7>> "$ROOT/.server/.asking"
   flock -w "${FCC_SERVER_TIMEOUT:-60}" 7 || { exec 7>&-; return 0; }
@@ -2615,9 +2615,11 @@ server_refresh() {
     [[ $state =~ ^[a-z-]+$ ]] || continue
     since=$(server_get "$id" since) ahead=""
     if [[ $state == queued ]]; then
-      # In the cloud those that only read go first.
-      ahead=$(awk -F'\t' -v id="$id" -v p="$(server_place "$id")" -v reads=" $(cd "$ROOT/.server" && grep -lx 'access=read' -- * 2>/dev/null | tr '\n' ' ')" '
-        function rank(j) { return p == "cloud" && !index(reads, " " j " ") }
+      # In the cloud those that only read go first, and those that have waited two hours.
+      [[ -n $first ]] || first=" $(awk -F= -v now="$now" '
+        ($1 == "since" && now - $2 >= 7200) || $0 == "access=read" { sub(".*/", "", FILENAME); print FILENAME }' "$ROOT"/.server/[0-9]* 2>/dev/null | tr '\n' ' ') "
+      ahead=$(awk -F'\t' -v id="$id" -v p="$(server_place "$id")" -v first="$first" '
+        function rank(j) { return p == "cloud" && !index(first, " " j " ") }
         $2 == "queued" && ($4 == "cloud") == (p == "cloud") && (rank($1) < rank(id) || rank($1) == rank(id) && $1 < id) { n++ } END { print n + 0 }' <<< "$seen")
     elif ! server_open "$state"; then since=$now
     elif [[ $secs =~ ^[0-9]{1,9}$ ]]; then since=$((now - 10#$secs)); fi
