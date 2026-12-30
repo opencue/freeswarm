@@ -8,11 +8,9 @@
 set -uo pipefail
 unset CDPATH
 here=$(dirname "$(readlink -f "$0")")
-ROOT=${FCC_WORKER_DIR:-${FCC_HOME:-$HOME/.fcc}/workers}/.cloud
-ID='^[0-9]{4}-[0-9]{6}-[a-z0-9][a-z0-9-]{0,30}-[0-9a-f]{4}$'
+. "$here/fcc-check" || exit 2
 usage='usage: fcc-worker loop ID [-c "TEST COMMAND"]... [--rounds N], N from 1 to 5'
 die() { echo "fcc-loop: $1" >&2; exit "${2:-2}"; }
-get() { sed -n "s/^$2=//p" "$ROOT/$1/job" 2>/dev/null | tail -n 1; }
 umask 077
 
 id=${1:-} rounds=3 tests=()
@@ -26,11 +24,7 @@ while (( $# )); do
   esac
   shift
 done
-wait=${FCC_LOOP_WAIT:-3600} poll=${FCC_LOOP_POLL:-20}
-[[ $wait =~ ^[0-9]{1,6}$ ]] || wait=3600
-wait=$((10#$wait))
-[[ $poll =~ ^[1-9][0-9]{0,3}$ ]] || poll=20
-dir=$ROOT/$id
+dir=$ROOT/$id locks=(6) label=$(get "$id" name)
 [[ -f $dir/job ]] || die "unknown job: $id"
 [[ -z $(get "$id" kind) && $(get "$id" access) == write ]] || die "$id is no write job"
 [[ ! -f $dir/gathered ]] || die "$id is gathered already: fcc-worker fix $id --again opens it again"
@@ -41,62 +35,7 @@ for tree in "$(get "$id" tree)" "${store%/.git}" ""; do
   [[ $(git -C "$tree" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) != "$store" ]] || break
 done
 cd -- "$tree" || exit 2
-# Free as soon as this process is gone: no child gets it.
 exec 6>> "$dir/.loop" && flock -n 6 || die "another loop or fix is at work on $id"
-
-kid="" review="" starting=""
-# The job itself goes on as it is. What only this loop waits for is ended, without making the caller wait.
-end() {
-  trap '' INT TERM HUP
-  [[ -z $kid ]] || kill "$kid" 2>/dev/null
-  [[ -z $starting ]] || review=$(tail -n 1 "$dir/loop-id" 2>/dev/null)
-  drop "$review"
-}
-# Ends a review nobody waits for any more. While the line is just starting it, a stop is refused: so again for some minutes.
-drop() {  # ID
-  [[ ! $1 =~ $ID ]] || setsid -f bash -c 'for _ in $(seq 20); do bash "$1" stop "$2" && break; sleep "$3"; done' _ \
-    "$here/fcc-cloud" "$1" "$poll" > /dev/null 2>&1 < /dev/null 6>&-
-}
-trap end EXIT; trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
-quiet() { local rc; "$@" 6>&- & kid=$!; wait "$kid"; rc=$?; kid=""; return "$rc"; }   # so that a signal is obeyed at once
-cloud() { quiet bash "$here/fcc-cloud" "$@"; }
-line() { echo "round $round/$rounds: $1"; }
-
-# Waits for the end of a job. Sets state and tip. 75: in the line for too long; 96: GitHub does not answer.
-await() {  # ID
-  local queued=0 silent=0
-  while :; do
-    state="" tip=""
-    if cloud _state "$1" > "$dir/loop-state"; then read -r state tip < "$dir/loop-state"; silent=0
-    else (( silent < wait )) || return 96; silent=$((silent + poll)); fi
-    case $state in
-      done|failed|lost|stopped) return 0 ;;
-      queued) (( queued < wait )) || return 75; queued=$((queued + poll)) ;;
-    esac
-    [[ -f $ROOT/$1/job ]] || return 96
-    quiet sleep "$poll"
-  done
-}
-
-# One test command. Sets code to its own exit code. 0 green, 1 red, 75: no place for too long, 96: twice without a result.
-try() {  # COMMAND LOG
-  local rc none=0 since=$SECONDS
-  code=0
-  while :; do
-    rc=0; cloud test -s "$sha" "$1" > "$2" 2> "$2.err" || rc=$?
-    code=$rc
-    # Its own exit code, not one of fcc-cloud: said only when the command ran.
-    if (( rc == 75 || rc == 96 )) && grep -qaE "^\[fcc-cloud\] [^ ]+ exit=$rc( |\$)" "$2.err"; then return 1; fi
-    case $rc in
-      75) (( SECONDS - since < wait )) || return 75
-          (( SECONDS - since >= poll )) || line "test: no place, waiting"; quiet sleep "$poll" ;;
-      96) (( ! none )) || return 96
-          none=1; line "test: no result, once more" ;;
-      0) return 0 ;;
-      *) return 1 ;;
-    esac
-  done
-}
 
 review_task() {
   local mark; mark=$(printf '%04x%04x' "$RANDOM" "$RANDOM")   # the texts cannot know where they end
@@ -123,35 +62,6 @@ REPORT OF THE WORKER
 $(git --git-dir="$store" log -1 --no-show-signature --format=%b "$sha" | LC_ALL=C tr -d '\000-\010\013-\037\177' | grep -avxE 'USAGE( [a-z_]+=[0-9]+)+' | head -c 8000)
 >>> $mark
 TASK
-}
-
-# A review of the commit. Sets verdict: CLEAN or BLOCKED. 75: no place for too long, 96: twice without a verdict.
-look() {  # REPORT
-  local name n rc
-  name=review-$(get "$id" name)
-  review_task > "$dir/loop-task.md"
-  printf '%s | read,model=opus,time=1800 | @loop-task.md\n' "${name:0:31}" > "$dir/loop-row"
-  for n in 1 2; do
-    verdict=""
-    # Not cut short by a signal: a session that has started must be known here to be stopped.
-    : > "$dir/loop-id"; starting=1
-    setsid -w bash "$here/fcc-cloud" swarm -s "$sha" -f "$dir/loop-row" > "$dir/loop-id" 2> "$1.err" 6>&-
-    review=$(tail -n 1 "$dir/loop-id"); starting=""
-    if [[ $review =~ $ID ]]; then
-      line "review: $review"
-      rc=0; await "$review" || rc=$?
-      (( rc != 75 )) || return 75
-      if (( ! rc )); then
-        cloud result "$review" > "$1"
-        # Only a review that came to its end counts, and only the last line with the word: in another form it is no verdict.
-        [[ $state != done ]] || verdict=$(grep -ai 'verdict' "$1" | tail -n 1 | sed -nE 's/^VERDICT: (CLEAN|BLOCKED)[[:space:]]*$/\1/p')
-      else drop "$review"; fi
-      review=""
-      [[ -z $verdict ]] || return 0
-    else review=""; tail -n 3 "$1.err" >&2; fi
-    (( n == 2 )) || line "review: no verdict, once more"
-  done
-  return 96
 }
 
 job() {  # waits for the job; sets sha and was
