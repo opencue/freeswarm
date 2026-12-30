@@ -1337,10 +1337,10 @@ cmd_fix() {  # ID [--again] [--log] < findings
   over='^(done|failed|stopped)$'
   [[ $state != lost ]] || die "$id is lost, its session may still be at work: fcc-worker stop $id first"
   [[ $state =~ $over ]] || die "$id is $state: only a job that is over can be fixed"
-  # While it was over, a full list may have dropped its sites.
-  "$(dirname "$(realpath "$0")")/fcc-sites" _swarm < "$dir/task" >&2 || echo "$id goes on without the sites above" >&2
   new=$dir/findings.$$
   notes report 8000 "$part" > "$new" && [[ -s $new ]] || { rm -f "$new"; die "no findings on stdin"; }
+  # While it was over, a full list may have dropped its sites.
+  "$(dirname "$(realpath "$0")")/fcc-sites" _swarm < "$dir/task" >&2 || echo "$id goes on without the sites above" >&2
   pull "$id" || { rm -f "$new"; die "GitHub did not answer" 96; }
   mkdir -p "$list"
   (
