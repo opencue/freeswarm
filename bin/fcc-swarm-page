@@ -277,10 +277,12 @@ else {
 let page = mine && (await task.pages()).find((p) => p.targetId === saved.tab);
 const ours = (at) => { try { return decodeURIComponent(decodeURIComponent(at)).includes("ownPage=workspace/raj-"); } catch { return false; } };
 if (page && !ours(String(await page.url()))) page = null;
-// Someone may be typing on the sign-in page: it is left alone, and the new page gets its own tab.
-if (page && String(await page.url()).includes("/belepes")) page = null;
-if (!page) page = await task.newPage();
-await page.goto(url);
+// Someone may be typing on the sign-in page: it is left alone, and no tab is added for every swarm until then.
+if (page && String(await page.url()).includes("/belepes")) console.log("FCC_SWARM_SIGN_IN");
+else {
+  if (!page) page = await task.newPage();
+  await page.goto(url);
+}
 console.log("FCC_SWARM_PAGE " + JSON.stringify({ space: task.spaceId, name, tab: page.targetId }));
 await task.handOff();
 }
@@ -309,7 +311,7 @@ def show(url):
     for line in done.stdout.splitlines():
         if line.startswith("FCC_SWARM_PAGE "):
             G.write_file(note, line[15:].encode())
-    return done.returncode == 0
+    return done.returncode == 0 and "FCC_SWARM_SIGN_IN" not in done.stdout
 
 
 def tell(session, text):
