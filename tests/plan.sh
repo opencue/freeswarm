@@ -153,6 +153,19 @@ rm -rf "$tmp"/vm.*; soon '[[ -e $tmp/brief.$a ]]'; work "$a" done 'echo a2 > new
 work "$b" done true
 echo "ok: a predecessor that fails, and its fix"
 
+# The same job recorded twice, before and after its repair: its present commit counts, and the newest known one while it is at work again.
+again() { rm "$tmp/brief.$a"; "$worker" fix "$a" <<< 'do it' > "$tmp/out" 2>&1 && soon '[[ -e $tmp/brief.$a ]] && began "$a"' || fail "fix of a"; }
+{ brief a x; brief b 'AFTER: a\ny'; brief g x; brief h x; brief c 'AFTER: a, g\nz'; brief d 'AFTER: b, c\nz'; brief e 'AFTER: b, c, h\nz'; brief f 'AFTER: c, b, h\nz'; } > "$tmp/tasks"
+swarm; a=$(id a) b=$(id b) c=$(id c) d=$(id d) e=$(id e) f=$(id f) g=$(id g) h=$(id h)
+work "$a" done 'echo OLD > new-a'; soon 'began "$b"' || fail "b before the repair of a"
+again; work "$a" done 'echo NEW > new-a'; soon 'ask; [[ $(state "$a") == done ]]'; work "$g" done true; soon 'began "$c"' || fail "c after the repair of a"
+again; work "$a" done 'echo NEWEST > new-a'; soon 'ask; [[ $(state "$a") == done ]]'; work "$b" done 'echo b > new-b'; work "$c" done true; soon 'began "$d"' || fail "d after the repair of a"
+again; work "$h" done true; soon 'began "$e" && began "$f"' || fail "e and f while a is at work"
+got=$(for n in "$b" "$c" "$d" "$e" "$f"; do git show "$(start_of "$n"):new-a"; done | tr '\n' ' ')
+[[ $got == 'OLD NEW NEWEST NEW NEW ' ]] || fail "the versions of a that b, c, d, e and f start from: $got"
+for n in "$a" "$d" "$e" "$f"; do work "$n" done true; done
+echo "ok: the repaired version of an indirect predecessor"
+
 # Changes that do not fit together, a stop, and a predecessor that was stopped.
 { brief a x; brief b x; brief c 'AFTER: a, b\nz'; } > "$tmp/tasks"; swarm; a=$(id a) b=$(id b) c=$(id c)
 work "$a" done 'sed -i s/^5$/A/ file'; work "$b" done 'sed -i s/^5$/B/ file'
@@ -193,14 +206,41 @@ printf '#!/bin/sh\necho https://github.com/o/r/pull/1\n' > "$tmp/gh"; chmod +x "
 git branch -qD swarm/alone swarm/first swarm/second
 echo "ok: gather names a predecessor that is missing"
 
+# Other jobs that start meanwhile bring no try forward: only the time does.
+touch "$tmp/deny"; { brief a x; brief b 'AFTER: a\ny'; brief d x; brief e x; brief f x; } > "$tmp/tasks"; echo 1 > "$cloud/.max"; swarm; a=$(id a) b=$(id b) d=$(id d) e=$(id e) f=$(id f)
+pkill -f "$src/fcc-cloud _pump" || true; work "$a" done true; echo 9 > "$cloud/.max"; FCC_CLOUD_PUMP=30 ask
+soon 'began "$d" && began "$e" && began "$f"' || fail "the others do not start"; sleep 1
+[[ $(cat "$cloud/$b/tries") == 1 ]] || fail "$(cat "$cloud/$b/tries") tries at once"
+pkill -f "$src/fcc-cloud _pump" || true; rm "$tmp/deny"; ask; soon 'began "$b"' || fail "b after the others"
+for n in "$b" "$d" "$e" "$f"; do work "$n" done true; done
+echo "ok: the tries go by the clock"
+
+# A record that cannot be written is no success: it is tried again, with a count.
+printf '#!/usr/bin/env bash\n[[ ! -e $FAKE/full || ${*: -1} != */brief ]] || exit 1\nPATH=%q exec mv "$@"\n' "$(getconf PATH)" > "$tmp/mv"; chmod +x "$tmp/mv"
+touch "$tmp/full"; { brief a x; brief b 'AFTER: a\ny'; } > "$tmp/tasks"; swarm; a=$(id a) b=$(id b); work "$a" done true
+soon '[[ -s $cloud/$b/tries ]]' || fail "a record that cannot be written counts as success"
+[[ -z $(state "$b") ]] && ! grep -q '^took=' "$cloud/$b/job" || fail "half a record"
+rm "$tmp/full"; soon 'began "$b"' && [[ ! -e $cloud/$b/tries ]] || fail "b after the full disk"; work "$b" done true; rm "$tmp/mv"
+echo "ok: a record that cannot be written"
+
+# An address in git's own reason is shown without its password, also one that holds a slash.
+printf '#!/usr/bin/env bash\nPATH=%q\n[[ " $* " != *" push "* ]] || { echo "fatal: no access to '"'https://me:ONESECRET@x.test/r' or 'https://me:T/WOSECRET@y.test/r'"'" >&2; exit 1; }\nexec git "$@"\n' "$(getconf PATH)" > "$tmp/git.new"; chmod +x "$tmp/git.new"
+{ brief a x; brief b 'AFTER: a\ny'; } > "$tmp/tasks"; swarm; a=$(id a) b=$(id b); pkill -f "$src/fcc-cloud _pump" || true
+work "$a" done true; echo 19 > "$cloud/$b/tries"; mv "$tmp/git.new" "$tmp/git"; ask; soon '[[ $(state "$b") == failed ]]' || fail "a push that git refuses"; rm "$tmp/git"
+grep -qF "no access to 'https://x.test/r' or 'https://y.test/r' (tried 20 times)" "$cloud/$b/job" || fail "the address in the reason: $(grep ^reason= "$cloud/$b/job")"
+echo "ok: no password in a reason"
+
 # Stopped while its start commit is on the way: what the others did is not shown as its work.
 touch "$tmp/hold"; { brief a x; brief b 'AFTER: a\ny'; } > "$tmp/tasks"; swarm; a=$(id a) b=$(id b)
 work "$a" done 'echo a4 > new-a'; soon '[[ -e $tmp/held ]]' || fail "nothing was sent"
-"$worker" stop "$b" > "$tmp/out" 2>&1 || fail "stop while it is sent"; rm "$tmp/hold"
+"$worker" stop "$b" > "$tmp/out" 2>&1 || fail "stop while it is sent"
+rc=0; bash "$src/fcc-cloud" clean "$b" > "$tmp/out" 2>&1 || rc=$?; [[ $rc == 1 && -f $cloud/$b/job ]] && grep -q 'on its way' "$tmp/out" || fail "cleaned while its start commit is on the way ($rc)"
+rm "$tmp/hold"
 soon '[[ -n $(git ls-remote origin "refs/heads/fcc-cloud/$b") ]]' || fail "the push was not over"
 sleep 1; [[ $(state "$b") == stopped ]] && ! grep -q '^took=' "$cloud/$b/job" || fail "a stopped one goes on"
 "$worker" result "$b" > "$tmp/out" 2>&1 || true
 grep -q 'no answer came back' "$tmp/out" && [[ ! -s $cloud/$b/patch ]] && ! git rev-parse -q --verify "refs/fcc-cloud/$b" > /dev/null || fail "the work of a is shown as that of b"
+bash "$src/fcc-cloud" clean "$b" && [[ ! -e $cloud/$b && -z $(git ls-remote origin "refs/heads/fcc-cloud/$b") ]] || fail "clean after the push"
 rm "$tmp/o/r.git/hooks/update"
 echo "ok: a stop while the start commit is on the way"
 
@@ -215,6 +255,15 @@ sed -i 's/^queued_at=.*/queued_at=1000/' "$cloud/$z/job"   # and one that waits 
 work "$x" failed true; soon 'began "$r"' && ! began "$d" || fail "the one that reads was not first"
 work "$r" done true; soon 'began "$d"' || fail "d"; work "$d" done true; soon '[[ $(state "$z") == failed ]]' || fail "z"
 echo 9 > "$cloud/.max"; echo "ok: the order of the line"
+
+# A plan only looks, also when it is refused: the line stands still and nobody is asked.
+echo 1 > "$cloud/.max"; { brief x x; brief y 'OWNS: y.txt'; } > "$tmp/tasks"; swarm; x=$(id x) y=$(id y); soon 'began "$x"' || fail "x before the plan"
+pkill -f "$src/fcc-cloud _pump" || true; work "$x" done true
+brief n 'OWNS: y.txt' > "$tmp/tasks"; touch -d @1000 "$tmp/jobs/.server/.asked"; swarm --plan --strict-owns
+[[ $rc == 2 ]] && grep -q "queued worker y " "$tmp/err" || fail "a plan with an overlap ($rc)"
+sleep 2; [[ $(stat -c %Y "$tmp/jobs/.server/.asked") == 1000 && -e $cloud/$y/queued ]] && ! began "$y" || fail "--plan started a job that waited"
+ask; soon 'began "$y"' || fail "y"; work "$y" done true; echo 9 > "$cloud/.max"
+echo "ok: a refused plan starts nothing"
 
 # A predecessor whose session did not start: what waits for it is not sent off.
 { brief a x; brief b 'AFTER: a\ny'; } > "$tmp/tasks"; touch "$tmp/refuse"; swarm; rm "$tmp/refuse"
