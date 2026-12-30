@@ -46,7 +46,7 @@ repo=$(repo_of "$url")
 mkdir -p "$ROOT" && exec 9>> "$ROOT/.gather.lock" || die "no lock in $ROOT" 1
 flock -w 120 9 || die "another gather is still at work, try again" 75  # two at once take no job twice
 
-# The same rule as `msg --swarm WORD`, for jobs that need not run any more.
+# The same rule as `msg --swarm WORD`, for jobs that need not run any more. Not for the reviews and finishers of loop and ship.
 scope=${FCC_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-${CODEX_THREAD_ID:-}}}
 declare -A seen=() whole=()
 ids=()
@@ -56,7 +56,7 @@ for target in "${targets[@]}"; do
   else
     match=() mine=() sessions=()
     for d in "$ROOT"/*/; do
-      id=$(basename "$d"); [[ $id =~ $ID && -f $d/job && -z $(get "$id" kind) ]] || continue
+      id=$(basename "$d"); [[ $id =~ $ID && -f $d/job && -z $(get "$id" kind) && -z $(get "$id" helper) ]] || continue
       name=$(get "$id" name); [[ $name == "$target" || $name == "$target"-* ]] || continue
       session=$(sed -n 's/^session=//p' "$W/.server/$id" 2>/dev/null | tail -n 1)
       match+=("$id"); sessions+=("$session")

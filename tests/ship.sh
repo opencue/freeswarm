@@ -3,7 +3,7 @@
 # Each case has a world of its own; they run beside each other. `tests/ship.sh CASE` runs one.
 set -euo pipefail
 src=$(realpath "$(dirname "$0")/../bin")
-cases=(green conflict red blocked limit failed moves check nochecks guardex signal forged two fixed repaired nothing command closed leftover)
+cases=(green conflict red blocked limit failed moves check nochecks guardex signal forged two fixed repaired nothing command closed leftover skipped words target)
 if (( ! $# )); then
   out=$(mktemp -d); trap 'rm -rf -- "$out"' EXIT; bad=0
   for c in "${cases[@]}"; do
@@ -78,7 +78,7 @@ case $what in
   create) echo "$branch" > "$FAKE/head"; echo https://github.com/o/r/pull/7 ;;
   view) state=OPEN; [[ ! -e $FAKE/closed ]] || state=CLOSED; [[ ! -e $FAKE/merged ]] || state=MERGED
     [[ ! -e $FAKE/move-late ]] || { rm "$FAKE/move-late"; bash "$FAKE/main" "late$RANDOM"; }
-    printf '{"state":"%s","headRefOid":"%s","statusCheckRollup":%s}' "$state" "$tip" "$(cat "$FAKE/checks" 2>/dev/null || echo '[]')" ;;
+    printf '{"state":"%s","headRefOid":"%s","baseRefName":"%s","statusCheckRollup":%s}' "$state" "$tip" "$(cat "$FAKE/onto" 2>/dev/null || echo main)" "$(cat "$FAKE/checks" 2>/dev/null || echo '[]')" ;;
   merge) [[ $want == "$tip" && $all == *--squash* && $all != *--admin* ]] || exit 1; echo "$want" > "$FAKE/merged" ;;
 esac
 STUB
@@ -223,6 +223,29 @@ leftover)
   # A commit that is no ancestor of what comes next.
   git push -q --force origin "$(git commit-tree -m old "$base^{tree}"):$name"
   ship w -c t; [[ $rc == 0 ]] || fail "after a kill ($rc)"; gone ;;
+skipped)
+  pair; for c in SKIPPED NEUTRAL; do
+    echo '[{"status":"COMPLETED","conclusion":"'$c'","name":"ci"}]' > "$tmp/checks"
+    ship w --merge; [[ $rc == 1 ]] && grep -q 'nothing has tested' "$tmp/out" || fail "$c alone ($rc)"; unmerged
+  done
+  # Beside one that has passed it is no obstacle.
+  echo '[{"status":"COMPLETED","conclusion":"SKIPPED","name":"ci"},{"status":"COMPLETED","conclusion":"SUCCESS","name":"a"}]' > "$tmp/checks"
+  ship w --merge; [[ $rc == 0 && -e $tmp/merged ]] || fail "skipped beside green ($rc)"
+  rm "$tmp/merged" "$tmp/head"; echo '[{"status":"COMPLETED","conclusion":"SKIPPED","name":"ci"}]' > "$tmp/checks"
+  job v done 'echo v > v'; ship v -c t --merge; [[ $rc == 0 && -e $tmp/merged ]] || fail "skipped, but with -c ($rc)" ;;
+words)   # the sessions that ship starts are called review-WORD and finish-WORD
+  for w in review finish; do
+    rm -f "$tmp/head" "$tmp/merged"; job "$w-a" done "echo $w > $w"; echo 1 > "$tmp/codes"
+    ship "$w" -c t; [[ $rc == 0 ]] || fail "a swarm called $w ($rc)"
+    r=$(count review) f=$(count finish) t=$(wc -l < "$tmp/tested")
+    ship "$w" -c t --merge; [[ $rc == 0 && -e $tmp/merged && "$(count review) $(count finish) $(wc -l < "$tmp/tested")" == "$r $f $t" ]] || fail "$w, merged later ($rc)"
+  done
+  [[ $(ls "$cloud/.ship" | wc -l) == 2 ]] || fail "another state" ;;
+target)
+  pair; ship w -c t; [[ $rc == 0 ]] || fail "the first ($rc)"; echo release > "$tmp/onto"
+  ship w -c t --merge; [[ $rc == 1 ]] && grep -q 'goes into release and not into main' "$tmp/out" || fail "another target ($rc)"
+  unmerged; ! grep -q 'pr merge' "$tmp/gh.log" || fail "merge was called"
+  rm "$tmp/onto"; ship w -c t --merge; [[ $rc == 0 && -e $tmp/merged && $(count review) == 1 ]] || fail "set back ($rc)" ;;
 *) echo "no such case: $1"; exit 2 ;;
 esac
 echo "ok: $1"

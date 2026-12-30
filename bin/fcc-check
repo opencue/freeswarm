@@ -73,7 +73,8 @@ begin() {  # NAME read|write ERRORS
   printf '%s | %s,model=opus,time=1800 | @loop-task.md\n' "${name%-}" "$2" > "$dir/loop-row"
   # Not cut short by a signal: a session that has started must be known here to be stopped.
   : > "$dir/loop-id"; starting=1
-  ( bare setsid -w bash "$here/fcc-cloud" swarm -s "$sha" -f "$dir/loop-row" ) > "$dir/loop-id" 2> "$3"
+  # Noted as a helper: no word chooses it, or review-WORD would become a job of a swarm called review.
+  ( bare env FCC_CLOUD_HELPER=1 setsid -w bash "$here/fcc-cloud" swarm -s "$sha" -f "$dir/loop-row" ) > "$dir/loop-id" 2> "$3"
   review=$(tail -n 1 "$dir/loop-id"); starting=""
   [[ $review =~ $ID ]] || review=""
 }

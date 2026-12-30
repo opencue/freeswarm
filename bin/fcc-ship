@@ -304,7 +304,7 @@ open_pr() {
   if (( $(wc -c < "$dir/pr-all.md") > 60000 )); then { head -c 58000 "$dir/pr-all.md" | iconv -c -f UTF-8 -t UTF-8 | sed '$d'; printf '\n(cut: too long)\n'; tail -n 5 "$dir/pr-all.md"; } > "$dir/pr-body.md"
   else cp -- "$dir/pr-all.md" "$dir/pr-body.md"; fi
   # Opened by a run that did not live to note it?
-  [[ -n $link ]] || link=$(gh --repo "$repo" pr list --head "$branch" --state open --json url,isCrossRepository --jq '.[] | select(.isCrossRepository | not) | .url' 2>/dev/null < /dev/null | head -n 1)
+  [[ -n $link ]] || link=$(gh --repo "$repo" pr list --head "$branch" --base "$def" --state open --json url,isCrossRepository --jq '.[] | select(.isCrossRepository | not) | .url' 2>/dev/null < /dev/null | head -n 1)
   if [[ -n $link ]]; then
     quiet gh --repo "$repo" pr edit "${link##*/}" --body-file "$dir/pr-body.md" > /dev/null || echo "the text of the pull request could not be renewed: $dir/pr-body.md"
   else
@@ -316,25 +316,32 @@ open_pr() {
   for id in "${taken[@]}" "${clash[@]}" $helpers; do mark_job "$id"; done
   echo "pull request: $link"
 }
-# Sets pr_state, pr_head and checks: none, wait, bad or good; names: the bad ones.
+# Sets pr_state, pr_head, pr_base and checks: none, wait, bad or good; names: the bad ones. Skipped and neutral ones have tested nothing.
 look_pr() {
   local all
-  quiet gh --repo "$repo" pr view "${link##*/}" --json state,headRefOid,statusCheckRollup > "$dir/pr.json" || return 1
+  quiet gh --repo "$repo" pr view "${link##*/}" --json state,headRefOid,baseRefName,statusCheckRollup > "$dir/pr.json" || return 1
   all=$(python3 -I - "$dir/pr.json" <<'PY'
 import json, re, sys
 pr = json.load(open(sys.argv[1]))
-rows, bad, wait = pr.get("statusCheckRollup") or [], [], False
+rows, bad, wait, good = pr.get("statusCheckRollup") or [], [], False, False
 for c in rows:
     # A check run has a status and then a conclusion, a commit status only a state.
     end = (c.get("conclusion") if c.get("status") == "COMPLETED" else "PENDING") if c.get("status") else c.get("state")
     if end in ("PENDING", "EXPECTED"): wait = True
-    elif end not in ("SUCCESS", "NEUTRAL", "SKIPPED"): bad.append(str(c.get("name") or c.get("context"))[:80])
-print(pr["state"], pr["headRefOid"], "bad" if bad else "wait" if wait else "good" if rows else "none", re.sub(r"[^\w .,:/()-]", " ", ", ".join(bad))[:300])
+    elif end == "SUCCESS": good = True
+    elif end not in ("NEUTRAL", "SKIPPED"): bad.append(str(c.get("name") or c.get("context"))[:80])
+print(pr["state"], pr["headRefOid"], pr["baseRefName"], "bad" if bad else "wait" if wait else "good" if good else "none", re.sub(r"[^\w .,:/()-]", " ", ", ".join(bad))[:300])
 PY
   ) || return 1
-  read -r pr_state pr_head checks names <<< "$all"
+  read -r pr_state pr_head pr_base checks names <<< "$all"
 }
-merged() { [[ $pr_state == MERGED ]] || return 1; [[ $pr_head == "$sha" ]] || die "$link was merged by someone else, at ${pr_head:0:12}" 1; echo "merged: $link at ${sha:0:12}"; exit 0; }
+# Ends when it is merged. Into another branch it would be a combination that nobody has tested, merged or not.
+merged() {
+  [[ $pr_base == "$def" ]] || die "$link goes into ${pr_base:0:100} and not into $def, against which it was tested: change that on GitHub" 1
+  [[ $pr_state == MERGED ]] || return 1
+  [[ $pr_head == "$sha" ]] || die "$link was merged by someone else, at ${pr_head:0:12}" 1
+  echo "merged: $link at ${sha:0:12}"; exit 0
+}
 still_open() {
   look_pr || die "GitHub did not say how $link stands" 96
   merged
@@ -351,7 +358,7 @@ wait_checks() {
         # A workflow needs a moment to show up after a push.
         if (( SECONDS - fresh >= settle )); then
           [[ $checks != good ]] || return 0
-          [[ $checks != none ]] || { (( ${#tests[@]} )) && return 0; die "no check on GitHub and no -c: nothing has tested $link, it is not merged" 1; }
+          [[ $checks != none ]] || { (( ${#tests[@]} )) && return 0; die "no check on GitHub and no -c (skipped and neutral ones do not count): nothing has tested $link, it is not merged" 1; }
         fi
       fi
     else (( silent < wait )) || die "GitHub did not answer" 96; silent=$((silent + poll)); fi
