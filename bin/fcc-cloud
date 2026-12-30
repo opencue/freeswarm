@@ -800,9 +800,9 @@ cmd_swarm() {
   [[ $steps =~ ^[0-9]{1,6}$ ]] || steps=40
   [[ $rounds =~ ^[1-9][0-9]{0,2}$ ]] || rounds=3
   cp -- "$task" "$dir/task" && brief "$id" "$sha" "$access" "${secs:-1800}" "$lean" "$((steps > 0 && rounds > 1))" < "$dir/task" > "$dir/brief"
-  printf 'name=%s\nurl=%s\nstore=%s\ntree=%s\nbase=%s\naccess=%s\nmodel=%s\nconfig=%s\ntime=%s\nstarted=%s\nlean=%s\nsteps=%s\nrounds=%s\n' "$name" "$url" \
+  printf 'name=%s\nurl=%s\nstore=%s\ntree=%s\nbase=%s\naccess=%s\nmodel=%s\nconfig=%s\ntime=%s\nstarted=%s\nlean=%s\nsteps=%s\nrounds=%s\nhelper=%s\n' "$name" "$url" \
     "$(git rev-parse --path-format=absolute --git-common-dir)" "$PWD" "$sha" "$access" "${model:-sonnet}" "$(profile)" \
-    "${secs:-1800}" "$(date +%s)" "$lean" "$((10#$steps))" "$rounds" > "$dir/job.new"
+    "${secs:-1800}" "$(date +%s)" "$lean" "$((10#$steps))" "$rounds" "${FCC_CLOUD_HELPER:-}" > "$dir/job.new"
   [[ -z $after ]] || printf 'after=%s\n' "$after" >> "$dir/job.new"
   touch "$dir/queued"; mv "$dir/job.new" "$dir/job"   # only whole jobs are seen by the loop
   # With a free place it starts at once, so that a refusal (not signed in, no access) is seen here.

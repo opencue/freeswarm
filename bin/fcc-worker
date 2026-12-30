@@ -58,6 +58,8 @@
 #   fcc-worker loop ID [-c "TEST COMMAND"]... [--rounds N]
 #                                # test and review (cloud:opus) a cloud write job and fix it, until both are good or N checks
 #                                #   (3, at most 5) are used up; merges nothing (fcc-loop)
+#   fcc-worker ship WORD-or-ID ... [-c "TEST COMMAND"]... [-t TITLE] [-b BRANCH] [--rounds N] [--merge]
+#                                # the write jobs of one swarm → one tested and reviewed pull request; --merge merges it (fcc-ship)
 #   fcc-worker hud [--watch|--open] # current Codex or Claude session only
 #   fcc-worker review -d DIR [-b BASE] [-f FOCUS] [-t SECONDS] [-x EXTRA_DIR] [-r bughunter|classic]
 #                                # read-only review of DIR's branch vs BASE (origin/main)
@@ -4095,6 +4097,7 @@ case "${1:-}" in
       die "$job waits for ${names%, } and has not started yet: start the loop when it runs"
     done
     exec bash "$HELPERS/fcc-loop" "$@" ;;
+  ship) shift; exec bash "$HELPERS/fcc-ship" "$@" ;;
   questions) shift; cmd_questions "$@" ;;
   answer) shift; cmd_answer "$@" ;;
   windows) shift; exec bash "$HELPERS/fcc-cue" windows "$@" ;;

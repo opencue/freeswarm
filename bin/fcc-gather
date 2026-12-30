@@ -5,6 +5,7 @@
 #     ID a whole id; WORD the jobs of this session called WORD or WORD-... (a whole NAME is such a word too)
 #     --partial   go on while some of them still run or are queued
 #     --no-pr     push nothing, leave the branch here
+#   For fcc-ship: --list prints the ids that are meant, no more; --record DIR is --no-pr and writes there what became of each job.
 # A job is taken once (.cloud/ID/gathered); its whole id takes it again.
 # The commits are made in a repository of their own (TMP/git: the objects of yours, none of your settings) and in its
 # index alone. A patch never becomes files, so no hook, filter or merge driver can run what a job has written, and
@@ -14,30 +15,22 @@
 set -uo pipefail
 unset CDPATH
 here=$(dirname "$(readlink -f "$0")")
+. "$here/fcc-apart" || exit 2
 W=${FCC_WORKER_DIR:-${FCC_HOME:-$HOME/.fcc}/workers}
 ROOT=$W/.cloud
 ID='^[0-9]{4}-[0-9]{6}-[a-z0-9][a-z0-9-]{0,30}-[0-9a-f]{4}$'
 usage='usage: fcc-worker gather ID|NAME|WORD ... [-b BRANCH] [-t TITLE] [--no-pr] [--partial]'
 die() { echo "fcc-gather: $1" >&2; exit "${2:-2}"; }
 get() { sed -n "s/^$2=//p" "$ROOT/$1/job" 2>/dev/null | tail -n 1; }
-# Reports are written by a model: the first line of one, without control characters and direction marks, cut.
-clean() {
-  python3 -I -c '
-import re, sys
-for l in sys.stdin.buffer.read().decode("utf-8", "replace").split("\n"):
-    l = re.sub("[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]", " ", l).strip()
-    if l and not l.startswith("session: https://claude.ai/"):
-        sys.stdout.buffer.write(l[:200].encode()); break'
-}
-repo_of() { sed -E 's#/+$##; s#\.git$##; s#^.*[/:]([^/:]+)/([^/:]+)$#\1/\2#' <<< "$1"; }  # URL → OWNER/NAME
-
-targets=() branch="" title="" pr=1 partial=0
+targets=() branch="" title="" pr=1 partial=0 list=0 record=""
 while (( $# )); do
   case $1 in
     -b) [[ $# -ge 2 && -n $2 ]] || die "$usage"; branch=$2; shift ;;
     -t) [[ $# -ge 2 && -n $2 ]] || die "$usage"; title=$2; shift ;;
     --no-pr) pr=0 ;;
     --partial) partial=1 ;;
+    --list) list=1 ;;
+    --record) [[ -d ${2:-} ]] || die "$usage"; record=$(cd "$2" && pwd) pr=0; shift ;;
     -*|"") die "$usage" ;;
     *) targets+=("$1") ;;
   esac
@@ -53,7 +46,7 @@ repo=$(repo_of "$url")
 mkdir -p "$ROOT" && exec 9>> "$ROOT/.gather.lock" || die "no lock in $ROOT" 1
 flock -w 120 9 || die "another gather is still at work, try again" 75  # two at once take no job twice
 
-# The same rule as `msg --swarm WORD`, for jobs that need not run any more.
+# The same rule as `msg --swarm WORD`, for jobs that need not run any more. Not for the reviews and finishers of loop and ship.
 scope=${FCC_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-${CODEX_THREAD_ID:-}}}
 declare -A seen=() whole=()
 ids=()
@@ -63,7 +56,7 @@ for target in "${targets[@]}"; do
   else
     match=() mine=() sessions=()
     for d in "$ROOT"/*/; do
-      id=$(basename "$d"); [[ $id =~ $ID && -f $d/job && -z $(get "$id" kind) ]] || continue
+      id=$(basename "$d"); [[ $id =~ $ID && -f $d/job && -z $(get "$id" kind) && -z $(get "$id" helper) ]] || continue
       name=$(get "$id" name); [[ $name == "$target" || $name == "$target"-* ]] || continue
       session=$(sed -n 's/^session=//p' "$W/.server/$id" 2>/dev/null | tail -n 1)
       match+=("$id"); sessions+=("$session")
@@ -91,18 +84,23 @@ place() {  # ID
   [[ -z ${seen[$1]:-} ]] || ids+=("$1")
 }
 for id in "${sorted[@]}"; do place "$id"; done
+(( ! list )) || { printf '%s\n' "${ids[@]}"; exit 0; }
 
-left=() take=() busy=0
 declare -A nothing=()   # those without a change of their own: nobody misses them
-leave() { left+=("\`$(get "$1" name | clean)\` (\`$1\`): $2"); echo "left out: $(get "$1" name | clean) ($1): $2"; }  # ID WHY
+left=() take=() busy=0 clash=() bad=()
+leave() {  # ID WHY [clash|none]: its patch does not apply | it has nothing to bring
+  case ${3:-} in clash) clash+=("$1") ;; none) nothing[$1]=1 ;; *) bad+=("$1") ;; esac
+  left+=("\`$(get "$1" name | clean)\` (\`$1\`): $2")
+  echo "left out: $(get "$1" name | clean) ($1): $2"
+}
 for id in "${ids[@]}"; do
   state=$(cat "$ROOT/$id/state" 2>/dev/null)
-  if [[ -n $(get "$id" kind) ]]; then leave "$id" "a test, it changes nothing"
+  if [[ -n $(get "$id" kind) ]]; then leave "$id" "a test, it changes nothing" none
   elif other=$(repo_of "$(get "$id" url)"); [[ ${other,,} != "${repo,,}" ]]; then leave "$id" "another repository"
   elif [[ -z $state ]]; then
     busy=1; if [[ -e $ROOT/$id/queued ]]; then leave "$id" "still queued"; else leave "$id" "still running"; fi
   elif [[ $state != done ]]; then leave "$id" "$(clean <<< "$state")"
-  elif [[ $(get "$id" access) != write ]]; then leave "$id" "read only"
+  elif [[ $(get "$id" access) != write ]]; then leave "$id" "read only" none
   elif [[ -z ${whole[$id]:-} && -f $ROOT/$id/gathered ]]; then
     link=$(sed -n 's/^link=//p' "$ROOT/$id/gathered") next=$(sed -n 's/^next=//p' "$ROOT/$id/gathered")
     leave "$id" "already gathered into $(sed -n 's/^branch=//p' "$ROOT/$id/gathered") $link"
@@ -134,17 +132,7 @@ tmp=""
 trap '[[ -z $tmp ]] || rm -rf -- "$tmp"' EXIT
 trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
 tmp=$(mktemp -d) && tmp=$(cd "$tmp" && pwd -P) || die "no temporary folder" 1
-who_am_i=$(git var GIT_AUTHOR_IDENT 2>/dev/null) || die "git does not know your name: git config user.name and user.email" 1
-me=${who_am_i%% <*} mail=${who_am_i#*<}; mail=${mail%%>*}
-own() {  # git in the repository of its own
-  env -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 \
-    GIT_AUTHOR_NAME="$me" GIT_AUTHOR_EMAIL="$mail" GIT_COMMITTER_NAME="$me" GIT_COMMITTER_EMAIL="$mail" \
-    git -C "$tmp/git" -c core.hooksPath=/dev/null -c core.attributesFile=/dev/null "$@" 9>&-
-}
-common=$(cd "$(git rev-parse --git-common-dir)" && pwd -P) || die "the repository was not found" 1
-mkdir "$tmp/git" && own init -q --template= --object-format="$(git rev-parse --show-object-format)" . || die "no temporary repository" 1
-mkdir -p "$tmp/git/.git/objects/info" && printf '%s\n' "$common/objects" > "$tmp/git/.git/objects/info/alternates"
-[[ ! -f $common/shallow ]] || cp -- "$common/shallow" "$tmp/git/.git/shallow"
+isolate "$tmp/git" || die "no temporary repository" 1
 tip=$base
 own read-tree "$tip" || die "the default branch could not be read" 1
 
@@ -154,7 +142,7 @@ got=()
 for id in "${take[@]}"; do
   if ! bash "$here/fcc-cloud" fetch "$id" > "$tmp/fetch" 2>&1 < /dev/null 9>&-; then
     leave "$id" "could not be fetched: $(tail -n 1 "$tmp/fetch" | clean)"
-  elif [[ ! -s $ROOT/$id/patch ]]; then leave "$id" "changed nothing"; nothing[$id]=1
+  elif [[ ! -s $ROOT/$id/patch ]]; then leave "$id" "changed nothing" none
   else
     got+=("$id")
     while IFS= read -r file; do
@@ -178,10 +166,10 @@ for id in "${got[@]}"; do
   name=$(get "$id" name | clean) report=$(clean < "$ROOT/$id/answer.md")
   if ! own apply --3way --cached --whitespace=nowarn "$ROOT/$id/patch" > "$tmp/apply" 2>&1; then
     files=$(git apply --numstat -z "$ROOT/$id/patch" 2>/dev/null | tr '\n\0' ' \n' | cut -f3- | paste -sd' ' | clean | tr '`' "'")
-    undo; leave "$id" "the patch does not apply: \`$files\`"; continue
+    undo; leave "$id" "the patch does not apply: \`$files\`" clash; continue
   fi
   tree=$(own write-tree) || { undo; leave "$id" "git refused the commit"; continue; }
-  if [[ $tree == "$(own rev-parse "$tip^{tree}")" ]]; then leave "$id" "changed nothing that is not there yet"; nothing[$id]=1; continue; fi
+  if [[ $tree == "$(own rev-parse "$tip^{tree}")" ]]; then leave "$id" "changed nothing that is not there yet" none; continue; fi
   # Without the report: "closes #1", @name or [skip ci] in a commit message would be obeyed.
   printf '%s\n\nJob: %s\n' "$name" "$id" > "$tmp/msg"
   commit=$(own commit-tree -p "$tip" -F "$tmp/msg" "$tree") || { undo; leave "$id" "git refused the commit"; continue; }
@@ -191,15 +179,18 @@ for id in "${got[@]}"; do
   lines+=("\`$name\` (\`$id\`): \`$(tr '`' "'" <<< "${report:-no report}")\`")
   echo "taken: $name ($id)"
 done
-(( ${#taken[@]} )) || die "nothing to take" 1
+(( ${#taken[@]} )) || [[ -n $record && ${#clash[@]} != 0 ]] || die "nothing to take" 1
 
 # A job that was started from the changes of another one may need them: say so when they are neither here nor gathered before.
+# For fcc-ship the finisher brings in what clashed, so that counts as here; it looks itself, each time, at what is gathered by then.
 declare -A here_now=()
-for id in "${taken[@]}"; do here_now[$id]=1; done
+built=("${taken[@]}") absent=(); [[ -z $record ]] || built+=("${clash[@]}")
+for id in "${built[@]}"; do here_now[$id]=1; done
 missing=""
-for id in "${taken[@]}"; do
+for id in "${built[@]}"; do
   for before in $(get "$id" took); do
-    before=${before%%:*}; [[ $before =~ $ID && -z ${here_now[$before]:-}${nothing[$before]:-} && ! -f $ROOT/$before/gathered ]] || continue
+    before=${before%%:*}; [[ $before =~ $ID && -z ${here_now[$before]:-}${nothing[$before]:-} ]] || continue
+    absent+=("$id $before"); [[ ! -f $ROOT/$before/gathered ]] || continue
     named=${before:12}
     missing+="${missing:+; }\`$(get "$id" name | clean)\` builds on \`${named%-*}\` (\`$before\`)"
     [[ -f $ROOT/$before/job ]] || missing+=", whose record is cleaned away"
@@ -215,6 +206,11 @@ branch_here() {
 }
 mark() { local id; for id in "${taken[@]}"; do printf 'branch=%s\nlink=%s\nnext=%s\n' "$branch" "$1" "${2:-}" > "$ROOT/$id/gathered"; done; }  # LINK [COMMAND]
 rc=0; (( ! ${#left[@]} )) || rc=1
+if [[ -n $record ]]; then   # before the branch: where that stands, this is whole
+  for list in taken clash bad lines shared left absent; do
+    declare -n row=$list; printf '%s\n' ${row[@]+"${row[@]}"} | sed '/^$/d' > "$record/$list"
+  done && printf '%s\n' "$base" > "$record/base" && printf '%s\n' "$tip" > "$record/tip" || die "no record in $record" 1
+fi
 if (( ! pr )); then
   branch_here; mark ""; echo "branch: $branch (not pushed)"; exit "$rc"
 fi

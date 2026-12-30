@@ -107,6 +107,8 @@ Do not use the paid options below unless the user requests mixed mode.
      memory here. Only committed code goes there; `fcc-worker result ID` prints the answer and where the patch was saved.
    - `cloud[:MODEL]` (paid Claude, a cloud session with a machine of its own): code and tests run there, only code that is on
      GitHub. 15 at a time in all windows (`fcc-worker cloud-max [N]`), the rest wait. `-c` is not used: name the check in the task.
+     `fcc-worker ship <word> -c "TEST"` then makes one tested and reviewed pull request of a swarm's cloud write jobs, and called
+     again it goes on where it was. Add `--merge` only when the user wants it merged; exit 1 names what is not good or was left out.
    - `any` (paid): `cloud` when everything is committed and pushed and Claude trusts the folder; else `claude` here while memory
      allows, otherwise `server`. The default choice for a paid row.
    - `design` (paid: a `claude-auto` worker, or `claude` without an authmux account) — visual/UI work: layout,

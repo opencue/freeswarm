@@ -1,0 +1,104 @@
+# shellcheck shell=bash
+# fcc-check — what fcc-loop and fcc-ship share: wait for a cloud job, test a commit, have it reviewed, and end on a signal what only
+# they wait for. It is sourced. The caller sets here, dir (its folder), locks (descriptors that no child gets), sha, round,
+# rounds and label, and has a function review_task that prints the brief of a review.
+ROOT=${FCC_WORKER_DIR:-${FCC_HOME:-$HOME/.fcc}/workers}/.cloud
+ID='^[0-9]{4}-[0-9]{6}-[a-z0-9][a-z0-9-]{0,30}-[0-9a-f]{4}$'
+get() { sed -n "s/^$2=//p" "$ROOT/$1/job" 2>/dev/null | tail -n 1; }
+wait=${FCC_LOOP_WAIT:-3600} poll=${FCC_LOOP_POLL:-20}
+[[ $wait =~ ^[0-9]{1,6}$ ]] || wait=3600
+wait=$((10#$wait))
+[[ $poll =~ ^[1-9][0-9]{0,3}$ ]] || poll=20
+# Free as soon as this process is gone: no child gets a lock.
+bare() { local fd; for fd in "${locks[@]}"; do exec {fd}>&-; done; exec "$@"; }
+
+kid="" review="" starting="" until=""   # review: the job only this run waits for
+# The jobs themselves go on as they are. What only this run waits for is ended, without making the caller wait.
+end() {
+  trap '' INT TERM HUP
+  [[ -z $kid ]] || kill "$kid" 2>/dev/null
+  [[ -z $starting ]] || review=$(tail -n 1 "$dir/loop-id" 2>/dev/null)
+  drop "$review"
+}
+# Ends a job nobody waits for any more. While the line is just starting it, a stop is refused: so again for some minutes.
+drop() {  # ID
+  [[ ! $1 =~ $ID ]] || ( bare setsid -f bash -c 'for _ in $(seq 20); do bash "$1" stop "$2" && break; sleep "$3"; done' _ \
+    "$here/fcc-cloud" "$1" "$poll" ) > /dev/null 2>&1 < /dev/null
+}
+trap end EXIT; trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
+quiet() { local rc; ( bare "$@" ) & kid=$!; wait "$kid"; rc=$?; kid=""; return "$rc"; }   # so that a signal is obeyed at once
+cloud() { quiet bash "$here/fcc-cloud" "$@"; }
+line() { echo "round $round/$rounds: $1"; }
+
+# Waits for the end of a job, at most until SECONDS is `until` when that is set. Sets state and tip. 75: in the line for too long; 96: GitHub does not answer.
+await() {  # ID
+  local queued=0 silent=0
+  while :; do
+    state="" tip=""
+    if cloud _state "$1" > "$dir/loop-state"; then read -r state tip < "$dir/loop-state"; silent=0
+    else (( silent < wait )) || return 96; silent=$((silent + poll)); fi
+    case $state in
+      done|failed|lost|stopped) return 0 ;;
+      queued) (( queued < wait )) || return 75; queued=$((queued + poll)) ;;
+    esac
+    [[ -f $ROOT/$1/job ]] || return 96
+    [[ -z $until ]] || (( SECONDS < until )) || return 75
+    quiet sleep "$poll"
+  done
+}
+
+# One test command. Sets code to its own exit code. 0 green, 1 red, 75: no place for too long, 96: twice without a result.
+try() {  # COMMAND LOG
+  local rc none=0 since=$SECONDS
+  code=0
+  while :; do
+    rc=0; cloud test -s "$sha" "$1" > "$2" 2> "$2.err" || rc=$?
+    code=$rc
+    # Its own exit code, not one of fcc-cloud: said only when the command ran.
+    if (( rc == 75 || rc == 96 )) && grep -qaE "^\[fcc-cloud\] [^ ]+ exit=$rc( |\$)" "$2.err"; then return 1; fi
+    case $rc in
+      75) (( SECONDS - since < wait )) || return 75
+          (( SECONDS - since >= poll )) || line "test: no place, waiting"; quiet sleep "$poll" ;;
+      96) (( ! none )) || return 96
+          none=1; line "test: no result, once more" ;;
+      0) return 0 ;;
+      *) return 1 ;;
+    esac
+  done
+}
+
+# Starts dir/loop-task.md as a job of its own, from the commit. Sets review: its id, or nothing.
+begin() {  # NAME read|write ERRORS
+  local name=${1:0:31}
+  printf '%s | %s,model=opus,time=1800 | @loop-task.md\n' "${name%-}" "$2" > "$dir/loop-row"
+  # Not cut short by a signal: a session that has started must be known here to be stopped.
+  : > "$dir/loop-id"; starting=1
+  # Noted as a helper: no word chooses it, or review-WORD would become a job of a swarm called review.
+  ( bare env FCC_CLOUD_HELPER=1 setsid -w bash "$here/fcc-cloud" swarm -s "$sha" -f "$dir/loop-row" ) > "$dir/loop-id" 2> "$3"
+  review=$(tail -n 1 "$dir/loop-id"); starting=""
+  [[ $review =~ $ID ]] || review=""
+}
+
+# A review of the commit. Sets verdict: CLEAN or BLOCKED. 75: no place for too long, 96: twice without a verdict.
+look() {  # REPORT
+  local n rc
+  review_task > "$dir/loop-task.md"
+  for n in 1 2; do
+    verdict=""
+    begin "review-$label" read "$1.err"
+    if [[ $review =~ $ID ]]; then
+      line "review: $review"
+      rc=0; await "$review" || rc=$?
+      (( rc != 75 )) || return 75
+      if (( ! rc )); then
+        cloud result "$review" > "$1"
+        # Only a review that came to its end counts, and only the last line with the word: in another form it is no verdict.
+        [[ $state != done ]] || verdict=$(grep -ai 'verdict' "$1" | tail -n 1 | sed -nE 's/^VERDICT: (CLEAN|BLOCKED)[[:space:]]*$/\1/p')
+      else drop "$review"; fi
+      review=""
+      [[ -z $verdict ]] || return 0
+    else tail -n 3 "$1.err" >&2; fi
+    (( n == 2 )) || line "review: no verdict, once more"
+  done
+  return 96
+}
