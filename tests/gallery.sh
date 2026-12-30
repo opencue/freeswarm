@@ -147,9 +147,9 @@ pic w1.png red; pic w2.png blue
 "$gallery" add --group w --title home --label before --note 'as it <was>' "$tmp/pics/w1.png"
 "$gallery" add --group w --title home --label after "$tmp/pics/w2.png"
 page; has 'data-role="ask">early &lt;i&gt;task&lt;/i&gt;</h2>' "the task written before the picture"
-has '<p class="note">as it &lt;was&gt;</p>' "the note"; [ "$(grep -o '<figure ' "$tmp/page" | wc -l)" = 1 ] && [ "$(grep -o 'data-ids="[^"]* [^"]*"' "$tmp/page" | wc -l)" = 1 ] \
-  || fail "before and after of one title are not one figure: $(cat "$tmp/page")"
-has 'class="shot phone ba new"' "the slider figure"; has '<img class="before"' "the before layer"; has '<img class="after"' "the after layer"
+has '<p class="note">Before: as it &lt;was&gt;</p>' "the note"; [ "$(grep -o '<figure ' "$tmp/page" | wc -l)" = 2 ] && [ "$(grep -o 'data-ids="[^"]* [^"]*"' "$tmp/page" | wc -l)" = 2 ] \
+  || fail "before and after of one title are not the new picture and one slider: $(cat "$tmp/page")"
+has 'class="shot phone ba seen"' "the slider figure"; has '<img class="before"' "the before layer"; has '<img class="after"' "the after layer"
 has '<span class="label l">Before</span>' "the label"; has 'role="slider"' "the slider"
 has 'class="state working">working' "the state"
 "$gallery" note --group w --result "$(printf 'r%.0s' $(seq 500))" --state done
@@ -186,7 +186,7 @@ page; has '<figure' "an old item"
 export FCC_GALLERY_DIR="$tmp/pairs"
 pic home-before.png red 1280x800; pic home-after.png blue 1280x500; pic cart-before.png gray 390x844
 "$gallery" add --group p "$tmp/pics/home-before.png" "$tmp/pics/home-after.png" "$tmp/pics/cart-before.png"
-page; has 'class="shot desk ba new"' "names alone did not pair"; has '<span class="cap">home</span>' "the pair's name"
+page; has 'class="shot desk ba seen"' "names alone did not pair"; has '<h3>The new version</h3>' "the new version comes first"; has '<span class="cap">Home</span>' "the pair's name"
 has '<span class="tag before">before</span>' "a lone before"; hasnt 'class="got"' "an empty result"; hasnt 'class="sess"' "one session"
 hasnt ' style=' "an inline style the policy would refuse"
 "$gallery" add --session another --group q "$tmp/pics/home-after.png"; page; has 'class="sess"' "which session"
@@ -347,6 +347,42 @@ PY
 [ ! -s "$tmp/sent" ] || fail "the photographed address was asked for: $(cat "$tmp/sent")"
 kill "$listener"; listener=
 echo "ok: page, host, token, paths, links, cards, show more, seen"
+
+# Haszno Artifacts, with a fake `haszno`: a new page, then a new version of it with the revision it has.
+cat > "$tmp/fake/haszno" <<'SH'
+#!/bin/sh
+echo "$* key=$HASZNO_API_KEY" >> "$FAKE/haszno.log"
+[ ! -e "$FAKE/haszno.fail" ] || { echo 'no <b>login</b>' >&2; exit 1; }
+if [ "$2" = get ]; then [ -e "$FAKE/sent.json" ] && echo '{"revision":"r1"}' || { echo missing >&2; exit 1; }
+else for last in "$@"; do case $last in @*) cp "${last#@}" "$FAKE/sent.json";; esac; done; echo '{"url":"https://haszno.com/app/sajat-oldalak?ownPage=x"}'; fi
+SH
+chmod +x "$tmp/fake/haszno"
+pic letter-before.png red; pic letter-after.png green; pic third.png blue
+export FCC_GALLERY_DIR="$tmp/letters"
+"$gallery" add --group letters --task 'Nicer <script> letters' --result 'Done' "$tmp/pics/"{letter-before,letter-after,third}.png
+[ "$(HASZNO_API_KEY=other "$gallery" publish letters)" = 'https://haszno.com/app/sajat-oldalak?ownPage=x' ] || fail "no link of the page"
+python3 - "$tmp/sent.json" <<'PY' || fail "the page that was sent"
+import json, sys
+sent = json.load(open(sys.argv[1]))
+page = sent["html"]
+assert sent["title"] == sent["task"] == "Nicer <script> letters" and "revision" not in sent, sent
+assert page.count('src="data:image/') == 4 == page.count("<img") and "<script" not in page and "http" not in page
+assert "Before" in page and "After" in page and page.count("<section>") == 2
+assert page.index("The new version") < page.index("Before and after") and page.index("<b>Letter</b>") < page.index("Before and after"), "the new one first"
+PY
+"$gallery" publish letters > /dev/null
+grep -q '"revision": "r1"' "$tmp/sent.json" || fail "the second time is not a new version"
+one=$("$gallery" list | grep -oE '^  [0-9a-f-]{40,}' | head -1 | tr -d ' ')
+"$gallery" publish "$one" > /dev/null
+[ "$(grep -o 'data:image/' "$tmp/sent.json" | wc -l)" = 1 ] || fail "one picture alone"
+! "$gallery" publish nosuch 2> /dev/null || fail "published what is not there"
+! grep -q "key=other" "$tmp/haszno.log" || fail "a key from the environment chose the account"
+touch "$tmp/haszno.fail"
+! "$gallery" publish letters 2> "$tmp/out" || fail "a refused page"
+grep -q 'did not take it: no <b>login' "$tmp/out" || fail "why it was refused: $(cat "$tmp/out")"
+grep -q -- '--yes --data @' "$tmp/haszno.log" && [ "$(stat -c %a "$tmp/letters/published.json")" = 600 ] || fail "the call, or the kept links"
+export FCC_GALLERY_DIR="$tmp/store"
+echo "ok: a job, or one picture, as a page in Haszno Artifacts"
 
 "$gallery" show
 [ ! -e "$tmp/ego.log" ] || fail "a page that is being looked at was opened again"
