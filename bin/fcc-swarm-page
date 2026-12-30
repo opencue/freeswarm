@@ -262,10 +262,12 @@ else {
   catch { task = await createTaskSpace((name = "Haszno Artifactok " + Date.now() %% 10000)); }
 }
 let page = mine && (await task.pages()).find((p) => p.targetId === saved.tab);
-if (page && !String(await page.url()).startsWith(saved.url)) page = null;
+// The sign-in page carries the address of ours, encoded once more.
+const ours = (at) => { try { return decodeURIComponent(decodeURIComponent(at)).includes("ownPage=workspace/raj-"); } catch { return false; } };
+if (page && !ours(String(await page.url()))) page = null;
 if (!page) page = await task.newPage();
 await page.goto(url);
-console.log("FCC_SWARM_PAGE " + JSON.stringify({ space: task.spaceId, name, tab: page.targetId, url }));
+console.log("FCC_SWARM_PAGE " + JSON.stringify({ space: task.spaceId, name, tab: page.targetId }));
 await task.handOff();
 }
 """
@@ -279,7 +281,7 @@ def show(url):
     note = os.path.join(root, ".ego-swarm.json")
     try:
         saved = json.loads(read(note))
-        saved = {k: str(saved[k]) if k in ("name", "url") else saved[k] for k in ("space", "name", "tab", "url")}
+        saved = {k: saved[k] for k in ("space", "name", "tab")}
     except (ValueError, KeyError, TypeError):
         saved = {}
     # An agent's private browser settings would open the page where nobody sees it.
