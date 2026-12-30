@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# fcc-swarm-page: a swarm becomes one page with its own link. haszno, ego-browser and the workers are fakes.
+set -euo pipefail
+here=$(realpath "$(dirname "$0")/../bin")
+tmp=$(mktemp -d); trap 'rm -rf -- "$tmp"' EXIT
+export PATH="$tmp/fake:$(getconf PATH)" HOME=$tmp FCC_GALLERY_DIR="$tmp/store" FCC_WORKER_DIR="$tmp/jobs" FCC_LANG=en FAKE=$tmp TMPDIR=$tmp
+export FCC_SWARM_PAGE_POLL=0.2 FCC_SESSION_ID=owner
+unset FCC_HOME FCC_BIN_DIR FREESWARM_BIN CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID
+fail() { echo "FAIL: $*"; cat "$tmp/out" "$tmp/err" 2>/dev/null; exit 1; }
+mkdir -p "$tmp/fake" "$tmp/jobs"
+cat > "$tmp/fake/haszno" <<'SH'
+#!/bin/sh
+echo "$*" >> "$FAKE/haszno.log"
+[ ! -e "$FAKE/haszno.fail" ] || { echo 'no login' >&2; exit 1; }
+if [ "$2" = get ]; then [ -e "$FAKE/sent.json" ] && echo '{"revision":3}' || exit 1
+else for last in "$@"; do case $last in @*) cp "${last#@}" "$FAKE/sent.json";; esac; done; echo '{"url":"https://haszno.com/app/sajat-oldalak?ownPage=x"}'; fi
+SH
+cat > "$tmp/fake/ego-browser" <<'SH'
+#!/bin/sh
+cat > "$FAKE/ego.js"
+echo 'FCC_SWARM_PAGE {"space": 7, "name": "Haszno Artifactok", "tab": "T1", "url": "https://haszno.com/app/sajat-oldalak?ownPage=x"}'
+SH
+chmod +x "$tmp"/fake/*
+job() {  # ID TASK ANSWER [EXIT]
+  mkdir -p "$tmp/jobs/$1"
+  printf 'name=%s\nmodel=claude\nsession=owner\n' "${1#*-*-}" > "$tmp/jobs/$1/meta"
+  printf '[swarm rules]\n- a rule nobody needs to read\n  and its second line\n\n%s' "$2" > "$tmp/jobs/$1/prompt.txt"
+  python3 -c 'import json,sys; print(json.dumps({"result": sys.argv[1], "is_error": False}))' "$3" > "$tmp/jobs/$1/out.json"
+  [[ -z ${4:-} ]] || echo "$4" > "$tmp/jobs/$1/exit"
+}
+job 0101-000001-one 'Make the <b>button</b> blue' 'It is blue. Key sk-ant-api03-abcdefghij0123456789, mail anna@example.com, PASSWORD=hunter2hunter2, skeleton-loading-state-is-fine' 0
+job 0101-000002-two 'Look at the door' 'It is shut.' 1
+"$here/fcc-swarm-page" 0101-000001-one 0101-000002-two > "$tmp/out" 2> "$tmp/err" || fail "no page"
+grep -qx 'https://haszno.com/app/sajat-oldalak?ownPage=x' "$tmp/out" || fail "no link"
+python3 - "$tmp/sent.json" <<'PY' || fail "what the page says"
+import json, sys
+d = json.load(open(sys.argv[1])); h = d["html"]
+assert "revision" not in d and d["title"] == "Swarm: one, two", d["title"]
+for word in ("It is blue.", "It is shut.", "Look at the door", "1 of 2 tasks are done", "skeleton-loading-state-is-fine", "&lt;b&gt;button"): assert word in h, word
+for word in ("abcdefghij0123456789", "anna@example.com", "hunter2", "a rule nobody", "its second line", "<b>button"): assert word not in h, word
+PY
+grep -q 'ownPage=x' "$tmp/ego.js" || fail "not shown in ego-browser"
+"$here/fcc-swarm-page" 0101-000002-two 0101-000001-one > "$tmp/out" 2> "$tmp/err" || fail "second time"
+python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["revision"] == 3' "$tmp/sent.json" || fail "not a new version"
+[[ $(grep -o 'raj-[0-9a-f]*' "$tmp/haszno.log" | sort -u | wc -l) == 1 ]] || fail "another order made another page"
+grep -q '"T1"' "$tmp/ego.js" || fail "does not look for its tab"
+touch "$tmp/haszno.fail"
+! "$here/fcc-swarm-page" 0101-000001-one > "$tmp/out" 2> "$tmp/err" || fail "a refused page is no success"
+grep -q 'no login' "$tmp/err" || fail "why it was refused"
+rm "$tmp/haszno.fail"
+python3 - "$here/fcc-swarm-page" <<'PY' || fail "a secret stays readable, or a plain word does not"
+import importlib.machinery, importlib.util, sys
+sys.dont_write_bytecode = True
+load = importlib.machinery.SourceFileLoader("p", sys.argv[1]); p = importlib.util.module_from_spec(importlib.util.spec_from_loader("p", load)); load.exec_module(p)
+for text in ("api_token: Bearer QQabcdef0123456", "AWS_SECRET_ACCESS_KEY=QQalrXUtnFEMI", "SECRET_KEY=QQcretvalue", "HASZNO_BASIC=owner:QQp3rsecret", "a Bearer QQabcdef0123456",
+             "Authorization: Basic QQ3duZXI6c2VjcmV0", "--password QQp3rsecret", "ghr_QQ34567890abcdefgh", "hf_QQ34567890abcdefgh", "sbp_QQ34567890abcdefgh",
+             '"password": "QQhunter2"', "https://me:QQpass@host/x", "eyJQQciOiJIUzI1NiJ9.eyJzdWIiOiIx.QQabc",
+             "redis://:QQsecret1@host", "**Password:** QQhunter2", "| password | QQhunter2 |", "password=abc,QQdefghij", "DB_PASSWORD=ab;QQword123456", 'password: "QQab def ghi"',
+             "pwd=QQ12345678", "Cookie: session=QQabc123", "secret key: QQabcdef", "a jelszava: QQabcdef", "password is QQhunter2", "run8 --password=QQhunter2"):
+    assert "QQ" not in p.black_out(text), (text, p.black_out(text))
+for text in ("the token is read once", "a secret page for the owner", "skeleton-loading-state-is-fine", "basic information about", "haszno_market_prices"):
+    assert p.black_out(text) == text, p.black_out(text)
+import time
+for text in ("secret", "secret_", "secret ", "a", "-", "ab12", "a@", "a.", "sk-", "eyJ", "://a:", "basic ", "password:", "-----BEGIN ", " ", "|", "token=\""):
+    start = time.monotonic(); p.black_out((text * p.TEXT_READ)[:p.TEXT_READ]); took = time.monotonic() - start
+    assert took < 3, (text, took)
+PY
+echo "ok: one page, its own link, a new version, no secrets"
+
+# It waits for a worker that still runs.
+job 0101-000003-slow 'Wait' 'Late answer'; sleep 60 & echo $! > "$tmp/jobs/0101-000003-slow/pid"; sleeper=$!
+( sleep 1.5; echo 0 > "$tmp/jobs/0101-000003-slow/exit"; touch "$tmp/ended" ) &
+"$here/fcc-swarm-page" --no-show 0101-000003-slow > "$tmp/out" 2> "$tmp/err" || fail "waiting"
+kill "$sleeper"; [[ -e $tmp/ended ]] || fail "did not wait"
+! "$here/fcc-swarm-page" --no-wait 0101-999999-none > "$tmp/out" 2> "$tmp/err" || fail "a page of nothing"
+[[ $("$here/fcc-worker" page auto) == off && $("$here/fcc-worker" page auto on) == on && $("$here/fcc-worker" page auto) == on && $("$here/fcc-worker" page auto off) == off ]] || fail "the switch"
+echo "ok: waits, refuses nothing, off until switched on"
