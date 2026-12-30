@@ -863,7 +863,8 @@ def haszno(*words):
     if not command:
         raise ValueError(L("a `haszno` parancs nincs telepítve", "the `haszno` command is not installed"))
     # The server lives long: a key of whoever started it must not choose the account.
-    env = {k: v for k, v in os.environ.items() if k not in ("HASZNO_API_KEY", "HASZNO_API_TOKEN")}
+    env = {k: v for k, v in os.environ.items() if k not in (
+        "HASZNO_API_KEY", "HASZNO_API_TOKEN", "HASZNO_BASIC", "HASZNO_PROFILE", "ARFUTAR_API_KEY", "ARFUTAR_BASIC")}
     done = subprocess.run([command, "api", *words, "--json"], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, text=True, errors="replace", timeout=90)
     try:
@@ -1198,6 +1199,7 @@ function decorate() {
   for (const why of $$('.why', list)) why.remove();
   for (const b of $$('.publish', list)) {
     const key = b.closest('.task').dataset.key;
+    b.classList.remove('failed-now');
     if (sending.has(key)) { b.disabled = true; b.textContent = T.sending; }
     else if (failed.has(key)) { b.classList.add('failed-now'); b.textContent = T.notSent; const why = document.createElement('span'); why.className = 'why'; why.setAttribute('role', 'status'); why.textContent = failed.get(key); b.after(why); }
   }
@@ -1985,12 +1987,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.reply(204)
 
     def publish(self, wanted):
-        try:
-            with self.server.publishing:   # two presses make one page after the other, not two at once
+        with self.server.publishing:   # one page after the other, and no renewal before the answer is out
+            try:
                 code, answer = 200, {"url": publish(self.server.root, wanted)}
-        except (ValueError, OSError, subprocess.SubprocessError) as error:
-            code, answer = 502, {"error": clean(error, 300)}
-        self.reply(code, "application/json", json.dumps(answer).encode())
+            except (ValueError, OSError, subprocess.SubprocessError) as error:
+                code, answer = 502, {"error": clean(error, 300)}
+            self.reply(code, "application/json", json.dumps(answer).encode())
 
 
 def cmd_serve(_args):
