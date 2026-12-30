@@ -51,6 +51,11 @@ grep -q "^$a .*running.*\[server\] Big Review" "$tmp/out" && grep -q "^$b .*queu
 printf '%s\tdone\t5\t-\tx\n%s\tqueued\t0\t-\tx\n' "$a" "$b" > "$tmp/states"
 out=$("$worker" result "$a")
 [[ $out == *"the answer of $a"* && $out == *"patch:  /somewhere/$a.patch"* ]] || fail "result: $out"
+# Another window is asking the launchers (it holds the lock): the answer of a finished job does not wait for it.
+exec 8>> "$FCC_WORKER_DIR/.server/.asking"; flock 8
+before=$(date +%s%N); out=$(FCC_SERVER_TIMEOUT=5 "$worker" result "$a" 8>&-); took=$((($(date +%s%N) - before) / 1000000))
+exec 8>&-
+[[ $out == *"the answer of $a"* ]] && (( took < 3000 )) || fail "result of a finished job waited: $took ms, $out"
 touch "$tmp/offline"
 "$worker" status | grep -q "^$b .*queued" || fail "an unreachable server must keep the last state"
 rm "$tmp/offline"
