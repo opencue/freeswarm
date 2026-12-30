@@ -1340,7 +1340,7 @@ cmd_fix() {  # ID [--again] [--log] < findings
     # A stopped session reads the message only after the command it is running, at most ten minutes long. What it still pushes
     # would count as the answer of the new one.
     left=$(($(get "$id" stopped_at) + 900 - $(date +%s)))
-    [[ $state != stopped ]] || (( left <= 0 )) || die "$id was stopped just now, its session may still push: try again in $((left / 60 + 1)) minutes" 75
+    [[ $state != stopped ]] || (( left <= 0 )) || die "$id was stopped just now, its session may still push: try again in $(((left + 59) / 60)) minutes" 75
     n=1; while [[ -e $dir/answer-$n.md ]]; do n=$((n + 1)); done
     cmd_result "$id" > "$dir/answer-$n.md" 4>&- 5>&- 6>&-   # it may fetch once more: the commit is read after it
     tip=$(git --git-dir="$(get "$id" store)" rev-parse -q --verify "refs/fcc-cloud/$id") || die "$id has pushed nothing: start it anew"
@@ -1421,6 +1421,8 @@ cmd_stop() {
   if ( flock 9; [[ -e $ROOT/$1/queued ]] && echo stopped > "$ROOT/$1/state" && rm -f "$ROOT/$1/queued" ) 9>> "$ROOT/.lock"; then drop_start "$1"; return 0; fi
   # `lost` only means that nothing is expected any more: the session may still be at work.
   case $(refresh "$1") in done|failed|stopped) return 0 ;; queued) cmd_stop "$1"; return ;; esac   # it has just handed over
+  # Lost without a session, so it waited too long in the line: nothing can push for it.
+  if ( flock 9; [[ $(cat "$ROOT/$1/state" 2>/dev/null) == lost && -z $(get "$1" session) ]] && echo stopped > "$ROOT/$1/state" ) 9>> "$ROOT/$1/.more"; then drop_start "$1" || true; return 0; fi
   [[ -n $(get "$1" session) ]] || die "$1 is just starting, try again in a minute" 1
   local as was; was=$(get "$1" session); account_of "$1" >&2 || die "stop it at https://claude.ai/code/$was" 1
   say "$was" "Stop now: start nothing more, push nothing more." "$ROOT/$1/stop.json" ||
