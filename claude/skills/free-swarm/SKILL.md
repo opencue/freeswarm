@@ -99,6 +99,8 @@ Do not use the paid options below unless the user requests mixed mode.
    **Pick KIND per task:**
    - `free` (free Claude Code) / `codex` (free Codex CLI) — easy, search, mechanical or
      well-scoped work with a clear check.
+   - `gpt` (real Codex on the user's own login with most usage left; the same as `codex:auto`) — code writing with a clear
+     scope. It runs on this computer and takes no `msg`; without usage left the row starts on Claude and says so.
    - `claude` (real Claude, takes no FCC slot) — hard logic, security, cross-file
      reasoning, or a task a free worker already failed.
    - `server[:MODEL]` (paid Claude on the project's own machine, for repositories with `scripts/server-worker.sh`): takes no

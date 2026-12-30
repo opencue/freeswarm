@@ -581,7 +581,7 @@ fcc-worker diag [--auto]           # server, load, errors, per-model health
 ```
 
 A swarm file has one task per line, `KIND | NAME | DIR | ACCESS | TASK`. KIND is `free` (free
-Claude Code), `codex` (free Codex), `claude` (real Claude, no FCC slot), `design` (visual/UI work, see below) or an authmux
+Claude Code), `codex` (free Codex), `gpt` (real Codex, the same as `codex:auto`), `claude` (real Claude, no FCC slot), `design` (visual/UI work, see below) or an authmux
 account (see below). TASK is text or
 `@brief.md`. `#` lines are comments. Every line is checked before any worker starts, so a typo
 launches nothing. `-m` pinned to a model FCC does not list is rejected at launch.
@@ -631,7 +631,7 @@ as KIND or with `run`/`retry -m`:
 | `claude2`, `work`, … | that Claude profile (`authmux parallel --list`) |
 | `claude-auto` | the Claude profile with most usage left, other than this session's |
 | `codex:NAME` | real Codex on that saved login (`authmux list`; a unique part of the name will do) |
-| `codex:auto` | the saved Codex login with most usage left |
+| `codex:auto`, in a swarm also `gpt` | the saved Codex login with most usage left |
 
 `fcc-worker accounts` lists them with the usage they have left. Before a start the account's own CLI is
 asked for one word and reports its limits (kept 5 minutes). At `FCC_CLAUDE_MAX_USE` % (90), with an
