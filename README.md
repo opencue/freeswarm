@@ -411,7 +411,7 @@ fcc-worker pictures add FILE... --group api --task "…" --result "…" --note "
 fcc-worker pictures add --group api --before-url U --after-url U   # no pictures: a card with two buttons
 fcc-worker pictures note --group api --result "…"                  # change the words later
 fcc-worker pictures publish ID|GROUP  # a job, or one picture, as a private page in Haszno Artifacts; prints its link
-fcc-worker page ID...              # a whole swarm (tasks, answers, pictures) as one private page in Haszno Artifacts, shown in ego-browser
+fcc-worker page ID...              # a whole swarm (tasks, answers, pictures) as one private page in Haszno Artifacts, shown in ego-browser; its title is asked from Claude haiku
 fcc-worker page auto on            # by itself after every swarm of two workers or more (`auto off` stops it, FCC_SWARM_PAGE=0 leaves one out)
 fcc-worker pictures cloud ID          # what a job added or changed, straight from git
 ```
