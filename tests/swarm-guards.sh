@@ -343,6 +343,16 @@ STUB
   [[ $(cat "$d/calls/look.prompt") == polish ]] || fail "--no-rules kept a rules block"
   echo "ok: design --no-rules"
 
+  mkdir -p "$d/codex/accounts"; echo '{"tokens":{"account_id":"u1","refresh_token":"r"}}' > "$d/codex/accounts/one@x.test.json"
+  cp "$d/tasks" "$d/tasks.design"
+  printf 'gpt | real | %s | read | look\ncodex | gratis | %s | read | look\n' "$d/repo" "$d/repo" > "$d/tasks"
+  FCC_CODEX_ACCOUNTS=$d/codex swarm || fail "gpt swarm failed"
+  grep -q -- '-m codex:auto ' "$d/calls/real.args" || fail "gpt is not the real Codex"
+  grep -q -- '-e codex ' "$d/calls/gratis.args" && ! grep -q -- ' -m ' "$d/calls/gratis.args" || fail "codex is no longer free"
+  ! FCC_CODEX_ACCOUNTS=$d/codex swarm -F off || fail "-F off took gpt"
+  mv "$d/tasks.design" "$d/tasks"
+  echo "ok: gpt is the real Codex, codex stays free"
+
   FCC_CLAUDE_ACCOUNTS=$d/none swarm || fail "design without accounts failed"
   grep -q -- '-m claude ' "$d/calls/look.args" || fail "no fallback to claude"
   grep -q '^design  *look ' "$d/out" || fail "fallback listing does not show design"
