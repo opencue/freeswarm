@@ -249,13 +249,23 @@ ready_since() {  # ID → when the last one it waits for was done; 1: not yet
 # fcc-gather, in a repository of its own without the owner's settings, and sent as the first state of the job's branch.
 # No lock is held meanwhile. 0 done, 1 not possible, 75 try again; both say why.
 stack() (  # ID
+  flock -n 7 || exit 75   # it is just being cleaned
   asked=$(get "$1" queued_at)
   id=$1 dir=$ROOT/$1 store=$(get "$1" store) tip=$(sed -n 's/^base=//p' "$ROOT/$1/job" | head -n 1)
+  made() { local c s; read -r _ c s <<< "$1"; git --git-dir="$s" log -1 --no-show-signature --format=%at "$c"; }   # "FROM COMMIT STORE" → when the job made it: a copy keeps that time
   declare -A from=(); order=() took=""
   for p in $(get "$id" after); do
     where=$(get "$p" store)
     for t in $(get "$p" took); do
-      [[ -n ${from[${t%%:*}]:-} ]] || { order+=("${t%%:*}"); from[${t%%:*}]="${t#*:}^ ${t#*:} $where"; }
+      a=${t%%:*} b=${t#*:}; new="$b^ $b $where"
+      # Recorded from another state of that job: its present one counts, and while it has none the newest that is recorded.
+      if [[ -z ${from[$a]:-} ]]; then order+=("$a")
+      elif was=$(made "${from[$a]}") && at=$(made "$new") && [[ $was != "$at" ]]; then
+        if [[ $(cat "$ROOT/$a/state" 2>/dev/null) == done ]] && now=$(git --git-dir="$(get "$a" store)" rev-parse -q --verify "refs/fcc-cloud/$a^{commit}"); then
+          new="$(get "$a" base) $now $(get "$a" store)"
+        elif (( at < was )); then continue; fi
+      else continue; fi
+      from[$a]=$new
     done
     head=$(git --git-dir="$where" rev-parse -q --verify "refs/fcc-cloud/$p^{commit}") || { echo "the commits of $(called "$p") ($p) are gone"; exit 1; }
     [[ -n ${from[$p]:-} ]] || order+=("$p")
@@ -280,7 +290,7 @@ stack() (  # ID
     if [[ -s $tmp/patch ]] && ! own apply --3way --cached --whitespace=nowarn "$tmp/patch" > "$tmp/log" 2>&1; then
       echo "the changes of $(called "$p") ($p) do not apply to its start commit"; exit 1
     fi
-    tree=$(own write-tree) && tip=$(own commit-tree -p "$tip" -m "$(called "$p") ($p)" "$tree") || exit 75
+    tree=$(own write-tree) && tip=$(GIT_AUTHOR_DATE="$(made "${from[$p]}") +0000" own commit-tree -p "$tip" -m "$(called "$p") ($p)" "$tree") || exit 75
     took+="${took:+ }$p:$tip"
   done
   own update-ref refs/heads/stack "$tip" &&
@@ -289,20 +299,19 @@ stack() (  # ID
   with_findings "$id" | brief "$id" "$tip" "$(get "$id" access)" "$(get "$id" time)" "$(get "$id" lean)" "$more" > "$dir/brief.new" || exit 75
   # Nothing of it is in the record or under the job's ref until GitHub has it: else the others' changes would look like its own.
   timeout 60 git --git-dir="$store" push -q --no-verify "$(get "$id" url)" "+$tip:refs/heads/fcc-cloud/$id" 2> "$tmp/push" || {
-    why=$(grep -vE '^(To |error: failed to push|[[:space:]]*$)' "$tmp/push" | tail -n 1 | sed -E 's#//[^/@[:space:]]*@#//#g')   # an address can hold a token
+    why=$(grep -vE '^(To |error: failed to push|[[:space:]]*$)' "$tmp/push" | tail -n 1 | sed -E "s#//[^[:space:]\"']*@#//#g")   # an address can hold a token
     echo "GitHub did not take its start commit: $(shown "${why:-no answer}")"; exit 75; }
   since=$(ready_since "$id") || since=$(date +%s)   # one of them is being fixed again meanwhile: its commit was read before
   flock 9
   # Stopped meanwhile, or stopped and sent into the line again: then with new findings, so the next look makes it anew.
   waiting "$id" && [[ $(get "$id" queued_at) == "$asked" ]] || { rm -f "$dir/brief.new"; exit 0; }
-  mv -f "$dir/brief.new" "$dir/brief" && printf 'base=%s\ntook=%s\nqueued_at=%s\n' "$tip" "$took" "$since" >> "$dir/job" &&
-    git --git-dir="$store" update-ref "refs/fcc-cloud/$id" "$tip"
-  rm -f "$dir/tries"
-) 2> /dev/null 9>> "$ROOT/.lock"
+  { mv -f "$dir/brief.new" "$dir/brief" && printf 'base=%s\ntook=%s\nqueued_at=%s\n' "$tip" "$took" "$since" >> "$dir/job" &&
+    git --git-dir="$store" update-ref "refs/fcc-cloud/$id" "$tip" && rm -f "$dir/tries"; } || { echo "its record could not be written"; exit 75; }
+) 2> /dev/null 7>> "$ROOT/$1/.stack" 9>> "$ROOT/.lock"
 
 # One look at a job that waits. Only the loop of the line does this.
 settle() {  # ID → 0 it goes on or is over, 1 it waits
-  local p state why="" open=0 rc=0 tries
+  local p state why="" open=0 rc=0 tries ago
   refresh "$1" > /dev/null
   waiting "$1" || return 0
   for p in $(get "$1" after); do
@@ -316,10 +325,13 @@ settle() {  # ID → 0 it goes on or is over, 1 it waits
   done
   if [[ -z $why ]]; then
     (( ! open )) || return 1
+    # The loop turns at once while it starts others: the next try waits for its time all the same.
+    ago=$(( $(date +%s) - $(stat -c %Y "$ROOT/$1/tries" 2>/dev/null || echo 0) ))
+    (( ago < 0 || ago >= ${FCC_CLOUD_PUMP:-30} )) || return 1
     why=$(stack "$1") || rc=$?
     (( rc )) || return 0
     why="not started: ${why:-its start commit could not be made}"
-    if (( rc == 75 )); then   # every half minute, so for about ten minutes
+    if (( rc == 75 )); then   # one in half a minute at most, so for about ten minutes
       tries=$(( $(cat "$ROOT/$1/tries" 2>/dev/null) + 1 ))
       (( tries >= 20 )) || { echo "$tries" > "$ROOT/$1/tries"; return 1; }
       why+=" (tried $tries times)"
@@ -1604,7 +1616,7 @@ forget() {  # ID: what a job left on this computer
 
 cmd_clean() {
   known "$1"
-  local store ref=refs/fcc-cloud/$1 sha left job d id
+  local store ref=refs/fcc-cloud/$1 sha left job d id busy
   if [[ $(get "$1" kind) == host && ${FCC_CLOUD_OWN:-} != "$1" ]]; then
     for d in "$ROOT"/*-test-*-${1##*-}; do
       id=${d##*/}
@@ -1612,6 +1624,8 @@ cmd_clean() {
     done
   fi
   store=$(get "$1" store)
+  # Its start commit may be on its way: a branch that comes after the record is gone would stay for ever. Held to the end.
+  [[ -z $(get "$1" after) ]] || { exec {busy}>> "$ROOT/$1/.stack" && flock -n "$busy"; } || die "$1 stays: its start commit is on its way to GitHub, clean it again in a minute" 1
   ! arriving "$1" || die "$1 is just being started: clean it again in a minute" 1
   # The clone it was started from is gone: an empty one is enough to delete the branch.
   [[ -d $store ]] || { store=$ROOT/$1/store; git init -q --bare "$store" && sed -i "s|^store=.*|store=$store|" "$ROOT/$1/job"; }

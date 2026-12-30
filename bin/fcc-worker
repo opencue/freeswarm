@@ -3898,9 +3898,10 @@ cmd_swarm() {
     local session; session=$(session_id 2>/dev/null || true)
     if (( strict_owns )); then
       flock -w 60 6 || die "another swarm is still starting its workers, so OWNS cannot be checked: try again"
-      # Only what would refuse the swarm is worth asking the server for: that job may be over by now.
+      # Only what would refuse the swarm is worth asking the server for: that job may be over by now. A plan goes by the
+      # last known states: asking wakes the line, which would start what waits there.
       if ! owns_others error "$session" <<< "$owns_new" 2>/dev/null; then
-        FCC_SERVER_POLL=0 server_refresh 6>&-
+        (( dry )) || FCC_SERVER_POLL=0 server_refresh 6>&-
         owns_others error "$session" <<< "$owns_new" || exit 2
       fi
     else  # a warning keeps nobody waiting: the last known states do
