@@ -348,6 +348,40 @@ PY
 kill "$listener"; listener=
 echo "ok: page, host, token, paths, links, cards, show more, seen"
 
+# Haszno Artifacts, with a fake `haszno`: a new page, then a new version of it with the revision it has.
+cat > "$tmp/fake/haszno" <<'SH'
+#!/bin/sh
+echo "$*" >> "$FAKE/haszno.log"
+[ ! -e "$FAKE/haszno.fail" ] || { echo 'no <b>login</b>' >&2; exit 1; }
+if [ "$2" = get ]; then [ -e "$FAKE/sent.json" ] && echo '{"revision":"r1"}' || { echo missing >&2; exit 1; }
+else for last in "$@"; do case $last in @*) cp "${last#@}" "$FAKE/sent.json";; esac; done; echo '{"url":"https://haszno.com/app/sajat-oldalak?ownPage=x"}'; fi
+SH
+chmod +x "$tmp/fake/haszno"
+pic letter-before.png red; pic letter-after.png green; pic third.png blue
+export FCC_GALLERY_DIR="$tmp/letters"
+"$gallery" add --group letters --task 'Nicer <script> letters' --result 'Done' "$tmp/pics/"{letter-before,letter-after,third}.png
+[ "$("$gallery" publish letters)" = 'https://haszno.com/app/sajat-oldalak?ownPage=x' ] || fail "no link of the page"
+python3 - "$tmp/sent.json" <<'PY' || fail "the page that was sent"
+import json, sys
+sent = json.load(open(sys.argv[1]))
+page = sent["html"]
+assert sent["title"] == sent["task"] == "Nicer <script> letters" and "revision" not in sent, sent
+assert page.count('src="data:image/') == 3 == page.count("<img") and "<script" not in page and "http" not in page
+assert "Before" in page and "After" in page and page.count("<section>") == 2
+PY
+"$gallery" publish letters > /dev/null
+grep -q '"revision": "r1"' "$tmp/sent.json" || fail "the second time is not a new version"
+one=$("$gallery" list | grep -oE '^  [0-9a-f-]{40,}' | head -1 | tr -d ' ')
+"$gallery" publish "$one" > /dev/null
+[ "$(grep -o 'data:image/' "$tmp/sent.json" | wc -l)" = 1 ] || fail "one picture alone"
+! "$gallery" publish nosuch 2> /dev/null || fail "published what is not there"
+touch "$tmp/haszno.fail"
+! "$gallery" publish letters 2> "$tmp/out" || fail "a refused page"
+grep -q 'did not take it: no <b>login' "$tmp/out" || fail "why it was refused: $(cat "$tmp/out")"
+grep -q -- '--yes --data @' "$tmp/haszno.log" && [ "$(stat -c %a "$tmp/letters/published.json")" = 600 ] || fail "the call, or the kept links"
+export FCC_GALLERY_DIR="$tmp/store"
+echo "ok: a job, or one picture, as a page in Haszno Artifacts"
+
 "$gallery" show
 [ ! -e "$tmp/ego.log" ] || fail "a page that is being looked at was opened again"
 kill "$server"; wait "$server" || true; server=
