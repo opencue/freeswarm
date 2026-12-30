@@ -3586,7 +3586,7 @@ swarm_page() {  # ID...
 
 # Mixed swarm from a task file. Every line is validated first, so a typo launches nothing.
 # Words of a task that reads the web: it should name its sites.
-WEB_WORK='\b(search|browse|crawl|scrape|research)\b[^.]{0,40}\b(the (web|internet)|online|websites|web ?pages)\b|WebSearch|WebFetch|\bweb search\b|\bcite\b[^.]{0,20}\bsources?\b|\b(primary|official) sources?\b|\b(interneten|neten|weben|weboldalak|honlapok|források)\b'
+WEB_WORK='\b(search|browse|crawl|scrape|research)\b[^.]{0,40}\b(the (web|internet)|online|websites|web ?pages)\b|WebSearch|WebFetch|\bweb search\b|\bcite\b[^.]{0,20}\bsources?\b|\b(primary|official) sources?\b|\bofficial (home ?)?(page|site)s?\b|\b(interneten|neten|weben|weboldalak|honlapok|források)\b'
 
 cmd_swarm() {
   local plan=0

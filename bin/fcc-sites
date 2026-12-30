@@ -8,16 +8,21 @@
 
 A cloud session only reaches the sites on the list "Allowed domains" of its environment on claude.ai/code. A task names what it
 needs on a line `SITES: www.sec.gov, nvidianews.nvidia.com`. `fcc-worker swarm` runs this for its cloud rows. What is missing is
-added in the browser (ego-browser, signed in to claude.ai), and the list is read back after a reload. It only ever adds single
-public names: nothing is removed, no wildcards, never full access. A site that is only in an address (https://...) of a task may
+added in the browser (ego-browser, signed in to claude.ai), and the list is read back after a reload. It only adds single
+public names: no wildcards, never full access. claude.ai takes a list of about 430 names. When it is full, the names that were
+asked for longest ago make room; they stay in the full list here and come back when a task names them. Never taken off: what a
+waiting or running job names, and the names (with their subdomains) in ~/.fcc/cloud-sites.keep. A site that is only in an address (https://...) of a task may
 come from a quoted text, so it is named in a warning and never added. One list: made for one cloud environment of one account.
 
-FCC_CLOUD_SITES=off skips the check. Copy of the list: ~/.fcc/cloud-sites.txt (FCC_HOME moves it).
+FCC_CLOUD_SITES=off skips the check. Copy of the list: ~/.fcc/cloud-sites.txt (FCC_HOME moves it); every name that was ever on it,
+and when it was last asked for: ~/.fcc/cloud-sites-all.json. FCC_SITES_BYTES: the longest list (default 6430 bytes).
 """
 import fcntl, glob, ipaddress, json, os, re, shutil, socket, subprocess, sys, tempfile, time
 
 HOME = os.environ.get("FCC_HOME") or os.path.expanduser("~/.fcc")
 COPY = os.path.join(HOME, "cloud-sites.txt")
+ALL = os.path.join(HOME, "cloud-sites-all.json")
+KEEP = os.path.join(HOME, "cloud-sites.keep")
 SESSION = os.path.join(HOME, "cloud-sites.session")
 JOBS = os.path.join(os.environ.get("FCC_WORKER_DIR") or os.path.join(HOME, "workers"), ".cloud")
 MOST = 80   # more than this from one swarm is a list that somebody pasted, not the sites of its tasks
@@ -47,7 +52,7 @@ def clean(word):
     return word if NAME.fullmatch(word) and not under(word, NOT_PUBLIC) else None
 
 
-def gather(text):
+def gather(text, tell=True):
     """(named on a SITES: line, only met in an address), in order."""
     named, met = [], []
     for line in text.splitlines():
@@ -61,7 +66,7 @@ def gather(text):
                 name = clean(word)
                 if name:
                     named.append(name)
-                else:
+                elif tell:
                     say(f"kihagyva, nem nyilvános oldalnév: {word[:80]!r}", f"left out, not the name of a public site: {word[:80]!r}")
         # Without a sign-in part (user@host), which would hide the real host.
         for m in re.finditer(r"https?://([^\s/?#@|\"'`<>()\[\]{}\\]+)(?=[\s/?#|\"'`<>()\[\]\\]|$)", line):
@@ -88,6 +93,75 @@ def missing(names, allowed):
     have = {a.lower() for a in allowed}
     return [n for n in names if not under(n, OPEN) and n not in have and "*" not in have
             and not any("*." + n.split(".", i)[i] in have for i in range(1, n.count(".") + 1))]
+
+
+def covers(entry, name):
+    """Does this line of the list open that name (or that narrower wildcard)?"""
+    entry, name = entry.lower(), name.lower()
+    return entry == name or entry.startswith("*.") and name.removeprefix("*.").endswith(entry[1:])
+
+
+def asked():
+    try:
+        with open(ALL) as f:
+            return {n: t if isinstance(t, (int, float)) else 0 for n, t in json.load(f).items()}
+    except OSError:
+        return {}
+    except (ValueError, AttributeError):
+        os.replace(ALL, ALL + ".broken")   # it holds names that stand nowhere else: not written over
+        return {}
+
+
+def remember(listed, named=()):
+    """Every name that was ever on the list, and when a task last asked for it."""
+    seen, now = asked(), time.time()
+    for name in [*listed, *named]:
+        seen.setdefault(name, 0)
+    for entry in seen:
+        if any(covers(entry, name) for name in named):
+            seen[entry] = now
+    keep(ALL, json.dumps(seen, indent=0) + "\n")
+
+
+def in_use():
+    """The names that waiting and running jobs ask for, also those only in an address."""
+    names = []
+    for job in glob.glob(os.path.join(JOBS, "*", "job")):
+        folder = os.path.dirname(job)
+        try:
+            with open(os.path.join(folder, "state")) as f:
+                if f.read().strip() not in ("queued", "running"):
+                    continue
+        except OSError:
+            pass   # none yet: it waits
+        try:
+            with open(os.path.join(folder, "task"), errors="replace") as f:
+                names += sum(gather(f.read(), tell=False), [])
+        except OSError:
+            continue
+    return names
+
+
+def make_room(listed, add, named, limit):
+    """Which names leave the list so that `add` fits; None when that is not possible."""
+    size = sum(len(n) + 1 for n in [*listed, *add]) - 1
+    try:
+        with open(KEEP) as f:
+            kept = [n.lower().removeprefix("*.") for n in words(f.read())]
+    except OSError:
+        kept = []
+    used, seen = [*named, *in_use()], asked()
+    # Longest ago first; of those never asked for, the ones that came last.
+    order = sorted(range(len(listed)), key=lambda i: (seen.get(listed[i], 0), -i))
+    drop = []
+    for name in (listed[i] for i in order):
+        if size <= limit:
+            break
+        if under(name.lower().removeprefix("*."), kept) or any(covers(name, n) for n in [*used, *kept]):
+            continue
+        drop.append(name)
+        size -= len(name) + 1
+    return drop if size <= limit else None
 
 
 def public(name):
@@ -133,7 +207,7 @@ def sessions():
 
 # Reads only the field "Allowed domains". The dialog also holds secrets and variables: they are never read or printed.
 SCRIPT = r"""
-const { add, copy, sessions } = __DATA__
+const { add, drop, copy, sessions } = __DATA__
 const SPACE = 'fcc: allowed sites of the cloud'
 const FIELD = '[role=dialog] textarea[placeholder^="example.com"]'
 const words = (text) => text.split(/[\s,]+/).filter(Boolean)
@@ -159,6 +233,7 @@ const open = async (session) => {
   let before = null
   return until(async () => { const now = await page.locator(FIELD).inputValue(); const same = now === before && words(now).length > 0; before = now; return same && now }, 10)
 }
+let saved = false
 try {
   await cdp('Emulation.setFocusEmulationEnabled', { enabled: true })
   let old = null, session = null
@@ -168,8 +243,9 @@ try {
   // A field that shows only a part would drop the rest when it is saved.
   if (copy.filter((n) => !have.has(n)).length > copy.length / 2) throw new Error('the page shows a much shorter list than the copy here, nothing was changed (if you shortened it yourself, delete ~/.fcc/cloud-sites.txt)')
   const missing = add.filter((n) => !have.has(n))
+  const gone = new Set(drop)
   if (missing.length) {
-    const next = old.trimEnd() + '\n' + missing.join('\n')
+    const next = [...words(old).filter((n) => !gone.has(n)), ...missing].join('\n')
     // The field is in the part "Network access"; the dialog opens on another one, where it is hidden and takes no text.
     if (!await until(() => press('Network access'), 5)) throw new Error('no part "Network access", nothing was saved')
     await page.locator(FIELD).fill(next)
@@ -186,37 +262,39 @@ try {
       }
     })
     if (!await until(() => press('Save changes'), 5)) throw new Error('no button Save changes, nothing was saved')
+    saved = true
     await pause(5000)
     const refused = await page.evaluate(() => window.fccRefused || '')
+    if (refused) saved = false
     if (refused) throw new Error('claude.ai did not save the list: ' + refused)
     const now = await open(session)
     if (!now) throw new Error('saved, but the list could not be read back')
     const after = new Set(words(now))
-    const lost = [...have, ...missing].filter((n) => !after.has(n))
+    const lost = [...have, ...missing].filter((n) => !gone.has(n) && !after.has(n))
     if (lost.length) throw new Error('after saving these are not on the list: ' + lost.slice(0, 20).join(', '))
     old = now
   }
-  tell({ ok: true, session, list: words(old), added: missing })
+  tell({ ok: true, session, list: words(old), added: missing, dropped: missing.length ? drop : [] })
 } catch (e) {
-  tell({ ok: false, error: String(e && e.message || e).slice(0, 400) })
+  tell({ ok: false, saved, error: String(e && e.message || e).slice(0, 400) })
 } finally {
   await taskSpaces.complete(SPACE, { keep: false }).catch(() => {})
 }
 """
 
 
-def browser(add):
+def browser(add, drop=()):
     ego = shutil.which("ego-browser")
     if not ego:
         return {"ok": False, "error": "no ego-browser on this computer"}
     found = sessions()
     if not found:
         return {"ok": False, "error": "no cloud session is known yet whose page shows the environment"}
-    script = SCRIPT.replace("__DATA__", json.dumps({"add": add, "copy": known(), "sessions": found}))
+    script = SCRIPT.replace("__DATA__", json.dumps({"add": add, "drop": list(drop), "copy": known(), "sessions": found}))
     try:
         out = subprocess.run([ego, "nodejs"], input=script, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=240).stdout
     except subprocess.TimeoutExpired:
-        return {"ok": False, "error": "the browser did not finish in four minutes"}
+        return {"ok": False, "saved": True, "error": "the browser did not finish in four minutes"}
     except OSError as e:
         return {"ok": False, "error": f"ego-browser: {e}"}
     for line in reversed(out.splitlines()):
@@ -225,7 +303,7 @@ def browser(add):
                 return json.loads(line.split("FCC-SITES ", 1)[1])
             except ValueError:
                 break
-    return {"ok": False, "error": "no answer from the browser"}
+    return {"ok": False, "saved": True, "error": "no answer from the browser"}
 
 
 def ensure(named, met=()):
@@ -235,12 +313,17 @@ def ensure(named, met=()):
         some = ", ".join(only_met[:20])
         say(f"csak címben szerepel, a felhős munkás nem éri el: {some}. Ha kell neki, írd a feladatba: SITES: {some}",
             f"only in an address, the cloud worker cannot open it: {some}. If it needs it, write into the task: SITES: {some}")
-    if not missing(named, known()):
+    if not named:
         return 0
     os.makedirs(HOME, exist_ok=True)
     with open(os.path.join(HOME, "cloud-sites.lock"), "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)   # another swarm may be adding the same ones
         add = missing(named, known())
+        # What stands only in an address is not added, but it does not leave under the task either.
+        used = [n for n in [*named, *met] if n not in add and n not in only_met]
+        remember(known(), used)
+        if not add:
+            return 0
         gone = [n for n in add if not public(n)]
         if gone:
             say(f"nem létező vagy nem nyilvános név, nem veszem fel: {', '.join(gone)}", f"no such public site, not added: {', '.join(gone)}")
@@ -251,12 +334,31 @@ def ensure(named, met=()):
             say(f"{len(add)} hiányzó oldal egyszerre túl sok (legfeljebb {MOST}); nem vettem fel semmit", f"{len(add)} missing sites are too many at once (at most {MOST}); nothing was added")
             return 1
         say(f"hiányzik a felhő listájáról, felveszem: {', '.join(add)}", f"not on the list of the cloud, adding: {', '.join(add)}")
-        got = browser(add)
+        limit = os.environ.get("FCC_SITES_BYTES", "")
+        limit = int(limit) if re.fullmatch(r"[0-9]{1,6}", limit) else 6430
+        for last in (False, True):
+            drop = make_room(known(), add, used, limit)
+            if drop is None:
+                got = {"error": "the list is full, and all that is on it is in use or kept"}
+                break
+            got = browser(add, drop)
+            # The names that claude.ai adds by itself count too, and they may become more.
+            over = re.search(r"Remove at least (\d+) bytes", str(got.get("error")))
+            if last or not over:
+                break
+            limit = min(limit, sum(len(n) + 1 for n in [*known(), *add]) - 1 - sum(len(n) + 1 for n in drop)) - int(over[1])
         if got.get("ok"):
+            remember([*known(), *got["list"]], add)
+            drop = got.get("dropped", drop)
+            if drop:
+                say(f"a lista tele volt; a legrégebben kért oldalak kikerültek, és visszajönnek, ha egy feladat kéri őket: {', '.join(drop)}",
+                    f"the list was full; the names asked for longest ago left it and come back when a task names them: {', '.join(drop)}")
             keep(COPY, "\n".join(got["list"]) + "\n")
             keep(SESSION, got["session"] + "\n")
             say("mentve és visszaolvasva, a felhős munkások elérik őket", "saved and read back, cloud workers may open them")
             return 0
+        if got.get("saved") and drop:
+            keep(COPY, "\n".join(n for n in known() if n not in drop) + "\n")   # they may be gone there: the next task that names them adds them again
         say(f"nem sikerült: {got.get('error')}", f"it failed: {got.get('error')}")
         left = missing(named, known())
         left = [n for n in left if n not in gone]
