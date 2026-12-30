@@ -50,7 +50,12 @@ end() {
   trap '' INT TERM HUP
   [[ -z $kid ]] || kill "$kid" 2>/dev/null
   [[ -z $starting ]] || review=$(tail -n 1 "$dir/loop-id" 2>/dev/null)
-  [[ ! $review =~ $ID ]] || setsid -f bash "$here/fcc-cloud" stop "$review" > /dev/null 2>&1 < /dev/null 6>&-
+  drop "$review"
+}
+# Ends a review nobody waits for any more. While the line is just starting it, a stop is refused: so again for some minutes.
+drop() {  # ID
+  [[ ! $1 =~ $ID ]] || setsid -f bash -c 'for _ in $(seq 20); do bash "$1" stop "$2" && break; sleep "$3"; done' _ \
+    "$here/fcc-cloud" "$1" "$poll" > /dev/null 2>&1 < /dev/null 6>&-
 }
 trap end EXIT; trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
 quiet() { local rc; "$@" 6>&- & kid=$!; wait "$kid"; rc=$?; kid=""; return "$rc"; }   # so that a signal is obeyed at once
@@ -73,11 +78,13 @@ await() {  # ID
   done
 }
 
-# One test command. Its own exit code; 75: no place for too long, 96: twice without a result.
+# One test command. Sets code to its own exit code. 0 green, 1 red, 75: no place for too long, 96: twice without a result.
 try() {  # COMMAND LOG
   local rc none=0 since=$SECONDS
+  code=0
   while :; do
     rc=0; cloud test -s "$sha" "$1" > "$2" 2> "$2.err" || rc=$?
+    code=$rc
     # Its own exit code, not one of fcc-cloud: said only when the command ran.
     if (( rc == 75 || rc == 96 )) && grep -qaE "^\[fcc-cloud\] [^ ]+ exit=$rc( |\$)" "$2.err"; then return 1; fi
     case $rc in
@@ -85,7 +92,8 @@ try() {  # COMMAND LOG
           (( SECONDS - since >= poll )) || line "test: no place, waiting"; quiet sleep "$poll" ;;
       96) (( ! none )) || return 96
           none=1; line "test: no result, once more" ;;
-      *) return "$rc" ;;
+      0) return 0 ;;
+      *) return 1 ;;
     esac
   done
 }
@@ -135,9 +143,9 @@ look() {  # REPORT
       (( rc != 75 )) || return 75
       if (( ! rc )); then
         cloud result "$review" > "$1"
-        # Only a review that came to its end counts, and only its last line that starts so.
-        [[ $state != done ]] || verdict=$(grep -a '^VERDICT' "$1" | tail -n 1 | sed -nE 's/^VERDICT: (CLEAN|BLOCKED)[[:space:]]*$/\1/p')
-      else cloud stop "$review" > /dev/null 2>&1; fi
+        # Only a review that came to its end counts, and only the last line with the word: in another form it is no verdict.
+        [[ $state != done ]] || verdict=$(grep -ai 'verdict' "$1" | tail -n 1 | sed -nE 's/^VERDICT: (CLEAN|BLOCKED)[[:space:]]*$/\1/p')
+      else drop "$review"; fi
       review=""
       [[ -z $verdict ]] || return 0
     else review=""; tail -n 3 "$1.err" >&2; fi
@@ -150,7 +158,7 @@ job() {  # waits for the job; sets sha and was
   local rc=0
   await "$id" || rc=$?
   (( ! rc )) || die "$id: $( (( rc == 75 )) && echo "no place in the line; it stays queued" || echo "GitHub did not answer")" "$rc"
-  [[ $state == done || $state == failed ]] || die "$id is $state: nothing to check; fcc-worker fix $id < REPORT sends it on" 96
+  [[ $state == done || $state == failed ]] || die "$id is $state: nothing to check; $([[ $state != lost ]] || echo "fcc-worker stop $id, then ")fcc-worker fix $id < REPORT sends it on" 96
   [[ -n $tip ]] || die "$id has pushed nothing" 96
   [[ $tip != "$(get "$id" fixed)" ]] || die "no session went on with $id: $(LC_ALL=C tr -d '\000-\010\013-\037\177' < "$dir/start.log" 2>/dev/null | tail -n 3); fcc-worker fix $id < $dir/findings tries again" 96
   sha=$tip was=$state
@@ -169,7 +177,7 @@ while :; do
       0) line "test ${tests[i]}: green" ;;
       75) die "no place for a test within $wait seconds" 75 ;;
       96) tail -n 3 "$log.err" >&2; die "no result from the test: ${tests[i]}" 96 ;;
-      *) line "test ${tests[i]}: red (exit $rc), $log"; red+=("$i $rc") ;;
+      *) line "test ${tests[i]}: red (exit $code), $log"; red+=("$i $code") ;;
     esac
   done
   part=()

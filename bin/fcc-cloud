@@ -1314,7 +1314,7 @@ cmd_fetch() {
 # A finished write job goes back to work, by the way of a handover: the line starts its next session, so a caller that is
 # interrupted leaves it queued. While `fcc-worker loop` works on it, only that loop may do this (FCC_LOOP_ID).
 cmd_fix() {  # ID [--again] [--log] < findings
-  local usage="usage: fcc-worker fix ID [--again] [--log] < FINDINGS" id=${1:-} again=0 part=start dir list state new rc over
+  local usage="usage: fcc-worker fix ID [--again] [--log] < FINDINGS" id=${1:-} again=0 part=start dir list state new rc over left
   known "$id"; shift; dir=$ROOT/$id list=$(dirname "$ROOT")/.server
   while (( $# )); do
     case $1 in --again) again=1 ;; --log) part=end ;; *) die "$usage" ;; esac; shift
@@ -1337,10 +1337,14 @@ cmd_fix() {  # ID [--again] [--log] < findings
     [[ $state =~ $over ]] || die "$id is at work again: another fix was first"
     [[ $again == 1 || ! -f $dir/gathered ]] ||
       die "$id is gathered already ($(sed -n 's/^branch=//p' "$dir/gathered")): --again fixes it all the same, then gather it again"
+    # A stopped session reads the message only after the command it is running, at most ten minutes long. What it still pushes
+    # would count as the answer of the new one.
+    left=$(($(get "$id" stopped_at) + 900 - $(date +%s)))
+    [[ $state != stopped ]] || (( left <= 0 )) || die "$id was stopped just now, its session may still push: try again in $((left / 60 + 1)) minutes" 75
+    n=1; while [[ -e $dir/answer-$n.md ]]; do n=$((n + 1)); done
+    cmd_result "$id" > "$dir/answer-$n.md" 4>&- 5>&- 6>&-   # it may fetch once more: the commit is read after it
     tip=$(git --git-dir="$(get "$id" store)" rev-parse -q --verify "refs/fcc-cloud/$id") || die "$id has pushed nothing: start it anew"
     trap '' INT TERM HUP   # from here on all or nothing
-    n=1; while [[ -e $dir/answer-$n.md ]]; do n=$((n + 1)); done
-    cmd_result "$id" > "$dir/answer-$n.md" 4>&- 5>&- 6>&-
     mv -f "$new" "$dir/findings" && requeue "$id" "$tip" fix && touch "$dir/queued" || die "the job could not be opened again in $dir" 1
     rm -f "$dir/gathered" "$dir/state"
     if [[ -f $list/$id ]]; then
@@ -1422,7 +1426,7 @@ cmd_stop() {
   say "$was" "Stop now: start nothing more, push nothing more." "$ROOT/$1/stop.json" ||
     die "the message did not arrive; stop it at https://claude.ai/code/$was" 1
   # It may have handed over before it read the message: then its successor is the one to stop.
-  ( flock 9; [[ $(get "$1" session) == "$was" ]] && echo stopped > "$ROOT/$1/state" ) 9>> "$ROOT/$1/.more" || { cmd_stop "$1"; return; }
+  ( flock 9; [[ $(get "$1" session) == "$was" ]] && printf 'stopped_at=%s\n' "$(date +%s)" >> "$ROOT/$1/job" && echo stopped > "$ROOT/$1/state" ) 9>> "$ROOT/$1/.more" || { cmd_stop "$1"; return; }
   question "$1"
   drop_start "$1" || true   # `clean` tries again
 }

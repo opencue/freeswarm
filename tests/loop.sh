@@ -157,7 +157,7 @@ echo "ok: one at a time, and a signal leaves a true state"
 
 rm -f "$tmp/hold"
 # The command's own 75 is a red test, not a place that is missing.
-new; echo own75 > "$tmp/codes"; loop "$id" -c x --rounds 1; [[ $rc == 1 ]] && grep -q 'test x: red' "$tmp/out" || fail "its own 75 ($rc)"
+new; echo own75 > "$tmp/codes"; loop "$id" -c x --rounds 1; [[ $rc == 1 ]] && grep -q 'test x: red (exit 75)' "$tmp/out" || fail "its own 75 ($rc)"
 # Nothing found in a job that calls itself failed is no pass: gather would leave it out.
 new; bash "$tmp/work" "$id" failed more; rm "$cloud/$id/state"; echo 'VERDICT: CLEAN' > "$tmp/verdicts"
 loop "$id"; [[ $rc == 1 ]] && grep -q 'calls itself failed' "$tmp/out" || fail "a failed job ($rc)"
@@ -168,7 +168,15 @@ rm "$tmp/hold"; new; echo 1 > "$cloud/.max"; fix "$id" <<< a; [[ $rc == 0 ]] || 
 "$worker" stop "$id" > "$tmp/out" 2>&1 || fail "stop in the line"; [[ $(cat "$cloud/$id/state") == stopped ]] || fail "not stopped"
 echo 9 > "$cloud/.max"; fix "$id" <<< b; [[ $rc == 0 ]] || fail "fix after a stop ($rc)"
 loop "$id" -c x --rounds 1 < /dev/null; grep -q 'round 1/1: .* is done' "$tmp/out" || fail "after a stop ($rc)"
-echo "ok: its own exit code, a failed job, a stopped fix"
+# One that was stopped at work may still push: not at once, but later.
+touch "$tmp/hold"; echo 9 > "$cloud/.max"; new; soon '[[ -n $(sed -n "s/^session=//p" "$cloud/$id/job" | tail -n 1) ]]' || fail "no session to stop"
+bash "$tmp/work" "$id" part half; "$worker" stop "$id" > "$tmp/out" 2>&1 || fail "stop at work"
+fix "$id" <<< c; [[ $rc != 0 ]] && grep -q 'may still push' "$tmp/out" && [[ $(cat "$cloud/$id/state") == stopped ]] || fail "fix right after a stop at work ($rc)"
+echo stopped_at=1 >> "$cloud/$id/job"; fix "$id" <<< c; [[ $rc == 0 ]] || fail "fix long after a stop at work ($rc)"
+rm "$tmp/hold"
+# A last verdict in another form does not let an older line win.
+new; printf 'VERDICT: CLEAN\\n**VERDICT: BLOCKED**\nVERDICT: CLEAN\\n**VERDICT: BLOCKED**\n' > "$tmp/verdicts"; loop "$id"; [[ $rc == 96 ]] || fail "a verdict in bold ($rc)"
+echo "ok: its own exit code, a failed job, a stopped fix, a verdict in bold"
 
 # A copied installation has every helper that fcc-worker calls.
 for f in $(grep -oE 'HELPERS/fcc-[a-z]+' "$src/fcc-worker" | sed 's#.*/##' | sort -u); do
