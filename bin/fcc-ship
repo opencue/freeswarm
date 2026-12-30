@@ -6,7 +6,7 @@
 # A patch that does not apply and what tests and review find goes to a cloud:opus session (the finisher) that works on from the
 # combined commit. Its state is kept in .cloud/.ship/KEY: started again it goes on from there and pays for nothing twice.
 # For tests and sessions the commit stands on GitHub as fcc-cloud/ship-KEY while this runs; the user's branch comes when all is good.
-# Exit: 0 pull request ready (merged with --merge), 1 not good, something left out or a predecessor (AFTER:) missing, 2 wrong use, 75 no place or still running, 96 no result.
+# Exit: 0 pull request ready (merged with --merge), 1 not good, something left out or a predecessor (AFTER:) missing (also when it is merged already), 2 wrong use, 75 no place or still running, 96 no result.
 set -uo pipefail
 unset CDPATH
 here=$(dirname "$(readlink -f "$0")")
@@ -127,11 +127,6 @@ if [[ -n $prev && $(here_is) == "$prev" ]]; then at_rest; git update-ref "refs/h
 [[ $(here_is) == "$sha" ]] && git merge-base --is-ancestor "$(cat "$dir/tip")" "$sha" && git merge-base --is-ancestor "$base" "$sha" ||
   die "$branch is not at ${sha:0:12}, where this ship left it: put it back, or remove $dir" 1
 mapfile -t taken < "$dir/taken"; mapfile -t clash < "$dir/clash"; mapfile -t bad < "$dir/bad"
-# AFTER: a job that builds on one that is neither in this branch nor gathered. That one may have been gathered since it was combined.
-missing=()
-while read -r id before; do
-  [[ -z $before || -f $ROOT/$before/gathered ]] || missing+=("\`$(get "$id" name | clean)\` (\`$id\`) builds on \`$before\`")
-done < <(cat "$dir/absent" 2>/dev/null)
 tmp=$(mktemp -d) && tmp=$(cd "$tmp" && pwd -P) && isolate "$tmp/git" || die "no temporary repository" 1
 echo "branch: $branch at ${sha:0:12}"
 
@@ -290,7 +285,7 @@ pr_text() {
     t=$(if [[ -n $t ]]; then grep -vF -- "$t" "$dir/left"; else cat "$dir/left"; fi)
     [[ -z $t ]] || { printf '\n## Left out\n\n'; sed 's/^/- /' <<< "$t"; }
   fi
-  (( ! ${#missing[@]} )) || { printf '\n## Missing\n\nBuilt on work that is not in this branch and not known to be gathered:\n\n'; printf -- '- %s\n' "${missing[@]}"; }
+  (( ! ${#missing[@]} )) || { printf '\n## Missing\n\nBuilt on work that is %s:\n\n' "$nowhere"; printf -- '- %s\n' "${missing[@]}"; }
   [[ -z $helpers ]] || { printf '\n## Finisher sessions\n\n'; for id in $helpers; do printf -- '- `%s`: %s\n' "$id" "$(code < "$ROOT/$id/answer.md")"; done; }
   printf '\n## Tests of %s\n\n' "$sha"
   for t in "${tests[@]}"; do printf -- '- %s: green\n' "$(code <<< "$t")"; done
@@ -345,12 +340,19 @@ PY
   ) || return 1
   read -r pr_state pr_head pr_base checks names <<< "$all"
 }
+gaps() {  # names what is not in it; 0: nothing
+  local id t
+  for id in "${bad[@]}"; do echo "left out: $id, see the pull request"; done
+  for t in "${missing[@]}"; do echo "missing: ${t//\`/}, which is $nowhere: $( (( merge )) && echo "merge that one too" || echo "ship or gather that one too")"; done
+  (( ! ${#bad[@]} && ! ${#missing[@]} ))
+}
 # Ends when it is merged. Into another branch it would be a combination that nobody has tested, merged or not.
 merged() {
   [[ $pr_base == "$def" ]] || die "$link goes into ${pr_base:0:100} and not into $def, against which it was tested: change that on GitHub" 1
   [[ $pr_state == MERGED ]] || return 1
+  gaps; local whole=$?   # a merge by hand does not make it whole
   [[ $pr_head == "$sha" ]] || die "$link was merged by someone else, at ${pr_head:0:12}" 1
-  echo "merged: $link at ${sha:0:12}"; exit 0
+  echo "merged: $link at ${sha:0:12}"; exit "$whole"
 }
 still_open() {
   look_pr || die "GitHub did not say how $link stands" 96
@@ -380,13 +382,34 @@ up_to_date() {  # is the default branch still the one that was tested against? S
   main=$(git ls-remote origin "refs/heads/$def" | cut -f1); [[ -n $main ]] || die "origin did not answer" 96
   [[ $main == "$base" ]]
 }
+fetch_main() { quiet git fetch -q --no-tags --recurse-submodules=no --no-write-fetch-head origin "refs/heads/$def" && git cat-file -e "$main^{commit}" || die "$def could not be fetched" 96; }
 bring_in() {
   local tree new
-  quiet git fetch -q --no-tags --recurse-submodules=no --no-write-fetch-head origin "refs/heads/$def" && git cat-file -e "$main^{commit}" || die "$def could not be fetched" 96
+  fetch_main
   tree=$(own merge-tree --write-tree "$sha" "$main" 2>/dev/null) || die "$def has moved and does not merge cleanly into $branch: $link" 1
   new=$(echo "Merge $def" | own commit-tree -p "$sha" -p "$main" "$tree") || die "git refused the merge" 1
   into_ours "$new"; base=$main; advance "$new"
 }
+
+# AFTER: is the job that another one builds on there? Without a merge it is enough that it was gathered. With one it has to be in
+# the default branch as that is now: merged as it is, with the line that gather and ship write, or its change is there already.
+landed() {  # ID COMMIT-IN-took
+  local tip
+  tip=$(git --git-dir="$(get "$1" store)" rev-parse -q --verify "refs/fcc-cloud/$1^{commit}" 2>/dev/null)
+  [[ -z $tip ]] || ! own merge-base --is-ancestor "$tip" "$main" 2>/dev/null || return 0
+  [[ -z $(own log -1 --format=%H -E --grep="^Job: $1[[:space:]]*\$" "$main") ]] || return 0
+  tip=$(own merge-tree --write-tree --merge-base="$2^" "$main" "$2" 2>/dev/null) && [[ $tip == "$(own rev-parse "$main^{tree}")" ]]
+}
+missing=() nowhere="not in this branch and not known to be gathered"
+if (( merge )) && [[ -s $dir/absent ]]; then nowhere="neither in this branch nor in $def"; up_to_date; fetch_main; fi
+while read -r id before; do
+  [[ -n $before ]] || continue
+  if (( merge )); then
+    at=$(get "$id" took | tr ' ' '\n' | sed -n "s/^$before://p")
+    ! landed "$before" "$at" || continue
+  elif [[ -f $ROOT/$before/gathered ]]; then continue; fi
+  missing+=("\`$(get "$id" name | clean)\` (\`$id\`) builds on \`$before\`")
+done < <(cat "$dir/absent" 2>/dev/null)
 
 [[ -z $link ]] || still_open
 # A red test speaks for its commands only, and so does the session that was to repair it.
@@ -402,9 +425,8 @@ while :; do
     finish repair; continue
   fi
   open_pr
-  for id in "${bad[@]}"; do echo "left out: $id, see the pull request"; done
-  for t in "${missing[@]}"; do echo "missing: ${t//\`/}, which is not in this branch and not known to be gathered: ship or gather that one too"; done
-  if (( ! merge )); then (( ! ${#bad[@]} && ! ${#missing[@]} )); exit; fi
+  gaps; whole=$?
+  (( merge )) || exit "$whole"
   (( ! ${#bad[@]} )) || { echo "not merged: something was left out"; exit 1; }
   (( ! ${#missing[@]} )) || { echo "not merged: a job builds on work that is missing"; exit 1; }
   if git config --get guardex.landCheck > /dev/null || git config --get guardex.landReviewer > /dev/null; then
