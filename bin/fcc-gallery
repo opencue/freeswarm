@@ -9,6 +9,7 @@
   fcc-gallery note ... --picture TITLE_OR_ID [--note N] [--label before|after]     words on a picture
   fcc-gallery list [--session S]       jobs and pictures with their ids and words
   fcc-gallery cloud ID [--no-show]     pictures and words of a cloud job
+  fcc-gallery publish ID|GROUP         a job, or one picture, as a private page in Haszno Artifacts; prints its link
   fcc-gallery show                     open the live page in ego-browser (one space, one tab)
   fcc-gallery page                     start the live page's server and print its address
   fcc-gallery serve                    the server itself (127.0.0.1, port from PORT)
@@ -17,7 +18,7 @@
 Store: FCC_GALLERY_DIR (default ~/.fcc/gallery). FCC_GALLERY=off never opens the page by itself.
 Needs ImageMagick (convert).
 """
-import argparse, contextlib, datetime, fcntl, hashlib, hmac, html, http.client, http.server, json, os, re, secrets, shutil
+import argparse, base64, contextlib, datetime, fcntl, hashlib, hmac, html, http.client, http.server, json, os, re, secrets, shutil
 import signal, socket, stat, struct, subprocess, sys, tempfile, threading, time, unicodedata, urllib.parse
 
 MAX_FILE = 20 << 20
@@ -777,6 +778,162 @@ def cmd_list(args):
     return 0
 
 
+# ---- Haszno Artifacts: a job as one private page of the owner's account ---------------------------
+PAGE_BYTES = 640_000     # of pictures; Haszno takes 900 KB a page and base64 adds a third
+PAGE_PICTURES = 40
+PAGE_STYLE = """:root{color-scheme:light dark;--bg:#f6f7f8;--card:#fff;--ink:#14181c;--soft:#55606a;--line:#dfe3e7}
+@media(prefers-color-scheme:dark){:root{--bg:#0d1013;--card:#161b20;--ink:#eef1f3;--soft:#a9b4bd;--line:#262d35}}
+*{box-sizing:border-box}body{margin:0;padding:32px clamp(14px,4vw,48px) 80px;background:var(--bg);color:var(--ink);
+font:16px/1.55 system-ui,sans-serif;overflow-wrap:anywhere}main{max-width:1280px;margin:auto}
+h1{margin:0 0 10px;font-size:clamp(24px,3.4vw,36px);line-height:1.15}.got{max-width:65ch;margin:0;color:var(--soft)}
+section{margin-top:40px}h2{margin:0;font-size:24px;line-height:1.2}h3{margin:28px 0 0;font-size:16px}
+section+section{margin-top:64px;padding-top:40px;border-top:1px solid var(--line)}.lead{margin:6px 0 0;color:var(--soft)}
+.row{display:flex;flex-wrap:wrap;gap:20px;align-items:flex-start;margin-top:12px}
+figure{margin:0;flex:1 1 300px;min-width:0;max-width:100%}figure.phone{flex:0 1 390px}
+img{display:block;max-width:100%;height:auto;border:1px solid var(--line);border-radius:12px;background:var(--card)}
+figcaption{margin-bottom:6px;color:var(--soft);font-size:14px}figcaption b{color:var(--ink)}"""
+
+
+def published(root):
+    """{job or picture: link of its page}"""
+    try:
+        with open(os.path.join(root, "published.json"), encoding="utf-8") as f:
+            return {k: v for k, v in json.load(f).items() if web_url(v)}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def small(path, width, quality):
+    """(kind, bytes) of a picture made light enough for a page."""
+    for kind in ("webp", "jpeg"):
+        done = subprocess.run([*CONVERT, path + "[0]", "-auto-orient", "-strip", "-resize", f"{width}x>", "-quality", str(quality), kind + ":-"],
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        if done.returncode == 0 and done.stdout:
+            return kind, done.stdout
+    raise ValueError(L("a képet nem lehet átalakítani", "the picture cannot be converted"))
+
+
+def page_pictures(root, cards):
+    """{id: data address, id+: its copy for the comparison}, all in one quality, the best that fits. Too many: the last ones stay out."""
+    paired = {i["id"] for old, card in pairs([[i] for i in cards]) if old for i in (old[-1], card[-1])}
+    for width, quality in ((1440, 82), (1200, 72), (960, 60), (800, 45), (640, 35)):
+        made = {}
+        for i in cards:   # whole and sharp once; beside each other a smaller copy will do
+            path = os.path.join(root, "items", i["file"])
+            if i["id"] not in paired or label_of(i) != "before":
+                made[i["id"]] = small(path, width, quality)
+            if i["id"] in paired:
+                made[i["id"] + "+"] = small(path, min(width, 800), quality - 10)
+        if sum(len(data) for _, data in made.values()) <= PAGE_BYTES:
+            break
+    room, kept = PAGE_BYTES, {}
+    for name, (kind, data) in made.items():
+        if len(data) <= room:
+            room -= len(data)
+            kept[name] = f"data:image/{kind};base64,{base64.b64encode(data).decode()}"
+    return kept
+
+
+def artifact(root, found, words):
+    """(title, html, number of pictures left out) of the page for these items."""
+    esc = lambda value: html.escape(str(value), quote=True)
+    every = ordered([i for i in newest_takes(found) if i["file"]])
+    if not every:
+        raise ValueError(L("ehhez nincs kép", "there is no picture for this"))
+    cards = every[:PAGE_PICTURES]
+    data = page_pictures(root, cards)
+    if not data:
+        raise ValueError(L("a kép túl nagy", "the picture is too large"))
+    title = words.get("task") or (cards[0]["title"] if len(cards) == 1 else found[0]["group"]) or L("Képek", "Pictures")
+
+    def shot(item, which, bold):
+        says = " · ".join(filter(None, (f"<b>{esc(bold)}</b>", esc(item.get("note") or ""))))
+        return (f'<figure{" class=phone" if is_phone(item) else ""}><figcaption>{says}</figcaption>'
+                f'<img src="{data[which]}" width="{int(item["w"])}" height="{int(item["h"])}" alt="{esc(item["title"])}"></figure>')
+
+    # The new version whole and first; what it was like comes below.
+    sets = pairs([[i] for i in cards])
+    before, after = L("Előtte", "Before"), L("Utána", "After")
+    lone = lambda i, paired: readable(i, paired) + (f" ({before.lower()})" if label_of(i) == "before" else "")
+    whole = "".join(shot(c[-1], c[-1]["id"], lone(c[-1], bool(old))) for old, c in sets if c[-1]["id"] in data)
+    both = [(old[-1], c[-1]) for old, c in sets if old and old[-1]["id"] + "+" in data and c[-1]["id"] + "+" in data]
+    first = f'<h2>{esc(L("Az új változat", "The new version"))}</h2>' if both else ""
+    body = [f'<section>{first}<div class="row">{whole}</div></section>'] if whole else []
+    if both:
+        body.append(f'<section><h2>{esc(L("Előtte és utána", "Before and after"))}</h2>'
+                    + "".join(f'<h3>{esc(readable(new, True))}</h3><div class="row">{shot(old, old["id"] + "+", before)}{shot(new, new["id"] + "+", after)}</div>'
+                              for old, new in both) + "</section>")
+    shown = {c[-1]["id"] for _, c in sets if c[-1]["id"] in data} | {i["id"] for two in both for i in two}
+    left = len(every) - len(shown)
+    if left:
+        body.append(f'<p class="got">{esc(L(f"{left} kép nem fért el ezen az oldalon.", f"{left} pictures did not fit on this page."))}</p>')
+    result = f'<p class="got">{esc(words["result"])}</p>' if words.get("result") else ""
+    return title, (f'<!DOCTYPE html><html lang="{LANG}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+                   f'<title>{esc(title)}</title><style>{PAGE_STYLE}</style></head><body><main><h1>{esc(title)}</h1>{result}{"".join(body)}</main></body></html>'), left
+
+
+def haszno(*words):
+    """The JSON answer of the signed-in `haszno` command, or None with what it said."""
+    command = shutil.which("haszno")
+    if not command:
+        raise ValueError(L("a `haszno` parancs nincs telepítve", "the `haszno` command is not installed"))
+    # The server lives long: a key of whoever started it must not choose the account.
+    env = {k: v for k, v in os.environ.items() if k not in (
+        "HASZNO_API_KEY", "HASZNO_API_TOKEN", "HASZNO_BASIC", "HASZNO_PROFILE", "ARFUTAR_API_KEY", "ARFUTAR_BASIC")}
+    done = subprocess.run([command, "api", *words, "--json"], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, text=True, errors="replace", timeout=90)
+    try:
+        answer = json.loads(done.stdout) if done.returncode == 0 else None
+    except ValueError:
+        answer = None
+    return (answer if isinstance(answer, dict) else None), clean(done.stderr or done.stdout, 200)
+
+
+def publish(root, wanted):
+    """The link of the page. `wanted`: a job by its id, group or number, or one picture by its id. Again: a new version of the same page."""
+    everything = all_words(root)
+    for session, source, found in jobs_of(items(root)):
+        key = job_of(found[0])
+        name = words_id(session, source, key)
+        one = [i for i in found if i["id"] == wanted]
+        if one or wanted in (name, key, found[0]["group"]):
+            break
+    else:
+        raise ValueError(L("nincs ilyen feladat vagy kép", "no such job or picture"))
+    words = next((w for s in (source, "") for w in everything if (w["session"], w["source"], w["key"]) == (session, s, key)), {})
+    if one:
+        found, words, name = one, {}, hashlib.sha256(wanted.encode()).hexdigest()[:16]
+    title, page, _ = artifact(root, found, words)
+    path = f"/api/agent/pages/workspace/kepek-{name}"
+    present, _ = haszno("get", path, "--query", "offset=0")
+    sent = {"title": title[:97] + "…" if len(title) > 98 else title, "html": page, "agent": "FreeSwarm"}
+    if words.get("task"):
+        sent["task"] = words["task"][:500]
+    if present and present.get("revision"):
+        sent["revision"] = present["revision"]
+    with tempfile.NamedTemporaryFile("w", suffix=".json", encoding="utf-8") as f:   # 0600
+        json.dump(sent, f)
+        f.flush()
+        saved, said = haszno("put", path, "--yes", "--data", "@" + f.name)
+    url = web_url((saved or {}).get("url"))
+    if not url:
+        raise ValueError(L("a Haszno nem vette át: ", "Haszno did not take it: ") + said)
+    with locked(root):
+        links = published(root)
+        links.pop(name, None)
+        write_file(os.path.join(root, "published.json"), json.dumps(dict([*links.items(), (name, url)][-500:])).encode())
+    return url
+
+
+def cmd_publish(args):
+    try:
+        print(publish(store(), args.id))
+    except (ValueError, subprocess.TimeoutExpired) as error:
+        say(clean(error, 300))
+        return 1
+    return 0
+
+
 # ---- grouping ------------------------------------------------------------------
 WORDS = {"before": 0, "elotte": 0, "előtte": 0, "after": 1, "utana": 1, "utána": 1}
 PHONE_NAME = re.compile(r"(?i)(?<![0-9])(3[2-9][0-9]|4[0-3][0-9])(?![0-9])|mobile?|phone|telefon")
@@ -810,6 +967,26 @@ def shot_key(item):
     if item.get("label") in LABELS:
         phase = LABELS.index(item["label"])
     return " ".join(subject), width, phase
+
+
+SCREEN = re.compile(r"(320|360|375|384|390|393|402|412|414|428|430|440|768|1024|1280|1366|1440|1536|1920)(px)?")   # not every number: error-404
+
+
+def readable(item, paired=False):
+    """A title to read: a file name such as first-api-call-1440 becomes "First api call · computer".
+    Before/after goes from a file name and from the name of a pair, never from a written title."""
+    title = item["title"]
+    slug = " " not in title and bool(re.search(r"[-_]", title))
+    if paired or slug:
+        title = re.sub(r"(?i)(?<![^\W_])(before|after|elotte|előtte|utana|utána)(?![^\W_])[\s_·./\-]*", "", title).strip(" _·./-")
+    if slug:
+        words = [w for w in re.split(r"[-_]+", title) if w]
+        kept = [w for w in words if not SCREEN.fullmatch(w) and w.lower() not in DEVICES]
+        title = " ".join(kept)
+        title = title[:1].upper() + title[1:]
+        if len(kept) < len(words):
+            title = " · ".join(filter(None, (title, L("telefon", "phone") if shot_key(item)[1] == 0 else L("számítógép", "computer"))))
+    return title or L("Kép", "Picture")
 
 
 def ordered(found):
@@ -870,7 +1047,10 @@ font-size:13.5px;line-height:1.35;text-decoration:none}
 .count{color:var(--ink)}
 .ask{margin:0;font-size:clamp(26px,3.6vw,40px);line-height:1.12;font-weight:800;letter-spacing:-.028em;text-wrap:balance;hyphens:auto;scroll-margin-top:100px}
 .got{margin:14px 0 0;font-size:clamp(16px,1.5vw,19px);color:var(--soft);max-width:62ch;text-wrap:pretty}
-.story .seen-task{margin-top:18px}
+.acts{display:flex;flex-wrap:wrap;gap:8px;margin:18px 0 0}.acts:empty{display:none}
+.why{align-self:center;color:var(--fail);font-size:14px}
+.failed-now{border-color:var(--fail)!important;color:var(--fail)!important}
+button:disabled{opacity:.65;cursor:default}
 .seen-task::before,#all-seen::before{content:"";width:11px;height:6px;border:solid var(--accent);border-width:0 0 2px 2px;transform:translateY(-2px) rotate(-45deg)}
 /* pictures */
 .stage{display:flex;flex-direction:column;gap:44px}
@@ -878,9 +1058,13 @@ font-size:13.5px;line-height:1.35;text-decoration:none}
 .shot{margin:0;min-width:0;position:relative}
 .hero>.shot{grid-column:1/-1}
 .hero>.desk:only-child{grid-column:1/12}
-.hero:has(>.desk):has(>.phone)>.desk{grid-area:1/1/2/11}
-.hero:has(>.desk):has(>.phone)>.phone{grid-area:1/10/2/13;align-self:end;z-index:2;margin-top:104px}
-.hero:has(>.desk):has(>.phone)>.desk>figcaption,.hero:has(>.desk):has(>.phone)>.desk>.note{margin-right:12%}
+.hero:has(>.desk):has(>.phone)>.desk{grid-area:1/1/2/10}
+.hero:has(>.desk):has(>.phone)>.phone{grid-area:1/10/2/13}
+.stage h3{margin:0 0 -20px;font-size:20px;line-height:1.3;font-weight:800;letter-spacing:-.015em}
+.stage h3.then{margin-top:12px;padding-top:36px;border-top:1px solid var(--line)}
+/* a picture in full; one that is longer than its frame scrolls in it */
+.sheet{overflow:hidden auto;scrollbar-width:thin;scrollbar-color:#46515c transparent}
+.desk .sheet{max-height:min(86vh,980px)}.phone .sheet{scrollbar-width:none;aspect-ratio:390/844;border-radius:26px}
 .hero>.desk+.desk{grid-column:9/13;align-self:end}
 .hero:has(>.desk+.desk)>.desk:first-child{grid-column:1/9}
 .hero>.phone:first-child:not(:only-child){grid-column:1/5;width:100%;max-width:300px}
@@ -890,27 +1074,26 @@ font-size:13.5px;line-height:1.35;text-decoration:none}
 .hero>.phone:only-child>figcaption{grid-area:3/1}
 .hero>.phone:only-child>.note{grid-area:2/2;align-self:center;margin:0 0 0 -14px}
 .hero>.phone:only-child>.note::before{left:-8px;top:18px}
-.rest{display:flex;flex-wrap:wrap;gap:34px 22px;align-items:flex-start}
-/* growth and basis follow the shapes, so what shares a line is about equally tall */
-.rest>.desk{flex:1.6 1 320px;max-width:520px}
-.rest>.phone{flex:.47 1 110px;max-width:158px}
-.rest>.desk:only-child{flex-grow:0;flex-basis:580px;max-width:100%}
+.rest,.pairs{display:flex;flex-wrap:wrap;gap:40px 24px;align-items:flex-start}
+/* large enough to read: one letter, on the phone and on the computer, fills a line */
+:is(.rest,.pairs)>.desk{flex:1.9 1 min(700px,100%);max-width:840px}
+:is(.rest,.pairs)>.phone{flex:.5 1 200px;max-width:260px}
 .phone>figcaption>.cap{flex-basis:100%;margin-top:4px}
 .frame{position:relative;border-radius:12px;overflow:hidden;background:var(--panel);box-shadow:0 0 0 1px #343d46,0 18px 40px -18px #000}
 .chrome{display:flex;align-items:center;gap:6px;height:30px;padding:0 12px;font-size:12px;color:var(--mute);white-space:nowrap}
 .chrome i{width:8px;height:8px;flex:none;border-radius:50%;background:#414b55}
 .chrome span{margin-left:10px;overflow:hidden;text-overflow:ellipsis}
 .open{display:block;width:100%;padding:0;border:0;border-radius:0;background:none;cursor:zoom-in;overflow:hidden}
-.open img{display:block;width:100%;height:100%;object-fit:cover;object-position:top}
+.open img{display:block;width:100%;height:auto}
 /* both layers of a slider: the width of the box, top aligned, never stretched */
 .compare img{display:block;width:100%;height:auto;min-height:100%;object-fit:contain;object-position:top;background:var(--panel)}
-.desk .open,.desk .compare{aspect-ratio:16/10}
-.phone .open,.phone .compare{aspect-ratio:390/844}
+.desk .compare{aspect-ratio:16/10}
+.phone .compare{aspect-ratio:390/844}
 .open img{transition:transform .25s ease}
 .open:hover img{transform:scale(1.012)}
 .open:focus-visible,.handle:focus-visible{outline-offset:-4px}
 .phone>.frame{padding:7px;border-radius:32px;background:#232a31;box-shadow:0 0 0 1px #46515c,0 22px 44px -16px #000}
-.phone .open,.phone .compare{border-radius:26px}
+.phone .compare{border-radius:26px}
 .compare{position:relative;overflow:hidden;touch-action:pan-y;cursor:ew-resize;user-select:none;-webkit-user-select:none;--pos:50%}
 .compare img{position:absolute;top:0;left:0;pointer-events:none}
 .compare .before{clip-path:inset(0 calc(100% - var(--pos)) 0 0)}
@@ -921,7 +1104,7 @@ font-size:13.5px;line-height:1.35;text-decoration:none}
 .handle::before{content:"";position:absolute;top:0;bottom:0;left:21px;width:2px;background:var(--accent)}
 .handle::after{content:"‹ ›";position:absolute;top:50%;left:0;width:44px;height:44px;margin-top:-22px;border-radius:50%;
 background:var(--accent);color:var(--on-accent);font:800 20px/40px system-ui,sans-serif;text-align:center;white-space:pre}
-.note{position:relative;z-index:1;width:fit-content;max-width:min(36ch,calc(100% - 24px));margin:-20px 0 0 18px;padding:11px 16px 12px 46px;
+.note{position:relative;z-index:1;width:fit-content;max-width:min(36ch,calc(100% - 24px));margin:12px 0 0 18px;padding:11px 16px 12px 46px;
 border-radius:4px 14px 14px 14px;background:var(--note);color:var(--note-ink);font-size:15px;line-height:1.4;font-weight:550;
 transform:rotate(-.8deg);box-shadow:0 10px 24px -10px #000,0 0 0 1px #0c2a2640}
 .note::before{content:"";position:absolute;left:16px;top:-8px;border:8px solid transparent;border-top:0;border-bottom-color:var(--note)}
@@ -988,12 +1171,13 @@ dialog[open]{display:grid;grid-template-columns:minmax(0,1fr) 360px;grid-templat
  .story{margin-bottom:22px}
  .hero{display:flex;flex-direction:column;align-items:stretch;gap:30px}
  .hero>.shot{margin:0;width:100%}
- .hero>.desk>figcaption,.hero>.desk>.note{margin-right:0!important}
+ .pairs>.desk{flex:1 0 100%}.pairs>.phone{flex:0 1 min(68%,270px);margin:0 auto}
+ .desk .sheet{max-height:70vh}
  .stage .hero.hero>.shot.phone{grid-area:auto;width:min(68%,270px);max-width:none;align-self:center;margin:0}
  .hero>.phone:only-child{display:block}
- .hero>.phone:only-child>.note{margin:-20px 0 0 -6px}
+ .hero>.phone:only-child>.note{margin:12px 0 0 -6px}
  .hero>.phone:only-child>.note::before{left:16px;top:-8px}
- .rest>.desk,.rest>.desk:only-child{flex:1 0 100%;max-width:none}
+ .rest>.desk{flex:1 0 100%;max-width:none}
  .shot>figcaption>.cap{flex-basis:100%;margin-top:4px}
  .rest{justify-content:space-between}
  .rest>.phone{flex:0 1 calc(50% - 11px);max-width:none}
@@ -1008,6 +1192,8 @@ SCRIPT = "const T = %s;\n" % json.dumps({
     "busy": L("feladaton most is dolgozunk.", "jobs are still being worked on."),
     "later": L("Ha új kép készül, itt jelenik meg magától.", "A new picture shows up here by itself."),
     "divider": L("Előtte és utána elválasztó", "Divider between before and after"),
+    "copy": L("Másolás", "Copy"), "copied": L("Másolva", "Copied"), "notCopied": L("Nem sikerült másolni", "Could not copy"),
+    "sending": L("Feltöltés…", "Uploading…"), "notSent": L("Nem sikerült, újra", "Failed, try again"),
     "earlier": L("Korábbi változat", "Earlier take"), "newest": L("Vissza a legújabbra", "Back to the newest")})
 SCRIPT += r"""
 'use strict';
@@ -1015,6 +1201,7 @@ const $ = (s, el = document) => el.querySelector(s), $$ = (s, el = document) => 
 const token = $('meta[name=fcc-token]').content;
 const list = $('#list'), view = $('#view'), big = $('.big', view), index = $('#index');
 const places = new Map();   // slider place by the picture's key, which a new take keeps
+const sending = new Set(), failed = new Map();   // jobs on their way to Haszno, and what went wrong
 let filter = 'new';
 try { filter = localStorage.getItem('fcc-filter') || 'new'; } catch (e) {}
 let drag = null, pending = null, open = null, swipe = null;
@@ -1035,11 +1222,12 @@ function setPlace(key, value) {
   }
 }
 
-/* A picture wider than its frame would lose its sides: the frame then takes the picture's shape. */
+/* The frame takes the picture's shape, unless that is very long. */
 function shape() {
-  for (const box of $$('.open,.compare', list)) {
+  for (const box of $$('.phone .sheet,.compare', list)) {
     const img = $('img', box), w = +img.getAttribute('width'), h = +img.getAttribute('height');
-    if (w / h > (box.closest('.phone') ? 390 / 844 : 1.6) * 1.08) box.style.aspectRatio = w + ' / ' + h;
+    if (!box.closest('.phone')) box.style.aspectRatio = Math.max(w / h, 1);
+    else if (w / h > 390 / 844 * 1.08) box.style.aspectRatio = w + ' / ' + h;
   }
 }
 
@@ -1048,6 +1236,13 @@ function decorate() {
   document.body.classList.toggle('only-new', filter === 'new');
   for (const b of $$('.filter [data-filter]')) b.setAttribute('aria-pressed', b.dataset.filter === filter);
   shape();
+  for (const why of $$('.why', list)) why.remove();
+  for (const b of $$('.publish', list)) {
+    const key = b.closest('.task').dataset.key;
+    b.classList.remove('failed-now');
+    if (sending.has(key)) { b.disabled = true; b.textContent = T.sending; }
+    else if (failed.has(key)) { b.classList.add('failed-now'); b.textContent = T.notSent; const why = document.createElement('span'); why.className = 'why'; why.setAttribute('role', 'status'); why.textContent = failed.get(key); b.after(why); }
+  }
   for (const [key, value] of places) setPlace(key, value);
   const tasks = $$('.task', list), fresh = $$('.task.new', list).length;
   $('#n-new').textContent = fresh;
@@ -1119,10 +1314,20 @@ function poll() {
   queue = queue.then(async () => {
     try {
       const data = await (await fetch('/state?n=' + limit + '&v=' + encodeURIComponent(version))).json();
+      if (data.app !== $('meta[name=fcc-app]').content && !view.open && !drag && !sending.size) { location.reload(); return; }
       if (data.version !== version) { version = data.version; replaceList(data.html); }
     } catch (e) {}
   });
   return queue;
+}
+
+/* A restarted server has a new token: load the page again, once. */
+function outdated(reply) {
+  if (reply.ok) sessionStorage.removeItem('fcc-reloaded');
+  if (reply.status !== 403 || sessionStorage.getItem('fcc-reloaded')) return false;
+  sessionStorage.setItem('fcc-reloaded', '1');
+  location.reload();
+  return true;
 }
 
 async function markSeen(tasks) {
@@ -1133,17 +1338,48 @@ async function markSeen(tasks) {
   const key = next && next.dataset.key;
   if (ids.length) {
     const reply = await fetch('/seen', {method: 'POST', headers: {'X-Token': token}, body: JSON.stringify({ids})});
-    // A restarted server has a new token: load the page again, once.
-    if (reply.status === 403 && !sessionStorage.getItem('fcc-reloaded')) {
-      sessionStorage.setItem('fcc-reloaded', '1');
-      location.reload();
-      return;
-    }
-    if (reply.ok) sessionStorage.removeItem('fcc-reloaded');
+    if (outdated(reply)) return;
   }
   await poll();
   const to = filter === 'new' && tasks.length === 1 && key && byKey(key);
   if (to) { const h = $('.ask', to); h.focus({preventScroll: true}); h.scrollIntoView({block: 'start'}); }
+}
+
+/* ---- copy, and to Haszno ---- */
+async function tell(button, work) {
+  const was = button.dataset.was ??= button.textContent;
+  let said = T.copied;
+  try { await work(); } catch (e) { said = T.notCopied; }
+  button.textContent = said;
+  setTimeout(() => { button.textContent = was; }, 1600);
+}
+
+/* The clipboard takes PNG only. The promise goes in at once: later the browser no longer counts it as this press. */
+async function png(src) {
+  const blob = await (await fetch(src)).blob();
+  if (blob.type === 'image/png') return blob;
+  const bits = await createImageBitmap(blob), c = document.createElement('canvas');
+  c.width = bits.width; c.height = bits.height;
+  c.getContext('2d').drawImage(bits, 0, 0);
+  return new Promise((ok, no) => c.toBlob(b => b ? ok(b) : no(new Error('no picture')), 'image/png'));
+}
+const copyPicture = (button, src) => tell(button, () => navigator.clipboard.write([new ClipboardItem({'image/png': png(src)})]));
+
+async function publish(task) {
+  const key = task.dataset.key;
+  if (sending.has(key)) return;
+  sending.add(key); failed.delete(key);
+  decorate();
+  try {
+    const reply = await fetch('/publish', {method: 'POST', headers: {'X-Token': token}, body: JSON.stringify({task: key})});
+    if (outdated(reply)) return;
+    if (!reply.ok) failed.set(key, (await reply.json().catch(() => ({}))).error || 'HTTP ' + reply.status);
+  } catch (e) { failed.set(key, String(e.message || e)); }
+  sending.delete(key);
+  const b = byKey(key) && $('.publish', byKey(key));
+  if (b) b.disabled = false;
+  queue = queue.then(() => { version = ''; });   // draws the list anew, also when only the button changed
+  await poll();
 }
 
 /* ---- enlarged view ---- */
@@ -1190,6 +1426,10 @@ function show(key, take = null) {
     b.textContent = take === null ? $('.earlier', shot).textContent : T.newest;
     links.unshift(b);
   }
+  const copy = document.createElement('button');
+  copy.type = 'button'; copy.className = 'copy'; copy.textContent = T.copy;
+  copy.dataset.src = $('img', big).getAttribute('src');   // of a pair the first layer: the new version
+  links.unshift(copy);
   $('.extra', view).replaceChildren(...links);
   const all = visibleShots(), at = all.indexOf(shot);
   $('output', view).textContent = take !== null ? (take + 1) + ' / ' + old.length : at < 0 ? '' : (at + 1) + ' / ' + all.length;
@@ -1255,6 +1495,9 @@ document.addEventListener('click', e => {
     scrollTo(0, 0);
   } else if (t.id === 'all-seen') markSeen($$('.task.new', list));
   else if (t.classList.contains('seen-task')) markSeen([t.closest('.task')]);
+  else if (t.classList.contains('copy')) copyPicture(t, t.dataset.src);
+  else if (t.classList.contains('copy-link')) tell(t, () => navigator.clipboard.writeText(t.dataset.url));
+  else if (t.classList.contains('publish')) publish(t.closest('.task'));
   else if (t.classList.contains('more')) { limit += 60; poll(); }
   else if (t.classList.contains('open') || t.classList.contains('zoom')) show(t.closest('.shot').dataset.key);
   else if (t.classList.contains('earlier')) show(t.closest('.shot').dataset.key, takes(t.closest('.shot')).length - 1);
@@ -1313,6 +1556,8 @@ addEventListener('resize', () => { fit(); spy(); });
 decorate();
 setInterval(poll, 2000);
 """
+with open(__file__, "rb") as _own:
+    APP = hashlib.sha256(_own.read()).hexdigest()[:16]   # an open page of an older version loads itself again
 
 
 def web_url(value):
@@ -1464,7 +1709,7 @@ def pairs(cards):
     return [(partner.get(card[-1]["id"]), card) for card in cards if card[-1]["id"] not in used]
 
 
-def render(jobs, hidden, skipped, links, states, written):
+def render(jobs, hidden, skipped, links, states, written, pages):
     """The page body: newest job first, one article a task: what was asked, what became of it, the pictures."""
     esc = lambda value: html.escape(str(value), quote=True)
     out = []
@@ -1489,20 +1734,20 @@ def render(jobs, hidden, skipped, links, states, written):
         return ("<img" + (f' class="{layer}"' if layer else "") + f' src="/items/{esc(item["file"])}" width="{int(item["w"])}" height="{int(item["h"])}" '
                 f'alt="" loading="lazy">')
 
-    def figure(before, card):
+    def figure(before, card, compare=False):
+        """The whole new picture, or with `compare` the slider between the two, which stands further down."""
         item = card[-1]   # the newest take is on top
         taken = [before, card] if before else [card]
-        key, title = key_hash(item), item["title"]
-        if before:
-            bare = re.sub(r"(?i)(?<![^\W_])(before|after|elotte|előtte|utana|utána)(?![^\W_])[\s_·./\-]*", "", title)
-            title = bare.strip(" _·./-") or L("Előtte és utána", "Before and after")
+        key, title = key_hash(item), readable(item, bool(before)) if item["file"] else item["title"]
         ids = " ".join(i["id"] for c in taken for i in c)
+        old, before = before, before if compare else None
+        key = "ba" + key if compare else key
         kind = "links" if not item["file"] else "phone" if is_phone(item) else "desk"
-        head = (f'<figure class="shot {kind}{" ba" if before else ""} {"new" if is_new(taken) else "seen"}" '
+        head = (f'<figure class="shot {kind}{" ba" if before else ""} {"new" if is_new(taken) and not compare else "seen"}" '
                 f'data-id="{esc(item["id"])}" data-ids="{esc(ids)}" data-key="{key}">')
-        notes = [(c[-1].get("note"), name) for c, name in zip(taken, (L("Előtte", "Before"), L("Utána", "After")))]
-        notes = [(text, name) for text, name in notes if text]
-        note = " ".join(f"{name}: {text}" for text, name in notes) if len(notes) > 1 else notes[0][0] if notes else ""
+        note = (before if compare else card)[-1].get("note") or ""   # each says it at its own picture
+        if note and compare:
+            note = f'{L("Előtte", "Before")}: {note}'
         note = f'<p class="note">{esc(note)}</p>' if note else ""
         if not item["file"]:
             return (f'{head}<p class="nopic">{esc(L("Ehhez nincs kép", "No picture for this"))}</p>{note}<figcaption><span class="cap">{esc(title)}</span> '
@@ -1514,22 +1759,26 @@ def render(jobs, hidden, skipped, links, states, written):
             chrome = f'<div class="chrome" aria-hidden="true"><i></i><i></i><i></i><span>{esc(host)}</span></div>'
         tag = zoom = ""
         if before:
-            old = before[-1]
             frame = (f'<div class="compare" data-key="{key}">{picture(item, "after")}'
-                     f'{picture(old, "before")}<span class="label l">{esc(L("Előtte", "Before"))}</span>'
+                     f'{picture(before[-1], "before")}<span class="label l">{esc(L("Előtte", "Before"))}</span>'
                      f'<span class="label r">{esc(L("Utána", "After"))}</span><span class="handle" role="slider" tabindex="0" '
                      f'aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" aria-labelledby="h-{key}" data-role="handle">'
                      f'<span class="sr" id="h-{key}">{esc(title)}: {esc(L("előtte és utána elválasztó", "before and after divider"))}'
                      f'</span></span></div>')
             zoom = f' <button type="button" class="zoom" data-role="zoom">{esc(L("Nagyítás", "Enlarge"))}</button>'
         else:
-            frame = (f'<button type="button" class="open" data-role="open">{picture(item)}<span class="sr">'
-                     f'{esc(L("Nagyítás", "Enlarge"))}: {esc(title)}</span></button>')
-            label = label_of(item)
+            frame = (f'<div class="sheet"><button type="button" class="open" data-role="open">{picture(item)}<span class="sr">'
+                     f'{esc(L("Nagyítás", "Enlarge"))}: {esc(title)}</span></button></div>')
+            label = "" if old else label_of(item)
             if label:
                 tag = (f' <span class="tag before">{esc(L("előtte", "before"))}</span>' if label == "before"
                        else f' <span class="tag after">{esc(L("utána", "after"))}</span>')
         older = [i for c in taken for i in c[:-1] if i["file"]]
+        if compare:
+            return (f'{head}<div class="frame">{chrome}{frame}</div>{note}<figcaption><span class="cap">{esc(title)}</span>{zoom}</figcaption></figure>')
+        what = L("Az új változat képét másolja", "Copies the picture of the new version") if old else L("A képet másolja", "Copies the picture")
+        zoom += (f' <button type="button" class="copy" data-role="copy" data-src="/items/{esc(item["file"])}" title="{esc(what)}">'
+                 f'{esc(L("Másolás", "Copy"))}</button>')
         earlier = ""
         if older:
             shots = " ".join(f'/items/{i["file"]}' for i in older)
@@ -1584,10 +1833,22 @@ def render(jobs, hidden, skipped, links, states, written):
                    f'<p class="facts">{facts}</p>'
                    f'<h2 class="ask" tabindex="-1" data-role="ask">{esc(words.get("task") or found[0]["group"])}</h2>'
                    + (f'<p class="got">{esc(words["result"])}</p>' if words.get("result") else "")
+                   + '<p class="acts">'
                    + (f'<button type="button" class="seen-task" data-role="seen">{esc(L("Láttam", "Seen"))}</button>' if fresh else "")
+                   + (f'<a class="live" data-role="page" href="{esc(pages[ident])}" target="_blank" rel="noopener noreferrer">'
+                      f'{esc(L("Megnyitás a Hasznóban", "Open in Haszno"))}</a>'
+                      f'<button type="button" class="copy-link" data-role="link" data-url="{esc(pages[ident])}">{esc(L("Link másolása", "Copy link"))}</button>'
+                      if ident in pages else "")
+                   + (f'<button type="button" class="publish" data-role="publish">'
+                      f'{esc(L("Frissítés a Hasznóban", "Update in Haszno") if ident in pages else L("Haszno Artifactsba", "To Haszno Artifacts"))}</button>'
+                      if count else "")
+                   + '</p>'
                    + '</header><div class="stage">'
+                   + (f'<h3>{esc(L("Az új változat", "The new version"))}</h3>' if any(b for b, _ in shots) else "")
                    + "".join(f'<div class="{name}">{"".join(figure(*s) for s in row)}</div>'
                              for name, row in (("hero", hero), ("rest", rest)) if row)
+                   + (f'<h3 class="then">{esc(L("Előtte és utána", "Before and after"))}</h3><div class="pairs">'
+                      + "".join(figure(*s, compare=True) for s in shots if s[0]) + "</div>" if any(b for b, _ in shots) else "")
                    + "</div></article>")
     if hidden:
         out.append(f'<button type="button" class="more" data-role="more">{esc(L("mutass többet", "show more"))} ({hidden})</button>')
@@ -1641,12 +1902,13 @@ class Page:
             states = {job: job_state(workers, job) for job in
                       sorted({i["job"] for _, _, found in shown for i in found if i.get("job")})}
             skipped = len(left_out(self.root))
-            signature = (self.items.generation, self.words.generation, limit, skipped, tuple(states.items()),
+            pages = published(self.root)
+            signature = (tuple(pages.items()), self.items.generation, self.words.generation, limit, skipped, tuple(states.items()),
                          tuple(self.links.alive(url) for url in urls),
                          time.strftime("%F"))   # "today" turns into "yesterday"
             if signature != self.last[0]:
                 written = {(w["session"], w["source"], w["key"]): w for w in self.words.found}
-                body = render(shown, hidden, skipped, self.links, states, written)
+                body = render(shown, hidden, skipped, self.links, states, written, pages)
                 self.last = (signature, hashlib.sha256(body.encode("utf-8", "replace")).hexdigest()[:16], body)
             return self.last[1], self.last[2]
 
@@ -1658,7 +1920,7 @@ def shell(token, version, body):
         ("prev", "Előző kép", "Previous picture"), ("next", "Következő kép", "Next picture"), ("close", "Bezárás", "Close"))}
     return (f'<!DOCTYPE html><html lang="{LANG}"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
-            f'<meta name="fcc-token" content="{token}"><title>{t["title"]}</title>'
+            f'<meta name="fcc-token" content="{token}"><meta name="fcc-app" content="{APP}"><title>{t["title"]}</title>'
             '<link rel="stylesheet" href="/app.css"></head><body class="only-new">'
             f'<header class="top"><h1>{t["title"]}</h1><div class="filter" role="group" aria-label="{t["filter"]}">'
             f'<button type="button" data-filter="new" aria-pressed="true">{t["new"]} <span id="n-new"></span></button>'
@@ -1732,7 +1994,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if path.path == "/":
                 return self.reply(200, "text/html; charset=utf-8",
                                   shell(server.token, version, body).encode("utf-8", "replace"))
-            data = {"version": version}
+            data = {"version": version, "app": APP}
             if query.get("v") != [version]:
                 data["html"] = body
             return self.reply(200, "application/json", json.dumps(data).encode())
@@ -1758,16 +2020,29 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.reply(403)
         try:
             length = int(self.headers.get("Content-Length", ""))
-            if self.path != "/seen" or not 0 < length <= 1 << 20:
+            if self.path not in ("/seen", "/publish") or not 0 < length <= 1 << 20:
                 return self.reply(404)
-            ids = json.loads(self.rfile.read(length))["ids"]
+            given = json.loads(self.rfile.read(length))
+            if self.path == "/publish":
+                return self.publish(str(given["task"]))
+            ids = given["ids"]
             mark(self.server.root, {i for i in ids if isinstance(i, str)})
         except (ValueError, KeyError, TypeError):
             return self.reply(400)
         self.reply(204)
 
+    def publish(self, wanted):
+        with self.server.publishing:   # one page after the other, and no renewal before the answer is out
+            try:
+                code, answer = 200, {"url": publish(self.server.root, wanted)}
+            except (ValueError, OSError, subprocess.SubprocessError) as error:
+                code, answer = 502, {"error": clean(error, 300)}
+            self.reply(code, "application/json", json.dumps(answer).encode())
+
 
 def cmd_serve(_args):
+    code = os.path.realpath(__file__)
+    born = os.stat(code).st_mtime_ns
     root = store()
     lock = os.open(os.path.join(root, "server.lock"), os.O_RDWR | os.O_CREAT, 0o600)
     try:
@@ -1781,20 +2056,41 @@ def cmd_serve(_args):
     netloc = urllib.parse.urlsplit(url).netloc
     server.root, server.page, server.token = root, Page(root), secrets.token_urlsafe(32)
     server.hosts = {f"127.0.0.1:{port}", f"localhost:{port}", netloc, f"{netloc}:80"}
-    server.viewed, server.timeout = None, 1
+    server.viewed, server.timeout, server.publishing = None, 1, threading.Lock()
     info = os.path.join(root, "server.json")
     write_file(info, json.dumps({"url": url, "port": port}).encode())
     print(url, flush=True)
+    again = False
     idle, started = float(os.environ.get("FCC_GALLERY_IDLE") or 1800), time.time()
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     try:
         while time.time() - (server.viewed or started) < idle:
             server.handle_request()
+            # An upload that is under way is finished first; none starts after this.
+            if renewed(code, born) and server.publishing.acquire(blocking=False):
+                os.environ["PORT"] = str(port)   # the open page finds the new code at the same address
+                again = True
+                break
     finally:
         with contextlib.suppress(OSError):
             os.unlink(info)
         server.server_close()
+    if again:
+        os.execv(sys.executable, [sys.executable, code, "serve"])
     return 0
+
+
+def renewed(code, born):
+    """An update has replaced this file, a moment ago at least, and the new one can be read as Python."""
+    try:
+        now = os.stat(code).st_mtime_ns
+        if now == born or time.time_ns() - now < 2_000_000_000:
+            return False
+        with open(code, encoding="utf-8") as f:
+            compile(f.read(), code, "exec")
+        return True
+    except (OSError, SyntaxError, ValueError):
+        return False
 
 
 def running_server(root):
@@ -1965,10 +2261,12 @@ def main(argv):
     cloud = subs.add_parser("cloud")
     cloud.add_argument("id")
     cloud.add_argument("--no-show", action="store_true")
+    subs.add_parser("publish").add_argument("id")
     for name in ("show", "page", "serve", "status"):
         subs.add_parser(name)
     args = parser.parse_args(argv)
-    commands = {"add": cmd_add, "note": cmd_note, "list": cmd_list, "cloud": cmd_cloud, "status": cmd_status, "serve": cmd_serve}
+    commands = {"add": cmd_add, "note": cmd_note, "list": cmd_list, "cloud": cmd_cloud, "status": cmd_status, "serve": cmd_serve,
+                "publish": cmd_publish}
     if args.command in commands:
         return commands[args.command](args)
     if args.command == "show":

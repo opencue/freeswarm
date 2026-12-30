@@ -410,8 +410,15 @@ fcc-worker pictures list              # what is on it, with the ids of the pictu
 fcc-worker pictures add FILE... --group api --task "…" --result "…" --note "…"
 fcc-worker pictures add --group api --before-url U --after-url U   # no pictures: a card with two buttons
 fcc-worker pictures note --group api --result "…"                  # change the words later
+fcc-worker pictures publish ID|GROUP  # a job, or one picture, as a private page in Haszno Artifacts; prints its link
+fcc-worker page ID...              # a whole swarm (tasks, answers, pictures) as one private page in Haszno Artifacts, shown in ego-browser
+fcc-worker page auto on            # by itself after every swarm of two workers or more (`auto off` stops it, FCC_SWARM_PAGE=0 leaves one out)
 fcc-worker pictures cloud ID          # what a job added or changed, straight from git
 ```
+
+Every picture has a "Copy" button (of a before/after pair it takes the new one). "To Haszno Artifacts" uploads a task with its
+pictures through the signed-in `haszno` command (`@haszno/cli`),
+to a page that only the owner of that account can open; again: a new version of the same page.
 
 Only "Seen" (per task or all) marks pictures; scrolling does not. Seen pictures are deleted after 7 days, unseen ones not
 before 30; the store stays under 1 GB, and when unseen pictures fill it, new ones are refused. `FCC_GALLERY=off` opens
@@ -434,6 +441,7 @@ nothing. `echo hu > ~/.fcc/gallery/lang` sets its language. Needs ImageMagick.
 | 👀 **Live HUD** | Thread-scoped Codex pane, Claude Code status line and `tmux` (`prefix + F`): model, last steps, provider 429s |
 | 💬 **Steer while it runs** | `fcc-worker msg <id\|name> "also update the tests"`, in the cloud too; `msg --swarm WORD "…"` reaches all workers called `WORD` or `WORD-…`. The HUD shows whether the text arrived (not that the model has read it) |
 | 🧺 **One pull request** | `fcc-worker gather <word>`, inside the repository, puts the finished cloud write jobs of a swarm (`WORD` or `WORD-…` of this session, or whole ids) on one new branch `swarm/WORD-MMDD-HHMM`, one commit each, and opens one pull request; it never merges. A patch that does not apply is left out whole, files changed by several jobs are named, and your working tree stays as it is. The commits are made in a temporary repository without your git settings, so nothing a job wrote runs here and they are not signed. `--partial` goes on while some still run, `--no-pr` keeps the branch here |
+| 🔁 **Until it is good** | `fcc-worker loop ID -c "TEST"` tests the commit of a finished cloud write job and, when that is green, lets `cloud:opus` review it. A red test or `VERDICT: BLOCKED` sends the same job back to work with that report, at most `--rounds` checks (3, no more than 5). Exit 0 good, 1 limit reached, 75 no place within `FCC_LOOP_WAIT` seconds (3600), 96 no result. `fcc-worker fix ID < report` does one such step with your own report. Nothing is merged |
 | ❓ **Workers can ask** | A cloud worker that cannot go on sensibly asks and waits up to five minutes. The question stands in the HUD and in `fcc-worker questions`, and goes to the Claude window that started the job when [cue](https://github.com/opencue/cuecards) opened that window (`cue launch`; an idle window starts a turn for it). `fcc-worker answer <name> "…"` replies; without an answer the worker takes the safest reading |
 | 🪟 **Write to an open window** | `fcc-worker windows` lists the Claude windows with a mailbox of cue, `fcc-worker tell WORD "…"` writes to one of them |
 | 🔍 **Free code review** | `fcc-worker review -b origin/main`, ends with `VERDICT: CLEAN\|BLOCKED` |
@@ -566,6 +574,8 @@ fcc-worker status | result ID | log ID
 fcc-worker msg ID|NAME|all "text"  # steer a running worker (all: those on this computer)
 fcc-worker msg --swarm WORD "text" # every running worker called WORD or WORD-..., in the cloud too
 fcc-worker gather ID|NAME|WORD ... [-b BRANCH] [-t TITLE] [--no-pr]  # finished cloud jobs: one branch, one PR
+fcc-worker fix ID [--again] [--log] < REPORT   # a finished cloud write job goes on with this report
+fcc-worker loop ID [-c "TEST"]... [--rounds N]   # test, review, fix, until it is good
 fcc-worker questions [--all]       # what workers ask
 fcc-worker answer ID|NAME "text"
 fcc-worker windows                 # open Claude windows that take messages (needs cue)
@@ -578,7 +588,7 @@ fcc-worker diag [--auto]           # server, load, errors, per-model health
 ```
 
 A swarm file has one task per line, `KIND | NAME | DIR | ACCESS | TASK`. KIND is `free` (free
-Claude Code), `codex` (free Codex), `claude` (real Claude, no FCC slot), `design` (visual/UI work, see below) or an authmux
+Claude Code), `codex` (free Codex), `gpt` (real Codex, the same as `codex:auto`), `claude` (real Claude, no FCC slot), `design` (visual/UI work, see below) or an authmux
 account (see below). TASK is text or
 `@brief.md`. `#` lines are comments. Every line is checked before any worker starts, so a typo
 launches nothing. `-m` pinned to a model FCC does not list is rejected at launch.
@@ -628,7 +638,7 @@ as KIND or with `run`/`retry -m`:
 | `claude2`, `work`, … | that Claude profile (`authmux parallel --list`) |
 | `claude-auto` | the Claude profile with most usage left, other than this session's |
 | `codex:NAME` | real Codex on that saved login (`authmux list`; a unique part of the name will do) |
-| `codex:auto` | the saved Codex login with most usage left |
+| `codex:auto`, in a swarm also `gpt` | the saved Codex login with most usage left |
 
 `fcc-worker accounts` lists them with the usage they have left. Before a start the account's own CLI is
 asked for one word and reports its limits (kept 5 minutes). At `FCC_CLAUDE_MAX_USE` % (90), with an

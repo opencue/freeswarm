@@ -16,7 +16,8 @@
 #                                # takeover (not with -F off). Still failing at the end: check-failed (exit 3)
 #   fcc-worker swarm -f FILE [--lean] [-F off] [-t SECONDS] [-w|--wait] [-c CMD]
 #                                # mixed swarm, one task per line: KIND | NAME | DIR | ACCESS | TASK
-#                                # KIND free|codex|claude|design or an authmux account (below), ACCESS read|write|tool list, TASK text or @file
+#                                # KIND free|codex|gpt|claude|design or an authmux account (below), ACCESS read|write|tool list, TASK text or @file
+#                                # gpt: real Codex on the saved login with most usage left (= codex:auto); `codex` is a free model in Codex CLI
 #                                # design: visual/UI work, paid like claude: runs as claude-auto (as claude when the machine
 #                                # has no logged-in authmux Claude account) and gets design rules after the swarm rules
 #                                # A design row that may edit must save mobile.png (375px) and desktop.png (1280px) screenshots
@@ -48,6 +49,12 @@
 #                                # http(s):// page, at most 6000px tall (own headless google-chrome)
 #   fcc-worker gather ID|NAME|WORD ... [-b BRANCH] [-t TITLE] [--no-pr]
 #                                # finished cloud write jobs of one swarm → one new branch, one pull request (fcc-gather)
+#   fcc-worker fix ID [--again] [--log] < FINDINGS
+#                                # a finished cloud write job goes on from its own commits, with this report about them.
+#                                #   --again: though it was gathered; --log: of a long text keep the end, not the start
+#   fcc-worker loop ID [-c "TEST COMMAND"]... [--rounds N]
+#                                # test and review (cloud:opus) a cloud write job and fix it, until both are good or N checks
+#                                #   (3, at most 5) are used up; merges nothing (fcc-loop)
 #   fcc-worker hud [--watch|--open] # current Codex or Claude session only
 #   fcc-worker review -d DIR [-b BASE] [-f FOCUS] [-t SECONDS] [-x EXTRA_DIR] [-r bughunter|classic]
 #                                # read-only review of DIR's branch vs BASE (origin/main)
@@ -3257,6 +3264,7 @@ cmd_help() {  # short cheatsheet; the long version is the comment at the top of 
     "fcc-worker test [-d DIR] \"$(t parancs command)\"     # $(t "egy teszt a Claude felhőjében, kilépési kóddal" "one test in the Claude cloud, with its exit code")" \
     "fcc-worker sites                    # $(t "mely weboldalakat érik el a felhős munkások; swarm előtt magától bővül" "which websites cloud workers may open; a swarm adds the missing ones itself")"
   printf '  %s\n' "$(t "KIND server[:MODELL] = a projekt saját szerverén; any = a felhőben, ha a kód fel van töltve, különben itt vagy ott" "KIND server[:MODEL] = on the project's own server; any = in the cloud when the code is on GitHub, else here or there")"
+  printf '  %s\n' "$(t "KIND gpt = valódi GPT (Codex) a saját előfizetésedből, ezen a gépen; codex = ingyenes modell" "KIND gpt = real GPT (Codex) from your own plan, on this computer; codex = a free model")"
   printf '  %s\n' "$(t "KIND cloud[:MODELL] = saját gép a Claude felhőjében, a tesztjei is ott futnak (feltöltött kódból)" "KIND cloud[:MODEL] = a machine of its own in the Claude cloud, its tests run there too (code that is on GitHub)")"
   printf '\n%s\n' "$(t "Vezérlés (fcc-worker …):" "Control (fcc-worker …):")"
   help_row 'top' "$(t "minden worker élőben (tmux: prefix + F)" "live view of every worker (tmux: prefix + F)")"
@@ -3269,6 +3277,8 @@ cmd_help() {  # short cheatsheet; the long version is the comment at the top of 
   help_row 'msg <id|name|all> "text"' "$(t "üzenet egy futó workernek, a felhőben is" "message a running worker, in the cloud too")"
   help_row 'msg --swarm WORD "text"' "$(t "üzenet minden WORD vagy WORD-… nevű workernek" "message all workers called WORD or WORD-…")"
   help_row 'gather <id|name|word>…' "$(t "kész felhős munkák egy ágra és egy PR-be" "finished cloud jobs into one branch and one PR")"
+  help_row 'fix <id> < report' "$(t "kész felhős munka folytatja a hibajelentéssel" "a finished cloud job goes on with this report")"
+  help_row 'loop <id> [-c CMD]…' "$(t "teszt, átnézés, javítás körben, amíg jó nem lesz" "test, review and fix in turn until it is good")"
   help_row 'questions [--all]' "$(t "a workerek nyitott kérdései (--all: minden munkamenetből)" "open questions of the workers (--all: of every session)")"
   help_row 'answer <id|name> "text"' "$(t "válasz egy worker kérdésére" "answer a worker's question")"
   help_row 'windows' "$(t "nyitott Claude-ablakok, amelyeknek írni lehet (cue)" "open Claude windows that take messages (cue)")"
@@ -3280,6 +3290,7 @@ cmd_help() {  # short cheatsheet; the long version is the comment at the top of 
   help_row 'retry <id> [-m claude|MODEL]' "$(t "egy befejezett worker feladatának újrafuttatása" "re-run a finished worker's task")"
   help_row 'accounts' "$(t "authmux-fiókok és a megmaradt keretük" "authmux accounts and the usage they have left")"
   help_row 'pictures [show|page]' "$(t "a felhős és böngészős képek egy helyi weboldalon" "cloud and browser pictures on one local page")"
+  help_row 'page ID...|auto on' "$(t "egy raj eredménye egy privát Haszno-oldalon, saját linkkel" "a swarm's results as one private Haszno page with its own link")"
   help_row 'diag [--auto]' "$(t "modellek állapota; --auto újrarangsorol (indításkor 15 percenként magától is)" "model health; --auto re-ranks routing (also runs every 15 min on launch)")"
   help_row 'clean [--days N]' "$(t "régi, befejezett workerek törlése" "delete old finished workers")"
   help_row 'brief [NAME]' "$(t "brief-váz egy swarm-feladathoz" "brief skeleton for a swarm task")"
@@ -3553,6 +3564,18 @@ after_swarm() {  # ID...
   done
 }
 
+# The whole swarm as one private page in Haszno once it is over: only where the owner has switched it on (`page auto on`).
+swarm_page() {  # ID...
+  local id ids=()
+  for id in "$@"; do [[ -z $id ]] || ids+=("$id"); done
+  [[ -f $ROOT/.swarm-page && ${FCC_SWARM_PAGE:-1} != 0 ]] && (( ${#ids[@]} > 1 )) || return 0
+  local scope=()
+  # A scope of its own, like a worker: a killed caller must not take the waiter with it.
+  ! systemd-run --user --scope --quiet --collect true > /dev/null 2>&1 || scope=(systemd-run --user --scope --quiet --collect)
+  setsid -f "${scope[@]}" "$HELPERS/fcc-swarm-page" "${ids[@]}" > "$ROOT/.swarm-page.log" 2>&1 < /dev/null 6>&- 7>&- 8>&- || true
+  t "az eredményoldal a raj végén kerül fel a Hasznóba" "the page of this swarm goes to Haszno when it is over" >&2; echo >&2
+}
+
 # Mixed swarm from a task file. Every line is validated first, so a typo launches nothing.
 cmd_swarm() {
   local plan=0
@@ -3603,6 +3626,8 @@ cmd_swarm() {
     [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
     IFS='|' read -r kind name d acc task <<< "$line"
     kind=$(trim "$kind"); name=$(trim "$name"); d=$(trim "$d"); acc=$(trim "$acc"); task=$(trim "$task")
+    # What people call it. `codex` was already the free one.
+    [[ $kind != gpt ]] || kind=codex:auto
     local paid=0
     case "$kind" in
       free|codex) ;;
@@ -3617,7 +3642,7 @@ cmd_swarm() {
       # back to this session's account when no profile has usage left.
       design) paid=1
         ! accounts check claude-auto 2>/dev/null || design_model=claude-auto ;;
-      *) is_account_kind "$kind" || die "line $n: KIND must be free, codex, claude, design, server, cloud, any or an authmux account (fcc-worker accounts)"
+      *) is_account_kind "$kind" || die "line $n: KIND must be free, codex, gpt, claude, design, server, cloud, any or an authmux account (fcc-worker accounts)"
         accounts check "$kind" || die "line $n: cannot use account '$kind'"
         paid=1 ;;
     esac
@@ -3854,6 +3879,7 @@ ${tasks[$i]}"
   done
   exec 6>&-
   after_swarm "${ids[@]}"
+  swarm_page "${ids[@]}"
   [ "$wait_flag" = 1 ] || return "$failed"
   # -w: wait until no worker runs. "lost" (no live pid, no exit file) counts as finished,
   # except in the first 60 s, before the detached _exec has written its pid.
@@ -3908,6 +3934,7 @@ case "${1:-}" in
   diag) shift; exec "$HELPERS/fcc-diag" "$@" ;;
   accounts) shift; accounts list "$@" ;;
   pictures) shift; exec "$HELPERS/fcc-gallery" "$@" ;;
+  page) shift; exec "$HELPERS/fcc-swarm-page" "$@" ;;
   status) cmd_status ;;
   result) shift; cmd_result "$@" ;;
   log) shift; cmd_log "$@" ;;
@@ -3917,6 +3944,8 @@ case "${1:-}" in
   takeover) shift; cmd_takeover "$@" ;;
   msg) shift; cmd_msg "$@" ;;
   gather) shift; exec bash "$HELPERS/fcc-gather" "$@" ;;
+  fix) shift; exec bash "$HELPERS/fcc-cloud" fix "$@" ;;
+  loop) shift; exec bash "$HELPERS/fcc-loop" "$@" ;;
   questions) shift; cmd_questions "$@" ;;
   answer) shift; cmd_answer "$@" ;;
   windows) shift; exec bash "$HELPERS/fcc-cue" windows "$@" ;;
