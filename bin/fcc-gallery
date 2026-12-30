@@ -969,7 +969,7 @@ def shot_key(item):
     return " ".join(subject), width, phase
 
 
-SCREEN = re.compile(r"(3[2-9]\d|4[0-3]\d|768|1024|1280|1366|1440|1536|1920)(px)?")   # not every number: error-404
+SCREEN = re.compile(r"(320|360|375|384|390|393|402|412|414|428|430|440|768|1024|1280|1366|1440|1536|1920)(px)?")   # not every number: error-404
 
 
 def readable(item, paired=False):
