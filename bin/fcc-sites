@@ -97,14 +97,18 @@ def missing(names, allowed):
 
 def covers(entry, name):
     """Does this line of the list open that name (or that narrower wildcard)?"""
+    entry, name = entry.lower(), name.lower()
     return entry == name or entry.startswith("*.") and name.removeprefix("*.").endswith(entry[1:])
 
 
 def asked():
     try:
         with open(ALL) as f:
-            return {str(n): float(t) for n, t in json.load(f).items()}
-    except (OSError, ValueError, TypeError, AttributeError):
+            return {n: t if isinstance(t, (int, float)) else 0 for n, t in json.load(f).items()}
+    except OSError:
+        return {}
+    except (ValueError, AttributeError):
+        os.replace(ALL, ALL + ".broken")   # it holds names that stand nowhere else: not written over
         return {}
 
 
@@ -120,7 +124,7 @@ def remember(listed, named=()):
 
 
 def in_use():
-    """The names that waiting and running jobs ask for."""
+    """The names that waiting and running jobs ask for, also those only in an address."""
     names = []
     for job in glob.glob(os.path.join(JOBS, "*", "job")):
         folder = os.path.dirname(job)
@@ -132,7 +136,7 @@ def in_use():
             pass   # none yet: it waits
         try:
             with open(os.path.join(folder, "task"), errors="replace") as f:
-                names += gather(f.read(), tell=False)[0]
+                names += sum(gather(f.read(), tell=False), [])
         except OSError:
             continue
     return names
@@ -143,7 +147,7 @@ def make_room(listed, add, named, limit):
     size = sum(len(n) + 1 for n in [*listed, *add]) - 1
     try:
         with open(KEEP) as f:
-            kept = words(f.read())
+            kept = [n.lower().removeprefix("*.") for n in words(f.read())]
     except OSError:
         kept = []
     used, seen = [*named, *in_use()], asked()
@@ -153,7 +157,7 @@ def make_room(listed, add, named, limit):
     for name in (listed[i] for i in order):
         if size <= limit:
             break
-        if under(name.removeprefix("*."), kept) or any(covers(name, u) for u in used):
+        if under(name.lower().removeprefix("*."), kept) or any(covers(name, n) for n in [*used, *kept]):
             continue
         drop.append(name)
         size -= len(name) + 1
@@ -229,6 +233,7 @@ const open = async (session) => {
   let before = null
   return until(async () => { const now = await page.locator(FIELD).inputValue(); const same = now === before && words(now).length > 0; before = now; return same && now }, 10)
 }
+let saved = false
 try {
   await cdp('Emulation.setFocusEmulationEnabled', { enabled: true })
   let old = null, session = null
@@ -257,8 +262,10 @@ try {
       }
     })
     if (!await until(() => press('Save changes'), 5)) throw new Error('no button Save changes, nothing was saved')
+    saved = true
     await pause(5000)
     const refused = await page.evaluate(() => window.fccRefused || '')
+    if (refused) saved = false
     if (refused) throw new Error('claude.ai did not save the list: ' + refused)
     const now = await open(session)
     if (!now) throw new Error('saved, but the list could not be read back')
@@ -267,9 +274,9 @@ try {
     if (lost.length) throw new Error('after saving these are not on the list: ' + lost.slice(0, 20).join(', '))
     old = now
   }
-  tell({ ok: true, session, list: words(old), added: missing })
+  tell({ ok: true, session, list: words(old), added: missing, dropped: missing.length ? drop : [] })
 } catch (e) {
-  tell({ ok: false, error: String(e && e.message || e).slice(0, 400) })
+  tell({ ok: false, saved, error: String(e && e.message || e).slice(0, 400) })
 } finally {
   await taskSpaces.complete(SPACE, { keep: false }).catch(() => {})
 }
@@ -287,7 +294,7 @@ def browser(add, drop=()):
     try:
         out = subprocess.run([ego, "nodejs"], input=script, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=240).stdout
     except subprocess.TimeoutExpired:
-        return {"ok": False, "error": "the browser did not finish in four minutes"}
+        return {"ok": False, "saved": True, "error": "the browser did not finish in four minutes"}
     except OSError as e:
         return {"ok": False, "error": f"ego-browser: {e}"}
     for line in reversed(out.splitlines()):
@@ -296,7 +303,7 @@ def browser(add, drop=()):
                 return json.loads(line.split("FCC-SITES ", 1)[1])
             except ValueError:
                 break
-    return {"ok": False, "error": "no answer from the browser"}
+    return {"ok": False, "saved": True, "error": "no answer from the browser"}
 
 
 def ensure(named, met=()):
@@ -306,12 +313,15 @@ def ensure(named, met=()):
         some = ", ".join(only_met[:20])
         say(f"csak címben szerepel, a felhős munkás nem éri el: {some}. Ha kell neki, írd a feladatba: SITES: {some}",
             f"only in an address, the cloud worker cannot open it: {some}. If it needs it, write into the task: SITES: {some}")
+    if not named:
+        return 0
     os.makedirs(HOME, exist_ok=True)
     with open(os.path.join(HOME, "cloud-sites.lock"), "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)   # another swarm may be adding the same ones
         add = missing(named, known())
-        if named:
-            remember(known(), [n for n in named if n not in add])
+        # What stands only in an address is not added, but it does not leave under the task either.
+        used = [n for n in [*named, *met] if n not in add and n not in only_met]
+        remember(known(), used)
         if not add:
             return 0
         gone = [n for n in add if not public(n)]
@@ -327,7 +337,7 @@ def ensure(named, met=()):
         limit = os.environ.get("FCC_SITES_BYTES", "")
         limit = int(limit) if re.fullmatch(r"[0-9]{1,6}", limit) else 6430
         for last in (False, True):
-            drop = make_room(known(), add, named, limit)
+            drop = make_room(known(), add, used, limit)
             if drop is None:
                 got = {"error": "the list is full, and all that is on it is in use or kept"}
                 break
@@ -339,6 +349,7 @@ def ensure(named, met=()):
             limit = min(limit, sum(len(n) + 1 for n in [*known(), *add]) - 1 - sum(len(n) + 1 for n in drop)) - int(over[1])
         if got.get("ok"):
             remember([*known(), *got["list"]], add)
+            drop = got.get("dropped", drop)
             if drop:
                 say(f"a lista tele volt; a legrégebben kért oldalak kikerültek, és visszajönnek, ha egy feladat kéri őket: {', '.join(drop)}",
                     f"the list was full; the names asked for longest ago left it and come back when a task names them: {', '.join(drop)}")
@@ -346,6 +357,8 @@ def ensure(named, met=()):
             keep(SESSION, got["session"] + "\n")
             say("mentve és visszaolvasva, a felhős munkások elérik őket", "saved and read back, cloud workers may open them")
             return 0
+        if got.get("saved") and drop:
+            keep(COPY, "\n".join(n for n in known() if n not in drop) + "\n")   # they may be gone there: the next task that names them adds them again
         say(f"nem sikerült: {got.get('error')}", f"it failed: {got.get('error')}")
         left = missing(named, known())
         left = [n for n in left if n not in gone]

@@ -32,6 +32,10 @@ import json, os, re, sys
 fake = os.environ["FAKE"]; script = sys.stdin.read()
 data = json.loads(re.search(r"^const \{ add, drop, copy, sessions \} = (.*)$", script, re.M)[1])
 open(fake + "/calls", "a").write(json.dumps(data) + "\n")
+if os.path.exists(fake + "/half"):   # saved, and then nothing could be read back
+    print('FCC-SITES {"ok": false, "saved": true, "error": "could not be read back"}'); sys.exit()
+if os.path.exists(fake + "/refuse"):   # the names of claude.ai itself have become more
+    os.remove(fake + "/refuse"); print('FCC-SITES {"ok": false, "saved": false, "error": "too large. Remove at least 5 bytes of it"}'); sys.exit()
 if os.path.exists(fake + "/signed-out"):
     print('noise\nFCC-SITES {"ok": false, "error": "not signed in"}'); sys.exit()
 live = [n for n in open(fake + "/live").read().split() if n not in data["drop"]]; new = [n for n in data["add"] if n not in live]
@@ -102,6 +106,19 @@ seq -f 'n%g.com' 100 | xargs "$sites" add 2> /dev/null && fail "a hundred at onc
   ! "$sites" check newer.com > /dev/null || fail "the oldest left is newer.com"
   before=$(cat "$tmp/live"); ! "$sites" add "$(printf 'long%.0s' $(seq 12)).com" 2> "$tmp/out" || fail "more than there is room for"
   grep -q 'the list is full' "$tmp/out" && [ "$(cat "$tmp/live")" = "$before" ] || fail "it changed the list: $(cat "$tmp/out")"
+  # A kept wildcard, a kept name behind a wildcard, and what a task has only in an address stay.
+  fill() { rm -f "$FCC_HOME/cloud-sites-all.json"; printf '%s\n' "$@" | tee "$FCC_HOME/cloud-sites.txt" > "$tmp/live"; FCC_SITES_BYTES=$(( $(tr '\n' ' ' < "$tmp/live" | wc -c) - 1 )); }
+  printf '*.Kept.com\nwww.deep.org\n' > "$FCC_HOME/cloud-sites.keep"; fill free.com url.com '*.deep.org' '*.kept.com'
+  echo 'SITES: fresh.com see https://url.com/x' | "$sites" _swarm 2> /dev/null || fail "a swarm on a full list"
+  [ "$(tr '\n' ' ' < "$FCC_HOME/cloud-sites.txt")" = "url.com *.deep.org *.kept.com fresh.com " ] || fail "who was kept: $(cat "$FCC_HOME/cloud-sites.txt")"
+  # claude.ai wants it shorter: more leave, and it is tried once more.
+  fill one.com two.com six.com; touch "$tmp/refuse"; "$sites" add ten.com 2> "$tmp/out" || fail "no second try: $(cat "$tmp/out")"
+  [ "$(tr '\n' ' ' < "$FCC_HOME/cloud-sites.txt")" = "one.com ten.com " ] || fail "after the second try: $(cat "$FCC_HOME/cloud-sites.txt")"
+  # Saved, but not read back: what was to leave no longer counts as allowed.
+  fill one.com two.com; touch "$tmp/half"; ! "$sites" add ten.com 2> /dev/null || fail "not read back, and yet good"; rm "$tmp/half"
+  "$sites" check one.com > /dev/null && ! "$sites" check two.com > /dev/null || fail "the copy after a half save: $(cat "$FCC_HOME/cloud-sites.txt")"
+  # A damaged full list is set aside, not written over.
+  echo '{' > "$FCC_HOME/cloud-sites-all.json"; "$sites" add one.com 2> /dev/null; [ -s "$FCC_HOME/cloud-sites-all.json.broken" ] || fail "the damaged list is gone"
 )
 cp "$copy" "$tmp/live"
 
