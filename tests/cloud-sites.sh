@@ -30,11 +30,11 @@ cat > "$tmp/bin/ego-browser" <<'STUB'
 #!/usr/bin/env python3
 import json, os, re, sys
 fake = os.environ["FAKE"]; script = sys.stdin.read()
-data = json.loads(re.search(r"^const \{ add, copy, sessions \} = (.*)$", script, re.M)[1])
+data = json.loads(re.search(r"^const \{ add, drop, copy, sessions \} = (.*)$", script, re.M)[1])
 open(fake + "/calls", "a").write(json.dumps(data) + "\n")
 if os.path.exists(fake + "/signed-out"):
     print('noise\nFCC-SITES {"ok": false, "error": "not signed in"}'); sys.exit()
-live = open(fake + "/live").read().split(); new = [n for n in data["add"] if n not in live]
+live = [n for n in open(fake + "/live").read().split() if n not in data["drop"]]; new = [n for n in data["add"] if n not in live]
 open(fake + "/live", "w").write("\n".join(live + new))
 print("noise\nFCC-SITES " + json.dumps({"ok": True, "session": data["sessions"][0], "list": live + new, "added": new}))
 STUB
@@ -59,7 +59,7 @@ python3 - "$tmp/calls" <<'PY' || fail "what was added: $(cat "$tmp/calls")"
 import json, sys
 d = json.loads(open(sys.argv[1]).read())
 assert d.pop("sessions")[-1] == "session_01Known"
-assert d == {"add": ["new.com", "www.two.org", "three.net"], "copy": ["a.com", "b.org", "*.wild.net"]} or sys.exit(1)
+assert d == {"add": ["new.com", "www.two.org", "three.net"], "drop": [], "copy": ["a.com", "b.org", "*.wild.net"]} or sys.exit(1)
 PY
 [ "$(tr '\n' ' ' < "$copy")" = "a.com b.org *.wild.net new.com www.two.org three.net " ] || fail "the copy: $(cat "$copy")"
 grep -q "SITES: four.io, h1.io, h2.io" "$tmp/out" || fail "no word about the addresses: $(cat "$tmp/out")"
@@ -87,6 +87,23 @@ FCC_SITES_DNS=on "$sites" add no-such-name-fcc.invalidtld 2> "$tmp/out" || fail 
 [ "$(calls)" = "$n" ] && grep -q 'not added' "$tmp/out" || fail "a name that does not exist"
 ! "$sites" add '*.com' 2> /dev/null || fail "a wildcard"
 seq -f 'n%g.com' 100 | xargs "$sites" add 2> /dev/null && fail "a hundred at once"
+
+# A full list: the name asked for longest ago makes room; not a kept one, nor what a job that waits has named. It comes back when it is named.
+(
+  export FCC_HOME=$tmp/full FCC_WORKER_DIR=$tmp/full/workers; mkdir -p "$FCC_HOME/workers/.cloud/w"
+  printf 'session=session_01Known\n' > "$FCC_HOME/workers/.cloud/w/job"; echo 'SITES: busy.com' > "$FCC_HOME/workers/.cloud/w/task"
+  printf 'own.com\n*.own.com\nbusy.com\nold.com\nnewer.com\n' | tee "$FCC_HOME/cloud-sites.txt" > "$tmp/live"; echo own.com > "$FCC_HOME/cloud-sites.keep"
+  export FCC_SITES_BYTES=$(( $(tr '\n' ' ' < "$tmp/live" | wc -c) - 1 ))
+  "$sites" add newer.com 2> /dev/null
+  "$sites" add in.com 2> "$tmp/out" || fail "a full list: $(cat "$tmp/out")"
+  [ "$(tr '\n' ' ' < "$FCC_HOME/cloud-sites.txt")" = "own.com *.own.com busy.com newer.com in.com " ] || fail "who left: $(cat "$FCC_HOME/cloud-sites.txt")"
+  grep -q 'left it.*: old.com$' "$tmp/out" && grep -q '"old.com"' "$FCC_HOME/cloud-sites-all.json" || fail "nobody is told, or it is forgotten"
+  "$sites" add old.com 2> /dev/null; "$sites" check old.com x.own.com busy.com in.com > /dev/null || fail "it did not come back"
+  ! "$sites" check newer.com > /dev/null || fail "the oldest left is newer.com"
+  before=$(cat "$tmp/live"); ! "$sites" add "$(printf 'long%.0s' $(seq 12)).com" 2> "$tmp/out" || fail "more than there is room for"
+  grep -q 'the list is full' "$tmp/out" && [ "$(cat "$tmp/live")" = "$before" ] || fail "it changed the list: $(cat "$tmp/out")"
+)
+cp "$copy" "$tmp/live"
 
 # A text for `add` counts like a row: an address in it is not added.
 n=$(calls); echo 'see https://quoted.com/x' | "$sites" add 2> /dev/null || fail "add with a text"
