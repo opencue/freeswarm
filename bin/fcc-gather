@@ -73,11 +73,23 @@ for target in "${targets[@]}"; do
 done
 # In the order they were started.
 mapfile -t ids < <(for id in "${ids[@]}"; do printf '%s %s\n' "$(sed -n 's/^started=//p' "$ROOT/$id/job" | head -n 1)" "$id"; done | sort -k1,1n -k2 | cut -d' ' -f2)
+# One that was started from the changes of others comes after them, also when the clock says nothing, or when one between is not taken.
+sorted=("${ids[@]}") ids=()
+declare -A placed=()
+place() {  # ID
+  local before
+  [[ -z ${placed[$1]:-} ]] || return 0
+  placed[$1]=1
+  for before in $(get "$1" after); do place "$before"; done
+  [[ -z ${seen[$1]:-} ]] || ids+=("$1")
+}
+for id in "${sorted[@]}"; do place "$id"; done
 (( ! list )) || { printf '%s\n' "${ids[@]}"; exit 0; }
 
+declare -A nothing=()   # those without a change of their own: nobody misses them
 left=() take=() busy=0 clash=() bad=()
 leave() {  # ID WHY [clash|none]: its patch does not apply | it has nothing to bring
-  case ${3:-} in clash) clash+=("$1") ;; none) ;; *) bad+=("$1") ;; esac
+  case ${3:-} in clash) clash+=("$1") ;; none) nothing[$1]=1 ;; *) bad+=("$1") ;; esac
   left+=("\`$(get "$1" name | clean)\` (\`$1\`): $2")
   echo "left out: $(get "$1" name | clean) ($1): $2"
 }
@@ -169,6 +181,23 @@ for id in "${got[@]}"; do
 done
 (( ${#taken[@]} )) || [[ -n $record && ${#clash[@]} != 0 ]] || die "nothing to take" 1
 
+# A job that was started from the changes of another one may need them: say so when they are neither here nor gathered before.
+# For fcc-ship the finisher brings in what clashed, so that counts as here; it looks itself, each time, at what is gathered by then.
+declare -A here_now=()
+built=("${taken[@]}") absent=(); [[ -z $record ]] || built+=("${clash[@]}")
+for id in "${built[@]}"; do here_now[$id]=1; done
+missing=""
+for id in "${built[@]}"; do
+  for before in $(get "$id" took); do
+    before=${before%%:*}; [[ $before =~ $ID && -z ${here_now[$before]:-}${nothing[$before]:-} ]] || continue
+    absent+=("$id $before"); [[ ! -f $ROOT/$before/gathered ]] || continue
+    named=${before:12}
+    missing+="${missing:+; }\`$(get "$id" name | clean)\` builds on \`${named%-*}\` (\`$before\`)"
+    [[ -f $ROOT/$before/job ]] || missing+=", whose record is cleaned away"
+  done
+done
+[[ -z $missing ]] || echo "warning: built on work that is not in this branch and not known to be gathered: ${missing//\`/}"
+
 # The new branch, here: only now, and only if there is none of that name yet.
 branch_here() {
   own update-ref refs/heads/gathered "$tip" &&
@@ -178,7 +207,7 @@ branch_here() {
 mark() { local id; for id in "${taken[@]}"; do printf 'branch=%s\nlink=%s\nnext=%s\n' "$branch" "$1" "${2:-}" > "$ROOT/$id/gathered"; done; }  # LINK [COMMAND]
 rc=0; (( ! ${#left[@]} )) || rc=1
 if [[ -n $record ]]; then   # before the branch: where that stands, this is whole
-  for list in taken clash bad lines shared left; do
+  for list in taken clash bad lines shared left absent; do
     declare -n row=$list; printf '%s\n' ${row[@]+"${row[@]}"} | sed '/^$/d' > "$record/$list"
   done && printf '%s\n' "$base" > "$record/base" && printf '%s\n' "$tip" > "$record/tip" || die "no record in $record" 1
 fi
@@ -189,6 +218,7 @@ fi
 body=$ROOT/${taken[0]}/pr-body.md
 { printf '## Jobs\n\n'; printf -- '- %s\n' "${lines[@]}"
   (( ! ${#shared[@]} )) || { printf '\n## Changed by several jobs\n\n'; printf -- '- %s\n' "${shared[@]}"; }
+  [[ -z $missing ]] || printf '\n## Missing\n\nBuilt on work that is not in this branch and not known to be gathered: %s\n' "$missing"
   (( ! ${#left[@]} )) || { printf '\n## Left out\n\n'; printf -- '- %s\n' "${left[@]}"; }
 } > "$tmp/body"
 # GitHub takes 65536 characters.

@@ -3,7 +3,7 @@
 # Each case has a world of its own; they run beside each other. `tests/ship.sh CASE` runs one.
 set -euo pipefail
 src=$(realpath "$(dirname "$0")/../bin")
-cases=(green conflict red blocked limit failed moves check nochecks guardex signal forged two fixed repaired nothing command closed leftover skipped words target)
+cases=(green conflict red blocked limit failed moves check nochecks guardex signal forged two fixed repaired nothing command closed leftover skipped words target chain waits missing)
 if (( ! $# )); then
   out=$(mktemp -d); trap 'rm -rf -- "$out"' EXIT; bad=0
   for c in "${cases[@]}"; do
@@ -61,6 +61,7 @@ case $id in
     [[ -e $FAKE/hold-review ]] || bash "$FAKE/work" "$id" done : "$(printf '%b' "${v:-VERDICT: CLEAN}")" ;;
   *-finish-*) [[ ! -e $FAKE/idle ]] || { bash "$FAKE/work" "$id" done : 'could not do it'; echo "View: https://claude.ai/code/session_01Fake$RANDOM?from=cli"; exit; }
     [[ -e $FAKE/hold ]] || bash "$FAKE/work" "$id" done 'echo "$RANDOM" >> repaired; echo one-and-two > file' 'brought in' ;;
+  *-w-?-*) [[ ${id:0:5} == 0101- || ! -e $FAKE/do.${id:12:3} ]] || bash "$FAKE/work" "$id" "$(cat "$FAKE/end.${id:12:3}" 2>/dev/null || echo done)" "$(cat "$FAKE/do.${id:12:3}")" "did ${id:12:3}" ;;&
   0101-*) bash "$FAKE/work" "$id" done "$(cat "$FAKE/fix")" 'fixed it' ;;
 esac
 echo "View: https://claude.ai/code/session_01Fake$RANDOM?from=cli"
@@ -103,6 +104,13 @@ count() { ls "$tmp" | grep -c "^brief\..*-$1-" || true; }
 head_() { git ls-remote origin "refs/heads/$(cat "$tmp/head")" | cut -f1; }
 gone() { [[ -z $(git ls-remote origin 'refs/heads/fcc-cloud/ship-*') ]] || fail "the temporary branch stays"; }
 unmerged() { [[ ! -e $tmp/merged && $(git ls-remote origin refs/heads/main | cut -f1) == "${1:-$base}" ]] || fail "it was merged"; }
+# Two real rows, the second AFTER: the first. A session works when its do.NAME is there. Sets a and b.
+rows() {
+  printf 'OWNS: ./file\ntask a\n' > "$tmp/a.md"; printf 'AFTER: w-a\nOWNS: ./file\ntask b\n' > "$tmp/b.md"
+  printf 'cloud | w-a | %s | write | @%s\ncloud | w-b | %s | write | @%s\n' "$repo" "$tmp/a.md" "$repo" "$tmp/b.md" > "$tmp/tasks"
+  "$worker" swarm -f "$tmp/tasks" > "$tmp/out" 2>&1 || fail "the start of the rows"
+  a=$(basename "$cloud"/*-w-a-*) b=$(basename "$cloud"/*-w-b-*)
+}
 pair() { job w-a done 'echo a > a'; job w-b done 'echo b > b'; }
 
 case $1 in
@@ -246,6 +254,32 @@ target)
   ship w -c t --merge; [[ $rc == 1 ]] && grep -q 'goes into release and not into main' "$tmp/out" || fail "another target ($rc)"
   unmerged; ! grep -q 'pr merge' "$tmp/gh.log" || fail "merge was called"
   rm "$tmp/onto"; ship w -c t --merge; [[ $rc == 0 && -e $tmp/merged && $(count review) == 1 ]] || fail "set back ($rc)" ;;
+chain)   # b starts by itself from the change of a, in the same file; each change comes once
+  echo 'echo one >> file' > "$tmp/do.w-a"; echo '[[ $(tail -n 1 file) == one ]] && echo two >> file' > "$tmp/do.w-b"; rows
+  ship w -c t --merge; [[ $rc == 0 && $(count finish) == 0 && $(count review) == 1 ]] || fail "a chain ($rc)"
+  m=$(cat "$tmp/merged"); [[ $(git show "$m:file") == $'zero\none\ntwo' ]] || fail "its changes: $(git show "$m:file")"
+  [[ $(git log --format=%s "$base..$m") == $'w-b\nw-a' && $(grep -c 'pr create' "$tmp/gh.log") == 1 ]] || fail "one commit each in one pull request"
+  grep -q '^after=.' "$cloud/$b/job" && grep -q "^took=$a:" "$cloud/$b/job" && ! grep -q 'Missing' "$tmp/body" || fail "the record or the text"
+  grep -qx 'helper=1' "$cloud"/*-review-w-*/job && grep -qx 'helper=' "$cloud/$b/job" || fail "the marks" ;;
+waits)
+  rows; [[ -e $cloud/$b/queued ]] || fail "b does not wait"
+  FCC_LOOP_WAIT=2 ship "$b" -c t --merge; [[ $rc == 75 && ! -e $tmp/gh.log && ! -e $tmp/tested ]] && grep -q "waiting for $b, which waits for: w-a" "$tmp/out" || fail "one that waits ($rc)"
+  [[ -z $(git for-each-ref refs/heads/swarm) && $(count review) == 0 ]] || fail "something was combined"; unmerged
+  # The first one fails: the second never starts, and both are named.
+  bash "$tmp/work" "$a" failed :; ship w -c t --merge; [[ $rc == 1 ]] || fail "after a failed one ($rc)"; unmerged
+  [[ $(cat "$cloud/$b/state") == failed && ! -e $tmp/brief.$b ]] && grep -q "left out: w-a ($a): failed" "$tmp/out" && grep -q "left out: w-b ($b): failed" "$tmp/out" || fail "not named" ;;
+missing)
+  job w-a done 'echo a > a'; a=$id; job w-b done 'echo b > b'; b=$id; printf 'after=%s\ntook=%s:%s\n' "$a" "$a" "$base" >> "$cloud/$b/job"
+  ship "$b" -c t; [[ $rc == 1 ]] && grep -q "missing: w-b ($b) builds on $a" "$tmp/out" || fail "a missing one ($rc)"
+  sed -n '/## Missing/,/## Tests/p' "$tmp/body" | grep -qF "builds on \`$a\`" && grep -q 'builds on' "$tmp"/brief.*-review-* || fail "its text: $(cat "$tmp/body")"
+  ship "$b" -c t --merge; [[ $rc == 1 ]] && grep -q 'not merged: a job builds on work that is missing' "$tmp/out" && ! grep -q 'pr merge' "$tmp/gh.log" || fail "with --merge ($rc)"; unmerged
+  # Gathered meanwhile: it goes on, and nothing is paid for again.
+  "$worker" gather "$a" --no-pr -b swarm/first > "$tmp/out" 2>&1 || fail "gather"
+  ship "$b" -c t --merge; [[ $rc == 0 && -e $tmp/merged && $(count review) == 1 ]] && ! grep -q '## Missing' "$tmp/body" || fail "after it was gathered ($rc)"
+  # One that the finisher brings in is not missing.
+  rm "$tmp/merged" "$tmp/head"; bash "$tmp/main" file; job v-a done 'echo two > file'; a=$id; job v-b done 'echo c > c'
+  printf 'after=%s\ntook=%s:%s\n' "$a" "$a" "$base" >> "$cloud/$id/job"
+  ship v -c t --merge; [[ $rc == 0 && $(count finish) == 1 ]] && ! grep -q '## Missing' "$tmp/body" || fail "one that clashed ($rc)" ;;
 *) echo "no such case: $1"; exit 2 ;;
 esac
 echo "ok: $1"
