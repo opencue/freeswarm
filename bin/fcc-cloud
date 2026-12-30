@@ -22,7 +22,7 @@
 #   FCC_CLOUD_LEAN=0 start on the project's branch as before;  FCC_CLOUD_STEPS  tool calls of a lean session before it is
 #                    told to hand over (default 40, 0 = never);  FCC_CLOUD_ROUNDS  sessions of one job at most (default 3)
 #   FCC_CLOUD_MAX    decides only whether a new job starts at once; the line goes by what `max` has kept (default 15).
-#                    Jobs without a place wait as `queued`, in the order they came
+#                    Jobs without a place wait as `queued`: those that only read (reviews) first, else in the order they came
 #   FCC_CLOUD_TESTS  tests that run at a time (default 25), beside those jobs; FCC_CLOUD_TESTS_DAY  that start in a day (default 1000,
 #                    or what `test --day N` has kept); FCC_CLOUD_TEST_MODEL their model (default haiku)
 #   FCC_CLOUD_MACHINES_ALL=1  test machines: one clone may also open the last free one, which is otherwise left to others
@@ -318,10 +318,18 @@ running_jobs() {  # [test]
   done
   echo "$n"
 }
-next_job() {  # the one that has waited longest; a test does not wait here
-  local d
-  for d in "$ROOT"/*/; do [[ ! -e $d/queued || -s $d/state || ! -f $d/job || -n $(get "$(basename "$d")" kind) ]] || { basename "$d"; return 0; }; done
-  return 1
+next_job() {  # the one that has waited longest, those that only read (reviews) first: they are short, and finished work waits for them.
+  # What has waited two hours goes with them, so that it is not passed for ever. A test does not wait here.
+  local d id since other=""
+  for d in "$ROOT"/*/; do
+    id=$(basename "$d")
+    [[ ! -e $d/queued || -s $d/state || ! -f $d/job || -n $(get "$id" kind) ]] || {
+      since=$(get "$id" queued_at); since=${since:-$(get "$id" started)}
+      [[ $(get "$id" access) != read ]] && (( $(date +%s) - ${since:-0} < 7200 )) || { echo "$id"; return 0; }
+      other=${other:-$id}
+    }
+  done
+  [[ -n $other ]] && echo "$other"
 }
 
 # Cloud jobs that may run at a time. The kept number is read at every start, so it also counts for a line that already waits.
