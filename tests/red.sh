@@ -24,6 +24,7 @@ STUB
 cp -r "$bin" "$tmp/bin"; mv "$tmp/bin/fcc-worker" "$tmp/bin/fcc-worker.real"
 cat > "$tmp/bin/fcc-worker" <<'STUB'
 #!/usr/bin/env bash
+if [[ $1 == swarm && -e $FAKE/slow ]]; then touch "$FAKE/swarming"; while [[ -e $FAKE/slow ]]; do sleep .1; done; fi
 [[ $1 == test ]] || exec bash "$FAKE/bin/fcc-worker.real" "$@"
 printf '%s|' "$FCC_RED" "${FCC_CLOUD_OWN:-}" "$PWD" "$@" >> "$FAKE/asked"; echo >> "$FAKE/asked"
 while [[ -e $FAKE/hold ]]; do sleep .1; done
@@ -35,6 +36,7 @@ printf '{"hasCompletedOnboarding":true,"oauthAccount":{"accountUuid":"a"},"proje
 chmod +x "$tmp/claude" "$worker"; touch "$tmp/briefs" "$tmp/asked"
 commit() { echo "$RANDOM$RANDOM" >> file; git commit -qam "${1:-try}"; git push -q origin HEAD; }
 red() { "$worker" red "${rc:-1}" HEAD "$tmp/log" "${cmd:-pnpm test shop}" > "$tmp/out" 2> "$tmp/err" || fail "exit $?: $(cat "$tmp/err")"; [[ ! -s $tmp/out ]] || fail "output"; }
+stopped() { for _ in $(seq 100); do [[ $(cat "$tmp/jobs/.cloud/$1/state" 2>/dev/null) != stopped ]] || return 0; sleep .1; done; fail "$1 still waits"; }
 said() { grep -qF -- "$1" "$tmp/err" || fail "not said: $1: $(cat "$tmp/err")"; }
 jobs() { find "$tmp/jobs/.cloud" -mindepth 1 -maxdepth 1 -name '*-fix-*' 2>/dev/null | wc -l; }
 # The start goes on in the background: wait until it is over, then count.
@@ -182,7 +184,7 @@ touch "$tmp/hold"; begin off; a=$(asked); red; waiting $((a + 1)); "$worker" red
 echo 1 > "$tmp/jobs/.cloud/.max"; begin line; red; none $((n += 1)); mails $((m + 1))
 line=$(basename "$(ls -d "$tmp"/jobs/.cloud/*-fix-line-*)"); [[ -e $tmp/jobs/.cloud/$line/queued ]] || fail "it does not wait"
 rc=0 cmd="pnpm typecheck" red; [[ -e $tmp/jobs/.cloud/$line/queued ]] || fail "stopped by a run of something else"
-rc=0 red; said "$line is stopped"; [[ $(cat "$tmp/jobs/.cloud/$line/state") == stopped ]] || fail "it still waits"
+rc=0 red; said "$line is stopped"; stopped "$line"
 echo 99 > "$tmp/jobs/.cloud/.max"
 echo "ok: a test that passes meanwhile gets no worker, and one that waits in the line is stopped"
 
@@ -203,6 +205,12 @@ apart 'FAIL: takes 4111111111111111' 'FAIL: takes 4242424242424242'
 apart 'FAIL: gives up after 5s' 'FAIL: gives up after 10s'
 apart 'FAIL: waits 100ms' 'FAIL: waits 300ms'
 apart 'FAIL: http://localhost:80/' 'FAIL: http://localhost:443/'
+apart 'FAIL: db on localhost:15432' 'FAIL: db on localhost:16379'
+for pair in OAuth1:OAuth2 MyApp1:MyApp2 MyApp2024:MyApp2025 getURL:getAPI DbUser:DbPost getX1:getY1; do
+  apart "FAIL: /tmp/test-${pair%:*}/x" "FAIL: /tmp/test-${pair#*:}/x"
+  apart "FAILED t.py::d[/tmp/x-${pair%:*}]" "FAILED t.py::d[/tmp/x-${pair#*:}]"
+done
+apart 'FAIL: retries (100ms) twice' 'FAIL: retries (300ms) twice'
 apart 'FAIL: /tmp/test-UserCard/x' 'FAIL: /tmp/test-UserList/x'
 apart 'FAIL: /tmp/api-v1beta/x' 'FAIL: /tmp/api-v2beta/x'
 apart 'FAILED t.py::d[2024-02-29T10:00:00Z]' 'FAILED t.py::d[2023-12-31T23:59:59Z]'
@@ -219,3 +227,38 @@ sub; commit; sub; none $((n += 1)); tail -n 2 "$tmp/asked" | tr '\n' ' ' | grep 
 export FCC_CLOUD_OWN=x; cmd="pnpm test own"; echo 'FAILED sub.py::y' > "$tmp/log"; sub; commit; sub; none $((n += 1)); unset FCC_CLOUD_OWN
 [[ $(tail -n 1 "$tmp/asked") == "0||$repo/my pkg|test|-s|$began|-t|1800|pnpm test own|" ]] || fail "asked: $(tail -n 1 "$tmp/asked")"
 echo "ok: a run in a folder"
+
+# A pass while the swarm call is still going: it has no id to stop yet.
+echo 1 > "$tmp/jobs/.cloud/.max"; rm -f "$tmp/mail-to" "$tmp/mail"; n=$(jobs)
+fix() { basename "$(ls -d "$tmp"/jobs/.cloud/*-fix-"$1"-*)"; }
+claims() { grep -cF -- "\"$1\"" "$tmp/jobs/.red/book.json" || true; }
+touch "$tmp/slow"; rm -f "$tmp/swarming"; begin late; red
+for _ in $(seq 100); do [[ ! -e $tmp/swarming ]] || break; sleep .1; done; [[ -e $tmp/swarming ]] || fail "no swarm"
+rc=0 red; rm "$tmp/slow"; none $((n += 1)); late=$(fix late); stopped "$late"; mails 0; [[ $(claims "$late") == 0 ]] || fail "the claim stays"
+commit; red; said "first time"; commit; red; said "a cloud worker called"; none $((n += 1))
+echo "ok: a pass while the worker is starting stops it and gives the test back"
+
+# Red again, then passed and red once while main is asked: that is the first time, no worker.
+touch "$tmp/hold"; begin flaky; a=$(asked); red; waiting $((a + 1)); rc=0 red; red; said "first time"; rm "$tmp/hold"; none "$n"
+echo "ok: red once after a pass starts nothing"
+
+# A passing run does not wait for the stop of a worker.
+echo 0 > "$tmp/jobs/.cloud/.max"; begin busy; red; none $((n += 1)); busy=$(fix busy)
+[[ -e $tmp/jobs/.cloud/$busy/queued ]] || fail "it does not wait"
+mkdir -p "$tmp/jobs/.server"; flock -o "$tmp/jobs/.server/.asking" sleep 40 & holder=$!; sleep .3
+was=$SECONDS; rc=0 red; said "$busy is stopped"; (( SECONDS - was < 15 )) || fail "the passing run waited $((SECONDS - was)) s"
+kill "$holder"; stopped "$busy"; echo 99 > "$tmp/jobs/.cloud/.max"
+echo "ok: a passing run does not wait for the stop"
+
+# What main said is the same for a window in a folder below the main one.
+export FCC_CLOUD_OWN=x; main 1 "FAILED old.py::deep\n"; cmd="pnpm test deep"
+git checkout -q main; git checkout -qb deep-root; echo 'FAILED old.py::deep' > "$tmp/log"; commit; red; commit; red; none "$n"; a=$(asked)
+git checkout -q main; git checkout -qb deep-sub; mkdir -p "my pkg"; commit; sub; commit; sub; said "red before this branch began too"; none "$n"
+[[ $(asked) == "$a" ]] || fail "main was asked again"
+unset FCC_CLOUD_OWN cmd
+echo "ok: the folder of the caller does not make a red test of main new"
+
+# A book of another shape is no error.
+printf '{"before":{"x":5},"red":{"y":"z","w":{"time":9999999999}},"workers":[1]}' > "$tmp/jobs/.red/book.json"
+git checkout -qb shapes; commit; echo 'FAILED t.py::shape' > "$tmp/log"; red; said "first time"; commit; red; said "red again: t.py::shape"; none $((n += 1))
+echo "ok: entries of another shape are left out"
