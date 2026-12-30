@@ -172,8 +172,21 @@ loop "$id" -c x --rounds 1 < /dev/null; grep -q 'round 1/1: .* is done' "$tmp/ou
 touch "$tmp/hold"; echo 9 > "$cloud/.max"; new; soon '[[ -n $(sed -n "s/^session=//p" "$cloud/$id/job" | tail -n 1) ]]' || fail "no session to stop"
 bash "$tmp/work" "$id" part half; "$worker" stop "$id" > "$tmp/out" 2>&1 || fail "stop at work"
 fix "$id" <<< c; [[ $rc != 0 ]] && grep -q 'may still push' "$tmp/out" && [[ $(cat "$cloud/$id/state") == stopped ]] || fail "fix right after a stop at work ($rc)"
+# The minutes left are rounded up, not one more. A clock that stands still, for these calls only.
+printf '#!/bin/sh\necho 1000000\n' > "$tmp/date"; chmod +x "$tmp/date"
+for t in 900:15 61:2 60:1; do
+  echo "stopped_at=$((999100 + ${t%:*}))" >> "$cloud/$id/job"; fix "$id" <<< c; grep -q "try again in ${t#*:} minutes" "$tmp/out" || fail "${t%:*} seconds left"
+done
+rm "$tmp/date"
 echo stopped_at=1 >> "$cloud/$id/job"; fix "$id" <<< c; [[ $rc == 0 ]] || fail "fix long after a stop at work ($rc)"
 rm "$tmp/hold"
+# One that got lost while it waited in the line has no session: it can be stopped, and then fixed.
+touch "$tmp/hold"; new; soon '[[ -n $(sed -n "s/^session=//p" "$cloud/$id/job" | tail -n 1) ]]' || fail "no job that holds the place"
+held=$id; rm "$tmp/hold"; new; echo 1 > "$cloud/.max"; fix "$id" <<< a; [[ $rc == 0 ]] || fail "fix in a full line ($rc)"
+echo queued_at=1 >> "$cloud/$id/job"; "$worker" _server_refresh; [[ $(cat "$cloud/$id/state") == lost ]] || fail "not lost in the line"
+"$worker" stop "$id" > "$tmp/out" 2>&1 || fail "stop of a job lost in the line"; [[ $(cat "$cloud/$id/state") == stopped ]] || fail "lost in the line, not stopped"
+fix "$id" <<< b; [[ $rc == 0 ]] || fail "fix after lost in the line ($rc)"
+"$worker" stop "$id" > "$tmp/out" 2>&1 || fail "stop again"; "$worker" stop "$held" > "$tmp/out" 2>&1 || fail "stop the holder"; echo 9 > "$cloud/.max"
 # A last verdict in another form does not let an older line win.
 new; printf 'VERDICT: CLEAN\\n**VERDICT: BLOCKED**\nVERDICT: CLEAN\\n**VERDICT: BLOCKED**\n' > "$tmp/verdicts"; loop "$id"; [[ $rc == 96 ]] || fail "a verdict in bold ($rc)"
 echo "ok: its own exit code, a failed job, a stopped fix, a verdict in bold"
