@@ -2614,7 +2614,11 @@ server_refresh() {
     fi
     [[ $state =~ ^[a-z-]+$ ]] || continue
     since=$(server_get "$id" since) ahead=""
-    if [[ $state == queued ]]; then ahead=$(awk -F'\t' -v id="$id" -v p="$(server_place "$id")" '$2 == "queued" && $1 < id && ($4 == "cloud") == (p == "cloud") { n++ } END { print n + 0 }' <<< "$seen")
+    if [[ $state == queued ]]; then
+      # In the cloud those that only read go first.
+      ahead=$(awk -F'\t' -v id="$id" -v p="$(server_place "$id")" -v reads=" $(cd "$ROOT/.server" && grep -lx 'access=read' -- * 2>/dev/null | tr '\n' ' ')" '
+        function rank(j) { return p == "cloud" && !index(reads, " " j " ") }
+        $2 == "queued" && ($4 == "cloud") == (p == "cloud") && (rank($1) < rank(id) || rank($1) == rank(id) && $1 < id) { n++ } END { print n + 0 }' <<< "$seen")
     elif ! server_open "$state"; then since=$now
     elif [[ $secs =~ ^[0-9]{1,9}$ ]]; then since=$((now - 10#$secs)); fi
     server_put "$id" "$state" "$since" "$ahead"
