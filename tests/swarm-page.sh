@@ -54,10 +54,16 @@ sys.dont_write_bytecode = True
 load = importlib.machinery.SourceFileLoader("p", sys.argv[1]); p = importlib.util.module_from_spec(importlib.util.spec_from_loader("p", load)); load.exec_module(p)
 for text in ("api_token: Bearer QQabcdef0123456", "AWS_SECRET_ACCESS_KEY=QQalrXUtnFEMI", "SECRET_KEY=QQcretvalue", "HASZNO_BASIC=owner:QQp3rsecret", "a Bearer QQabcdef0123456",
              "Authorization: Basic QQ3duZXI6c2VjcmV0", "--password QQp3rsecret", "ghr_QQ34567890abcdefgh", "hf_QQ34567890abcdefgh", "sbp_QQ34567890abcdefgh",
-             '"password": "QQhunter2"', "https://me:QQpass@host/x", "eyJQQciOiJIUzI1NiJ9.eyJzdWIiOiIx.QQabc"):
+             '"password": "QQhunter2"', "https://me:QQpass@host/x", "eyJQQciOiJIUzI1NiJ9.eyJzdWIiOiIx.QQabc",
+             "redis://:QQsecret1@host", "**Password:** QQhunter2", "| password | QQhunter2 |", "password=abc,QQdefghij", "DB_PASSWORD=ab;QQword123456", 'password: "QQab def ghi"',
+             "pwd=QQ12345678", "Cookie: session=QQabc123", "secret key: QQabcdef", "a jelszava: QQabcdef", "password is QQhunter2", "run8 --password=QQhunter2"):
     assert "QQ" not in p.black_out(text), (text, p.black_out(text))
 for text in ("the token is read once", "a secret page for the owner", "skeleton-loading-state-is-fine", "basic information about", "haszno_market_prices"):
     assert p.black_out(text) == text, p.black_out(text)
+import time
+for text in ("secret", "secret_", "secret ", "a", "-", "ab12", "a@", "a.", "sk-", "eyJ", "://a:", "basic ", "password:", "-----BEGIN ", " ", "|", "token=\""):
+    start = time.monotonic(); p.black_out((text * p.TEXT_READ)[:p.TEXT_READ]); took = time.monotonic() - start
+    assert took < 3, (text, took)
 PY
 echo "ok: one page, its own link, a new version, no secrets"
 

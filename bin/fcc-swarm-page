@@ -26,20 +26,25 @@ ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,200}")
 GIVE_UP = 12 * 3600
 TASK_MAX, ANSWER_MAX = 1500, 8000
 PICTURE_BYTES = 560_000         # Haszno takes 900 KB a page, and base64 adds a third
+TEXT_READ = 4 * ANSWER_MAX     # cut first, so that no text is long; the page shows less, so no half key at the cut
 TEXT_BYTES = 60_000            # of all tasks and answers; the pictures get the rest of the page
+# Every pattern starts at the edge of a word and has bounded parts: a long line must not take minutes.
 SECRETS = [
-    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S),
-    re.compile(r"\b(?:(?:whsec|re|vcp|gh[oprsu]|github_pat|npm|hf|sb[ps]|dop_v1|haszno|hszn?|hk|[srp]k_(?:live|test))_|(?:sk|glpat|nvapi|xox[abprs])-|AIza)(?=[\w-]*\d)[\w-]{16,}"),
+    re.compile(r"-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----.*?(?:-----END [A-Z ]{0,40}PRIVATE KEY-----|\Z)", re.S),
+    re.compile(r"(?<![\w-])(?:(?:whsec|re|vcp|gh[oprsu]|github_pat|npm|hf|sb[ps]|dop_v1|haszno|hszn?|hk|[srp]k_(?:live|test))_|(?:sk|glpat|nvapi|xox[abprs])-|AIza)(?=[\w-]{0,80}\d)[\w-]{16,}"),
     re.compile(r"\bAKIA[A-Z0-9]{16}\b"),
-    re.compile(r"\beyJ[\w-]{8,}\.[\w-]{8,}(?:\.[\w-]+)?"),
+    re.compile(r"(?<![\w-])eyJ[\w-]{8,}\.[\w-]{8,}(?:\.[\w-]+)?"),
     re.compile(r"(?i)(?<=bearer )[\w.~+/=:-]{8,}"),
-    re.compile(r"(?i)(?<=basic )(?=[\w+/=]*[\dA-Z=])[A-Za-z0-9+/=]{12,}"),
-    re.compile(r"(?i)(?<=://)[^\s/:@]+:[^\s/@]+(?=@)"),
-    re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"),
+    re.compile(r"(?i)(?<=basic )(?=[a-z+/]{0,80}[\d=])[a-z0-9+/=]{12,}"),
+    re.compile(r"(?<=://)[^\s/:@]{0,200}:[^\s/@]{1,300}(?=@)"),
+    re.compile(r"(?<![\w.+-])[\w.+-]{1,80}@[\w-]{1,80}(?:\.[\w-]{1,40}){1,6}"),
 ]
-# NAME=value, "name": value and --name value, wherever the telling word stands in the name.
-WORD = r"(?:passw(?:or)?d|passphrase|jelsz[oó]|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credentials?|_basic|_auth)"
-NAMED = re.compile(r"(?i)([\w-]*" + WORD + r"""[\w-]*["'`]?(?:\s*[:=]\s*|\s+(?=["'`]?[^\s"'`]*\d))["'`]?)((?!•)[^\s"'`,;]{6,})""")
+# NAME=value, "name": value, | name | value | and --name value, wherever the telling word stands in the name.
+NAMED = re.compile(r"""(?ix)
+    ( (?<![\w-]) (?=[\w-]{0,60}?(?:passw(?:or)?d|passphrase|pwd|jelsz[oóa]|secret|token|cookie|api[_-]?key|access[_-]?key|private[_-]?key|credential|_basic|_auth))
+      [\w-]{3,100} (?:[ ]key)? ["'`*]{0,4}
+      (?: \s{0,9}[:=|]\s{0,9}["'`*]{0,4} | [ ]{1,4}(?:is[ ])?(?=["'`]?[^\s"'`]{0,80}\d)["'`]? ) )
+    (?!•) ( (?<=")[^"\n]{4,} | (?<=')[^'\n]{4,} | [^\s"'`|]{6,} )""")
 
 
 def black_out(text):
@@ -111,7 +116,7 @@ def read(*path):
 def asked(text):
     """The task without the rules that every worker of a swarm gets."""
     text = re.sub(r"\A(?:\s*\[(?:swarm|design) rules\]\n(?:.*\S.*\n)*\s*)+", "", text)
-    return tidy(black_out(text), TASK_MAX)
+    return tidy(black_out(text[:TEXT_READ]), TASK_MAX)
 
 
 def worker(ident, state):
@@ -132,8 +137,8 @@ def worker(ident, state):
     answer = re.sub(r"(?m)^(?:session: https://claude\.ai/\S*|\[turns=.*\]|(?:answer|patch):\s+/\S+|--- (?:cloud|server) job: .*---|PICTURE [^\n]*)\s*$", "", answer)
     answer = re.sub(r"(?m)^RESULT:\s*", "", re.sub(r"(?m)^TASK:.*\n", "", answer))
     answer = re.sub(r"\n\s*\n\s*\n+", "\n\n", answer)
-    return {"id": ident, "state": state, "name": G.clean(meta.get("name") or ident, 80), "model": G.clean(meta.get("model") or "", 40),
-            "session": meta.get("session") or "", "task": asked(task), "answer": tidy(black_out(answer), ANSWER_MAX)}
+    return {"id": ident, "state": state, "name": G.clean(black_out(meta.get("name") or ident), 80), "model": G.clean(meta.get("model") or "", 40),
+            "session": meta.get("session") or "", "task": asked(task), "answer": tidy(black_out(answer[:TEXT_READ]), ANSWER_MAX)}
 
 
 def shorten(workers):
@@ -353,14 +358,14 @@ def main():
         G.say("invalid worker ID")
         return 2
     now = states(ids) if args.no_wait else wait_for(ids)
-    session = ""
+    session = G.env_session()
     try:
         workers = [worker(i, now[i]) for i in ids]
-        session = next((w["session"] for w in workers if w["session"]), "") or G.env_session()
+        session = next((w["session"] for w in workers if w["session"]), session)
         if not any(w["task"] or w["answer"] for w in workers):
             raise ValueError(L("nincs ilyen munkás", "no such worker"))
         shorten(workers)
-        title = G.clean(args.title or L("Raj: ", "Swarm: ") + ", ".join(w["name"] for w in workers), 98)
+        title = G.clean(black_out(args.title) or L("Raj: ", "Swarm: ") + ", ".join(w["name"] for w in workers), 98)
         html, _ = page(title, workers, G.store())
         if args.file:
             with open(args.file, "w", encoding="utf-8") as f:
