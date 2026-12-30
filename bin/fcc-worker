@@ -3282,6 +3282,7 @@ cmd_help() {  # short cheatsheet; the long version is the comment at the top of 
   help_row 'retry <id> [-m claude|MODEL]' "$(t "egy befejezett worker feladatának újrafuttatása" "re-run a finished worker's task")"
   help_row 'accounts' "$(t "authmux-fiókok és a megmaradt keretük" "authmux accounts and the usage they have left")"
   help_row 'pictures [show|page]' "$(t "a felhős és böngészős képek egy helyi weboldalon" "cloud and browser pictures on one local page")"
+  help_row 'page ID...|auto on' "$(t "egy raj eredménye egy privát Haszno-oldalon, saját linkkel" "a swarm's results as one private Haszno page with its own link")"
   help_row 'diag [--auto]' "$(t "modellek állapota; --auto újrarangsorol (indításkor 15 percenként magától is)" "model health; --auto re-ranks routing (also runs every 15 min on launch)")"
   help_row 'clean [--days N]' "$(t "régi, befejezett workerek törlése" "delete old finished workers")"
   help_row 'brief [NAME]' "$(t "brief-váz egy swarm-feladathoz" "brief skeleton for a swarm task")"
@@ -3553,6 +3554,15 @@ after_swarm() {  # ID...
     ( cd -- "${hook[$store]%/scripts/after-swarm.sh}" && exec timeout -k 5 20 bash "${hook[$store]}" ${jobs[$store]} ) < /dev/null > "$log" 2>&1 || printf 'after-swarm.sh failed\n' >&2
     cat -- "$log" >&2; rm -f -- "$log"
   done
+}
+
+# The whole swarm as one private page in Haszno once it is over: only where the owner has switched it on (`page auto on`).
+swarm_page() {  # ID...
+  local id ids=()
+  for id in "$@"; do [[ -z $id ]] || ids+=("$id"); done
+  [[ -f $ROOT/.swarm-page && ${FCC_SWARM_PAGE:-1} != 0 ]] && (( ${#ids[@]} > 1 )) || return 0
+  setsid -f "$HELPERS/fcc-swarm-page" "${ids[@]}" > "$ROOT/.swarm-page.log" 2>&1 < /dev/null 6>&- 7>&- 8>&- || true
+  t "az eredményoldal a raj végén kerül fel a Hasznóba" "the page of this swarm goes to Haszno when it is over" >&2; echo >&2
 }
 
 # Mixed swarm from a task file. Every line is validated first, so a typo launches nothing.
@@ -3858,6 +3868,7 @@ ${tasks[$i]}"
   done
   exec 6>&-
   after_swarm "${ids[@]}"
+  swarm_page "${ids[@]}"
   [ "$wait_flag" = 1 ] || return "$failed"
   # -w: wait until no worker runs. "lost" (no live pid, no exit file) counts as finished,
   # except in the first 60 s, before the detached _exec has written its pid.
@@ -3912,6 +3923,7 @@ case "${1:-}" in
   diag) shift; exec "$HELPERS/fcc-diag" "$@" ;;
   accounts) shift; accounts list "$@" ;;
   pictures) shift; exec "$HELPERS/fcc-gallery" "$@" ;;
+  page) shift; exec "$HELPERS/fcc-swarm-page" "$@" ;;
   status) cmd_status ;;
   result) shift; cmd_result "$@" ;;
   log) shift; cmd_log "$@" ;;
