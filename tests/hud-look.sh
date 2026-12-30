@@ -50,9 +50,9 @@ has '✓ two'
 # What a finished worker answered stays readable for half a minute, a failure for ten.
 echo '{"type":"result","result":"\n## Fixed **the menu**.\nMore."}' >> "$tmp/two/out.json"
 touch -d '-15 seconds' "$tmp/two/exit"; out=$(hud)
-has 's ago · Fixed the menu.'
+has 'done · Fixed the menu.'
 echo '{"type":"result","result":"Now I have it all. Let me compile.\n\n**VERDICT: CLEAN**"}' >> "$tmp/two/out.json"; out=$(hud)
-has 's ago · VERDICT: CLEAN'
+has 'done · VERDICT: CLEAN'
 touch -d '-40 seconds' "$tmp/two/exit"; out=$(FCC_HUD_FORCE_ALIVE='' hud)
 hasnt 'two'
 echo 1 > "$tmp/two/exit"; touch -d '-9 minutes' "$tmp/two/exit"; out=$(FCC_HUD_FORCE_ALIVE='' hud)

@@ -2081,7 +2081,7 @@ for i, (name, model, phase, act, part, quiet, elapsed, diag, think, text, model_
           f"  {paint(fit(model, model_w).ljust(model_w), CLAUDE if model.startswith('✻') else '33' if paid else '36')}"
           f"  {paint(part.ljust(part_w), '36')}"
           + doing
-          + (f"  {paint(timer(elapsed), '2')}" if elapsed or x["done"] is None else ""))
+          + (f"  {paint(timer(elapsed), '2')}" if elapsed > 0 or x["done"] is None else ""))
     if under:
         spare -= 1
         print(paint(stem, "2") + "  " + note_cell(x, "", width - 5)[0])
