@@ -5,7 +5,7 @@ set -euo pipefail
 OLD_PATH=$PATH
 bin=$(realpath "$(dirname "$0")/../bin") worker=$(realpath "$(dirname "$0")/../bin/fcc-worker")
 tmp=$(mktemp -d)
-trap 'rm -rf -- "$tmp"' EXIT
+trap 'rm -rf -- "$tmp" 2>/dev/null || { sleep 2; rm -rf -- "$tmp"; }' EXIT   # a job that is just being looked at may still write
 export FCC_GALLERY=off; unset FCC_GALLERY_DIR FCC_HOME FCC_CLOUD_SITES
 export PATH="$tmp/bin:$(getconf PATH)" HOME=$tmp FCC_WORKER_DIR="$tmp/jobs" FCC_BIN_DIR="$bin" FCC_SESSION_ID=test FCC_SERVER_POLL=0 FCC_LANG=en FCC_SITES_DNS=off
 export GIT_CONFIG_GLOBAL="$tmp/gitconfig" FCC_CLAUDE_BIN="$tmp/bin/claude" FCC_CLOUD_ANY_REMOTE=1 FCC_CLOUD_PUMP=1 FAKE=$tmp
