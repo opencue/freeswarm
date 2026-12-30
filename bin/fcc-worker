@@ -2617,7 +2617,7 @@ server_refresh() {
     if [[ $state == queued ]]; then
       # In the cloud those that only read go first, and those that have waited two hours.
       [[ -n $first ]] || first=" $(awk -F= -v now="$now" '
-        ($1 == "since" && now - $2 >= 7200) || $0 == "access=read" { sub(".*/", "", FILENAME); print FILENAME }' "$ROOT"/.server/[0-9]* 2>/dev/null | tr '\n' ' ') "
+        ($1 == "since" && now - $2 >= 7200) || $0 == "access=read" { sub(".*/", "", FILENAME); print FILENAME }' "$ROOT"/.server/[0-9]* 2>/dev/null | tr '\n' ' ' || true) "
       ahead=$(awk -F'\t' -v id="$id" -v p="$(server_place "$id")" -v first="$first" '
         function rank(j) { return p == "cloud" && !index(first, " " j " ") }
         $2 == "queued" && ($4 == "cloud") == (p == "cloud") && (rank($1) < rank(id) || rank($1) == rank(id) && $1 < id) { n++ } END { print n + 0 }' <<< "$seen")
