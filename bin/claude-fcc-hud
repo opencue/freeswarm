@@ -1671,6 +1671,25 @@ def unusual(job, info, secs):
     return L(f"{int(times)}× a szokásos idő", f"{int(times)}× the usual time") if times >= 3 else ""
 
 
+def waits_for(job):
+    """The names of the jobs that a queued cloud job waits for (fcc-cloud keeps their ids in its record)."""
+    folder = ROOT / ".cloud"
+    record = meta(folder / job / "job")
+    if record.get("took"):
+        return ""
+    names = []
+    for before in record.get("after", "").split():
+        if not re.fullmatch(r"[0-9]{4}-[0-9]{6}-[a-z0-9][a-z0-9-]{0,30}-[0-9a-f]{4}", before):
+            continue
+        try:
+            done = (folder / before / "state").read_text().strip() == "done"
+        except (OSError, ValueError):
+            done = False
+        if not done:
+            names.append(before[12:-5])
+    return clean(", ".join(names), 80)
+
+
 def server_rows():
     """Jobs on the project's own machine: their last known state, from the records fcc-worker keeps in .server."""
     folder, now, stale = ROOT / ".server", time.time(), False
@@ -1693,7 +1712,8 @@ def server_rows():
         part = ""
         if state == "queued":
             ahead = info.get("ahead", "")
-            act = (L("⏳ sorban vár a felhőre", "⏳ waiting for the cloud") if cloud else L("⏳ sorban vár a szerveren", "⏳ queued on the server")) + (L(f" · {ahead} van előtte", f" · {ahead} before it") if ahead else "")
+            names = waits_for(record.name) if cloud else ""
+            act = L(f"⏳ sorban vár, erre: {names}", f"⏳ queued, waiting for {names}") if names else (L("⏳ sorban vár a felhőre", "⏳ waiting for the cloud") if cloud else L("⏳ sorban vár a szerveren", "⏳ queued on the server")) + (L(f" · {ahead} van előtte", f" · {ahead} before it") if ahead else "")
         elif state == "checking":
             act, part = L("a módosítás ellenőrzése", "checking the change"), part_label("check", False)
         else:

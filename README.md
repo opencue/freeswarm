@@ -339,6 +339,7 @@ Custom rules via `FCC_SWARM_RULES_FILE`.
 **OWNS overlap check** — Before any worker starts, `fcc-worker swarm` parses every `OWNS:` line,
 normalizes paths to absolute, and aborts (exit 2) if two rows own the same path or one path is a
 directory prefix of another (`a/b` vs `a/b/c.ts`). Error: `line X and line Y both own PATH`.
+Two cloud write rows may own the same path when one comes `AFTER:` the other, directly or through others.
 Writing rows sharing a DIR without an `OWNS:` line warn but continue.
 Only path-like tokens count (they contain a `/` or a `.`); write directories with a trailing slash (`src/`).
 The list ends at the first other word, so `OWNS: a.ts Add retry tests` on an inline row owns only `a.ts`.
@@ -441,6 +442,7 @@ nothing. `echo hu > ~/.fcc/gallery/lang` sets its language. Needs ImageMagick.
 | 👀 **Live HUD** | Thread-scoped Codex pane, Claude Code status line and `tmux` (`prefix + F`): model, last steps, provider 429s |
 | 💬 **Steer while it runs** | `fcc-worker msg <id\|name> "also update the tests"`, in the cloud too; `msg --swarm WORD "…"` reaches all workers called `WORD` or `WORD-…`. The HUD shows whether the text arrived (not that the model has read it) |
 | 🧺 **One pull request** | `fcc-worker gather <word>`, inside the repository, puts the finished cloud write jobs of a swarm (`WORD` or `WORD-…` of this session, or whole ids) on one new branch `swarm/WORD-MMDD-HHMM`, one commit each, and opens one pull request; it never merges. A patch that does not apply is left out whole, files changed by several jobs are named, and your working tree stays as it is. The commits are made in a temporary repository without your git settings, so nothing a job wrote runs here and they are not signed. `--partial` goes on while some still run, `--no-pr` keeps the branch here |
+| 🗺️ **A plan first** | `AFTER: name[, name]` in the task of a cloud write row: it starts by itself when those cloud write rows of the file are done, from a commit that has their changes; the window may be closed. If one of them fails or its changes do not apply, it is not started and says why; once that one is repaired (`fix`), `fcc-worker fix` sends it into the line again. The swarm command shows the plan before it starts anything: what starts, what waits, who owns which files. With a `cloud`, `server` or `any` row in the file `--plan` only shows it and starts nothing; a file with only other rows is still started by `--plan`. In an inline row `AFTER:` must be the first word of the task; a task that also has `OWNS:` goes into a file (`@FILE`). `fcc-worker gather` warns when a job is taken without the one it builds on |
 | 🔁 **Until it is good** | `fcc-worker loop ID -c "TEST"` tests the commit of a finished cloud write job and, when that is green, lets `cloud:opus` review it. A red test or `VERDICT: BLOCKED` sends the same job back to work with that report, at most `--rounds` checks (3, no more than 5). Exit 0 good, 1 limit reached, 75 no place within `FCC_LOOP_WAIT` seconds (3600), 96 no result. `fcc-worker fix ID < report` does one such step with your own report. Nothing is merged |
 | ❓ **Workers can ask** | A cloud worker that cannot go on sensibly asks and waits up to five minutes. The question stands in the HUD and in `fcc-worker questions`, and goes to the Claude window that started the job when [cue](https://github.com/opencue/cuecards) opened that window (`cue launch`; an idle window starts a turn for it). `fcc-worker answer <name> "…"` replies; without an answer the worker takes the safest reading |
 | 🪟 **Write to an open window** | `fcc-worker windows` lists the Claude windows with a mailbox of cue, `fcc-worker tell WORD "…"` writes to one of them |
@@ -569,6 +571,7 @@ codex-free-swarm hud [open|status|close]
 fcc-worker swarm --lean -f tasks.txt [-c CMD]
 fcc-worker hud [--watch|--open]       # --open: split below Codex, separate window outside Codex
 fcc-worker swarm -f tasks.txt [-t SEC] [-w]   # mixed swarm; -w waits, exit 0 only if all done
+fcc-worker swarm -f tasks.txt --plan  # with a cloud, server or any row in the file: check all, show the plan, start nothing
 fcc-worker top                     # live view, all sessions (tmux: prefix + F)
 fcc-worker status | result ID | log ID
 fcc-worker msg ID|NAME|all "text"  # steer a running worker (all: those on this computer)
