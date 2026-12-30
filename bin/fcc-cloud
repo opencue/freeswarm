@@ -1273,6 +1273,18 @@ partial() {  # ID
   (( rc == 1 ))
 }
 
+# Sites the worker could not open and that are still not allowed. Told, never added: a report is no reason to allow a site.
+cmd_blocked() {  # ID
+  known "$1"
+  local name rc left=()
+  while read -r name; do
+    rc=0; "$(dirname "$(realpath "$0")")/fcc-sites" check "$name" > /dev/null 2>&1 || rc=$?
+    (( rc != 1 )) || left+=("$name")   # 2: not the name of a public site
+  done < <(git --git-dir="$(get "$1" store)" log -1 --no-show-signature --format=%b "refs/fcc-cloud/$1" 2>/dev/null |
+    sed -nE 's/^BLOCKED: *([A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+)\.?[[:space:]]*$/\1/p' | sort -u | head -n 40)
+  (( ! ${#left[@]} )) || echo "blocked sites, look at them and allow those that the work needs: fcc-worker sites add ${left[*]}"
+}
+
 # The text comes from another machine: without control characters, which a terminal would obey.
 cmd_result() {
   known "$1"
@@ -1475,7 +1487,7 @@ cmd_clean() {
 }
 
 case ${1:-} in
-  swarm|test|max|result|fetch|fix|msg|stop|clean|usage|_pump|_state) c=$1; shift; "cmd_$c" "$@" ;;
+  swarm|test|max|result|blocked|fetch|fix|msg|stop|clean|usage|_pump|_state) c=$1; shift; "cmd_$c" "$@" ;;
   check) cmd_check ;;
   doctor) cmd_doctor ;;
   status) cmd_status ;;

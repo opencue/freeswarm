@@ -176,8 +176,19 @@ try {
     if (await page.locator(FIELD).inputValue() !== next) throw new Error('the field did not take the names, nothing was saved')
     // Some versions of the dialog confirm the part first.
     if (await press('Done')) await pause(1500)
+    // The page says only "Couldn't update environment"; the reason (a list that is too long) stands in the answer. Its message is kept, no more.
+    await page.evaluate(() => {
+      const send = window.fetch
+      window.fetch = async (...a) => {
+        const r = await send(...a)
+        if (!r.ok && /\/environments\//.test(r.url)) window.fccRefused = await r.clone().json().then((j) => j.error.message || 'HTTP ' + r.status).catch(() => 'HTTP ' + r.status)
+        return r
+      }
+    })
     if (!await until(() => press('Save changes'), 5)) throw new Error('no button Save changes, nothing was saved')
     await pause(5000)
+    const refused = await page.evaluate(() => window.fccRefused || '')
+    if (refused) throw new Error('claude.ai did not save the list: ' + refused)
     const now = await open(session)
     if (!now) throw new Error('saved, but the list could not be read back')
     const after = new Set(words(now))

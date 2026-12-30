@@ -2,6 +2,7 @@
 # The sites a cloud task names are on the allowed list before the swarm starts.
 # The browser, Claude and GitHub are fakes: no network, no account.
 set -euo pipefail
+OLD_PATH=$PATH
 bin=$(realpath "$(dirname "$0")/../bin") worker=$(realpath "$(dirname "$0")/../bin/fcc-worker")
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
@@ -90,6 +91,41 @@ seq -f 'n%g.com' 100 | xargs "$sites" add 2> /dev/null && fail "a hundred at onc
 # A text for `add` counts like a row: an address in it is not added.
 n=$(calls); echo 'see https://quoted.com/x' | "$sites" add 2> /dev/null || fail "add with a text"
 [ "$(calls)" = "$n" ] && ! grep -q quoted.com "$copy" || fail "add took an address from a text"
+
+# A task that reads the web without naming its sites is told so; one that names them, or does not read the web, is not.
+row 'Search the web for prices and cite your sources.'; swarm || fail "a warning stopped it"
+grep -q 'look reads the web but has no line SITES' "$tmp/out" || fail "no word about the missing line: $(cat "$tmp/out")"
+row 'Search the web. SITES: a.com'; swarm; ! grep -q 'no line SITES' "$tmp/out" || fail "told although it names them"
+row 'Rename the file.'; swarm; ! grep -q 'no line SITES' "$tmp/out" || fail "told although it reads no web"
+
+# A long task that writes gets a hint and still starts; one that only reads does not.
+long=$(printf 'word %.0s' $(seq 1300))
+printf 'cloud | big | %s | write | %s\n' "$repo" "$long" > "$tmp/tasks"; swarm || fail "a long task did not start: $(cat "$tmp/out")"
+grep -q 'the task big is long' "$tmp/out" || fail "no hint for a long task: $(cat "$tmp/out")"
+row "$long"; swarm; ! grep -q 'is long' "$tmp/out" || fail "a hint for a task that only reads"
+
+# What a finished worker could not open is named, without the ones that are allowed by now.
+job=$(basename "$(ls -td "$tmp"/jobs/.cloud/*-look-* | head -1)"); store=$(sed -n 's/^store=//p' "$tmp/jobs/.cloud/$job/job")
+answer=$(printf 'done\n\nBLOCKED: a.com\nBLOCKED: 10.0.0.1\nBLOCKED: example.com\nBLOCKED: stopped.org\nBLOCKED: not a site\n' | git --git-dir="$store" commit-tree "$(git rev-parse 'main^{tree}')" -p "$(git rev-parse main)")
+git --git-dir="$store" update-ref "refs/fcc-cloud/$job" "$answer"
+"$bin/fcc-cloud" blocked "$job" > "$tmp/out" || fail "blocked: exit $?"
+[ "$(cat "$tmp/out")" = "blocked sites, look at them and allow those that the work needs: fcc-worker sites add stopped.org" ] || fail "the blocked site is not named: $(cat "$tmp/out")"
+echo done > "$tmp/jobs/.cloud/$job/state"; "$worker" result "$job" > "$tmp/out" 2>&1 || true
+[ "$(grep -c 'sites add stopped.org$' "$tmp/out")" = 1 ] || fail "result does not name it once: $(cat "$tmp/out")"
+
+# The reason why claude.ai refused the list is kept, whatever the answer looks like, and the page still gets its answer.
+python3 - "$sites" > "$tmp/wrap.mjs" <<'PY'
+import re, sys
+print("const window = globalThis;")
+print("const wrap =" + re.search(r"page\.evaluate\((\(\) => \{\n\s+const send.*?\n    \})\)", open(sys.argv[1]).read(), re.S)[1])
+print("""for (const [body, want] of [['{"error":{"message":"too long"}}', 'too long'], ['{"detail":"x"}', 'HTTP 400'], ['{"error":"x"}', 'HTTP 400'], ['<html>', 'HTTP 400']]) {
+  window.fetch = async () => Object.defineProperty(new Response(body, { status: 400 }), 'url', { value: 'https://claude.ai/v1/environments/e' })
+  window.fccRefused = ''; wrap()
+  const r = await window.fetch('x')
+  if (r.status !== 400 || window.fccRefused !== want) throw new Error(body + ' gave ' + window.fccRefused)
+}""")
+PY
+if PATH=$OLD_PATH command -v node > /dev/null; then PATH=$OLD_PATH node "$tmp/wrap.mjs" || fail "the reason of a refusal"; fi
 
 # Rows that are not in the cloud ask nothing.
 printf 'SITES: elsewhere.com' | FCC_CLOUD_SITES=off "$sites" _swarm || fail "off"
