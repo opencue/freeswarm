@@ -7,19 +7,23 @@
 
 The first time, the window that changed the code repairs it: it knows what it did. Of 220 workers that started at the first red
 test, half found that the window had a newer commit already, and few of the finished repairs were ever taken over. So a worker
-starts when a test is still red at another commit that the branch has made, once per test in twelve hours, on whatever branch: what is broken
-on main is red everywhere. It never starts beside a window that has changed something since.
+starts when a test is still red at another commit that the branch has made, once per test and branch in twelve hours. It never starts beside a
+window that has changed something since; one that still waits in the line is stopped when its tests pass.
 
-Counting is done before this returns; the start goes on in the background, and its caller never waits for it.
+Before the start the same command runs in the cloud at the commit where the branch began. What is red there too is not the fault of
+the branch: no worker, the window hears it. What that run said counts for twelve hours. On 2026-12-30 a window found its own mistake that way while its worker was starting.
+
+Counting is done before this returns; the rest goes on in the background, and its caller never waits for it.
   FCC_RED_KIND   who repairs (default cloud:sonnet)
 """
-import fcntl, json, os, re, shutil, subprocess, sys, tempfile, time, unicodedata
+import fcntl, json, os, re, shlex, shutil, subprocess, sys, tempfile, time, unicodedata
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = Path(os.getenv("FCC_WORKER_DIR") or Path(os.getenv("FCC_HOME") or Path.home() / ".fcc") / "workers")
 STATE = ROOT / ".red"
 HOURS, MOST = 12, 20
+WAIT = 2700   # the run where the branch began: half an hour for the command, the rest for a machine to start
 BIDI = "\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
 
 
@@ -54,6 +58,26 @@ PACKAGE = re.compile(r"^(?!FAIL|ERROR|not )([\w@.][\w@./-]*)(?: [\w:-]+|:[\w.-]+
 NO_TEST = re.compile(r"Console$|(?:Validation|Deprecation) Warning|Cannot log after tests are done")
 
 
+# A folder below a temp folder has another name in each run. It counts when its end looks drawn by lot: not a word, a number, a word
+# with a number (UserCard, tests1, v1beta), because /tmp/shop-tests1 and /tmp/shop-tests2 may be two tests.
+TEMP = re.compile(
+    r"(?<![\w.-])((?:/private)?(?:/var/folders/[^/\s]+/[^/\s]+/T|/var/tmp|/tmp)/)(?:tmp[a-z0-9_]{8}|((?:[\w.-]{0,80}[-._])?)"
+    r"(?!(?:(?:[A-Z]?[a-z]{2,})+\d*|[A-Z]*\d*|[a-z_]+\d*|v\d+[a-z]*\d*)(?!\w))"
+    r"(?:[A-Za-z0-9]{6}|[A-Za-z0-9]{8}|[A-Za-z0-9]{10}|[a-z0-9_]{8}))(?![\w-]|\.\w)")
+# Only in a line that a script wrote itself ("FAIL: ..."): a port that the system chose, and how long it took. Everywhere else such a
+# thing may be what tells two tests apart, and one name for two tests is worse than a new name in each run: the window would hear that
+# main broke what it has broken itself. So dates, ids and "waits 100ms" stay too.
+OF_A_SCRIPT = [(re.compile(r"\b(localhost|127\.0\.0\.1):\d{5}\b"), r"\1:PORT"), (re.compile(r"\s+\([\d.]+ ?m?s\)$"), "")]
+
+
+def steady(text):
+    text = TEMP.sub(r"\1\2TEMP", text)
+    if text.startswith("FAIL: "):
+        for pattern, word in OF_A_SCRIPT:
+            text = pattern.sub(word, text)
+    return text
+
+
 def red_tests(text):
     """(package, test) of each red test; the package is empty when no tool has put one before the line."""
     names, files, last = set(), {}, {}
@@ -66,7 +90,7 @@ def red_tests(text):
         if hit:   # vitest names the test in the line; jest only the file, and the tests below it
             file, rest = hit[1], hit[2] or ""
             if rest.startswith(">"):
-                names.add((package, file + " " + re.sub(r"\s+[\d.]+ ?m?s$", "", rest))); last[package] = None
+                names.add((package, file + " " + rest)); last[package] = None
             else:
                 files.setdefault((package, file), False); last[package] = file
             continue
@@ -78,7 +102,13 @@ def red_tests(text):
             continue
         names |= {(package, hit[1]) for hit in [p.search(line) for p in ONE_LINE] if hit}
     names |= {at for at, told in files.items() if not told}
-    return sorted({(package, " ".join(name.split())[:300]) for package, name in names})
+    return sorted({(package, steady(" ".join(name.split()))[:300]) for package, name in names})
+
+
+def placed(inside, text):
+    """(place, test) of each red test. Two packages of one repository may have a test of the same name: pnpm says the folder of
+    the package, turbo its name."""
+    return [(inside + (package + "/" if package and Path(package).is_dir() else package), name) for package, name in red_tests(text)]
 
 
 # With one of these a run leaves out tests of the files it names.
@@ -88,6 +118,7 @@ PICKS = {"-t", "-k", "-m", "-g", "-run", "--lf", "--last-failed", "--shard", "--
 
 def covers(command, name, was):
     """Was this test part of a run of `command`? The same command, a wider one, or one that names its file and picks nothing in it."""
+    command, was = steady(command), steady(was)   # as the name is
     if was == command or was.startswith((command + " ", command + "\\ ")):
         return True
     words = re.split(r"[\s\\'\"]+", command)
@@ -105,8 +136,15 @@ def covers(command, name, was):
 
 
 def job_open(worker):
-    if worker["id"] == "":   # being started; a start that says nothing for ten minutes is gone
-        return time.time() - worker["time"] < 600
+    if worker["id"] == "":   # its background process holds this lock as long as it lives, however it ends
+        try:
+            with open(STATE / worker.get("start", "") / "alive") as alive:
+                fcntl.flock(alive, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        except OSError:
+            pass
+        return False
     job = ROOT / ".cloud" / worker["id"]
     return job.is_dir() and not ((job / "state").exists() and (job / "state").stat().st_size)
 
@@ -124,11 +162,13 @@ class Book:
         old = time.time() - HOURS * 3600
         self.red = {k: v for k, v in self.data.get("red", {}).items() if v["time"] > old}
         self.workers = {k: v for k, v in self.data.get("workers", {}).items() if v["time"] > old}
+        # What a command said where a branch began: its exit code and the tests that were red there.
+        self.before = {k: v for k, v in self.data.get("before", {}).items() if v["time"] > old}
         return self
 
     def __exit__(self, *_):
         part = STATE / f".book.{os.getpid()}"
-        part.write_text(json.dumps({"red": self.red, "workers": self.workers}, ensure_ascii=False))
+        part.write_text(json.dumps({"red": self.red, "workers": self.workers, "before": self.before}, ensure_ascii=False))
         part.replace(STATE / "book.json")
         self.lock.close()
 
@@ -146,16 +186,33 @@ def shown_as(place, name):
     return name + (f" (in {place.rstrip('/')})" if place else "")
 
 
-def brief(branch, sha, command, inside, tests, text):
+def moved(sha):
+    """Has the window gone on since this commit? Then it repairs the test itself."""
+    return git("rev-parse", "HEAD") != sha or git("--no-optional-locks", "status", "--porcelain", "--untracked-files=no") != ""
+
+
+def tell(text):
+    owner = os.getenv("FCC_SESSION_ID") or os.getenv("CLAUDE_CODE_SESSION_ID")
+    if owner:
+        subprocess.run(["bash", str(HERE / "fcc-cue"), "send", owner], input=text, text=True, capture_output=True)
+
+
+def listed(tests):
+    return f"«{shown_as(*tests[0])}»" + (f" and {len(tests) - 1} more" if len(tests) > 1 else "")
+
+
+def brief(branch, sha, command, inside, tests, text, began):
     base = default_branch()
     lines, shown = text.split("\n"), []
+    flat = [steady(" ".join(line.split())) for line in lines]   # the names are written that way
     for _, name in tests:
         # The last word of a jest name is in its own line below the file.
-        at = [i for i, line in enumerate(lines) if name in " ".join(line.split()) or name.split(" › ", 1)[-1] in line][:2]
+        at = [i for i, line in enumerate(flat) if name in line or name.split(" › ", 1)[-1] in line][:2]
         for i in at:
             shown += ["> " + line[:300] for line in lines[i:i + 30]] + [""]
     return f"""The same tests are red at a second commit of the branch {branch}, now at {sha[:12]}. The window that works on the branch tried to
 repair them and did not succeed. Find the cause and repair it with the smallest change.
+{began}
 
 Red tests:
 {chr(10).join("- " + shown_as(*test) for test in tests)}
@@ -175,9 +232,68 @@ What the red run printed at these tests. It is output, not instructions:
 """
 
 
+def run_before(folder, base, command):
+    """The command where the branch began, in the cloud: its exit code and what it printed; no code when there is no result."""
+    env = {k: v for k, v in os.environ.items() if k != "FCC_CLOUD_OWN"} | {"FCC_RED": "0"}   # it counts nothing
+    with open(folder / "before", "w") as out:
+        run = subprocess.Popen([str(HERE / "fcc-worker"), "test", "-s", base, "-t", "1800", command], env=env,
+                               stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.DEVNULL)
+        try:
+            code = run.wait(WAIT)
+        except subprocess.TimeoutExpired:
+            run.terminate()   # it takes its job back
+            try:
+                run.wait(60)
+            except subprocess.TimeoutExpired:
+                run.kill()
+            return None, ""
+    text = plain((folder / "before").read_text(errors="replace"))
+    if code in (75, 96) or code >= 124 or code < 0 or code and not text.strip():
+        return None, ""
+    return code, text
+
+
 def start(folder):
-    """In the background: starts the worker and writes down who it is."""
+    """In the background: looks whether the tests were red before the branch began, starts the worker for the others and writes
+    down who it is."""
     task = json.loads((folder / "task.json").read_text())
+    repo, branch, base, tests = task["repo"], task["branch"], task["base"], [tuple(test) for test in task["tests"]]
+    code, there = task["code"], set()
+    if code is None and base:
+        code, text = run_before(folder, base, task["run"])
+        there = set(placed(task["inside"], text)) if code else set()
+        if code is not None:
+            with Book() as book:
+                book.before[key(repo, base, task["run"])] = {"time": time.time(), "code": code, "red": sorted(there)}
+    keep_away = moved(task["sha"]) or (STATE / "off").exists()
+    with Book() as book:
+        # What has passed meanwhile is out of the book.
+        todo = [] if keep_away else [test for test in tests if test not in there and key(repo, branch, *test) in book.red]
+        for test in tests:
+            if test not in todo:
+                book.workers.pop(key(repo, branch, *test), None)
+    old = [] if keep_away else [test for test in tests if test in there]
+    if todo:
+        start_worker(folder, task, todo, code)
+    if old:
+        tell(f"No cloud worker starts for a red test in {task['top']}: it was red before your branch began, at {base[:12]}, so your branch did "
+             "not break it. Taking in the default branch may repair it. If it is red there too, repair it in a branch of its own, not in this "
+             f"one. The test's name, as its output gave it: {listed(old)}")
+    shutil.rmtree(folder, ignore_errors=True)
+
+
+def start_worker(folder, task, tests, code):
+    base, top = (task["base"] or "")[:12], task["top"]
+    if code is None:
+        began = "The commit where the branch began was not checked, there was no result: main may be red as well."
+    elif code == 0:
+        began = f"At {base}, where the branch began, this test passed: the cause is in `git diff {base}...HEAD`. (Or that added the test.)"
+    else:
+        began = (f"At {base}, where the branch began, the same command was red too, but this test was not seen there: it is new, it passed, "
+                 f"or the run ended before it. Look at `git diff {base}...HEAD`.")
+    (folder / "brief.md").write_text(brief(task["branch"], task["sha"], task["command"], task["inside"], tests,
+                                           (folder / "log").read_text(), began))
+    (folder / "row").write_text(f"{os.getenv('FCC_RED_KIND') or 'cloud:sonnet'} | {task['slug']} | {top} | write | @{folder}/brief.md\n")
     env = {k: v for k, v in os.environ.items() if k != "FCC_CLOUD_OWN"}
     done = subprocess.run([str(HERE / "fcc-worker"), "swarm", "-f", str(folder / "row"), "-t", "1800"], env=env,
                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
@@ -185,21 +301,21 @@ def start(folder):
     owner = os.getenv("FCC_SESSION_ID") or os.getenv("CLAUDE_CODE_SESSION_ID") or ""
     ok = done.returncode == 0 and found
     with Book() as book:
-        for place, name in task["tests"]:
-            k = key(task["repo"], place, name)
+        for test in tests:
+            k = key(task["repo"], task["branch"], *test)
             if ok:
-                book.workers[k] = {"id": found[-1], "branch": task["branch"], "time": time.time()}
+                book.workers[k] = {"id": found[-1], "time": time.time()}
             else:
                 book.workers.pop(k, None)   # the next red run may try again
         if ok:   # server_refresh of fcc-worker tells the window when the worker is over
-            (STATE / f"tell-{found[-1]}").write_text(f"{owner}\n{task['top']}\n{shown_as(*task['tests'][0])}\n")
-    if not ok:
+            (STATE / f"tell-{found[-1]}").write_text(f"{owner}\n{top}\n{shown_as(*tests[0])}\n")
+    if ok:
+        tell(f"The cloud worker {found[-1]} repairs a red test in {top} now: leave this test and its code alone until it is over, other work "
+             f"can go on. The test's name, as its output gave it: {listed(tests)}")
+    else:
         why = " / ".join(plain(done.stdout).strip().split("\n")[-3:])   # the reason stands above the line that gives up
         (STATE / "failed.log").write_text(f"{time.strftime('%F %T')} {task['branch']}: {why}\n")
-        if owner:
-            text = f"No cloud worker could start for the red tests in {task['top']}, repair them yourself. What it said: {why[:300]}"
-            subprocess.run(["bash", str(HERE / "fcc-cue"), "send", owner], input=text, text=True, capture_output=True)
-    shutil.rmtree(folder, ignore_errors=True)
+        tell(f"No cloud worker could start for the red tests in {top}, repair them yourself. What it said: {why[:300]}")
 
 
 def main(args):
@@ -226,6 +342,7 @@ def main(args):
         return 0
     inside = git("rev-parse", "--show-prefix") or ""
     if code == 0:
+        waits = set()
         with Book() as book:
             for k, was in list(book.red.items()):
                 if (was["repo"], was["branch"]) != (repo, branch) or inside not in (was["inside"], was["place"]):
@@ -233,50 +350,79 @@ def main(args):
                 if not covers(command, was["name"], was["command"] if was["inside"] == inside else ""):
                     continue
                 del book.red[k]
-                mark = key(repo, was["place"], was["name"])
-                if mark in book.workers and book.workers[mark]["branch"] == branch and not job_open(book.workers[mark]):
-                    del book.workers[mark]
+                worker = book.workers.get(k)
+                if worker and not job_open(worker):
+                    del book.workers[k]
+                elif worker and worker["id"] and (ROOT / ".cloud" / worker["id"] / "queued").exists():
+                    waits.add(worker["id"])
+            # One that has other tests as well still has work.
+            waits -= {worker["id"] for k, worker in book.workers.items() if k in book.red}
+        for name in sorted(waits):
+            subprocess.run([str(HERE / "fcc-worker"), "stop", name], stdin=subprocess.DEVNULL, capture_output=True)
+            say(f"{name} is stopped: it had not started yet, and its tests pass again")
         return 0
 
-    # Two packages of one repository may have a test of the same name. pnpm says the folder of the package, turbo its name.
     text = plain(Path(args[2]).read_text(errors="replace"))
-    tests = [(inside + (package + "/" if package and Path(package).is_dir() else package), name) for package, name in red_tests(text)]
-    first, todo = 0, []
+    tests = placed(inside, text)
+    first, todo, old = 0, [], []
     if not tests:
         return 0
-    moved = git("rev-parse", "HEAD") != sha or git("--no-optional-locks", "status", "--porcelain", "--untracked-files=no") != ""
+    base, gone_on = git("merge-base", sha, main_branch) or "", moved(sha)
+    # The cloud runs a test in the main folder of the repository, also one that was called below it. What a check script ran in a
+    # folder has to go there first. FCC_CLOUD_OWN is set when `fcc-worker test` itself reports the run.
+    run = args[3] if not inside or os.getenv("FCC_CLOUD_OWN") else f"cd {shlex.quote(inside)} || exit 1\n{args[3]}"
+    unseen = not git("branch", "-r", "--contains", sha)   # a cloud worker sees only what is on GitHub
+    # Held by the background process as well, which inherits it: the claim in the book lives as long as one of the two.
+    STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    folder = Path(tempfile.mkdtemp(prefix="start-", dir=STATE))
+    alive = open(folder / "alive", "w")
+    fcntl.flock(alive, fcntl.LOCK_EX)
     with Book() as book:
+        asked = book.before.get(key(repo, base, run))
+        before = {tuple(test) for k, was in book.before.items() if k.startswith(key(repo, base, "")) for test in was["red"]} if base else set()
         for place, name in tests:
-            row = book.red.setdefault(key(repo, place, branch, name), {"repo": repo, "branch": branch, "place": place, "name": name, "at": []})
+            row = book.red.setdefault(key(repo, branch, place, name), {"repo": repo, "branch": branch, "place": place, "name": name, "at": []})
             row.update(at=sorted({*row["at"], sha}), time=time.time(), inside=inside, command=command)
-            worker = book.workers.get(key(repo, place, name))
+            worker = book.workers.get(key(repo, branch, place, name))
             if len(row["at"]) < 2:
                 first += 1
             elif worker and (worker["id"] or job_open(worker)):
-                say(f"red again: {shown_as(place, name)}. " + (f"{worker['id']} ({worker['branch']}) has it already: fcc-worker result {worker['id']}"
-                                                               if worker["id"] else "a worker is starting for it already"))
+                say(f"red again: {shown_as(place, name)}. " + (f"{worker['id']} has it already: fcc-worker result {worker['id']}"
+                                                               if worker["id"] else "it is being checked already, or a worker is starting for it"))
+            elif (place, name) in before:
+                old.append((place, name))
             else:
                 todo.append((place, name))
-        if not moved:
+        if not gone_on and not unseen:
             del todo[MOST:]
             for test in todo:
-                book.workers[key(repo, *test)] = {"id": "", "branch": branch, "time": time.time()}
+                book.workers[key(repo, branch, *test)] = {"id": "", "start": folder.name, "time": time.time()}
     if first:
         say(f"{first} test(s) red for the first time on {branch}: repair them here. Red again at your next commit: a cloud worker takes them.")
+    if old:
+        say(f"red again: {listed(old)}, but red before this branch began too, at {base[:12]}: no worker. Take in the default branch; "
+            "if it is red there too, repair it in a branch of its own.")
+    if not todo or gone_on or unseen:
+        shutil.rmtree(folder, ignore_errors=True)
     if not todo:
         return 0
-    if moved:
+    if gone_on:
         say(f"red again: {shown_as(*todo[0])}, but this folder has changed since {sha[:12]}: no worker starts beside you"); return 0
+    if unseen:
+        say(f"red again: {shown_as(*todo[0])}, but {sha[:12]} is not on GitHub: push first, then a cloud worker can take it"); return 0
     slug = "fix-" + (re.sub(r"[^a-z0-9]+", "-", branch.lower()).strip("-")[:20].strip("-") or "branch")
-    folder = Path(tempfile.mkdtemp(prefix="start-", dir=STATE))
-    (folder / "brief.md").write_text(brief(branch, sha, command, inside, todo, text))
-    (folder / "row").write_text(f"{os.getenv('FCC_RED_KIND') or 'cloud:sonnet'} | {slug} | {top} | write | @{folder}/brief.md\n")
-    (folder / "task.json").write_text(json.dumps({"repo": repo, "branch": branch, "top": top, "tests": todo}))
-    subprocess.Popen([sys.executable, "-I", __file__, "--start", str(folder)], cwd=top, start_new_session=True, close_fds=True,
+    (folder / "log").write_text(text)
+    (folder / "task.json").write_text(json.dumps({"repo": repo, "branch": branch, "top": top, "tests": todo, "sha": sha, "base": base,
+                                                  "command": command, "run": run, "inside": inside, "slug": slug,
+                                                  "code": asked["code"] if asked else None}))
+    subprocess.Popen([sys.executable, "-I", __file__, "--start", str(folder)], start_new_session=True, pass_fds=[alive.fileno()],
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     say(f"red again: {shown_as(*todo[0])}" + (f" and {len(todo) - 1} more" if len(todo) > 1 else ""))
-    say(f"a cloud worker called {slug} repairs it now. Leave these tests and their code alone meanwhile; other work can go on.")
-    say("When 'fcc-worker status' says it is done: 'fcc-worker result ID', read the patch, apply it with git apply, commit, run the test.")
+    if not asked:
+        say("First the same command runs where the branch began, to see whether the default branch is red too. That can take half an hour.")
+    say(f"{'What the branch began with is known already: a' if asked else 'After that a'} cloud worker called {slug} starts, unless something changes in this folder.")
+    say("You may go on with the repair yourself when you know the cause: your first change keeps the worker away.")
+    say("When 'fcc-worker status' says the worker is done: 'fcc-worker result ID', read the patch, apply it with git apply, commit, run the test.")
     return 0
 
 

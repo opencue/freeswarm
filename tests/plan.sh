@@ -64,6 +64,10 @@ refused() {  # LINE WORDS
 { brief a x; brief b 'AFTER: a,\ny'; } > "$tmp/tasks"; refused 2 'without a name'
 { brief a x; brief b 'AFTER: a b\ny'; } > "$tmp/tasks"; refused 2 'no row of this file: a b'
 { brief a x; brief b 'AFTER: \033[31mz\ny'; } > "$tmp/tasks"; refused 2 'no row'; ! grep -q $'\033' "$tmp/err" || fail "a control character in the reason"
+inline() { printf 'cloud | %s | %s | write | %s\n' "$1" "$repo" "$2"; }
+{ brief a x; inline b 'OWNS: b.txt AFTER: a do it'; } > "$tmp/tasks"; refused 2 'must be the first word'
+{ brief a x; brief c x; inline b 'AFTER: a AFTER: c do it'; } > "$tmp/tasks"; refused 3 'must be the first word'
+{ brief a x; inline b 'AFTER: a do it'; } > "$tmp/tasks"; swarm --plan; [[ $rc == 0 ]] && grep -qx 'plan: waits: b after a' "$tmp/err" || fail "AFTER in an inline row ($rc)"
 echo "ok: a wrong AFTER starts nothing"
 
 # The same file twice: only when one comes after the other, also through others.
@@ -159,6 +163,58 @@ soon '[[ $(state "$c") == failed ]]' || fail "after a stopped one"
 "$worker" fix "$b" <<< again > "$tmp/out" 2>&1 || fail "fix after a stop"; work "$a" done true; soon 'began "$b"' || fail "b after its stop"; work "$b" done true
 [[ -z $(find "$cloud" -name brief.new) ]] || fail "a half brief"
 echo "ok: a conflict and a stop"
+
+# GitHub refuses the start commit: nothing of it is kept, and after some tries the job fails with the reason.
+cat > "$tmp/o/r.git/hooks/update" <<'HOOK'
+#!/usr/bin/env bash
+[[ $1 == refs/heads/fcc-cloud/*-b-???? ]] || exit 0
+[[ ! -e $FAKE/deny ]] || { echo "not today, see https://me:SECRET@x.test/why" >&2; exit 1; }
+[[ ! -e $FAKE/hold ]] || { touch "$FAKE/held"; for _ in $(seq 100); do [[ -e $FAKE/hold ]] || break; sleep .2; done; }
+HOOK
+chmod +x "$tmp/o/r.git/hooks/update"; touch "$tmp/deny"
+{ brief a x; brief b 'AFTER: a\ny'; } > "$tmp/tasks"; swarm; a=$(id a) b=$(id b)
+work "$a" done 'echo a3 > new-a'; soon '[[ -s $cloud/$b/tries ]]' || fail "no try"
+[[ -z $(state "$b") ]] && ! grep -q '^took=' "$cloud/$b/job" && ! git rev-parse -q --verify "refs/fcc-cloud/$b" > /dev/null || fail "a refused start commit is kept"
+# Its predecessor is done, but the base it will get is not there yet.
+rc=0; "$worker" loop "$b" > "$tmp/out" 2>&1 < /dev/null || rc=$?; [[ $rc == 2 ]] && grep -q 'waits for a and has not started yet' "$tmp/out" || fail "a loop before the base is known ($rc)"
+soon '[[ $(state "$b") == failed ]]' || soon '[[ $(state "$b") == failed ]]' || fail "a push that keeps failing"
+refresh; "$worker" result "$b" > "$tmp/out" 2>&1 || true
+grep -q '^not started: GitHub did not take its start commit: .*(tried 20 times)' "$tmp/out" && ! grep -q SECRET "$tmp/out" "$cloud/$b/job" || fail "the reason of a refused push"
+rm "$tmp/deny"; "$worker" fix "$b" <<< again > "$tmp/out" 2>&1 && soon 'began "$b"' || fail "b after the refusal"
+work "$b" done 'echo b3 > new-b'; soon 'ask; [[ $(state "$b") == done ]]' || fail "the end of b"
+"$worker" result "$b" > /dev/null; [[ $(grep -c '^diff' "$cloud/$b/patch") == 1 ]] || fail "the patch of b"
+echo "ok: a start commit that GitHub refuses"
+
+# A follower without its predecessor: one warning here and in the pull request, none when that one is gathered already.
+printf '#!/bin/sh\necho https://github.com/o/r/pull/1\n' > "$tmp/gh"; chmod +x "$tmp/gh"
+"$worker" gather "$b" -b swarm/alone > "$tmp/out" 2>&1 || fail "gather of b alone"
+[[ $(grep -c '^warning' "$tmp/out") == 1 ]] && grep -q "^warning: built on work .*: b builds on a ($a)" "$tmp/out" && grep -q "b.* builds on .a. (.$a.)" "$cloud/$b/pr-body.md" || fail "no warning of gather"
+"$worker" gather "$a" --no-pr -b swarm/first > "$tmp/out" 2>&1 && "$worker" gather "$b" --no-pr -b swarm/second > "$tmp/out" 2>&1 && ! grep -q '^warning' "$tmp/out" || fail "a warning for nothing"
+git branch -qD swarm/alone swarm/first swarm/second
+echo "ok: gather names a predecessor that is missing"
+
+# Stopped while its start commit is on the way: what the others did is not shown as its work.
+touch "$tmp/hold"; { brief a x; brief b 'AFTER: a\ny'; } > "$tmp/tasks"; swarm; a=$(id a) b=$(id b)
+work "$a" done 'echo a4 > new-a'; soon '[[ -e $tmp/held ]]' || fail "nothing was sent"
+"$worker" stop "$b" > "$tmp/out" 2>&1 || fail "stop while it is sent"; rm "$tmp/hold"
+soon '[[ -n $(git ls-remote origin "refs/heads/fcc-cloud/$b") ]]' || fail "the push was not over"
+sleep 1; [[ $(state "$b") == stopped ]] && ! grep -q '^took=' "$cloud/$b/job" || fail "a stopped one goes on"
+"$worker" result "$b" > "$tmp/out" 2>&1 || true
+grep -q 'no answer came back' "$tmp/out" && [[ ! -s $cloud/$b/patch ]] && ! git rev-parse -q --verify "refs/fcc-cloud/$b" > /dev/null || fail "the work of a is shown as that of b"
+rm "$tmp/o/r.git/hooks/update"
+echo "ok: a stop while the start commit is on the way"
+
+# In the line: two hours of waiting for others are no two hours in the line, and one that only reads goes before.
+echo 1 > "$cloud/.max"
+{ brief x x; brief d y; brief z 'AFTER: x\ny'; printf 'cloud | r | %s | read | q\n' "$repo"; } > "$tmp/tasks"; swarm; x=$(id x) d=$(id d) z=$(id z) r=$(id r)
+began "$x" || fail "x"; printf 'took=%s:%s\nqueued_at=%s\n' "$x" "$base" "$(date +%s)" >> "$cloud/$z/job"   # as if it could start since now
+sed -i 's/^since=.*/since=1000/' "$tmp/jobs/.server/$z"; refresh; look
+grep -q "^$r .*(0 before it)" "$tmp/status" && grep -q "^$d .*(1 before it)" "$tmp/status" && grep -q "^$z .*(2 before it)" "$tmp/status" || fail "the order of the line: $(cat "$tmp/status")"
+sed -i '/^took=/d' "$cloud/$z/job"; refresh; look; grep -q "^$z .*(waiting for: x)" "$tmp/status" || fail "z does not wait"
+sed -i 's/^queued_at=.*/queued_at=1000/' "$cloud/$z/job"   # and one that waits is never chosen, however old
+work "$x" failed true; soon 'began "$r"' && ! began "$d" || fail "the one that reads was not first"
+work "$r" done true; soon 'began "$d"' || fail "d"; work "$d" done true; soon '[[ $(state "$z") == failed ]]' || fail "z"
+echo 9 > "$cloud/.max"; echo "ok: the order of the line"
 
 # A predecessor whose session did not start: what waits for it is not sent off.
 { brief a x; brief b 'AFTER: a\ny'; } > "$tmp/tasks"; touch "$tmp/refuse"; swarm; rm "$tmp/refuse"

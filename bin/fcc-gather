@@ -93,6 +93,7 @@ place() {  # ID
 for id in "${sorted[@]}"; do place "$id"; done
 
 left=() take=() busy=0
+declare -A nothing=()   # those without a change of their own: nobody misses them
 leave() { left+=("\`$(get "$1" name | clean)\` (\`$1\`): $2"); echo "left out: $(get "$1" name | clean) ($1): $2"; }  # ID WHY
 for id in "${ids[@]}"; do
   state=$(cat "$ROOT/$id/state" 2>/dev/null)
@@ -153,7 +154,7 @@ got=()
 for id in "${take[@]}"; do
   if ! bash "$here/fcc-cloud" fetch "$id" > "$tmp/fetch" 2>&1 < /dev/null 9>&-; then
     leave "$id" "could not be fetched: $(tail -n 1 "$tmp/fetch" | clean)"
-  elif [[ ! -s $ROOT/$id/patch ]]; then leave "$id" "changed nothing"
+  elif [[ ! -s $ROOT/$id/patch ]]; then leave "$id" "changed nothing"; nothing[$id]=1
   else
     got+=("$id")
     while IFS= read -r file; do
@@ -180,7 +181,7 @@ for id in "${got[@]}"; do
     undo; leave "$id" "the patch does not apply: \`$files\`"; continue
   fi
   tree=$(own write-tree) || { undo; leave "$id" "git refused the commit"; continue; }
-  if [[ $tree == "$(own rev-parse "$tip^{tree}")" ]]; then leave "$id" "changed nothing that is not there yet"; continue; fi
+  if [[ $tree == "$(own rev-parse "$tip^{tree}")" ]]; then leave "$id" "changed nothing that is not there yet"; nothing[$id]=1; continue; fi
   # Without the report: "closes #1", @name or [skip ci] in a commit message would be obeyed.
   printf '%s\n\nJob: %s\n' "$name" "$id" > "$tmp/msg"
   commit=$(own commit-tree -p "$tip" -F "$tmp/msg" "$tree") || { undo; leave "$id" "git refused the commit"; continue; }
@@ -191,6 +192,20 @@ for id in "${got[@]}"; do
   echo "taken: $name ($id)"
 done
 (( ${#taken[@]} )) || die "nothing to take" 1
+
+# A job that was started from the changes of another one may need them: say so when they are neither here nor gathered before.
+declare -A here_now=()
+for id in "${taken[@]}"; do here_now[$id]=1; done
+missing=""
+for id in "${taken[@]}"; do
+  for before in $(get "$id" took); do
+    before=${before%%:*}; [[ $before =~ $ID && -z ${here_now[$before]:-}${nothing[$before]:-} && ! -f $ROOT/$before/gathered ]] || continue
+    named=${before:12}
+    missing+="${missing:+; }\`$(get "$id" name | clean)\` builds on \`${named%-*}\` (\`$before\`)"
+    [[ -f $ROOT/$before/job ]] || missing+=", whose record is cleaned away"
+  done
+done
+[[ -z $missing ]] || echo "warning: built on work that is not in this branch and not known to be gathered: ${missing//\`/}"
 
 # The new branch, here: only now, and only if there is none of that name yet.
 branch_here() {
@@ -207,6 +222,7 @@ fi
 body=$ROOT/${taken[0]}/pr-body.md
 { printf '## Jobs\n\n'; printf -- '- %s\n' "${lines[@]}"
   (( ! ${#shared[@]} )) || { printf '\n## Changed by several jobs\n\n'; printf -- '- %s\n' "${shared[@]}"; }
+  [[ -z $missing ]] || printf '\n## Missing\n\nBuilt on work that is not in this branch and not known to be gathered: %s\n' "$missing"
   (( ! ${#left[@]} )) || { printf '\n## Left out\n\n'; printf -- '- %s\n' "${left[@]}"; }
 } > "$tmp/body"
 # GitHub takes 65536 characters.
