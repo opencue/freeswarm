@@ -3577,6 +3577,9 @@ swarm_page() {  # ID...
 }
 
 # Mixed swarm from a task file. Every line is validated first, so a typo launches nothing.
+# Words of a task that reads the web: it should name its sites.
+WEB_WORK='(search|browse|read|look (it |them )?up|crawl|scrape)[^.]{0,40}(the web|online|internet|websites?|web pages?)|WebSearch|WebFetch|web search|(cite|with|name|public|primary|official) (the |its |your )?sources?\b|(interneten|neten|weben|weboldalak|honlapok|források)'
+
 cmd_swarm() {
   local plan=0
   local OPTIND=1 file="" timeout=900 wait_flag=0 check="" opt lean=0 takeover="" rules=1 strict_owns=0
@@ -3822,7 +3825,13 @@ cmd_swarm() {
   # A cloud worker reaches only the sites on the list of its environment: see to those its task names before it starts.
   {
     local i cloud_text=
-    for i in "${!tasks[@]}"; do [[ ${kinds[$i]} != cloud* ]] || cloud_text+=${tasks[$i]}$'\n'; done
+    for i in "${!tasks[@]}"; do
+      [[ ${kinds[$i]} == cloud* ]] || continue
+      cloud_text+=${tasks[$i]}$'\n'
+      # Most blocked sites come from tasks that never said they read the web.
+      [[ ${tasks[$i]} == *SITES:* || ${FCC_CLOUD_SITES:-} == off ]] || ! grep -qiE "$WEB_WORK" <<< "${tasks[$i]}" ||
+        printf '%s\n' "$(t "figyelem: a(z) ${names[$i]} feladat a netről olvas, de nincs benne SITES: sor; a listán nem szereplő oldalt nem éri el" "warning: the task ${names[$i]} reads the web but has no line SITES:; it cannot open a site that is not on the list")" >&2
+    done
     if [[ $cloud_text == *SITES:* || $cloud_text == *http?(s)://* ]]; then
       FCC_LANG=$(ui_lang) "$HELPERS/fcc-sites" _swarm <<< "$cloud_text" || die "$(t "a felhős munkások nem érnék el a feladat oldalait, ezért nem indult el semmi" "the cloud workers could not open the sites of their tasks, so nothing was started")"
     fi

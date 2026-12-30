@@ -91,6 +91,26 @@ seq -f 'n%g.com' 100 | xargs "$sites" add 2> /dev/null && fail "a hundred at onc
 n=$(calls); echo 'see https://quoted.com/x' | "$sites" add 2> /dev/null || fail "add with a text"
 [ "$(calls)" = "$n" ] && ! grep -q quoted.com "$copy" || fail "add took an address from a text"
 
+# A task that reads the web without naming its sites is told so; one that names them, or does not read the web, is not.
+row 'Search the web for prices and cite your sources.'; swarm || fail "a warning stopped it"
+grep -q 'look reads the web but has no line SITES' "$tmp/out" || fail "no word about the missing line: $(cat "$tmp/out")"
+row 'Search the web. SITES: a.com'; swarm; ! grep -q 'no line SITES' "$tmp/out" || fail "told although it names them"
+row 'Rename the file.'; swarm; ! grep -q 'no line SITES' "$tmp/out" || fail "told although it reads no web"
+
+# What a finished worker could not open is named, without the ones that are allowed by now.
+job=$(basename "$(ls -td "$tmp"/jobs/.cloud/*-look-* | head -1)"); store=$(sed -n 's/^store=//p' "$tmp/jobs/.cloud/$job/job")
+answer=$(printf 'done\n\nBLOCKED: a.com\nBLOCKED: stopped.org\nBLOCKED: not a site\n' | git --git-dir="$store" commit-tree "$(git rev-parse 'main^{tree}')" -p "$(git rev-parse main)")
+git --git-dir="$store" update-ref "refs/fcc-cloud/$job" "$answer"
+"$bin/fcc-cloud" result "$job" > /dev/null 2> "$tmp/err" || true
+grep -q 'sites add stopped.org$' "$tmp/err" || fail "the blocked site is not named: $(cat "$tmp/err")"
+
+# The reason why claude.ai refused the list reaches the terminal.
+python3 - "$sites" <<'PY' || fail "the script does not read the refusal"
+import sys
+s = open(sys.argv[1]).read()
+assert s.index("window.fetch = async") < s.index("press('Save changes')") < s.index("claude.ai did not save the list")
+PY
+
 # Rows that are not in the cloud ask nothing.
 printf 'SITES: elsewhere.com' | FCC_CLOUD_SITES=off "$sites" _swarm || fail "off"
 # An installed copy has the helper too.

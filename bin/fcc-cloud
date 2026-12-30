@@ -1274,6 +1274,16 @@ partial() {  # ID
 }
 
 # The text comes from another machine: without control characters, which a terminal would obey.
+# Sites the worker could not open and that are still not allowed. Told, never added: a report is no reason to allow a site.
+blocked() {
+  local names left
+  names=$(git --git-dir="$2" log -1 --no-show-signature --format=%b "refs/fcc-cloud/$1" 2>/dev/null |
+    sed -nE 's/^BLOCKED: *([A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+)\.?[[:space:]]*$/\1/p' | sort -u | head -n 40)
+  [[ -n $names ]] || return 0
+  left=$("$(dirname "$(realpath "$0")")/fcc-sites" check $names 2>/dev/null) || (( $? == 1 )) || return 0
+  [[ $left == "nothing is missing" ]] || echo "blocked sites, look at them and allow those that the work needs: fcc-worker sites add" $left >&2
+}
+
 cmd_result() {
   known "$1"
   local store; store=$(get "$1" store)
@@ -1289,6 +1299,7 @@ cmd_result() {
   [[ $(cat "$ROOT/$1/state" 2>/dev/null) != lost || -n $(get "$1" kind) ]] || ! partial "$1" ||
     printf 'partial work is on the branch fcc-cloud/%s; fetch it with: git fetch origin fcc-cloud/%s\n' "$1" "$1"
   [[ -z $(get "$1" session) ]] || echo "session: https://claude.ai/code/$(get "$1" session)"
+  blocked "$1" "$store"
   to_page "$1"   # again: a late answer, or a store that was full
 }
 
