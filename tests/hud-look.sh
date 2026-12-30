@@ -47,13 +47,13 @@ step Bash '{"command":"pnpm test"}'; has '3/4 checking'
 echo 0 > "$tmp/two/exit"; out=$(hud)
 has '2 running · 1 free, 1 Codex · 1 done'
 has '✓ two'
-# What a finished worker answered stays readable for two minutes, a failure for ten.
+# What a finished worker answered stays readable for half a minute, a failure for ten.
 echo '{"type":"result","result":"\n## Fixed **the menu**.\nMore."}' >> "$tmp/two/out.json"
-touch -d '-90 seconds' "$tmp/two/exit"; out=$(hud)
-has 'done 1m ago · Fixed the menu.'
+touch -d '-15 seconds' "$tmp/two/exit"; out=$(hud)
+has 's ago · Fixed the menu.'
 echo '{"type":"result","result":"Now I have it all. Let me compile.\n\n**VERDICT: CLEAN**"}' >> "$tmp/two/out.json"; out=$(hud)
-has 'done 1m ago · VERDICT: CLEAN'
-touch -d '-3 minutes' "$tmp/two/exit"; out=$(FCC_HUD_FORCE_ALIVE='' hud)
+has 's ago · VERDICT: CLEAN'
+touch -d '-40 seconds' "$tmp/two/exit"; out=$(FCC_HUD_FORCE_ALIVE='' hud)
 hasnt 'two'
 echo 1 > "$tmp/two/exit"; touch -d '-9 minutes' "$tmp/two/exit"; out=$(FCC_HUD_FORCE_ALIVE='' hud)
 has 'failed (exit 1) 9m ago'
@@ -83,8 +83,8 @@ has 'FCC swarm · 1 done'
 hasnt '✗'
 printf 'name=fix-1-r\n' >> "$tmp/fix-1b/meta"; out=$(hud)  # what `retry` calls it
 hasnt '✗'
-# The good retry leaves after two minutes, and does not bring the failure back.
-touch -d '-5 minutes' "$tmp/fix-1/exit"; touch -d '-130 seconds' "$tmp/fix-1b/exit"; out=$(FCC_HUD_FORCE_ALIVE='' hud)
+# The good retry leaves after half a minute, and does not bring the failure back.
+touch -d '-5 minutes' "$tmp/fix-1/exit"; touch -d '-40 seconds' "$tmp/fix-1b/exit"; out=$(FCC_HUD_FORCE_ALIVE='' hud)
 hasnt 'fix-1'; hasnt 'failed'
 touch "$tmp/fix-1/exit" "$tmp/fix-1b/exit"
 # Another task under the same name in the same folder is another job; a task may be a list.
@@ -105,15 +105,19 @@ has '✗ job-of-1'
 for i in 1 2; do worker "rev$i" $'dir=/a/shop\nname=review'; printf 'Review the branch.\nFocus %s\n' "$i" > "$tmp/rev$i/prompt.txt"; echo 1 > "$tmp/rev$i/exit"; done
 out=$(hud)
 has '3 failed · 5 done'
-# Jobs in the cloud: a good one leaves after two minutes, any other end after ten.
+# Jobs in the cloud: a good one leaves after half a minute, any other end after ten.
 rm -rf "${tmp:?}"/*; mkdir "$tmp/.server"; export FCC_HUD_FORCE_ALIVE=''
 job() { printf 'script=/x/fcc-cloud\nname=%s\nsession=s\nmodel=sonnet\nstate=%s\nsince=%s\n' "$1" "$1" "$(($(date +%s) - $2))" > "$tmp/.server/1229-120000-$1-00aa"; }
 for state in done failed lost stopped; do
-  job "$state" 100; out=$(hud); has "$state"
-  job "$state" 130; out=$(hud); if [[ $state == done ]]; then [[ -z $out ]] || { echo "a good job stays: $out"; exit 1; }; else has "$state"; fi
+  job "$state" 20; out=$(hud); has "$state"; [[ $state != done || $out != *" 0s"* ]] || { echo "a finished job shows no working time as 0s: $out"; exit 1; }
+  job "$state" 40; out=$(hud); if [[ $state == done ]]; then [[ -z $out ]] || { echo "a good job stays: $out"; exit 1; }; else has "$state"; fi
   job "$state" 610; out=$(hud); [[ -z $out ]] || { echo "$state stays: $out"; exit 1; }
   rm "$tmp/.server"/*
 done
+# A finished cloud job shows how long its last machine worked, not 0s.
+job took 10; sed -i 's/^state=.*/state=done/' "$tmp/.server"/*took*; mkdir -p "$tmp/.cloud/1229-120000-took-00aa"
+printf 'started=1\nstarted=%s\n' "$(($(sed -n 's/^since=//p' "$tmp/.server"/*took*) - 630))" > "$tmp/.cloud/1229-120000-took-00aa/job"
+out=$(hud); has '10m 30s'; rm -rf "$tmp/.server"/* "$tmp/.cloud"
 # The view of one wave keeps all it started.
 wave="7-$(($(date +%s) - 1000))"
 for i in 0 1; do worker "end$i" "hud_wave=$wave"; echo "$i" > "$tmp/end$i/exit"; touch -d '-15 minutes' "$tmp/end$i/exit"; done
