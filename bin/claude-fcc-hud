@@ -1378,7 +1378,7 @@ waves = set(wave.split("+"))
 DONE_SHOWN = max([600] + [time.time() - int(w.split("-")[1]) + 5 for w in waves if re.fullmatch(r"\d+-\d{1,12}", w)])
 def shown_for(code):
     """Seconds a finished worker keeps its row: one that did well goes soon, a failure stays to be seen."""
-    return DONE_SHOWN if wave or code != "0" else 120
+    return DONE_SHOWN if wave or code != "0" else 30
 
 
 DONE_ROWS = 3  # at most so many of them; the header counts them all
@@ -1701,13 +1701,16 @@ def server_rows():
         seen = info.get("seen", "")
         if is_open and seen.isdigit() and now - int(seen) >= 300:
             act += L(f" · {timer(now - int(seen))} óta nincs válasz", f" · no answer for {timer(now - int(seen))}")
+        # A cloud job's own record holds when its last machine started; without it a finished one shows no time.
+        started = meta(ROOT / ".cloud" / record.name / "job").get("started", "") if cloud and not is_open else ""
+        took = max(0, since - int(started)) if re.fullmatch(r"[0-9]{1,12}", started) else 0
         model = "Claude " + clean(info.get("model", "") or "sonnet", 20).capitalize() + (" · ☁️" if cloud else L(" · szerver", " · server"))
         note = notes(ROOT / ".cloud" / record.name) if cloud and is_open else {}
         if cloud and state == "running" and not note.get("ask") and not note.get("mark"):
             far = unusual(record.name, info, now - since)
             if far:
                 note["mark"] = (far, "33")
-        yield (clean(info.get("name", "") or record.name), model, "claude", [act], part, 0.0, now - since if is_open else 0, "", "", "", "", "", "",
+        yield (clean(info.get("name", "") or record.name), model, "claude", [act], part, 0.0, now - since if is_open else took, "", "", "", "", "", "",
                {**note, "id": record.name, "done": None if is_open else "0" if state == "done" else clean(state, 12), "claude": "", "short": "", "stuck": False,
                 "server": True, "waits": state == "queued", "cloud": cloud, "ago": 0 if is_open else now - since,
                 "tokens": cloud_tokens(record.name) if cloud and not is_open else ""})
@@ -2078,7 +2081,7 @@ for i, (name, model, phase, act, part, quiet, elapsed, diag, think, text, model_
           f"  {paint(fit(model, model_w).ljust(model_w), CLAUDE if model.startswith('✻') else '33' if paid else '36')}"
           f"  {paint(part.ljust(part_w), '36')}"
           + doing
-          + f"  {paint(timer(elapsed), '2')}")
+          + (f"  {paint(timer(elapsed), '2')}" if elapsed > 0 or x["done"] is None else ""))
     if under:
         spare -= 1
         print(paint(stem, "2") + "  " + note_cell(x, "", width - 5)[0])

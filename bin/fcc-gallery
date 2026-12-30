@@ -854,16 +854,17 @@ def artifact(root, found, words):
     # The new version whole and first; what it was like comes below.
     sets = pairs([[i] for i in cards])
     before, after = L("Előtte", "Before"), L("Utána", "After")
-    lone = lambda i: f'{readable(i)} ({before.lower()})' if label_of(i) == "before" else readable(i)
-    whole = "".join(shot(c[-1], c[-1]["id"], lone(c[-1])) for _, c in sets if c[-1]["id"] in data)
+    lone = lambda i, paired: readable(i, paired) + (f" ({before.lower()})" if label_of(i) == "before" else "")
+    whole = "".join(shot(c[-1], c[-1]["id"], lone(c[-1], bool(old))) for old, c in sets if c[-1]["id"] in data)
     both = [(old[-1], c[-1]) for old, c in sets if old and old[-1]["id"] + "+" in data and c[-1]["id"] + "+" in data]
     first = f'<h2>{esc(L("Az új változat", "The new version"))}</h2>' if both else ""
     body = [f'<section>{first}<div class="row">{whole}</div></section>'] if whole else []
     if both:
         body.append(f'<section><h2>{esc(L("Előtte és utána", "Before and after"))}</h2>'
-                    + "".join(f'<h3>{esc(readable(new))}</h3><div class="row">{shot(old, old["id"] + "+", before)}{shot(new, new["id"] + "+", after)}</div>'
+                    + "".join(f'<h3>{esc(readable(new, True))}</h3><div class="row">{shot(old, old["id"] + "+", before)}{shot(new, new["id"] + "+", after)}</div>'
                               for old, new in both) + "</section>")
-    left = len(every) - len({name.rstrip("+") for name in data})
+    shown = {c[-1]["id"] for _, c in sets if c[-1]["id"] in data} | {i["id"] for two in both for i in two}
+    left = len(every) - len(shown)
     if left:
         body.append(f'<p class="got">{esc(L(f"{left} kép nem fért el ezen az oldalon.", f"{left} pictures did not fit on this page."))}</p>')
     result = f'<p class="got">{esc(words["result"])}</p>' if words.get("result") else ""
@@ -968,15 +969,24 @@ def shot_key(item):
     return " ".join(subject), width, phase
 
 
-def readable(item):
-    """The title without before/after; a file name such as first-api-call-1440 as words: "First api call · computer"."""
-    title = re.sub(r"(?i)(?<![^\W_])(before|after|elotte|előtte|utana|utána)(?![^\W_])[\s_·./\-]*", "", item["title"]).strip(" _·./-")
-    if title and " " not in title and re.search(r"[-_]", title):
-        words = [w for w in re.split(r"[-_]+", title) if w and not re.fullmatch(r"\d{3,4}(px)?", w) and w.lower() not in DEVICES]
-        where = L("telefon", "phone") if shot_key(item)[1] == 0 else L("számítógép", "computer")
-        title = " ".join(words)
-        title = f"{title[:1].upper()}{title[1:]} · {where}" if title else where
-    return title
+SCREEN = re.compile(r"(320|360|375|384|390|393|402|412|414|428|430|440|768|1024|1280|1366|1440|1536|1920)(px)?")   # not every number: error-404
+
+
+def readable(item, paired=False):
+    """A title to read: a file name such as first-api-call-1440 becomes "First api call · computer".
+    Before/after goes from a file name and from the name of a pair, never from a written title."""
+    title = item["title"]
+    slug = " " not in title and bool(re.search(r"[-_]", title))
+    if paired or slug:
+        title = re.sub(r"(?i)(?<![^\W_])(before|after|elotte|előtte|utana|utána)(?![^\W_])[\s_·./\-]*", "", title).strip(" _·./-")
+    if slug:
+        words = [w for w in re.split(r"[-_]+", title) if w]
+        kept = [w for w in words if not SCREEN.fullmatch(w) and w.lower() not in DEVICES]
+        title = " ".join(kept)
+        title = title[:1].upper() + title[1:]
+        if len(kept) < len(words):
+            title = " · ".join(filter(None, (title, L("telefon", "phone") if shot_key(item)[1] == 0 else L("számítógép", "computer"))))
+    return title or L("Kép", "Picture")
 
 
 def ordered(found):
@@ -1546,7 +1556,8 @@ addEventListener('resize', () => { fit(); spy(); });
 decorate();
 setInterval(poll, 2000);
 """
-APP = hashlib.sha256((STYLE + SCRIPT).encode()).hexdigest()[:16]   # an open page with older code loads itself again
+with open(__file__, "rb") as _own:
+    APP = hashlib.sha256(_own.read()).hexdigest()[:16]   # an open page of an older version loads itself again
 
 
 def web_url(value):
@@ -1727,7 +1738,7 @@ def render(jobs, hidden, skipped, links, states, written, pages):
         """The whole new picture, or with `compare` the slider between the two, which stands further down."""
         item = card[-1]   # the newest take is on top
         taken = [before, card] if before else [card]
-        key, title = key_hash(item), (readable(item) if item["file"] else "") or item["title"]
+        key, title = key_hash(item), readable(item, bool(before)) if item["file"] else item["title"]
         ids = " ".join(i["id"] for c in taken for i in c)
         old, before = before, before if compare else None
         key = "ba" + key if compare else key

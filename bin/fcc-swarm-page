@@ -12,7 +12,7 @@
 Only the owner of the Haszno account can open the page. Keys, passwords and e-mail addresses are blacked out before the upload.
 FCC_SWARM_PAGE=0 leaves one swarm out.
 """
-import argparse, base64, hashlib, importlib.machinery, importlib.util, json, os, re, shutil, subprocess, sys, tempfile, time
+import argparse, base64, contextlib, hashlib, importlib.machinery, importlib.util, json, os, re, shutil, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.dont_write_bytecode = True
@@ -25,24 +25,28 @@ OPEN = {"queued", "running", "checking", "unknown"}
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,200}")
 GIVE_UP = 12 * 3600
 TASK_MAX, ANSWER_MAX = 1500, 8000
+PICTURE_BYTES = 560_000         # Haszno takes 900 KB a page, and base64 adds a third
 TEXT_BYTES = 60_000            # of all tasks and answers; the pictures get the rest of the page
 SECRETS = [
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S),
-    re.compile(r"\b(?:(?:whsec|re|vcp|gh[opsu]|github_pat|npm|haszno|hszn?|hk|[srp]k_(?:live|test))_|(?:sk|glpat|nvapi|xox[abprs])-|AIza)(?=[\w-]*\d)[\w-]{16,}"),
+    re.compile(r"\b(?:(?:whsec|re|vcp|gh[oprsu]|github_pat|npm|hf|sb[ps]|dop_v1|haszno|hszn?|hk|[srp]k_(?:live|test))_|(?:sk|glpat|nvapi|xox[abprs])-|AIza)(?=[\w-]*\d)[\w-]{16,}"),
     re.compile(r"\bAKIA[A-Z0-9]{16}\b"),
     re.compile(r"\beyJ[\w-]{8,}\.[\w-]{8,}(?:\.[\w-]+)?"),
-    re.compile(r"(?i)(?<=bearer )[\w.~+/=-]{12,}"),
+    re.compile(r"(?i)(?<=bearer )[\w.~+/=:-]{8,}"),
+    re.compile(r"(?i)(?<=basic )(?=[\w+/=]*[\dA-Z=])[A-Za-z0-9+/=]{12,}"),
     re.compile(r"(?i)(?<=://)[^\s/:@]+:[^\s/@]+(?=@)"),
     re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"),
 ]
-NAMED = re.compile(r"""(?i)([\w-]*(?:password|passwd|jelsz[oó]|secret|token|api[_-]?key)["']?\s*[:=]\s*["']?)([^\s"',;]{6,})""")
+# NAME=value, "name": value and --name value, wherever the telling word stands in the name.
+WORD = r"(?:passw(?:or)?d|passphrase|jelsz[oó]|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credentials?|_basic|_auth)"
+NAMED = re.compile(r"(?i)([\w-]*" + WORD + r"""[\w-]*["'`]?(?:\s*[:=]\s*|\s+(?=["'`]?[^\s"'`]*\d))["'`]?)((?!•)[^\s"'`,;]{6,})""")
 
 
 def black_out(text):
-    text = NAMED.sub(r"\1•••", str(text or ""))
-    for pattern in SECRETS:
+    text = str(text or "")
+    for pattern in SECRETS:   # first: "token: Bearer abc" must lose abc, not the word Bearer
         text = pattern.sub("•••", text)
-    return text
+    return NAMED.sub(r"\1•••", text)
 
 
 def tidy(text, limit):
@@ -106,7 +110,7 @@ def read(*path):
 
 def asked(text):
     """The task without the rules that every worker of a swarm gets."""
-    text = re.sub(r"\A\s*\[swarm rules\]\n(?:[ \t]*-.*\n|[ \t]+.*\n)*\s*", "", text)
+    text = re.sub(r"\A(?:\s*\[(?:swarm|design) rules\]\n(?:.*\S.*\n)*\s*)+", "", text)
     return tidy(black_out(text), TASK_MAX)
 
 
@@ -122,8 +126,9 @@ def worker(ident, state):
         except (OSError, subprocess.SubprocessError):
             answer = ""
     if remote:   # its pictures come with the result
-        subprocess.run([os.path.join(HERE, "fcc-gallery"), "cloud", ident, "--no-show"], stdin=subprocess.DEVNULL,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=300)
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            subprocess.run([os.path.join(HERE, "fcc-gallery"), "cloud", ident, "--no-show"], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=300)
     answer = re.sub(r"(?m)^(?:session: https://claude\.ai/\S*|\[turns=.*\]|(?:answer|patch):\s+/\S+|--- (?:cloud|server) job: .*---|PICTURE [^\n]*)\s*$", "", answer)
     answer = re.sub(r"(?m)^RESULT:\s*", "", re.sub(r"(?m)^TASK:.*\n", "", answer))
     answer = re.sub(r"\n\s*\n\s*\n+", "\n\n", answer)
@@ -168,18 +173,26 @@ document.querySelectorAll('figure button').forEach(b=>b.onclick=()=>{const i=big
 big.onclick=()=>big.close();"""
 
 
+def light(path, width, quality):
+    """One picture that cannot be read costs its place, not the page."""
+    try:
+        return G.small(path, width, quality)
+    except (ValueError, OSError):
+        return "", b""
+
+
 def pictures(root, cards):
     """{id: data address}. A few of them show which size fits, then each is converted once: a swarm brings dozens."""
     path = lambda item: os.path.join(root, "items", item["file"])
     sample = cards[::max(1, len(cards) // 4)]
     for width, quality in ((1200, 72), (900, 58), (700, 45), (560, 35)):
-        first = {i["id"]: G.small(path(i), width, quality) for i in sample}
-        if sum(len(data) for _, data in first.values()) / len(sample) * len(cards) <= G.PAGE_BYTES * 0.9:
+        first = {i["id"]: light(path(i), width, quality) for i in sample}
+        if sum(len(data) for _, data in first.values()) / len(sample) * len(cards) <= PICTURE_BYTES * 0.9:
             break
-    room, kept = G.PAGE_BYTES, {}
+    room, kept = PICTURE_BYTES, {}
     for i in cards:
-        kind, data = first.get(i["id"]) or G.small(path(i), width, quality)
-        if len(data) <= room:
+        kind, data = first.get(i["id"]) or light(path(i), width, quality)
+        if data and len(data) <= room:
             room -= len(data)
             kept[i["id"]] = f"data:image/{kind};base64,{base64.b64encode(data).decode()}"
     return kept
@@ -200,9 +213,9 @@ def page(title, workers, root):
 
     def figure(item):
         label = {"before": L("Előtte", "Before"), "after": L("Utána", "After")}.get(G.label_of(item), "")
-        says = " · ".join(filter(None, (f"<b>{esc(label)}</b>" if label else "", esc(G.readable(item)), esc(item.get("note") or ""))))
+        says = " · ".join(filter(None, (f"<b>{esc(label)}</b>" if label else "", esc(black_out(G.readable(item))), esc(black_out(item.get("note"))))))
         return (f'<figure{" class=phone" if G.is_phone(item) else ""}><figcaption>{says}</figcaption><button type="button" aria-label="{esc(L("Nagyítás", "Enlarge"))}">'
-                f'<img src="{data[item["id"]]}" width="{int(item["w"])}" height="{int(item["h"])}" alt="{esc(item["title"])}"></button></figure>')
+                f'<img src="{data[item["id"]]}" width="{int(item["w"])}" height="{int(item["h"])}" alt="{esc(black_out(item["title"]))}"></button></figure>')
 
     names = {"done": L("Kész", "Done"), "running": L("Még fut", "Still running"), "queued": L("Sorban áll", "Waiting")}
     body = []
@@ -262,9 +275,10 @@ else {
   catch { task = await createTaskSpace((name = "Haszno Artifactok " + Date.now() %% 10000)); }
 }
 let page = mine && (await task.pages()).find((p) => p.targetId === saved.tab);
-// The sign-in page carries the address of ours, encoded once more.
 const ours = (at) => { try { return decodeURIComponent(decodeURIComponent(at)).includes("ownPage=workspace/raj-"); } catch { return false; } };
 if (page && !ours(String(await page.url()))) page = null;
+// Someone may be typing on the sign-in page: it is left alone, and the new page gets its own tab.
+if (page && String(await page.url()).includes("/belepes")) page = null;
 if (!page) page = await task.newPage();
 await page.goto(url);
 console.log("FCC_SWARM_PAGE " + JSON.stringify({ space: task.spaceId, name, tab: page.targetId }));
@@ -337,21 +351,21 @@ def main():
         G.say("invalid worker ID")
         return 2
     now = states(ids) if args.no_wait else wait_for(ids)
-    workers = [worker(i, now[i]) for i in ids]
-    if not any(w["task"] or w["answer"] for w in workers):
-        G.say(L("nincs ilyen munkás", "no such worker"))
-        return 1
-    shorten(workers)
-    title = G.clean(args.title or L("Raj: ", "Swarm: ") + ", ".join(w["name"] for w in workers), 98)
-    html, _ = page(title, workers, G.store())
-    if args.file:
-        with open(args.file, "w", encoding="utf-8") as f:
-            f.write(html)
-        return 0
-    session = next((w["session"] for w in workers if w["session"]), "") or G.env_session()
+    session = ""
     try:
+        workers = [worker(i, now[i]) for i in ids]
+        session = next((w["session"] for w in workers if w["session"]), "") or G.env_session()
+        if not any(w["task"] or w["answer"] for w in workers):
+            raise ValueError(L("nincs ilyen munkás", "no such worker"))
+        shorten(workers)
+        title = G.clean(args.title or L("Raj: ", "Swarm: ") + ", ".join(w["name"] for w in workers), 98)
+        html, _ = page(title, workers, G.store())
+        if args.file:
+            with open(args.file, "w", encoding="utf-8") as f:
+                f.write(html)
+            return 0
         url = upload("raj-" + hashlib.sha256("\n".join(sorted(ids)).encode()).hexdigest()[:16], title, html)
-    except (ValueError, OSError, subprocess.TimeoutExpired) as error:
+    except Exception as error:   # it works unseen: whatever goes wrong, the window must hear of it
         why = G.clean(error, 300)
         G.say(why)
         tell(session, L("A raj kész, de az eredményoldala nem került fel a Hasznóba: ", "The swarm is over, but its page was not uploaded to Haszno: ") + why)

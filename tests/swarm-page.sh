@@ -43,11 +43,22 @@ grep -q 'ownPage=x' "$tmp/ego.js" || fail "not shown in ego-browser"
 "$here/fcc-swarm-page" 0101-000002-two 0101-000001-one > "$tmp/out" 2> "$tmp/err" || fail "second time"
 python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["revision"] == 3' "$tmp/sent.json" || fail "not a new version"
 [[ $(grep -o 'raj-[0-9a-f]*' "$tmp/haszno.log" | sort -u | wc -l) == 1 ]] || fail "another order made another page"
-grep -q '"T1"' "$tmp/ego.js" || fail "a second tab"
+grep -q '"T1"' "$tmp/ego.js" || fail "does not look for its tab"
 touch "$tmp/haszno.fail"
 ! "$here/fcc-swarm-page" 0101-000001-one > "$tmp/out" 2> "$tmp/err" || fail "a refused page is no success"
 grep -q 'no login' "$tmp/err" || fail "why it was refused"
 rm "$tmp/haszno.fail"
+python3 - "$here/fcc-swarm-page" <<'PY' || fail "a secret stays readable, or a plain word does not"
+import importlib.machinery, importlib.util, sys
+sys.dont_write_bytecode = True
+load = importlib.machinery.SourceFileLoader("p", sys.argv[1]); p = importlib.util.module_from_spec(importlib.util.spec_from_loader("p", load)); load.exec_module(p)
+for text in ("api_token: Bearer QQabcdef0123456", "AWS_SECRET_ACCESS_KEY=QQalrXUtnFEMI", "SECRET_KEY=QQcretvalue", "HASZNO_BASIC=owner:QQp3rsecret", "a Bearer QQabcdef0123456",
+             "Authorization: Basic QQ3duZXI6c2VjcmV0", "--password QQp3rsecret", "ghr_QQ34567890abcdefgh", "hf_QQ34567890abcdefgh", "sbp_QQ34567890abcdefgh",
+             '"password": "QQhunter2"', "https://me:QQpass@host/x", "eyJQQciOiJIUzI1NiJ9.eyJzdWIiOiIx.QQabc"):
+    assert "QQ" not in p.black_out(text), (text, p.black_out(text))
+for text in ("the token is read once", "a secret page for the owner", "skeleton-loading-state-is-fine", "basic information about", "haszno_market_prices"):
+    assert p.black_out(text) == text, p.black_out(text)
+PY
 echo "ok: one page, its own link, a new version, no secrets"
 
 # It waits for a worker that still runs.

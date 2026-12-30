@@ -14,6 +14,7 @@ fail() { echo "FAIL: $*"; exit 1; }
 git init -q --bare "$tmp/hub.git"
 repo=$tmp/repo; git init -q "$repo"; cd "$repo"
 echo one > file; git add -A; git commit -qm first; git remote add origin "$tmp/hub.git"; git push -q origin main; git checkout -qb Feat/Shop_chat
+printf '{"hasCompletedOnboarding":true,"oauthAccount":{"accountUuid":"a"},"projects":{"%s":{"hasTrustDialogAccepted":true}}}' "$repo" > "$tmp/.claude.json"
 cat > "$tmp/claude" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FAKE/briefs"

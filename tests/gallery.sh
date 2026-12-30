@@ -147,9 +147,9 @@ pic w1.png red; pic w2.png blue
 "$gallery" add --group w --title home --label before --note 'as it <was>' "$tmp/pics/w1.png"
 "$gallery" add --group w --title home --label after "$tmp/pics/w2.png"
 page; has 'data-role="ask">early &lt;i&gt;task&lt;/i&gt;</h2>' "the task written before the picture"
-has '<p class="note">as it &lt;was&gt;</p>' "the note"; [ "$(grep -o '<figure ' "$tmp/page" | wc -l)" = 1 ] && [ "$(grep -o 'data-ids="[^"]* [^"]*"' "$tmp/page" | wc -l)" = 1 ] \
-  || fail "before and after of one title are not one figure: $(cat "$tmp/page")"
-has 'class="shot phone ba new"' "the slider figure"; has '<img class="before"' "the before layer"; has '<img class="after"' "the after layer"
+has '<p class="note">Before: as it &lt;was&gt;</p>' "the note"; [ "$(grep -o '<figure ' "$tmp/page" | wc -l)" = 2 ] && [ "$(grep -o 'data-ids="[^"]* [^"]*"' "$tmp/page" | wc -l)" = 2 ] \
+  || fail "before and after of one title are not the new picture and one slider: $(cat "$tmp/page")"
+has 'class="shot phone ba seen"' "the slider figure"; has '<img class="before"' "the before layer"; has '<img class="after"' "the after layer"
 has '<span class="label l">Before</span>' "the label"; has 'role="slider"' "the slider"
 has 'class="state working">working' "the state"
 "$gallery" note --group w --result "$(printf 'r%.0s' $(seq 500))" --state done
@@ -186,7 +186,7 @@ page; has '<figure' "an old item"
 export FCC_GALLERY_DIR="$tmp/pairs"
 pic home-before.png red 1280x800; pic home-after.png blue 1280x500; pic cart-before.png gray 390x844
 "$gallery" add --group p "$tmp/pics/home-before.png" "$tmp/pics/home-after.png" "$tmp/pics/cart-before.png"
-page; has 'class="shot desk ba seen"' "names alone did not pair"; has '<h3>The new version</h3>' "the new version comes first"; has '<span class="cap">home</span>' "the pair's name"
+page; has 'class="shot desk ba seen"' "names alone did not pair"; has '<h3>The new version</h3>' "the new version comes first"; has '<span class="cap">Home</span>' "the pair's name"
 has '<span class="tag before">before</span>' "a lone before"; hasnt 'class="got"' "an empty result"; hasnt 'class="sess"' "one session"
 hasnt ' style=' "an inline style the policy would refuse"
 "$gallery" add --session another --group q "$tmp/pics/home-after.png"; page; has 'class="sess"' "which session"
@@ -368,7 +368,7 @@ page = sent["html"]
 assert sent["title"] == sent["task"] == "Nicer <script> letters" and "revision" not in sent, sent
 assert page.count('src="data:image/') == 4 == page.count("<img") and "<script" not in page and "http" not in page
 assert "Before" in page and "After" in page and page.count("<section>") == 2
-assert page.index("The new version") < page.index("Before and after") and page.index("<b>letter</b>") < page.index("Before and after"), "the new one first"
+assert page.index("The new version") < page.index("Before and after") and page.index("<b>Letter</b>") < page.index("Before and after"), "the new one first"
 PY
 "$gallery" publish letters > /dev/null
 grep -q '"revision": "r1"' "$tmp/sent.json" || fail "the second time is not a new version"
