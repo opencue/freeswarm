@@ -3,7 +3,7 @@
 # Each case has a world of its own; they run beside each other. `tests/ship.sh CASE` runs one.
 set -euo pipefail
 src=$(realpath "$(dirname "$0")/../bin")
-cases=(green conflict red blocked limit failed moves check nochecks guardex signal forged two)
+cases=(green conflict red blocked limit failed moves check nochecks guardex signal forged two fixed repaired nothing command closed leftover)
 if (( ! $# )); then
   out=$(mktemp -d); trap 'rm -rf -- "$out"' EXIT; bad=0
   for c in "${cases[@]}"; do
@@ -16,7 +16,7 @@ if (( ! $# )); then
 fi
 tmp=$(mktemp -d)
 trap 'sleep .3; rm -rf -- "$tmp"' EXIT
-export FCC_GALLERY=off; unset FCC_GALLERY_DIR FCC_HOME FCC_LOOP_ID FCC_LOOP_WAIT
+export FCC_GALLERY=off; unset FCC_GALLERY_DIR FCC_HOME FCC_LOOP_ID; export FCC_LOOP_WAIT=60
 export PATH="$tmp:$(getconf PATH)" HOME=$tmp FCC_WORKER_DIR="$tmp/jobs" FCC_BIN_DIR="$tmp/bin" FCC_SESSION_ID=test FCC_SERVER_POLL=0
 export GIT_CONFIG_GLOBAL="$tmp/gitconfig" FCC_CLAUDE_BIN="$tmp/claude" FCC_CLOUD_ANY_REMOTE=1 FCC_CLOUD_PUMP=1 FCC_LOOP_POLL=1 FCC_SHIP_SETTLE=0 FAKE=$tmp REAL=$src
 unset CLAUDE_CONFIG_DIR TMUX TMUX_PANE FCC_CLOUD_MODEL FCC_CLOUD_MAX FCC_CLOUD_LEAN FCC_CLOUD_STEPS FCC_CLOUD_ROUNDS CODEX_THREAD_ID
@@ -45,7 +45,8 @@ cat > "$tmp/work" <<'STUB'
 #!/usr/bin/env bash
 # ID STATE COMMAND REPORT: what a session does in its clone, from the commit its brief names
 vm=$(mktemp -d "$FAKE/vm.XXXX"); git clone -q "$FAKE/o/r.git" "$vm" && cd "$vm" || exit
-git checkout -qB "fcc-cloud/$1" "$(sed -n 's/^base=//p' "$FCC_WORKER_DIR/.cloud/$1/job")"
+git checkout -q "fcc-cloud/$1" 2>/dev/null ||   # there already: it goes on after a fix
+  git checkout -qB "fcc-cloud/$1" "$(sed -n 's/^base=//p' "$FCC_WORKER_DIR/.cloud/$1/job")"
 eval "$3"; git add -A; git commit -q --allow-empty -m work
 git commit -q --allow-empty -m "FCC-CLOUD $1 $2" -m "$4"; git push -q origin "HEAD:refs/heads/fcc-cloud/$1"
 STUB
@@ -53,11 +54,14 @@ cat > "$tmp/claude" <<'STUB'
 #!/usr/bin/env bash
 [[ $1 != -p ]] || { echo '{"ok": true}'; exit; }
 id=$(grep -oE 'worktree add -B fcc-cloud/[^ ]+' <<< "$*" | head -n 1); id=${id##*/}
+[[ -n $id ]] || id=$(basename "$(dirname "$(grep -l '^fixed=' "$FCC_WORKER_DIR"/.cloud/0101-*/job)")")   # a fix of a job made by hand
 printf '%s\n' "$*" > "$FAKE/brief.$id"
 case $id in
   *-review-*) v=$(sed -n 1p "$FAKE/verdicts"); sed -i 1d "$FAKE/verdicts"
     [[ -e $FAKE/hold-review ]] || bash "$FAKE/work" "$id" done : "$(printf '%b' "${v:-VERDICT: CLEAN}")" ;;
-  *-finish-*) [[ -e $FAKE/hold ]] || bash "$FAKE/work" "$id" done 'echo "$RANDOM" >> repaired; echo one-and-two > file' 'brought in' ;;
+  *-finish-*) [[ ! -e $FAKE/idle ]] || { bash "$FAKE/work" "$id" done : 'could not do it'; echo "View: https://claude.ai/code/session_01Fake$RANDOM?from=cli"; exit; }
+    [[ -e $FAKE/hold ]] || bash "$FAKE/work" "$id" done 'echo "$RANDOM" >> repaired; echo one-and-two > file' 'brought in' ;;
+  0101-*) bash "$FAKE/work" "$id" done "$(cat "$FAKE/fix")" 'fixed it' ;;
 esac
 echo "View: https://claude.ai/code/session_01Fake$RANDOM?from=cli"
 STUB
@@ -72,7 +76,7 @@ tip=$(git --git-dir="$hub" rev-parse -q --verify "refs/heads/$branch")
 case $what in
   list) [[ ! -e $FAKE/head ]] || echo https://github.com/o/r/pull/7 ;;
   create) echo "$branch" > "$FAKE/head"; echo https://github.com/o/r/pull/7 ;;
-  view) state=OPEN; [[ ! -e $FAKE/merged ]] || state=MERGED
+  view) state=OPEN; [[ ! -e $FAKE/closed ]] || state=CLOSED; [[ ! -e $FAKE/merged ]] || state=MERGED
     [[ ! -e $FAKE/move-late ]] || { rm "$FAKE/move-late"; bash "$FAKE/main" "late$RANDOM"; }
     printf '{"state":"%s","headRefOid":"%s","statusCheckRollup":%s}' "$state" "$tip" "$(cat "$FAKE/checks" 2>/dev/null || echo '[]')" ;;
   merge) [[ $want == "$tip" && $all == *--squash* && $all != *--admin* ]] || exit 1; echo "$want" > "$FAKE/merged" ;;
@@ -184,6 +188,41 @@ two)
   job x-a '' 'echo x > x'; git push -q origin ":refs/heads/fcc-cloud/$id"; git update-ref -d "refs/fcc-cloud/$id"
   printf 'session=s\nstarted=%s\ntime=900\n' "$(date +%s)" >> "$cloud/$id/job"
   FCC_LOOP_WAIT=2 ship x -c t; [[ $rc == 75 ]] || fail "still running ($rc)" ;;
+fixed)
+  job w-a done 'echo bad > a'; job w-b done 'echo b > b'; ship w -c t -b feat; [[ $rc == 0 ]] || fail "the first ($rc)"; old=$(head_)
+  # Fixed with the real command: what it does now is waited for, and only that is merged.
+  a=$(basename "$cloud"/0101-*-w-a-*); echo 'echo good > a' > "$tmp/fix"
+  echo 'a is bad' | "$worker" fix "$a" --again > "$tmp/out" 2>&1 || fail "the fix"
+  rm "$tmp/head"; ship w -c t -b feat --merge; [[ $rc == 0 ]] || fail "after the fix ($rc)"
+  m=$(cat "$tmp/merged"); [[ $(git show "$m:a")$(git show "$m:b") == goodb ]] || fail "old work was merged"
+  grep -q 'the jobs have changed' "$tmp/out" && grep -q "$m t" "$tmp/tested" && [[ $(cat "$tmp/head") == feat-2 && $(git rev-parse feat) == "$old" && $(count review) == 2 ]] || fail "the new combination"
+  ship w -c t -b feat --merge; [[ $rc == 0 && $(count review) == 2 && $(grep -c 'pr merge' "$tmp/gh.log") == 1 ]] || fail "once more ($rc)" ;;
+repaired)
+  job w-a done 'echo a > a'; job w-c failed 'echo half > c'; ship w -c t --merge; [[ $rc == 1 ]] || fail "a failed job ($rc)"; unmerged
+  echo 'echo whole > c' > "$tmp/fix"; echo 'finish it' | "$worker" fix "$id" > "$tmp/out" 2>&1 || fail "the fix"
+  rm "$tmp/head"; ship w -c t --merge; [[ $rc == 0 && $(git show "$(cat "$tmp/merged"):c") == whole ]] && ! grep -q 'Left out' "$tmp/body" || fail "the repaired job ($rc)" ;;
+nothing)
+  job w-a done 'echo one > file'; job w-b done 'echo two > file'; touch "$tmp/idle"
+  for i in 1 2; do
+    ship w -c t --merge; [[ $rc == 1 && $(count finish) == 1 ]] && grep -q "left out: $id" "$tmp/out" || fail "a finisher that did nothing ($rc)"; unmerged
+    sed -n '/## Left out/,/^## F/p' "$tmp/body" | grep -q "$id" && ! grep -q 'brought it in' "$tmp/body" || fail "its text: $(cat "$tmp/body")"
+  done
+  # Alone it leaves nothing to ship.
+  bash "$tmp/main" file; job v done 'echo three > file'; ship v -c t; [[ $rc == 1 ]] && grep -q 'nothing to ship' "$tmp/out" || fail "nothing at all ($rc)" ;;
+command)
+  pair; echo 127 > "$tmp/codes"; ship w -c 'npm tset' --rounds 1; [[ $rc == 1 ]] || fail "a typing error ($rc)"
+  ship w -c 'npm test' --rounds 1; [[ $rc == 0 && $(count finish) == 0 && $(tail -n 1 "$tmp/tested") == *' npm test' ]] || fail "the corrected command ($rc)" ;;
+closed)
+  pair; ship w -c t; [[ $rc == 0 ]] || fail "the first ($rc)"; touch "$tmp/closed"
+  ship w -c t; [[ $rc == 1 ]] && grep -q 'is CLOSED' "$tmp/out" && ! grep -q '^pull request:' "$tmp/out" || fail "a closed pull request ($rc)"
+  rm "$tmp/closed"; ship w -c t; [[ $rc == 0 ]] || fail "opened again ($rc)" ;;
+leftover)
+  pair; touch "$tmp/slow"; "$worker" ship w -c t > "$tmp/first" 2>&1 & one=$!
+  soon '[[ -e $tmp/testing ]]' || fail "the first"
+  name=$(git ls-remote origin 'refs/heads/fcc-cloud/ship-*' | cut -f2); kill -KILL "$one"; wait "$one" 2>/dev/null || true; rm "$tmp/slow"
+  # A commit that is no ancestor of what comes next.
+  git push -q --force origin "$(git commit-tree -m old "$base^{tree}"):$name"
+  ship w -c t; [[ $rc == 0 ]] || fail "after a kill ($rc)"; gone ;;
 *) echo "no such case: $1"; exit 2 ;;
 esac
 echo "ok: $1"

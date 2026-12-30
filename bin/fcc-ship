@@ -56,8 +56,10 @@ mkdir -p "$dir" || die "no folder $dir" 1
 word=${targets[0]}; [[ ! $word =~ $ID ]] || word=$(get "$word" name)
 label=$word
 
-vars=(branch def base sha prev round joined found clean helper helper_at helpers pushed link title)
-branch="" def="" base="" sha="" prev="" joined="" found="" clean="" helper="" helper_at="" helpers="" pushed="" link=""
+# asked: the name from -b; earlier: the branches of older combinations of these jobs; against: the -c commands a red test is of
+vars=(branch def base sha prev round joined found against clean helper helper_at helpers pushed link title asked earlier)
+branch="" def="" base="" sha="" prev="" joined="" found="" against="" clean="" helper="" helper_at="" helpers="" pushed="" link="" asked="" earlier=""
+commands=$(printf '%s\n' "${tests[@]@Q}" | sha256sum | cut -c1-64)
 save() { local v; for v in "${vars[@]}"; do printf '%s=%s\n' "$v" "${!v}"; done > "$dir/state.new" && mv -f "$dir/state.new" "$dir/state" || die "the state could not be kept in $dir" 1; }
 if [[ -f $dir/state ]]; then
   given=$title
@@ -74,24 +76,48 @@ advance() {  # COMMIT
   git update-ref "refs/heads/$branch" "$sha" "$prev" || die "$branch was changed by someone else" 1
 }
 
-if [[ ! -s $dir/tip ]] || { [[ -z $sha ]] && ! here_is > /dev/null; }; then
-  until=$((SECONDS + wait))
-  for id in "${ids[@]}"; do
-    [[ ! -s $ROOT/$id/state && -z $(get "$id" kind) ]] || continue
-    echo "waiting for $id"
+# At each start: a job that was fixed, or has ended, since it was combined must not be shipped as it was.
+until=$((SECONDS + wait)) now=""
+for id in "${ids[@]}"; do
+  state=test tip=""
+  if [[ -z $(get "$id" kind) ]]; then
+    [[ -s $ROOT/$id/state ]] || echo "waiting for $id"
     rc=0; await "$id" || rc=$?
     (( ! rc )) || die "$id: $( (( rc == 75 )) && echo "still queued or running" || echo "GitHub did not answer")" "$rc"
-  done
-  until=""
+  fi
+  now+="$id $state $tip"$'\n'
+done
+until=""
+if [[ -s $dir/tip && $now != "$(cat "$dir/jobs" 2>/dev/null)"$'\n' ]]; then
+  echo "the jobs have changed since they were combined on $branch: they are combined anew"
+  [[ -z $link ]] || echo "$link has the earlier work: close it if it is still open"
+  drop "$helper"; want=${want:-$asked}
+  earlier+=" $branch" branch="" base="" sha="" prev="" round=1 joined="" found="" against="" clean="" helper="" helper_at="" helpers="" pushed="" link=""
+  save; rm -f "$dir/tip" "$dir/green"
+fi
+
+if [[ ! -s $dir/tip ]] || { [[ -z $sha ]] && ! here_is > /dev/null; }; then
   [[ $(bash "$here/fcc-gather" --list "${targets[@]}" < /dev/null) == "$list" ]] || die "other jobs of this name were started meanwhile: start it again" 75
-  branch=${want:-swarm/$word-$(date +%m%d-%H%M)}
+  asked=$want branch=${want:-swarm/$word-$(date +%m%d-%H%M)}
+  if [[ -n $earlier ]]; then   # their names are taken, and nothing is forced over them
+    name=$branch n=2
+    while there_is=$(git ls-remote origin "refs/heads/$branch") || die "origin did not answer" 96; [[ -n $there_is ]] || here_is > /dev/null; do
+      branch=$name-$n n=$((n + 1))
+    done
+    # Only what this ship has taken itself is free again.
+    for id in "${ids[@]}"; do
+      old=$(sed -n 's/^branch=//p' "$ROOT/$id/gathered" 2>/dev/null)
+      [[ -z $old || " $earlier " != *" $old "* ]] || rm -f "$ROOT/$id/gathered"
+    done
+  fi
   def=$(git ls-remote --symref origin HEAD | sed -n 's#^ref: refs/heads/\(.*\)\tHEAD$#\1#p')
   [[ -n $def && $branch != "$def" ]] || die "no default branch, or it is the one named with -b"
   rm -f "$dir/tip"; save
+  printf '%s' "$now" > "$dir/jobs" || die "the state could not be kept in $dir" 1   # before the patches are read: later work is then seen as new
   quiet bash "$here/fcc-gather" "${targets[@]}" -b "$branch" --record "$dir"; rc=$?
   [[ -s $dir/tip ]] && here_is > /dev/null || die "the jobs could not be gathered" "$(( rc ? rc : 1 ))"
 fi
-[[ -z $want || $want == "$branch" ]] || die "these jobs are on $branch already ($dir)"
+[[ -z $want || $want == "$branch" || $want == "$asked" ]] || die "these jobs are on $branch already ($dir)"
 if [[ -z $sha ]]; then sha=$(cat "$dir/tip") base=$(cat "$dir/base"); save; fi
 # What was kept counts only for the commits that are really there.
 if [[ -n $prev && $(here_is) == "$prev" ]]; then at_rest; git update-ref "refs/heads/$branch" "$sha" "$prev"; fi
@@ -161,7 +187,12 @@ TASK
 
 # ── Steps ──
 keep() {  # a cloud session only sees what is on GitHub
+  local old
   [[ $there != "$sha" ]] || return 0
+  if [[ -z $tried ]]; then   # left by a run that was killed; the name belongs to this ship alone
+    old=$(git ls-remote "$url" "refs/heads/$temp") || die "origin did not answer" 96
+    [[ -z $old ]] || quiet timeout 30 git push -q --no-verify "$url" ":refs/heads/$temp" || die "the old $temp could not be removed" 96
+  fi
   tried=1; quiet timeout 120 git push -q --no-verify --no-follow-tags --recurse-submodules=no "$url" "$sha:refs/heads/$temp" ||
     die "the commit could not be brought to GitHub for the tests" 96
   there=$sha
@@ -197,7 +228,13 @@ finish() {  # join|repair: a session works on from the combined commit; its resu
   else line "finisher: changed nothing"; fi
   mark_job "$helper"; helpers+=" $helper" helper="" helper_at=""
   # What was found is answered: everything is looked at again, also when the commit is the same.
-  if [[ $1 == join ]]; then joined=1; else round=$((round + 1)) found="" clean=""; rm -f "$dir/green"; fi
+  if [[ $1 == join ]]; then
+    joined=1
+    if [[ -z $new ]]; then   # nothing was brought in: these jobs are left out, as gather has noted
+      bad+=("${clash[@]}") clash=()
+      printf '%s\n' "${bad[@]}" > "$dir/bad" && : > "$dir/clash" || die "the state could not be kept in $dir" 1
+    fi
+  else round=$((round + 1)) found="" clean=""; rm -f "$dir/green"; fi
   if [[ -n $new ]]; then advance "$new"; else save; fi
 }
 mark_job() { printf 'branch=%s\nlink=%s\nnext=\n' "$branch" "$link" > "$ROOT/$1/gathered"; }
@@ -221,14 +258,14 @@ check() {  # tests, then the review. Sets found when something is wrong
       printf 'TEST: %s\nexit code %s, the end of its output:\n' "${tests[${r% *}]:0:300}" "${r#* }"
       plain $((9000 / ${#red[@]})) end < "$dir/round-$round-test-$((${r% *} + 1)).log"; echo
     done > "$report"
-    found=$report; save; return
+    found=$report against=$commands; save; return
   fi
   if [[ $clean == "$sha" ]]; then line "review: CLEAN before"; return; fi
   rc=0; look "$report" || rc=$?
   (( rc != 75 )) || die "no place for a review within $wait seconds" 75
   (( ! rc )) || die "no verdict from the review of ${sha:0:12}, $report" 96
   line "review: $verdict, $report"
-  if [[ $verdict == CLEAN ]]; then clean=$sha; else found=$report; fi
+  if [[ $verdict == CLEAN ]]; then clean=$sha; else found=$report against=""; fi
   save
 }
 
@@ -253,6 +290,7 @@ pr_text() {
 fresh=0
 open_pr() {
   local now id
+  [[ -z $link ]] || still_open   # it may have been closed while the tests ran
   now=$(git ls-remote origin "refs/heads/$branch") || die "origin did not answer" 96
   now=${now%%$'\t'*}
   [[ -z $now || $now == "$sha" || $now == "$pushed" ]] || die "$branch on origin is not what this ship has pushed" 1
@@ -265,13 +303,12 @@ open_pr() {
   # GitHub takes 65536 characters.
   if (( $(wc -c < "$dir/pr-all.md") > 60000 )); then { head -c 58000 "$dir/pr-all.md" | iconv -c -f UTF-8 -t UTF-8 | sed '$d'; printf '\n(cut: too long)\n'; tail -n 5 "$dir/pr-all.md"; } > "$dir/pr-body.md"
   else cp -- "$dir/pr-all.md" "$dir/pr-body.md"; fi
-  [[ -n $title ]] || title="swarm $word: $((${#taken[@]} + ${#clash[@]})) job(s)"
   # Opened by a run that did not live to note it?
   [[ -n $link ]] || link=$(gh --repo "$repo" pr list --head "$branch" --state open --json url,isCrossRepository --jq '.[] | select(.isCrossRepository | not) | .url' 2>/dev/null < /dev/null | head -n 1)
   if [[ -n $link ]]; then
     quiet gh --repo "$repo" pr edit "${link##*/}" --body-file "$dir/pr-body.md" > /dev/null || echo "the text of the pull request could not be renewed: $dir/pr-body.md"
   else
-    quiet gh --repo "$repo" pr create --head "$branch" --base "$def" --title "$title" --body-file "$dir/pr-body.md" > "$dir/pr-link" || die "$branch is pushed, but no pull request was opened" 1
+    quiet gh --repo "$repo" pr create --head "$branch" --base "$def" --title "${title:-$auto}" --body-file "$dir/pr-body.md" > "$dir/pr-link" || die "$branch is pushed, but no pull request was opened" 1
     link=$(grep -Eo 'https://[^[:space:]]+/pull/[0-9]+' "$dir/pr-link" | tail -n 1)
   fi
   [[ $link =~ /pull/[0-9]+$ ]] || { link=""; die "gh named no pull request" 1; }
@@ -298,6 +335,11 @@ PY
   read -r pr_state pr_head checks names <<< "$all"
 }
 merged() { [[ $pr_state == MERGED ]] || return 1; [[ $pr_head == "$sha" ]] || die "$link was merged by someone else, at ${pr_head:0:12}" 1; echo "merged: $link at ${sha:0:12}"; exit 0; }
+still_open() {
+  look_pr || die "GitHub did not say how $link stands" 96
+  merged
+  [[ $pr_state == OPEN ]] || die "$link is $pr_state: open it again, or remove $dir to begin anew" 1
+}
 wait_checks() {
   local since=$SECONDS silent=0
   while :; do
@@ -329,8 +371,12 @@ bring_in() {
   into_ours "$new"; base=$main; advance "$new"
 }
 
-if [[ -n $link ]] && look_pr; then merged; fi
+[[ -z $link ]] || still_open
+# A red test speaks for its commands only, and so does the session that was to repair it.
+if [[ -n $found && -n $against && $against != "$commands" ]]; then drop "$helper"; found="" against="" helper="" helper_at=""; save; fi
 [[ -n $joined || ${#clash[@]} == 0 ]] || finish join
+[[ $sha != "$base" ]] || die "the finisher brought nothing in, there is nothing to ship; left out: ${bad[*]}" 1
+auto="swarm $word: $((${#taken[@]} + ${#clash[@]})) job(s)"
 moves=0
 while :; do
   [[ -n $found ]] || check
@@ -351,7 +397,7 @@ while :; do
     bring_in; continue
   fi
   # A message of our own: GitHub could take the text of the pull request, and in a commit "closes #1" would be obeyed.
-  quiet gh --repo "$repo" pr merge "${link##*/}" --squash --match-head-commit "$sha" --subject "${title} (#${link##*/})" \
+  quiet gh --repo "$repo" pr merge "${link##*/}" --squash --match-head-commit "$sha" --subject "${title:-$auto} (#${link##*/})" \
     --body "$(printf 'Job: %s\n' "${taken[@]}" "${clash[@]}")" > "$dir/merge" 2>&1; rc=$?
   look_pr || die "GitHub did not say whether $link is merged" 96
   merged
