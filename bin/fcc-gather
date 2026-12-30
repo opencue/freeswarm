@@ -182,7 +182,7 @@ done
 (( ${#taken[@]} )) || [[ -n $record && ${#clash[@]} != 0 ]] || die "nothing to take" 1
 
 # A job that was started from the changes of another one may need them: say so when they are neither here nor gathered before.
-# For fcc-ship the finisher brings in what clashed, so that counts as here; it looks itself, each time, at what is gathered by then.
+# For fcc-ship the finisher brings in what clashed, so that counts as here; it looks itself, each time, at what is gathered or merged by then.
 declare -A here_now=()
 built=("${taken[@]}") absent=(); [[ -z $record ]] || built+=("${clash[@]}")
 for id in "${built[@]}"; do here_now[$id]=1; done

@@ -3,7 +3,7 @@
 # Each case has a world of its own; they run beside each other. `tests/ship.sh CASE` runs one.
 set -euo pipefail
 src=$(realpath "$(dirname "$0")/../bin")
-cases=(green conflict red blocked limit failed moves check nochecks guardex signal forged two fixed repaired nothing command closed leftover skipped words target chain waits missing)
+cases=(green conflict red blocked limit failed moves check nochecks guardex signal forged two fixed repaired nothing command closed leftover skipped words target chain waits missing gathered byhand)
 if (( ! $# )); then
   out=$(mktemp -d); trap 'rm -rf -- "$out"' EXIT; bad=0
   for c in "${cases[@]}"; do
@@ -273,13 +273,44 @@ missing)
   ship "$b" -c t; [[ $rc == 1 ]] && grep -q "missing: w-b ($b) builds on $a" "$tmp/out" || fail "a missing one ($rc)"
   sed -n '/## Missing/,/## Tests/p' "$tmp/body" | grep -qF "builds on \`$a\`" && grep -q 'builds on' "$tmp"/brief.*-review-* || fail "its text: $(cat "$tmp/body")"
   ship "$b" -c t --merge; [[ $rc == 1 ]] && grep -q 'not merged: a job builds on work that is missing' "$tmp/out" && ! grep -q 'pr merge' "$tmp/gh.log" || fail "with --merge ($rc)"; unmerged
-  # Gathered meanwhile: it goes on, and nothing is paid for again.
+  # Gathered meanwhile: without a merge it goes on, and nothing is paid for again. With one that is not enough.
   "$worker" gather "$a" --no-pr -b swarm/first > "$tmp/out" 2>&1 || fail "gather"
-  ship "$b" -c t --merge; [[ $rc == 0 && -e $tmp/merged && $(count review) == 1 ]] && ! grep -q '## Missing' "$tmp/body" || fail "after it was gathered ($rc)"
+  ship "$b" -c t; [[ $rc == 0 && $(count review) == 1 ]] && ! grep -q '## Missing' "$tmp/body" || fail "after it was gathered ($rc)"
+  ship "$b" -c t --merge; [[ $rc == 1 ]] && grep -q "missing: w-b ($b) builds on $a, .*nor in main" "$tmp/out" && grep -q '## Missing' "$tmp/body" || fail "only gathered, with --merge ($rc)"; unmerged
+  # Merged by hand all the same: it is still named.
+  touch "$tmp/merged"; ship "$b" -c t --merge; [[ $rc == 1 ]] && grep -q '^merged:' "$tmp/out" && grep -q "missing: w-b ($b) builds on $a" "$tmp/out" || fail "merged by hand ($rc)"
   # One that the finisher brings in is not missing.
   rm "$tmp/merged" "$tmp/head"; bash "$tmp/main" file; job v-a done 'echo two > file'; a=$id; job v-b done 'echo c > c'
   printf 'after=%s\ntook=%s:%s\n' "$a" "$a" "$base" >> "$cloud/$id/job"
   ship v -c t --merge; [[ $rc == 0 && $(count finish) == 1 ]] && ! grep -q '## Missing' "$tmp/body" || fail "one that clashed ($rc)" ;;
+gathered)   # with --merge the work that a job builds on has to be in the default branch, however it came there
+  for how in squash merge copy; do
+    rm -f "$tmp/head" "$tmp/merged"; at=$(git ls-remote origin refs/heads/main | cut -f1)
+    job "$how-a" done "echo a > $how"; a=$id; job "$how-b" done "echo b > $how-b"; b=$id; took=$base
+    [[ $how != copy ]] || took=$(git commit-tree -p "$base" -m a "refs/fcc-cloud/$a^{tree}")   # as fcc-cloud notes it
+    printf 'after=%s\ntook=%s:%s\n' "$a" "$a" "$took" >> "$cloud/$b/job"
+    "$worker" gather "$a" --no-pr -b "swarm/$how" > "$tmp/out" 2>&1 || fail "gather"
+    ship "$b" -c t --merge; [[ $rc == 1 ]] && grep -q "missing: $how-b ($b) builds on $a" "$tmp/out" || fail "$how: only gathered ($rc)"; unmerged "$at"
+    grep -q "$how-b.*builds on .$a" "$tmp"/brief.*-review-"$how"-* || fail "$how: the brief of the review"
+    vm=$(mktemp -d "$tmp/vm.XXXX"); git clone -q "$tmp/o/r.git" "$vm"
+    case $how in
+      squash) git -C "$vm" fetch -q "$repo" "swarm/$how"; git -C "$vm" merge -q --squash FETCH_HEAD > /dev/null
+        git -C "$vm" commit -qm 'swarm (#8)' -m "* $how-a" -m "Job: $a"; echo later > "$vm/$how"; git -C "$vm" commit -qam later ;;
+      merge) git -C "$vm" fetch -q origin "fcc-cloud/$a"; git -C "$vm" merge -q --no-ff -m 'by hand' FETCH_HEAD; echo later > "$vm/$how"; git -C "$vm" commit -qam later ;;
+      copy) echo a > "$vm/$how"; git -C "$vm" add -A; git -C "$vm" commit -qm 'other words' ;;
+    esac
+    git -C "$vm" push -q origin main
+    ship "$b" -c t --merge; [[ $rc == 0 && -e $tmp/merged ]] && ! grep -q 'missing' "$tmp/out" && ! grep -q '## Missing' "$tmp/body" || fail "$how: in main ($rc)"
+    [[ $(git show "$(cat "$tmp/merged"):$how-b") == b ]] && git cat-file -e "$(cat "$tmp/merged"):$how" || fail "$how: what was merged"
+  done ;;
+byhand)   # merged by the owner: what was left out is still named
+  pair; job w-c failed 'echo c > c'
+  ship w -c t --merge; [[ $rc == 1 ]] && grep -q "left out: $id" "$tmp/out" || fail "one that failed ($rc)"; unmerged
+  touch "$tmp/merged"
+  for m in '' --merge; do
+    ship w -c t $m; [[ $rc == 1 ]] && grep -q '^merged:' "$tmp/out" && grep -q "left out: $id" "$tmp/out" || fail "merged by hand, then ship $m ($rc)"
+  done
+  ! grep -q 'pr merge' "$tmp/gh.log" || fail "merge was called" ;;
 *) echo "no such case: $1"; exit 2 ;;
 esac
 echo "ok: $1"
