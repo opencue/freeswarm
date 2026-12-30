@@ -226,9 +226,9 @@ echo "ok: cloud-max changes the line that already waits"
 # A review does not stand behind work that writes, though that came earlier.
 "$worker" clean --days 0 > /dev/null 2>&1 || true
 "$worker" cloud-max 1 > /dev/null
-FCC_CLOUD_MAX=1 "$worker" swarm -f <(printf 'cloud | busy | %s | read | q\n' "$repo") > /dev/null
-FCC_CLOUD_MAX=1 "$worker" swarm -f <(printf 'cloud | early | %s | write | q\n' "$repo") > /dev/null; sleep 1.1
-FCC_CLOUD_MAX=1 "$worker" swarm -f <(printf 'cloud | look | %s | read | q\n' "$repo") > /dev/null; "$worker" _server_refresh
+printf 'cloud | busy | %s | read | q\n' "$repo" > "$tmp/line"; FCC_CLOUD_MAX=1 "$worker" swarm -f "$tmp/line" > /dev/null
+printf 'cloud | early | %s | write | q\n' "$repo" > "$tmp/line"; FCC_CLOUD_MAX=1 "$worker" swarm -f "$tmp/line" > /dev/null; sleep 1.1
+printf 'cloud | look | %s | read | q\n' "$repo" > "$tmp/line"; FCC_CLOUD_MAX=1 "$worker" swarm -f "$tmp/line" > /dev/null; "$worker" _server_refresh
 seen ' look (0 before it)' && seen ' early (1 before it)' || fail "the order in the line: $("$worker" status)"
 "$worker" cloud-max 2 > /dev/null
 for _ in $(seq 20); do "$worker" _server_refresh; seen 'running .* look' && break; sleep .5; done
