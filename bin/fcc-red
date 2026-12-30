@@ -64,19 +64,19 @@ TEMP = re.compile(
     r"([A-Za-z0-9]{6}|[A-Za-z0-9]{8}|[A-Za-z0-9]{10}|[a-z0-9_]{8}))(?![\w-]|\.\w)")
 # Only in a line that a script wrote itself ("FAIL: ..."): a port that the system chose, and how long it took. Everywhere else such a
 # thing may be what tells two tests apart, and one name for two tests is worse than a new name in each run: the window would hear that
-# main broke what it has broken itself. So dates, ids, fixed ports and "waits 100ms" stay too.
+# main broke what it has broken itself. So dates, ids, ports below 32768 and "waits 100ms" stay too.
 OF_A_SCRIPT = [(re.compile(r"\b(localhost|127\.0\.0\.1):(\d{5})\b"), lambda m: f"{m[1]}:PORT" if int(m[2]) >= 32768 else m[0]),
                (re.compile(r"\s+\([\d.]+ ?m?s\)$"), "")]
 
 
 def drawn(part):
     """Does this end of a temp name look like mktemp's? Digits, capitals and small letters change at least twice, and it is no
-    camelCase word: getURL, DbUser, OAuth1 and MyApp2024 are words. In doubt it is one, and two names stay two tests."""
+    camelCase word: getURL, DbUser, CssSvg, OAuth1, v1rc10 and MyApp2024 are words. In doubt it is one, and two names stay two tests."""
+    if re.fullmatch(r"(?i:v)\d+[a-z]+\d*", part):
+        return False
     kinds = ["0" if c.isdigit() else "A" if c.isupper() else "a" for c in part if c.isalnum()]
     humps = re.findall(r"[A-Z]+[a-z]*|[a-z]+", part)
-    alone = sum(len(hump) == 1 for hump in humps)
-    mute = sum(not set(hump.lower()) & set("aeiouy") for hump in humps)   # one is an abbreviation, as in DbUser
-    return sum(a != b for a, b in zip(kinds, kinds[1:])) >= 2 and (alone >= 2 or mute >= 2 or alone == 1 and bool(re.search(r"\d{3}$", part)))
+    return sum(a != b for a, b in zip(kinds, kinds[1:])) >= 2 and sum(len(hump) == 1 for hump in humps) >= 2
 
 
 def temp_name(m):
@@ -400,8 +400,9 @@ def main(args):
                     del book.workers[k]
                 elif worker and worker["id"] and (ROOT / ".cloud" / worker["id"] / "queued").exists():
                     waits.add(worker["id"])
-            # One that has other tests as well still has work.
+            # One that has other tests as well still has work. The claim of the others goes: the next red may start a new one.
             waits -= {worker["id"] for k, worker in book.workers.items() if k in book.red}
+            book.workers = {k: worker for k, worker in book.workers.items() if worker["id"] not in waits}
         for name in sorted(waits):
             stop(name)
             say(f"{name} is stopped: it had not started yet, and its tests pass again")

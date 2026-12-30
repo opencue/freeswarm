@@ -186,6 +186,7 @@ line=$(basename "$(ls -d "$tmp"/jobs/.cloud/*-fix-line-*)"); [[ -e $tmp/jobs/.cl
 rc=0 cmd="pnpm typecheck" red; [[ -e $tmp/jobs/.cloud/$line/queued ]] || fail "stopped by a run of something else"
 rc=0 red; said "$line is stopped"; stopped "$line"
 echo 99 > "$tmp/jobs/.cloud/.max"
+red; said "first time"; commit; red; none $((n += 1)); mails $((m + 2))   # the stopped one keeps no claim
 echo "ok: a test that passes meanwhile gets no worker, and one that waits in the line is stopped"
 
 # A name that differs from run to run is one name; the worker still gets the lines of it.
@@ -194,7 +195,7 @@ again() {  # FIRST SECOND: is it the same test?
 git checkout -q main; git checkout -qb same-name; git commit -q --allow-empty -m same
 again 'FAIL: start: /tmp/tmp.7MbnZQ7s8p/repo cannot go' 'FAIL: start: /tmp/tmp.aaBBcc1122/repo cannot go'; said "red again: FAIL: start: /tmp/tmp.TEMP/repo cannot go"; none $((n += 1))
 briefed "> its own output $((n - 1))"; briefed '> FAIL: start: /tmp/tmp.aaBBcc1122/repo cannot go'
-again 'FAIL: b /var/folders/x1/y2z/T/shop-AbC123/f localhost:41233 (0.3s)' 'FAIL: b /var/folders/x1/y2z/T/shop-9zQ1xy/f localhost:39999 (12ms)'; said "red again"; none $((n += 1))
+again 'FAIL: b /var/folders/x1/y2z/T/shop-aB3xK9/f localhost:41233 (0.3s)' 'FAIL: b /var/folders/x1/y2z/T/shop-9zQ1xy/f localhost:39999 (12ms)'; said "red again"; none $((n += 1))
 apart() { again "$@"; said "first time"; none "$n"; }
 apart 'not ok 1 - handles 404' 'not ok 1 - handles 500'
 apart 'FAILED t.py::test_p[a b] - x' 'FAILED t.py::test_p[a c] - x'
@@ -206,7 +207,7 @@ apart 'FAIL: gives up after 5s' 'FAIL: gives up after 10s'
 apart 'FAIL: waits 100ms' 'FAIL: waits 300ms'
 apart 'FAIL: http://localhost:80/' 'FAIL: http://localhost:443/'
 apart 'FAIL: db on localhost:15432' 'FAIL: db on localhost:16379'
-for pair in OAuth1:OAuth2 MyApp1:MyApp2 MyApp2024:MyApp2025 getURL:getAPI DbUser:DbPost getX1:getY1; do
+for pair in v1rc10:v1rc11 v1b100:v1b200 CssSvg:CssXml HtmlCss2:HtmlCss3 caseA100:caseA200 OAuth1:OAuth2 MyApp1:MyApp2 MyApp2024:MyApp2025 getURL:getAPI DbUser:DbPost getX1:getY1; do
   apart "FAIL: /tmp/test-${pair%:*}/x" "FAIL: /tmp/test-${pair#*:}/x"
   apart "FAILED t.py::d[/tmp/x-${pair%:*}]" "FAILED t.py::d[/tmp/x-${pair#*:}]"
 done
