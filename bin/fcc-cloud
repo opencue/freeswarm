@@ -305,13 +305,16 @@ stack() (  # ID
   flock 9
   # Stopped meanwhile, or stopped and sent into the line again: then with new findings, so the next look makes it anew.
   waiting "$id" && [[ $(get "$id" queued_at) == "$asked" ]] || { rm -f "$dir/brief.new"; exit 0; }
-  { mv -f "$dir/brief.new" "$dir/brief" && printf 'base=%s\ntook=%s\nqueued_at=%s\n' "$tip" "$took" "$since" >> "$dir/job" &&
-    git --git-dir="$store" update-ref "refs/fcc-cloud/$id" "$tip" && rm -f "$dir/tries"; } || { echo "its record could not be written"; exit 75; }
+  # The record comes last: from then on the job waits no more. Without it the ref must not stay.
+  { mv -f "$dir/brief.new" "$dir/brief" && git --git-dir="$store" update-ref "refs/fcc-cloud/$id" "$tip" &&
+    { printf 'base=%s\ntook=%s\nqueued_at=%s\n' "$tip" "$took" "$since" >> "$dir/job" || { git --git-dir="$store" update-ref -d "refs/fcc-cloud/$id"; false; }; } &&
+    rm -f "$dir/tries"; } || { echo "its record could not be written"; exit 75; }
 ) 2> /dev/null 7>> "$ROOT/$1/.stack" 9>> "$ROOT/.lock"
 
 # One look at a job that waits. Only the loop of the line does this.
 settle() {  # ID → 0 it goes on or is over, 1 it waits
-  local p state why="" open=0 rc=0 tries ago
+  local p state why="" open=0 rc=0 tries ago pause=${FCC_CLOUD_PUMP:-30}
+  [[ $pause =~ ^[0-9]{1,6}$ ]] || pause=30   # `sleep` takes more than whole numbers
   refresh "$1" > /dev/null
   waiting "$1" || return 0
   for p in $(get "$1" after); do
@@ -327,7 +330,7 @@ settle() {  # ID → 0 it goes on or is over, 1 it waits
     (( ! open )) || return 1
     # The loop turns at once while it starts others: the next try waits for its time all the same.
     ago=$(( $(date +%s) - $(stat -c %Y "$ROOT/$1/tries" 2>/dev/null || echo 0) ))
-    (( ago < 0 || ago >= ${FCC_CLOUD_PUMP:-30} )) || return 1
+    (( ago < 0 || ago >= 10#$pause )) || return 1
     why=$(stack "$1") || rc=$?
     (( rc )) || return 0
     why="not started: ${why:-its start commit could not be made}"

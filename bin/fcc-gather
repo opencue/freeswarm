@@ -171,7 +171,7 @@ for id in "${got[@]}"; do
   tree=$(own write-tree) || { undo; leave "$id" "git refused the commit"; continue; }
   if [[ $tree == "$(own rev-parse "$tip^{tree}")" ]]; then leave "$id" "changed nothing that is not there yet" none; continue; fi
   # Without the report: "closes #1", @name or [skip ci] in a commit message would be obeyed.
-  printf '%s\n\nJob: %s\n' "$name" "$id" > "$tmp/msg"
+  { printf '%s\n\n' "$name"; job_lines "$id"; } > "$tmp/msg"
   commit=$(own commit-tree -p "$tip" -F "$tmp/msg" "$tree") || { undo; leave "$id" "git refused the commit"; continue; }
   tip=$commit
   taken+=("$id")

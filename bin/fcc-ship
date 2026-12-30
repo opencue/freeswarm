@@ -226,7 +226,8 @@ finish() {  # join|repair: a session works on from the combined commit; its resu
   cloud fetch "$helper" > "$dir/fetch" 2>&1 || die "the work of $helper could not be fetched" 96
   if [[ -s $ROOT/$helper/patch ]]; then
     own read-tree --reset "$sha" && own apply --cached --whitespace=nowarn "$ROOT/$helper/patch" && tree=$(own write-tree) &&
-      new=$(printf 'finisher: %s\n\nJob: %s\n' "$([[ $1 == join ]] && echo "what did not apply" || echo "findings of round $round")" "$helper" |
+      new=$({ if [[ $1 == join ]]; then printf 'finisher: what did not apply\n\n'; job_lines "$helper" "${clash[@]}"
+        else printf 'finisher: findings of round %s\n\n' "$round"; job_lines "$helper"; fi; } |
         own commit-tree -p "$sha" "$tree") || die "the work of $helper does not apply" 1
     into_ours "$new"
   else line "finisher: changed nothing"; fi
@@ -392,15 +393,23 @@ bring_in() {
 }
 
 # AFTER: is the job that another one builds on there? Without a merge it is enough that it was gathered. With one it has to be in
-# the default branch as that is now: merged as it is, with the line that gather and ship write, or its change is there already.
-landed() {  # ID COMMIT-IN-took
-  local tip
+# the default branch as that is now: merged as it is, with the lines that gather and ship write, or its change is there already.
+# The lines count for the version that was built on, or a later one. Without a version they count for a job that was never fixed.
+landed() {  # ID COMMIT-IN-took; sets older when only the version is in doubt
+  local tip at has
+  older=""
   tip=$(git --git-dir="$(get "$1" store)" rev-parse -q --verify "refs/fcc-cloud/$1^{commit}" 2>/dev/null)
   [[ -z $tip ]] || ! own merge-base --is-ancestor "$tip" "$main" 2>/dev/null || return 0
-  [[ -z $(own log -1 --format=%H -E --grep="^Job: $1[[:space:]]*\$" "$main") ]] || return 0
+  if [[ -n $(own log -1 --format=%H -E --grep="^Job: $1[[:space:]]*\$" "$main") ]]; then
+    [[ ! -f $ROOT/$1/job || -n $(get "$1" fixed) ]] || return 0
+    at=$(own log -1 --format=%at "$2" 2>/dev/null)
+    has=$(own log --format=%B -E --grep="^Job-Version: $1 [1-9][0-9]{0,11}[[:space:]]*\$" "$main" | sed -nE "s/^Job-Version: $1 ([1-9][0-9]{0,11})[[:space:]]*\$/\1/p" | sort -n | tail -n 1)
+    [[ -z $at || -z $has ]] || (( has < at )) || return 0
+    older=1
+  fi
   tip=$(own merge-tree --write-tree --merge-base="$2^" "$main" "$2" 2>/dev/null) && [[ $tip == "$(own rev-parse "$main^{tree}")" ]]
 }
-missing=() nowhere="not in this branch and not known to be gathered"
+missing=() older="" nowhere="not in this branch and not known to be gathered"
 if (( merge )) && [[ -s $dir/absent ]]; then nowhere="neither in this branch nor in $def"; up_to_date; fetch_main; fi
 while read -r id before; do
   [[ -n $before ]] || continue
@@ -408,7 +417,7 @@ while read -r id before; do
     at=$(get "$id" took | tr ' ' '\n' | sed -n "s/^$before://p")
     ! landed "$before" "$at" || continue
   elif [[ -f $ROOT/$before/gathered ]]; then continue; fi
-  missing+=("\`$(get "$id" name | clean)\` (\`$id\`) builds on \`$before\`")
+  missing+=("\`$(get "$id" name | clean)\` (\`$id\`) builds on \`$before\`${older:+ ($def may have only an older version of it)}")
 done < <(cat "$dir/absent" 2>/dev/null)
 
 [[ -z $link ]] || still_open
@@ -439,7 +448,7 @@ while :; do
   fi
   # A message of our own: GitHub could take the text of the pull request, and in a commit "closes #1" would be obeyed.
   quiet gh --repo "$repo" pr merge "${link##*/}" --squash --match-head-commit "$sha" --subject "${title:-$auto} (#${link##*/})" \
-    --body "$(printf 'Job: %s\n' "${taken[@]}" "${clash[@]}")" > "$dir/merge" 2>&1; rc=$?
+    --body "$(job_lines "${taken[@]}" "${clash[@]}")" > "$dir/merge" 2>&1; rc=$?
   look_pr || die "GitHub did not say whether $link is merged" 96
   merged
   plain 600 end < "$dir/merge" >&2

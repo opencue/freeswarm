@@ -223,6 +223,14 @@ soon '[[ -s $cloud/$b/tries ]]' || fail "a record that cannot be written counts 
 rm "$tmp/full"; soon 'began "$b"' && [[ ! -e $cloud/$b/tries ]] || fail "b after the full disk"; work "$b" done true; rm "$tmp/mv"
 echo "ok: a record that cannot be written"
 
+# The same when only git refuses its ref, also with a pause that is no whole number.
+printf '#!/usr/bin/env bash\nPATH=%q\n[[ ! -e $FAKE/noref || " $* " != *" update-ref refs/fcc-cloud/"*-b-* ]] || exit 1\nexec git "$@"\n' "$(getconf PATH)" > "$tmp/git"; chmod +x "$tmp/git"
+touch "$tmp/noref"; { brief a x; brief b 'AFTER: a\ny'; } > "$tmp/tasks"; swarm; a=$(id a) b=$(id b); pkill -f "$src/fcc-cloud _pump" || true
+work "$a" done true; FCC_CLOUD_PUMP=0.5 ask; soon '[[ -s $cloud/$b/tries ]]' || fail "a ref that cannot be written counts as success, or a pause of 0.5 stops the line"
+[[ -z $(state "$b") ]] && ! grep -q '^took=' "$cloud/$b/job" && ! began "$b" || fail "it started without its ref"
+pkill -f "$src/fcc-cloud _pump" || true; rm "$tmp/noref" "$tmp/git"; ask; soon 'began "$b"' && [[ ! -e $cloud/$b/tries ]] && git rev-parse -q --verify "refs/fcc-cloud/$b" > /dev/null || fail "b after the refused ref"; work "$b" done true
+echo "ok: a ref that cannot be written"
+
 # An address in git's own reason is shown without its password, also one that holds a slash.
 printf '#!/usr/bin/env bash\nPATH=%q\n[[ " $* " != *" push "* ]] || { echo "fatal: no access to '"'https://me:ONESECRET@x.test/r' or 'https://me:T/WOSECRET@y.test/r'"'" >&2; exit 1; }\nexec git "$@"\n' "$(getconf PATH)" > "$tmp/git.new"; chmod +x "$tmp/git.new"
 { brief a x; brief b 'AFTER: a\ny'; } > "$tmp/tasks"; swarm; a=$(id a) b=$(id b); pkill -f "$src/fcc-cloud _pump" || true

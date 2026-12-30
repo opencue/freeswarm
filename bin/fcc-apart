@@ -12,6 +12,17 @@ for l in sys.stdin.buffer.read().decode("utf-8", "replace").split("\n"):
 }
 repo_of() { sed -E 's#/+$##; s#\.git$##; s#^.*[/:]([^/:]+)/([^/:]+)$#\1/\2#' <<< "$1"; }  # URL → OWNER/NAME
 
+# What a commit says of the jobs in it. A squash keeps these lines, so fcc-ship knows later what the default branch has, and in
+# which version: the time of the job's own commit, which fcc-cloud keeps in the start commits of the jobs that build on it.
+job_lines() {  # ID...
+  local id at
+  for id in "$@"; do
+    echo "Job: $id"
+    at=$(git --git-dir="$(get "$id" store)" log -1 --no-show-signature --format=%at "refs/fcc-cloud/$id" 2>/dev/null)
+    [[ -z $at ]] || echo "Job-Version: $id $at"
+  done
+}
+
 # Makes the repository DIR, with the objects of the one in the current folder and none of its settings; `own` is git in it.
 isolate() {  # DIR
   local who common

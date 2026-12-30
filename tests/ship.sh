@@ -3,7 +3,7 @@
 # Each case has a world of its own; they run beside each other. `tests/ship.sh CASE` runs one.
 set -euo pipefail
 src=$(realpath "$(dirname "$0")/../bin")
-cases=(green conflict red blocked limit failed moves check nochecks guardex signal forged two fixed repaired nothing command closed leftover skipped words target chain waits missing gathered byhand)
+cases=(green conflict red blocked limit failed moves check nochecks guardex signal forged two fixed repaired nothing command closed leftover skipped words target chain waits missing gathered version joined byhand)
 if (( ! $# )); then
   out=$(mktemp -d); trap 'rm -rf -- "$out"' EXIT; bad=0
   for c in "${cases[@]}"; do
@@ -303,6 +303,44 @@ gathered)   # with --merge the work that a job builds on has to be in the defaul
     ship "$b" -c t --merge; [[ $rc == 0 && -e $tmp/merged ]] && ! grep -q 'missing' "$tmp/out" && ! grep -q '## Missing' "$tmp/body" || fail "$how: in main ($rc)"
     [[ $(git show "$(cat "$tmp/merged"):$how-b") == b ]] && git cat-file -e "$(cat "$tmp/merged"):$how" || fail "$how: what was merged"
   done ;;
+version)   # the lines in the default branch count for the version that was built on, and for a later one
+  # What fcc-cloud notes when b starts from the present state of a.
+  follower() {  # NAME
+    took=$(GIT_AUTHOR_DATE="$(git log -1 --format=%at "refs/fcc-cloud/$a") +0000" git commit-tree -p "$base" -m a "refs/fcc-cloud/$a^{tree}")
+    job "$1" done "echo $1 > $1"; printf 'after=%s\ntook=%s:%s\n' "$a" "$a" "$took" >> "$cloud/$id/job"
+  }
+  squash() {  # BRANCH: into main, with the texts of its commits as GitHub does it; then the same line changes once more
+    vm=$(mktemp -d "$tmp/vm.XXXX"); git clone -q "$tmp/o/r.git" "$vm"; git -C "$vm" fetch -q "$repo" "$1"
+    git -C "$vm" merge -q --squash FETCH_HEAD > /dev/null; git -C "$vm" commit -qm 'swarm (#8)' -m "$(git log --format='* %B' "origin/main..$1")"
+    echo later > "$vm/a"; git -C "$vm" commit -qam later; git -C "$vm" push -q origin main; git fetch -q origin
+  }
+  git fetch -q origin; job w-a done 'echo OLD > a'; a=$id; follower v-old; old=$id
+  "$worker" gather "$a" --no-pr -b swarm/old > "$tmp/out" 2>&1 || fail "gather"; squash swarm/old
+  sleep 1; echo 'echo NEW > a' > "$tmp/fix"; "$worker" fix "$a" --again <<< 'repair it' > "$tmp/out" 2>&1 || fail "fix"
+  soon '[[ $("$tmp/bin/fcc-cloud" _state "$a" 2> /dev/null) == "done "* ]]' && [[ $(git show "refs/fcc-cloud/$a:a") == NEW ]] || fail "the repair of a"
+  follower v-new; new=$id; at=$(git ls-remote origin refs/heads/main | cut -f1)
+  ship "$new" -c t --merge; [[ $rc == 1 ]] && grep -q "missing: v-new ($new) builds on $a (main may have only an older version of it)" "$tmp/out" || fail "only the old version is in main ($rc)"; unmerged "$at"
+  grep -q "v-new.*builds on .$a" "$tmp"/brief.*-review-v-new-* || fail "the brief of the review"
+  mv "$tmp/head" "$tmp/head.new"; ship "$old" -c t --merge; [[ $rc == 0 && -e $tmp/merged ]] || fail "the version it was built on ($rc)"
+  # A line without a version, as it was written before, says nothing about a job that was fixed.
+  cp "$tmp/head.new" "$tmp/head"; rm "$tmp/merged"; vm=$(mktemp -d "$tmp/vm.XXXX"); git clone -q "$tmp/o/r.git" "$vm"
+  git -C "$vm" rm -q a; git -C "$vm" commit -qm "taken back, so that the repair applies" -m "Job: $a"; git -C "$vm" push -q origin main; at=$(git -C "$vm" rev-parse HEAD)
+  ship "$new" -c t --merge; [[ $rc == 1 ]] && grep -q "missing: v-new" "$tmp/out" || fail "a line without a version ($rc)"; unmerged "$at"
+  # The repair comes into main too: enough for both, also for one that was built on the version before it.
+  follower v-late; late=$id; sed -i "s/^took=.*/$(grep '^took=' "$cloud/$old/job")/" "$cloud/$late/job"
+  "$worker" gather "$a" --no-pr -b swarm/new > "$tmp/out" 2>&1 || fail "gather of the repair"; squash swarm/new
+  for id in "$new" "$late"; do
+    ship "$id" -c t --merge; [[ $rc == 0 && -e $tmp/merged ]] || fail "$id: the repair is in main ($rc)"
+    rm "$tmp/head" "$tmp/merged"
+  done ;;
+joined)   # what the finisher brought in is known in the default branch after a merge by hand
+  job w-a done 'echo one > file'; job w-c done 'echo two > file'; c=$id
+  ship w -c t; [[ $rc == 0 && $(count finish) == 1 ]] || fail "conflict ($rc)"
+  [[ $(git log --format=%b "$base..$(head_)" | grep -c "^Job: $c\$") == 1 ]] || fail "the finisher does not name it"
+  vm=$(mktemp -d "$tmp/vm.XXXX"); git clone -q "$tmp/o/r.git" "$vm"; git -C "$vm" merge -q --squash "origin/$(cat "$tmp/head")" > /dev/null
+  git -C "$vm" commit -qm 'swarm (#7)' -m "$(git log --format='* %B' "$base..$(head_)")"; git -C "$vm" push -q origin main; rm "$tmp/head"
+  job v-b done 'echo b > b'; printf 'after=%s\ntook=%s:%s\n' "$c" "$c" "$(git commit-tree -p "$base" -m c "refs/fcc-cloud/$c^{tree}")" >> "$cloud/$id/job"
+  ship v-b -c t --merge; [[ $rc == 0 && -e $tmp/merged ]] || fail "it is in main ($rc)" ;;
 byhand)   # merged by the owner: what was left out is still named
   pair; job w-c failed 'echo c > c'
   ship w -c t --merge; [[ $rc == 1 ]] && grep -q "left out: $id" "$tmp/out" || fail "one that failed ($rc)"; unmerged
