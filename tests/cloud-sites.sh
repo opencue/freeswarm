@@ -97,6 +97,12 @@ grep -q 'look reads the web but has no line SITES' "$tmp/out" || fail "no word a
 row 'Search the web. SITES: a.com'; swarm; ! grep -q 'no line SITES' "$tmp/out" || fail "told although it names them"
 row 'Rename the file.'; swarm; ! grep -q 'no line SITES' "$tmp/out" || fail "told although it reads no web"
 
+# A long task that writes gets a hint and still starts; one that only reads does not.
+long=$(printf 'word %.0s' $(seq 1300))
+printf 'cloud | big | %s | write | %s\n' "$repo" "$long" > "$tmp/tasks"; swarm || fail "a long task did not start: $(cat "$tmp/out")"
+grep -q 'the task big is long' "$tmp/out" || fail "no hint for a long task: $(cat "$tmp/out")"
+row "$long"; swarm; ! grep -q 'is long' "$tmp/out" || fail "a hint for a task that only reads"
+
 # What a finished worker could not open is named, without the ones that are allowed by now.
 job=$(basename "$(ls -td "$tmp"/jobs/.cloud/*-look-* | head -1)"); store=$(sed -n 's/^store=//p' "$tmp/jobs/.cloud/$job/job")
 answer=$(printf 'done\n\nBLOCKED: a.com\nBLOCKED: stopped.org\nBLOCKED: not a site\n' | git --git-dir="$store" commit-tree "$(git rev-parse 'main^{tree}')" -p "$(git rev-parse main)")

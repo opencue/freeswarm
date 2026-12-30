@@ -98,6 +98,7 @@
 #                    `no-memory` (exit 75). Running workers are never stopped.
 #   FCC_SERVER_WORKER  the launcher `server` rows use (default: scripts/server-worker.sh of DIR's repository)
 #   FCC_SERVER_MODEL   its model when the row names none (default sonnet)
+#   FCC_BIG_TASK       a cloud task that writes and is longer than this many characters gets a hint to split it (default 6000)
 #   FCC_OPUS_REASON    0: a cloud:opus row that writes needs no `MODEL: opus, because <reason>` in its task
 #   FCC_CLOUD_MODEL    the model of `cloud` rows that name none (default sonnet); FCC_CLOUD_MAX: how many run at a time (default 15, or `cloud-max N|auto`; the variable only decides whether a new row starts at once)
 #   FCC_MAX_ACTIVE   free attempts across providers and sessions in one FCC_WORKER_DIR (default 6);
@@ -3828,6 +3829,9 @@ cmd_swarm() {
     for i in "${!tasks[@]}"; do
       [[ ${kinds[$i]} == cloud* ]] || continue
       cloud_text+=${tasks[$i]}$'\n'
+      # Every step reads all before it again. Of 277 jobs, one in three over 6000 characters took 40 steps or more, one in fifteen of the others.
+      [[ ${access[$i]} != write ]] || (( ${#tasks[$i]} <= ${FCC_BIG_TASK:-6000} )) ||
+        printf '%s\n' "$(t "figyelem: a(z) ${names[$i]} feladat hosszú (${#tasks[$i]} betű); az ilyen gyakran sok lépés és sok token. Ha két külön cél van benne, vágd ketté" "warning: the task ${names[$i]} is long (${#tasks[$i]} characters); such a job often takes many steps and tokens. If it has two goals, split it")" >&2
       # Most blocked sites come from tasks that never said they read the web.
       [[ ${tasks[$i]} == *SITES:* || ${FCC_CLOUD_SITES:-} == off ]] || ! grep -qiE "$WEB_WORK" <<< "${tasks[$i]}" ||
         printf '%s\n' "$(t "figyelem: a(z) ${names[$i]} feladat a netről olvas, de nincs benne SITES: sor; a listán nem szereplő oldalt nem éri el" "warning: the task ${names[$i]} reads the web but has no line SITES:; it cannot open a site that is not on the list")" >&2
