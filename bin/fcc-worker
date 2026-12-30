@@ -2660,6 +2660,7 @@ server_result() {  # ID
   bash "$script" result "$1" < /dev/null || true
   printf '\n--- %s job: %s ---\n' "$(server_place "$1")" "$(server_get "$1" state)"
   bash "$script" fetch "$1" < /dev/null || true
+  [[ $(server_place "$1") != cloud ]] || bash "$script" blocked "$1" < /dev/null || true
 }
 
 # KIND any: memory here for one more Claude? $1 = how many this swarm already starts (they do not show in the numbers yet).
@@ -3579,7 +3580,7 @@ swarm_page() {  # ID...
 
 # Mixed swarm from a task file. Every line is validated first, so a typo launches nothing.
 # Words of a task that reads the web: it should name its sites.
-WEB_WORK='(search|browse|read|look (it |them )?up|crawl|scrape)[^.]{0,40}(the web|online|internet|websites?|web pages?)|WebSearch|WebFetch|web search|(cite|with|name|public|primary|official) (the |its |your )?sources?\b|(interneten|neten|weben|weboldalak|honlapok|források)'
+WEB_WORK='\b(search|browse|crawl|scrape|research)\b[^.]{0,40}\b(the (web|internet)|online|websites|web ?pages)\b|WebSearch|WebFetch|\bweb search\b|\bcite\b[^.]{0,20}\bsources?\b|\b(primary|official) sources?\b|\b(interneten|neten|weben|weboldalak|honlapok|források)\b'
 
 cmd_swarm() {
   local plan=0

@@ -2,6 +2,7 @@
 # The sites a cloud task names are on the allowed list before the swarm starts.
 # The browser, Claude and GitHub are fakes: no network, no account.
 set -euo pipefail
+OLD_PATH=$PATH
 bin=$(realpath "$(dirname "$0")/../bin") worker=$(realpath "$(dirname "$0")/../bin/fcc-worker")
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
@@ -105,17 +106,26 @@ row "$long"; swarm; ! grep -q 'is long' "$tmp/out" || fail "a hint for a task th
 
 # What a finished worker could not open is named, without the ones that are allowed by now.
 job=$(basename "$(ls -td "$tmp"/jobs/.cloud/*-look-* | head -1)"); store=$(sed -n 's/^store=//p' "$tmp/jobs/.cloud/$job/job")
-answer=$(printf 'done\n\nBLOCKED: a.com\nBLOCKED: stopped.org\nBLOCKED: not a site\n' | git --git-dir="$store" commit-tree "$(git rev-parse 'main^{tree}')" -p "$(git rev-parse main)")
+answer=$(printf 'done\n\nBLOCKED: a.com\nBLOCKED: 10.0.0.1\nBLOCKED: example.com\nBLOCKED: stopped.org\nBLOCKED: not a site\n' | git --git-dir="$store" commit-tree "$(git rev-parse 'main^{tree}')" -p "$(git rev-parse main)")
 git --git-dir="$store" update-ref "refs/fcc-cloud/$job" "$answer"
-"$bin/fcc-cloud" result "$job" > /dev/null 2> "$tmp/err" || true
-grep -q 'sites add stopped.org$' "$tmp/err" || fail "the blocked site is not named: $(cat "$tmp/err")"
+"$bin/fcc-cloud" blocked "$job" > "$tmp/out" || fail "blocked: exit $?"
+[ "$(cat "$tmp/out")" = "blocked sites, look at them and allow those that the work needs: fcc-worker sites add stopped.org" ] || fail "the blocked site is not named: $(cat "$tmp/out")"
+echo done > "$tmp/jobs/.cloud/$job/state"; "$worker" result "$job" > "$tmp/out" 2>&1 || true
+[ "$(grep -c 'sites add stopped.org$' "$tmp/out")" = 1 ] || fail "result does not name it once: $(cat "$tmp/out")"
 
-# The reason why claude.ai refused the list reaches the terminal.
-python3 - "$sites" <<'PY' || fail "the script does not read the refusal"
-import sys
-s = open(sys.argv[1]).read()
-assert s.index("window.fetch = async") < s.index("press('Save changes')") < s.index("claude.ai did not save the list")
+# The reason why claude.ai refused the list is kept, whatever the answer looks like, and the page still gets its answer.
+python3 - "$sites" > "$tmp/wrap.mjs" <<'PY'
+import re, sys
+print("const window = globalThis;")
+print("const wrap =" + re.search(r"page\.evaluate\((\(\) => \{\n\s+const send.*?\n    \})\)", open(sys.argv[1]).read(), re.S)[1])
+print("""for (const [body, want] of [['{"error":{"message":"too long"}}', 'too long'], ['{"detail":"x"}', 'HTTP 400'], ['{"error":"x"}', 'HTTP 400'], ['<html>', 'HTTP 400']]) {
+  window.fetch = async () => Object.defineProperty(new Response(body, { status: 400 }), 'url', { value: 'https://claude.ai/v1/environments/e' })
+  window.fccRefused = ''; wrap()
+  const r = await window.fetch('x')
+  if (r.status !== 400 || window.fccRefused !== want) throw new Error(body + ' gave ' + window.fccRefused)
+}""")
 PY
+if PATH=$OLD_PATH command -v node > /dev/null; then PATH=$OLD_PATH node "$tmp/wrap.mjs" || fail "the reason of a refusal"; fi
 
 # Rows that are not in the cloud ask nothing.
 printf 'SITES: elsewhere.com' | FCC_CLOUD_SITES=off "$sites" _swarm || fail "off"

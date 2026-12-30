@@ -181,7 +181,7 @@ try {
       const send = window.fetch
       window.fetch = async (...a) => {
         const r = await send(...a)
-        if (!r.ok && /\/environments\//.test(r.url)) window.fccRefused = await r.clone().json().then((j) => String(j.error.message), () => 'HTTP ' + r.status)
+        if (!r.ok && /\/environments\//.test(r.url)) window.fccRefused = await r.clone().json().then((j) => j.error.message || 'HTTP ' + r.status).catch(() => 'HTTP ' + r.status)
         return r
       }
     })
