@@ -415,7 +415,7 @@ def main():
         G.say("invalid worker ID")
         return 2
     key, asked_for = "workspace/" + slug_of(ids), ids
-    if not args.title_only:
+    if not args.title_only and args.on is None:
         key, ids = A.grown(key, ids)
     if args.on is not None:
         found = A.page_of(args.on)
@@ -425,7 +425,12 @@ def main():
         key, noted = found
         ids = list(dict.fromkeys([*ids, *noted["ids"]]))
         args.title = args.title or noted["title"]
-    now = {**states(ids), **({} if args.no_wait or args.title_only else wait_for(asked_for))}
+    now = states(asked_for) if args.no_wait or args.title_only else wait_for(asked_for)
+    try:
+        now.update(states([i for i in ids if i not in now]))
+    except (OSError, subprocess.SubprocessError):
+        pass
+    now = {i: now.get(i, "unknown") for i in ids}
     before = A.cards_of(key)
     session = G.env_session()
     try:

@@ -267,14 +267,15 @@ def deliver(j, windows):
                    FCC_ASKS_CUE=os.environ.get("FCC_CUE_BIN") or "cue",
                    FCC_ASKS_MESSAGE=str(uuid.uuid5(uuid.NAMESPACE_URL, f"freeswarm:ask:{j['key']}:{j['id']}")))
         # `waiting`: it lies in the mailbox, which goes when the window closes. Sent again until the window has it.
-        why = done.stderr if done.returncode else "" if done.stdout.startswith("delivered") else "it waits in the mailbox"
+        there = done.returncode == 0 and done.stdout.startswith("delivered")
+        why = "it waits in the mailbox" if done.returncode == 0 else done.stderr or f"exit {done.returncode}"
     except subprocess.TimeoutExpired:
-        done, why = None, "fcc-cue did not end"
-    if not why:
+        there, why = False, "fcc-cue did not end"
+    if there:
         mark(j["ref"], state="sent", at=time.time())
         note_down(f"{j['ref']}: handed over")
         return
-    tries = j.get("tries", 0) + 1
+    tries = 0 if why.startswith("it waits") else j.get("tries", 0) + 1   # a busy window: asked again every minute
     mark(j["ref"], tries=tries, next=time.time() + min(SLOWEST, pause() * 2 ** min(tries, 10)))
     note_down(f"{j['ref']}: not handed over, again later: {why}")
 

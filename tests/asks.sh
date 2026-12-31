@@ -119,6 +119,7 @@ echo "ok: once, by one listener, and done"
 # Asks that are left alone do not hide the next one. What only lies in the mailbox is sent again, under the same ID.
 fresh; for n in 1 2 3 4 5; do ask "$OTHER" "far_$n" 'Not ours'; done; ask "$KEY" ask_1 'Blue'; touch "$tmp/busy"; listen
 until_true "hidden behind others" boxed 1; sleep 1; ! grep -q '"sent"' "$asks"/*.json || fail "a waiting message passes for delivered"
+grep -q '"state": "taken"' "$asks"/*.json || fail "forgotten while it waits"
 rm "$tmp/busy"; until_true "not sent again" grep -q '"sent"' "$asks"/*.json; boxed 1 && [[ $(sort -u "$tmp/sends" | wc -l) == 1 && $(wc -l < "$tmp/sends") -gt 1 ]] || fail "sent again"
 echo "ok: others in front, and a busy window"
 
