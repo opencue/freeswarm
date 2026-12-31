@@ -152,43 +152,138 @@ def ram_summary():
     if not minimum:
         return ""
     try:
-        import runpy
-        guard = runpy.run_path(str(Path(__file__).resolve().with_name("fcc_ram.py")))
-        return guard["budget"](FCC_HOME, "status", minimum)
+        summary = shared_status(minimum)
     except (OSError, ValueError, ImportError):
         return L("nem elérhető", "unavailable")
+    for hold in ("CPU hold", "swap hold"):
+        if summary.startswith(hold):
+            return wait_cause("low memory: " + hold) + summary[len(hold):]
+    return summary
+
+
+# again here: tests load ram_summary up to capacity_line on their own
+import contextlib, fcntl, hashlib, json, stat, time
+
+
+def small_read(path, limit):
+    """Bytes of a regular file of at most limit bytes, else None. A pipe or a link under the name never stops the HUD."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as handle:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return None
+            data = handle.read(limit + 1)
+    except OSError:
+        return None
+    return data if len(data) <= limit else None
+
+
+def cached_json(path):
+    try:
+        return json.loads(small_read(path, 65536) or b"null")
+    except (ValueError, RecursionError):
+        return None
+
+
+def write_cache(path, data):
+    temporary = path.with_name(f"{path.name}.{os.getpid()}")
+    try:
+        with open(temporary, "x") as handle:
+            json.dump(data, handle)
+        os.replace(temporary, path)
+    except OSError:
+        pass  # only a cache: the next frame measures again
+    finally:
+        with contextlib.suppress(OSError):
+            temporary.unlink(missing_ok=True)
+
+
+@contextlib.contextmanager
+def only_one(path):
+    """False while another HUD holds the lock at path. True also when there can be no lock: then measure alone."""
+    fd, mine = None, True
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        if stat.S_ISREG(os.fstat(fd).st_mode):
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        mine = False
+    except OSError:
+        pass
+    try:
+        yield mine
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+RAM_TTL = 3  # seconds the HUDs of one FCC_HOME share a status; admission always measures for itself
+RAM_STALE = 15  # the oldest status shown while another HUD is measuring
+RAM_CONFIG = ("FCC_CPU_", "FCC_DISK_", "FCC_GX_", "FCC_MAX_", "FCC_MIN_", "FCC_NPROC", "FCC_PROC", "FCC_PSI_", "FCC_RAM_",
+              "FCC_SWAP_")  # settings that can change the status; a different value is a different cache
+
+
+def shared_status(minimum):
+    guard = Path(__file__).resolve().with_name("fcc_ram.py")
+
+    def measure():
+        import runpy
+        return runpy.run_path(str(guard))["budget"](FCC_HOME, "status", minimum)
+
+    try:
+        config = sorted(item for item in os.environ.items() if item[0].startswith(RAM_CONFIG))
+        key = repr((minimum, os.stat(os.getenv("FCC_RAM_PATH") or ".").st_dev,  # the filesystem it measures
+                    str(guard), guard.stat().st_mtime_ns, config))
+    except OSError:
+        return measure()
+    cache_file = FCC_HOME / f".hud-ram-{hashlib.sha256(key.encode(errors='replace')).hexdigest()[:16]}"
+
+    def cached(age):
+        data = cached_json(cache_file)
+        if (isinstance(data, list) and len(data) == 2 and type(data[0]) in (int, float)
+                and 0 <= time.time() - data[0] < age
+                and isinstance(data[1], str) and len(data[1]) <= 300 and data[1].isprintable()):
+            return data[1]
+        return None
+
+    value = cached(RAM_TTL)
+    if value is not None:
+        return value
+    with only_one(cache_file.with_name(cache_file.name + ".lock")) as mine:
+        value = cached(RAM_TTL if mine else RAM_STALE)  # another HUD may have just written it
+        if not mine and value is None:
+            return L("mérés…", "measuring…")
+        if value is None:
+            value = measure()
+            write_cache(cache_file, [time.time(), value])
+        return value
 
 
 def worker_rss(workers):
     """{folder name: MiB} of local running workers, under adaptive-memory only. Each frame is a new process and
-    reading /proc costs: a value is kept for 5 s, and one frame measures at most 8."""
+    reading /proc costs: a value is kept for 5 s, one frame measures at most 8, and one HUD measures at a time."""
     if not workers or not (FCC_HOME / "adaptive-memory").is_file():
         return {}
     try:
         import runpy
-        import stat
         rss_mib = runpy.run_path(str(Path(__file__).resolve().with_name("fcc_resources.py")))["rss_mib"]
     except Exception:  # optional sibling: the HUD works without it
         return {}
-    cache_file, now = ROOT / ".hud-rss", time.time()
-    try:
-        fd = os.open(cache_file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        with os.fdopen(fd, "rb") as handle:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
-                raise ValueError("not a regular cache")
-            data = json.loads(handle.read(65536))
-        cache = {k: v for k, v in data.items()
-                 if isinstance(v, list) and len(v) == 3 and isinstance(v[0], str)
-                 and type(v[1]) is int and 0 <= v[1] <= 1048576
-                 and type(v[2]) in (int, float) and v[2] > now - 60 and v[2] <= now}
-    except (OSError, ValueError, AttributeError, TypeError, LookupError):
-        cache = {}
+    with only_one(ROOT / ".hud-rss.lock") as mine:
+        return measure_rss(workers, rss_mib, mine)
+
+
+def measure_rss(workers, rss_mib, mine):
+    """Cached values, and the stale ones measured anew when no other HUD is doing that."""
+    cache_file, data = ROOT / ".hud-rss", cached_json(ROOT / ".hud-rss")
+    now = time.time()
+    cache = {k: v for k, v in (data.items() if isinstance(data, dict) else ())
+             if isinstance(v, list) and len(v) == 3 and isinstance(v[0], str)
+             and type(v[1]) is int and 0 <= v[1] <= 1048576
+             and type(v[2]) in (int, float) and now - 60 < v[2] <= now}
     stale, found = [], {}
     for worker in workers:
-        try:
-            pid = (worker / "child").read_text().strip()
-        except (OSError, UnicodeError):
-            continue
+        pid = (small_read(worker / "child", 32) or b"").decode("ascii", "replace").strip()
         if not re.fullmatch(r"[1-9][0-9]{0,9}", pid) or pid == "1":
             continue
         old = cache.get(worker.name)
@@ -197,6 +292,8 @@ def worker_rss(workers):
             if now - old[2] < 5:
                 continue
         stale.append((old[2] if old and old[0] == pid else 0, worker.name, pid))
+    if not mine:
+        return found
     snapshot = {}
     for _, name, pid in sorted(stale)[:8]:
         try:
@@ -205,18 +302,7 @@ def worker_rss(workers):
             found[name] = 0
         cache[name] = [pid, found[name], now]
     if stale:
-        temporary = ROOT / f".hud-rss.{os.getpid()}"
-        try:
-            with open(temporary, "x") as handle:
-                json.dump(cache, handle)
-            os.replace(temporary, cache_file)
-        except OSError:
-            pass
-        finally:
-            try:
-                temporary.unlink(missing_ok=True)
-            except OSError:
-                pass
+        write_cache(cache_file, cache)
     return found
 
 
@@ -224,6 +310,10 @@ def wait_cause(why):
     """What a waiter waits for, from meta waiting_reason, in a few cells; "" when it names no wait."""
     if why == "host-load":
         return L("CPU-terhelés", "CPU load")
+    if why.startswith("low memory: CPU hold"):
+        return L("CPU-korlát", "CPU hold")
+    if why.startswith("low memory: swap hold"):
+        return L("swap-korlát", "swap hold")
     if not why.startswith("low "):
         return ""
     if why.startswith(("low disk:", "low memory: disk hold", "low memory: single wait ·")) and "disk" in why:
