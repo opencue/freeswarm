@@ -503,13 +503,24 @@ memory: nothing failed, and it can be retried.
 **Adaptive RAM guard (Linux, opt in):** create an empty `$FCC_HOME/adaptive-memory`
 (default `touch ~/.fcc/adaptive-memory`); remove the marker to restore the normal gate.
 All local FCC windows sharing that home recheck memory under one lock before launch.
-Each start books 1 GiB for 20 seconds to cover startup lag. After bookings, keep
+Each start books memory for 20 seconds to cover startup lag. The estimate starts
+at 1 GiB per engine (free, Claude, Codex). It uses the highest of the last 20
+sampled process-group RSS peaks plus 25%, with a 256 MiB minimum; it can only
+drop below 1 GiB after five samples. Shared pages may count more than once.
+After bookings, keep
 at least 6 GiB (or a higher `FCC_MIN_FREE_MB`); zero still disables the gate.
 Below 4 GiB the guard reports critical. From 6–8 GiB starts are at least 20 s
 apart, from 8–12 GiB 5 s apart, above that no delay. Linux memory PSI full
 avg10 ≥2% also spaces starts by 20 s; ≥5% pauses them. New work waits or uses
 an already permitted remote route, never an automatic paid upgrade.
-The live HUD and `fcc-worker status` show headroom and bookings. Status flags
+If available memory falls by at least 1 GiB in 2–30 seconds, the guard checks
+whether another 10 seconds at that rate would breach the reserve. Below 10 GiB
+free disk, space starts by 20 seconds; below 4 GiB, pause local starts.
+With GitGuardex configured, FCC also respects its reserve plus active estimates
+(cached for 30 seconds; override with `FCC_GX_RESERVE_MB`). This is one-way.
+The active tmux pane can get one turn ahead in the free queue, never ahead of
+manual priority. The live HUD shows sampled worker RSS where space permits.
+The HUD and `fcc-worker status` show headroom and bookings. Status flags
 possible surviving children of lost workers without killing them.
 
 ## How routing works

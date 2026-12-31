@@ -35,8 +35,8 @@ worker done-one 4242
 echo 0 > "$FCC_WORKER_DIR/done-one/exit"
 echo "$now" > "$FCC_WORKER_DIR/disk/queued"
 echo "$now" > "$FCC_WORKER_DIR/psi/queued"
-echo 'waiting_reason=low disk: 1 GiB free' >> "$FCC_WORKER_DIR/disk/meta"
-echo 'waiting_reason=low memory: PSI hold · 15.6G free · 0G booked · PSI 6.0%' >> "$FCC_WORKER_DIR/psi/meta"
+echo 'waiting_reason=low memory: disk hold · 15.6G free · 0G booked · PSI unknown · disk 1.0G free' >> "$FCC_WORKER_DIR/disk/meta"
+echo 'waiting_reason=low memory: PSI hold · 15.6G free · 0G booked · PSI 6.0% · disk 7.0G free' >> "$FCC_WORKER_DIR/psi/meta"
 frame() { "$tmp/bin/claude-fcc-hud" --frame "$wave" <<< '{"session_id":"s"}' | python3 -c 'import json,sys; print("\n".join(json.load(sys.stdin)["lines"]))'; }
 row() { grep -E "^. $1 " <<< "$out"; }
 

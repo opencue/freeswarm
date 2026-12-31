@@ -216,8 +216,10 @@ def wait_cause(why):
         return L("CPU-terhelés", "CPU load")
     if not why.startswith("low "):
         return ""
-    if "disk" in why.lower():
+    if why.startswith(("low disk:", "low memory: disk hold", "low memory: single wait ·")) and "disk" in why:
         return L("lemez", "disk")
+    if why.startswith("low memory: falling hold"):
+        return L("gyors RAM-csökkenés", "falling RAM")
     psi = re.search(r"\bPSI hold\b.*\bPSI (\d+(?:\.\d+)?)%", why)
     return f"PSI {psi[1]}%" if psi else L("memória", "memory")
 

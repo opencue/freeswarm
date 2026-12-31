@@ -1098,6 +1098,7 @@ cmd_exec() {
     }
   fi
   dir=$(meta_get "$w" dir); allow=$(meta_get "$w" allow); timeout=$(meta_get "$w" timeout)
+  local -x FCC_RAM_PATH=${dir:-$PWD}
   # Only an explicit launch can select the paid lane here. Scheduler
   # selections are free models, and the job's own meta is just telemetry.
   model=$(sed -n 's/^model=//p' "$ROOT/.checks/${w##*/}.policy")
