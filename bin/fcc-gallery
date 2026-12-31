@@ -388,7 +388,11 @@ def read_manifest(path):
     if len(data) > MANIFEST_MAX:
         raise ValueError("too large")
     try:
-        report = json.loads(data)
+        def unique(pairs):
+            if len(dict(pairs)) != len(pairs):
+                raise ValueError("duplicate JSON key")
+            return dict(pairs)
+        report = json.loads(data, object_pairs_hook=unique)
     except RecursionError:
         raise ValueError("nested too deep") from None
     pages = report.get("pages") if isinstance(report, dict) else None
@@ -400,7 +404,10 @@ def read_manifest(path):
         if not (isinstance(page, dict) and isinstance(page.get("name"), str) and page.get("theme") in THEMES
                 and page.get("phase") in LABELS and all(whole(page.get(k)) for k in ("width", *COUNTS))):
             raise ValueError("a page with a missing or wrong field")
-        found[f'{page["name"]}-{page["theme"]}-{page["phase"]}-{page["width"]}.png'] = {k: page[k] for k in COUNTS}
+        name = f'{page["name"]}-{page["theme"]}-{page["phase"]}-{page["width"]}.png'
+        if name in found:
+            raise ValueError("a page measured twice")
+        found[name] = {k: page[k] for k in COUNTS}
     return found
 
 
@@ -1294,7 +1301,8 @@ function shape() {
 
 /* Only what the list really has is offered; a choice that is gone falls back to all. */
 function sift() {
-  const tasks = $$('.task', list), shots = $$('.shot', list);
+  // Under New the seen jobs are hidden, so their pictures offer and match nothing.
+  const tasks = $$(filter === 'new' ? '.task.new' : '.task', list), shots = tasks.flatMap(t => $$('.shot', t));
   const has = {job: tasks.some(t => t.dataset.job), view: new Set(shots.map(f => f.dataset.view).filter(Boolean)).size > 1,
                theme: shots.some(f => f.dataset.theme), show: shots.some(f => f.dataset.diff || f.dataset.fail)};
   const jobs = $('[data-pick="job"]'), names = [...new Set(tasks.map(t => t.dataset.job).filter(Boolean))].sort();
@@ -1315,6 +1323,10 @@ function sift() {
     || picked.show === 'fails' && !f.dataset.fail));
   for (const box of $$('.hero,.rest,.pairs', list)) box.classList.toggle('off', !$('.shot:not(.off)', box));
   for (const h of $$('h3.then', list)) h.classList.toggle('off', h.nextElementSibling.classList.contains('off'));
+  for (const ul of $$('.broken', list)) {   // no link to a picture the filters hide
+    for (const a of $$('a', ul)) a.parentElement.classList.toggle('off', !!document.getElementById(a.getAttribute('href').slice(1))?.classList.contains('off'));
+    ul.classList.toggle('off', !$('li:not(.off)', ul));
+  }
   const narrowed = picked.view || picked.theme || picked.show;
   for (const t of tasks) t.classList.toggle('off', !!(picked.job && t.dataset.job !== picked.job || narrowed && !$('.shot:not(.off)', t)));
 }
