@@ -33,7 +33,7 @@ def inspected(folder, expected):
             args = shlex.split(str(item.get("command", "")))
             if len(args) == 3 and args[1] in ("-c", "-lc"):
                 args = shlex.split(args[2])
-            if args == ["git", "diff", "--cached", "--no-ext-diff", "--no-textconv"]:
+            if args == shlex.split(quality.REVIEW_DIFF):
                 if hashlib.sha256(output.encode()).digest() == expected:
                     return True
     return False

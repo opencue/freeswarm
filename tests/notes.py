@@ -101,7 +101,7 @@ class ReadNoteTests(unittest.TestCase):
         folder.mkdir()
         for code, output in [(1, "full"), (0, "part")]:
             item = dict(type="command_execution", status="completed", exit_code=code,
-                        command="git diff --cached --no-ext-diff --no-textconv", aggregated_output=output)
+                        command=fcc_notes.quality.REVIEW_DIFF, aggregated_output=output)
             write_out(folder, [json.dumps(dict(type="item.completed", item=item)), '{"type":"result","result":"PASS"}'])
             self.assertEqual(fcc_notes.read_note(folder, verdict=True, expected=hashlib.sha256(b"full").digest()), "")
 

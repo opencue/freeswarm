@@ -113,8 +113,13 @@ def verified_note(answer):
     return "" if needs_review(note) or re.search(r"\b(BLOCKED|REPAIR)\b", note) else note
 
 
+REVIEW_DIFF = ("env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 "
+               "GIT_CONFIG_COUNT=0 git -c core.hooksPath=/dev/null -c core.fsmonitor=false "
+               "diff --cached --no-ext-diff --no-textconv")
+
+
 def review_prompt(task, *, staged=False):
-    instructions = ("Run exactly this command once, without pipes: git diff --cached --no-ext-diff --no-textconv\n"
+    instructions = (f"Run exactly this command once, without pipes: {REVIEW_DIFF}\n"
                     "Inspect the complete output. If it fails or is incomplete, report BLOCKED. "
                     "Do not edit, run project code, delegate or disclose secrets. " if staged else
                     "Do not edit, execute commands, delegate or disclose secrets. ")

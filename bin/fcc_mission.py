@@ -213,7 +213,7 @@ def run_wave(folder, state, wave, notes, repair):
                 subprocess.run([*cmd, "update-ref", "--no-deref", "HEAD", state["head"]], env=isolated, check=True)
                 subprocess.run([*cmd, "read-tree", "HEAD"], env=isolated, check=True)
                 subprocess.run([*cmd, "apply", "--cached", "--whitespace=nowarn", "-"], env=isolated, input=patch, check=True)
-                diff = subprocess.check_output([*cmd, "diff", "--cached", "--no-ext-diff", "--no-textconv"], env=isolated)
+                diff = subprocess.check_output(quality.REVIEW_DIFF.split(), cwd=tree)
                 if not diff or re.search(rb"^Binary files .* differ$", diff, re.M):
                     raise ValueError("review requires a nonempty text diff")
                 expected[name] = hashlib.sha256(diff).digest()
@@ -263,9 +263,18 @@ def preflight(jobs, repo):
             busy.extend(s[5:] for s in meta if s.startswith("owns="))
     base = "refs/remotes/origin/"+leader_base()
     top = git("rev-parse", "--show-toplevel")
+    inspect = ["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"]
+    keys = subprocess.run([*inspect, "config", "-z", "--name-only", "--get-regexp",
+                           r"^filter\..*\.(clean|process)$"], cwd=top, stdout=subprocess.PIPE)
+    if keys.returncode not in (0, 1):
+        raise ValueError("cannot inspect checkout filters")
+    for key in os.fsdecode(keys.stdout).split("\0")[:-1]:
+        if not re.fullmatch(r"filter\.[a-zA-Z0-9._-]+\.(clean|process)", key):
+            raise ValueError("unsupported filter name")
+        inspect.extend(["-c", key+"="])
     changed = set()
     paths = [path for job in jobs for path in job["files"]]
-    ignored = subprocess.run(["git", "check-ignore", "--stdin", "-z"], cwd=top,
+    ignored = subprocess.run([*inspect, "check-ignore", "--stdin", "-z"], cwd=top,
                              input=os.fsencode("\0".join(paths)+"\0"), stdout=subprocess.PIPE)
     if ignored.returncode not in (0, 1):
         raise ValueError("could not check ignored ownership")
@@ -274,7 +283,7 @@ def preflight(jobs, repo):
                  ["diff", "--no-renames", "--name-only", "-z", "HEAD"],
                  ["diff", "--cached", "--no-renames", "--name-only", "-z", "HEAD"],
                  ["ls-files", "--others", "--exclude-standard", "-z"]):
-        changed.update(os.fsdecode(subprocess.check_output(["git", *args], cwd=top)).split("\0")[:-1])
+        changed.update(os.fsdecode(subprocess.check_output([*inspect, *args], cwd=top)).split("\0")[:-1])
     hits = predict(jobs, changed, busy)
     if hits:
         raise ValueError("conflicts: "+json.dumps(hits[:20]))
@@ -437,7 +446,7 @@ def main():
                 raise ValueError("unknown job field")
             if any(not re.search(r"[./]", path) or path.endswith(".") for path in job["files"]):
                 raise ValueError("OWNS paths need an extension or directory and no trailing dot")
-        if args.action != "plan":
+        if args.action == "check":
             preflight(manifest["jobs"], repo)
         if args.action in ("plan", "check"):
             for i, wave in enumerate(waves, 1):
@@ -468,6 +477,10 @@ def main():
     if args.action in ("enqueue", "start", "resume"):
         identity = dict(head=git("rev-parse", "HEAD"), base=leader_base(), repo=repo, checkout=git("rev-parse", "--show-toplevel"),
                         origin=origin, session=SESSION, manifest=digest)
+        if args.action == "start" and "FCC_QUEUED_IDENTITY" in os.environ:
+            if json.loads(os.environ["FCC_QUEUED_IDENTITY"]) != identity:
+                raise ValueError("queued checkout changed")
+        preflight(manifest["jobs"], repo)
     if args.action == "enqueue":
         if folder.exists():
             raise ValueError("mission exists")
@@ -476,10 +489,6 @@ def main():
         if args.follow:
             _, (_, tip, _) = prior(args.follow, identity)
             git("merge-base", "--is-ancestor", identity["head"], tip)
-        if "FCC_QUEUED_IDENTITY" in os.environ:
-            expected = json.loads(os.environ["FCC_QUEUED_IDENTITY"])
-            if expected != identity:
-                raise ValueError("queued checkout changed")
         folder.mkdir(parents=True, mode=0o700)
     with (folder/"lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

@@ -155,7 +155,9 @@ if [[ $PWD == */discussion/* ]]; then
 elif [[ $* == *"-s read-only"* ]]; then
   python3 - <<'PY'
 import json, subprocess
-cmd = "git diff --cached --no-ext-diff --no-textconv"
+cmd = ("env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 "
+       "GIT_CONFIG_COUNT=0 git -c core.hooksPath=/dev/null -c core.fsmonitor=false "
+       "diff --cached --no-ext-diff --no-textconv")
 diff = subprocess.check_output(cmd.split(), text=True)
 assert "diff --git" in diff
 print(json.dumps(dict(type="item.completed", item=dict(type="command_execution", command=cmd,
@@ -190,6 +192,18 @@ mission enqueue high "$tmp/mission.json" --priority 9
 [[ $(mission queue) == $'9 high\n1 low' ]]
 mission dequeue high
 mission dequeue low
+git config --global diff.noprefix true
+echo 'one.txt filter=preview' > .git/info/attributes
+git config filter.preview.clean 'touch "$HOME/unexpected-clean"; cat'
+echo local > one.txt
+mission check "$tmp/mission.json"
+[[ ! -e $tmp/unexpected-clean ]]
+echo original > one.txt
+git config --unset filter.preview.clean
+rm .git/info/attributes
+if FCC_QUEUED_IDENTITY='{}' mission start stale "$tmp/mission.json" 2>"$tmp/stale"; then exit 1; fi
+grep -q 'queued checkout changed' "$tmp/stale"
+[[ ! -e $FCC_WORKER_DIR/.missions/stale ]]
 mission plan "$tmp/mission.json" > "$tmp/plan"
 grep -q '^wave 1 api$' "$tmp/plan"
 mission check "$tmp/mission.json"
@@ -209,6 +223,7 @@ sed 's/use contract/other task/' "$tmp/mission.json" > "$tmp/changed.json"
 if mission resume release "$tmp/changed.json"; then exit 1; fi
 if FCC_SESSION_ID=other mission resume release "$tmp/mission.json"; then exit 1; fi
 mission resume release "$tmp/mission.json"
+git config --global --unset diff.noprefix
 mission score release > "$tmp/score"
 grep -q '"repairs": 1' "$tmp/score"
 if mission resume release "$tmp/mission.json"; then exit 1; fi
