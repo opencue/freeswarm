@@ -1037,6 +1037,9 @@ PY
   printf 'dir=%s\nallow=%s\ntimeout=%s\nstarted=%s\nsession=%s\nname=%s\nmodel=%s\n' "$dir" "$allow" "$timeout" \
     "$(date +%s)" "$scope" "$name" "$model" > "$w/meta"
   [ -n "$model_override" ] && echo "pinned=1" >> "$w/meta"
+  if adaptive_ram && [[ ${TMUX_PANE:-} =~ ^%[0-9]+$ ]]; then
+    printf 'pane=%s\n' "$TMUX_PANE" >> "$w/meta"
+  fi
   if [[ ${FCC_HUD_WAVE:-} =~ ^[0-9]+-[0-9]+$ ]]; then printf 'hud_wave=%s\n' "$FCC_HUD_WAVE" >> "$w/meta"; fi
   meta_set "$w" endpoint "$FCC_ROUTE_ID"
   [[ -z $category ]] || meta_set "$w" task_class "$category"
@@ -1095,6 +1098,7 @@ cmd_exec() {
     }
   fi
   dir=$(meta_get "$w" dir); allow=$(meta_get "$w" allow); timeout=$(meta_get "$w" timeout)
+  local -x FCC_RAM_PATH=${dir:-$PWD}
   # Only an explicit launch can select the paid lane here. Scheduler
   # selections are free models, and the job's own meta is just telemetry.
   model=$(sed -n 's/^model=//p' "$ROOT/.checks/${w##*/}.policy")
@@ -1787,6 +1791,8 @@ $task" > "$w/out.json" 2>> "$w/stderr.log" &
   fi
   echo "$child" > "$w/child"
   start=$(date +%s)
+  local peak=0 sample_at=0 sample ram_kind=$actual_route
+  (( ! codex )) || ram_kind=codex
   local think_stall=${FCC_THINK_STALL:-180} progress=$start off=0 size hit think think_at=0
   local fast=0 deadline=25
   if [[ ${FCC_FAST_START:-} == 1 && $kind == planned && $lane == fcc && $allow =~ ^(Read|Glob|Grep)(,(Read|Glob|Grep))*$ ]]; then
@@ -1807,6 +1813,11 @@ $task" > "$w/out.json" 2>> "$w/stderr.log" &
   while kill -0 "$child" 2>/dev/null; do
     sleep 2
     prev=$now; now=$(date +%s); last=$(stat -c %Y "$w/out.json" 2>/dev/null || echo "$now")
+    if (( now >= sample_at )) && adaptive_ram && [[ -f $HELPERS/fcc_resources.py ]] && kill -0 "$child" 2>/dev/null; then
+      sample_at=$((now + 10))
+      sample=$(timeout 2 python3 -I "$HELPERS/fcc_resources.py" sample "$FCC_HOME" "$ram_kind" "$child" "$peak" 2>/dev/null) || sample=""
+      [[ $sample =~ ^[1-9][0-9]{0,8}$ ]] && peak=$sample
+    fi
     # The helper owns this marker outside the writable door. Only silence gets credit.
     if [[ -n $server ]] && kill -0 "$server" 2>/dev/null; then
       if [[ -f $door.busy ]]; then backoff_at=$now
@@ -1938,6 +1949,9 @@ print(o+i, 1 if hit else 0, 1 if think else 0)' "$w/out.json" "$off" "$fast" 2>/
         ATTEMPT_REASON=nowrites
       fi
     fi
+  fi
+  if (( peak > 0 && ATTEMPT_CODE == 0 )) && [[ -z $ATTEMPT_REASON ]] && adaptive_ram; then
+    timeout 2 python3 -I "$HELPERS/fcc_resources.py" record "$FCC_HOME" "$ram_kind" "$peak" 2>/dev/null || :
   fi
   printf '%s lane=%s reason=%s code=%s\n' "$(date +%T)" "$lane" "${ATTEMPT_REASON:-ok}" "$ATTEMPT_CODE" >> "$w/attempts.log"
 }
@@ -2340,7 +2354,12 @@ ram_guard() {
   local min=${FCC_MIN_FREE_MB:-3072}
   [[ $min =~ ^[0-9]{1,9}$ ]] || min=3072
   (( 10#$min )) || return 0
-  python3 -I "$HELPERS/fcc_ram.py" "$FCC_HOME" "$1" "$min" "${2:-0}" ||
+  local gx_floor=${FCC_GX_RESERVE_MB:-}
+  if [[ -z $gx_floor && -f ${XDG_CONFIG_HOME:-$HOME/.config}/gitguardex/heavy.env && -f $HELPERS/fcc_gx.py ]]; then
+    gx_floor=$(python3 -I "$HELPERS/fcc_gx.py" "$FCC_HOME" 2>/dev/null) || gx_floor=0
+  fi
+  local -x FCC_GX_RESERVE_MB=${gx_floor:-0}
+  FCC_RAM_KIND=${FCC_RAM_KIND:-free} python3 -I "$HELPERS/fcc_ram.py" "$FCC_HOME" "$1" "$min" "${2:-0}" ||
     echo 'low memory: guard unavailable'
 }
 mem_step() {
@@ -2428,6 +2447,10 @@ wait_on_load() {
 # design review). 0 = start, 75 = do not start, 130 = stopped while waiting.
 mem_wait() {
   local w=$1 rc load_wait_since=""
+  local FCC_RAM_KIND=claude
+  if [[ ${planned_account:-} == codex:* || $(meta_get "$w" account) == codex:* ]]; then
+    FCC_RAM_KIND=codex
+  fi
   while :; do
     [[ ! -f $w/ctl.stop ]] || { rm -f "$w/queued"; return 130; }
     if [[ ${FCC_FLOW_MAX:-} == 1 ]] && wait_on_load "$w"; then continue; fi
@@ -2456,6 +2479,20 @@ yield_slot() {
       [[ $d != "$w" && -f $d/ctl.priority && ! -e $d/ctl.stop ]] || continue
       is_queued "$d" && [[ $(meta_get "$d" session) == "$current" ]] && return 0
     done
+    # One poll only, just like a manual preference. No tmux or multiple active
+    # clients with no clear focus: retain the existing fair queue.
+    local focus pane
+    if adaptive_ram && [[ -n ${TMUX:-} ]]; then
+      pane=$(meta_get "$w" pane)
+      focus=$(tmux list-clients -F '#{client_activity} #{pane_id}' 2>/dev/null |
+        awk '$1 > last {last=$1; pane=$2; next} $1 == last && $2 != pane {pane=""} END {print pane}') || focus=""
+      if [[ $focus =~ ^%[0-9]+$ && $pane =~ ^%[0-9]+$ && $pane != "$focus" ]]; then
+        for d in "${waiting[@]}"; do
+          [[ $d != "$w" && ! -e $d/ctl.stop ]] || continue
+          is_queued "$d" && [[ $(meta_get "$d" pane) == "$focus" ]] && return 0
+        done
+      fi
+    fi
   fi
   (( ${#sessions[@]} )) || return 1
   for id in "${sessions[@]}"; do
@@ -2480,6 +2517,8 @@ yield_slot() {
 # room. Only capacity contention is retryable; lock and I/O errors fail closed.
 claim_slot() {
   local w=$1 max total_max d m p cands c orig caps load_wait_since="" yielded=0
+  local FCC_RAM_KIND=free
+  [[ $(meta_get "$w" engine) != codex ]] || FCC_RAM_KIND=codex
   max=$(max_workers)
   total_max=${FCC_MAX_ACTIVE:-6}
   [[ "$total_max" =~ ^[1-9][0-9]*$ ]] || total_max=6
@@ -2793,7 +2832,7 @@ server_result() {  # ID
 # KIND any: memory here for one more Claude? $1 = how many this swarm already starts (they do not show in the numbers yet).
 room_here() {
   if adaptive_ram; then
-    [[ -z $(ram_guard check "$1") ]]
+    [[ -z $(FCC_RAM_PATH=${2:-$PWD} FCC_RAM_KIND=claude ram_guard check "$1") ]]
     return
   fi
   local min=${FCC_MIN_FREE_MB:-3072} free
@@ -3855,7 +3894,7 @@ cmd_swarm() {
       # The cloud first: it costs no memory here. It and the server only get committed code: with uncommitted
       # changes or new files the row waits for memory here instead. A folder Claude does not trust yet stays here too.
       if [[ -z $(git -C "$d" status --porcelain --untracked-files=normal 2>/dev/null) ]] && (cd -- "$d" && bash "$HELPERS/fcc-cloud" check && bash "$HELPERS/fcc-cloud" doctor) < /dev/null > /dev/null 2>&1; then kind=cloud doctored[$d]=1
-      elif room_here "$here" || [[ -n $(git -C "$d" status --porcelain 2>/dev/null) ]] || ! server_script "$d" > /dev/null; then kind=claude
+      elif room_here "$here" "$d" || [[ -n $(git -C "$d" status --porcelain 2>/dev/null) ]] || ! server_script "$d" > /dev/null; then kind=claude
       else kind=server; fi
       [[ $kind != claude ]] || here=$((here + 1))
     fi

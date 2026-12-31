@@ -1632,7 +1632,9 @@ cmd_fix() {  # ID [--again] [--log] < findings
     rm -f "$dir/gathered" "$dir/state" "$dir/tries"
     if [[ -f $list/$id ]]; then
       ( flock 8
-        { sed -E '/^(state|since|ahead|seen)=/d' "$list/$id"; printf 'state=queued\nsince=%s\n' "$(date +%s)"; } > "$list/.put" && mv -f "$list/.put" "$list/$id"
+        # A job that no window started belongs to the one that sends it back to work: its HUD shows it from now on.
+        { sed -E '/^(state|since|ahead|seen)=|^session=$/d' "$list/$id"; grep -q '^session=.' "$list/$id" || printf 'session=%s\n' "$(owner)"
+          printf 'state=queued\nsince=%s\n' "$(date +%s)"; } > "$list/.put" && mv -f "$list/.put" "$list/$id"
       ) 8>> "$list/.write"
     else on_hud "$id"; fi
   ) 4>> "$list/.asking" 5>> "$ROOT/.gather.lock" 6>> "$dir/.loop" || { rc=$?; rm -f "$new"; exit "$rc"; }

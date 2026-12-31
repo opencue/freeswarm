@@ -87,8 +87,14 @@ bash "$tmp/work" "$id" done change3; rm "$tmp/hold"; "$worker" _server_refresh; 
 for f in change1 change2 change3; do grep -q " b/$f\$" "$cloud/$id/patch" || fail "the patch lost $f"; done
 grep -q 'report change3' "$tmp/out" || fail "the new answer"
 head -c 9000 /dev/zero | tr '\0' x > "$tmp/findings"; echo THE-END >> "$tmp/findings"
-fix "$id" --log < "$tmp/findings"; [[ $rc == 0 ]] && grep -q THE-END "$cloud/$id/findings" && [[ -f $cloud/$id/answer-2.md ]] || fail "the end of a log"
+# A job that no window started goes to the HUD of the window that has it fixed; one with a window stays there.
+hud() { echo "{\"session_id\":\"$1\"}" | FCC_LANG=en NO_COLOR=1 COLUMNS=140 "$tmp/bin/claude-fcc-hud"; }
+record=$tmp/jobs/.server/$id; sed -i 's/^session=.*/session=/' "$record"; [[ -z $(hud fixer) ]] || fail "work of nobody is on a HUD"
+FCC_SESSION_ID=fixer fix "$id" --log < "$tmp/findings"; [[ $rc == 0 ]] && grep -q THE-END "$cloud/$id/findings" && [[ -f $cloud/$id/answer-2.md ]] || fail "the end of a log"
 soon '[[ $("$worker" _server_refresh; cat "$cloud/$id/state" 2>/dev/null) == done ]]' || fail "the second fix"
+[[ $(grep '^session=' "$record") == session=fixer && $(hud fixer) == *edit* && -z $(hud test) ]] || fail "the fix is not on the HUD of its window: $(cat "$record")"
+FCC_SESSION_ID=other fix "$id" <<< more; [[ $rc == 0 && $(grep '^session=' "$record") == session=fixer ]] || fail "a fix took the job from its window ($rc)"
+soon '[[ $("$worker" _server_refresh; cat "$cloud/$id/state" 2>/dev/null) == done ]]' || fail "the third fix"
 fix "$id" < /dev/null; [[ $rc == 2 ]] || fail "no findings ($rc)"
 fix 0101-000000-none-0000 <<< x; [[ $rc == 2 ]] || fail "an unknown job"
 echo "ok: fix opens the same job again"

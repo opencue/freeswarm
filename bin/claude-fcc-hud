@@ -159,6 +159,81 @@ def ram_summary():
         return L("nem elérhető", "unavailable")
 
 
+def worker_rss(workers):
+    """{folder name: MiB} of local running workers, under adaptive-memory only. Each frame is a new process and
+    reading /proc costs: a value is kept for 5 s, and one frame measures at most 8."""
+    if not workers or not (FCC_HOME / "adaptive-memory").is_file():
+        return {}
+    try:
+        import runpy
+        import stat
+        rss_mib = runpy.run_path(str(Path(__file__).resolve().with_name("fcc_resources.py")))["rss_mib"]
+    except Exception:  # optional sibling: the HUD works without it
+        return {}
+    cache_file, now = ROOT / ".hud-rss", time.time()
+    try:
+        fd = os.open(cache_file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as handle:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise ValueError("not a regular cache")
+            data = json.loads(handle.read(65536))
+        cache = {k: v for k, v in data.items()
+                 if isinstance(v, list) and len(v) == 3 and isinstance(v[0], str)
+                 and type(v[1]) is int and 0 <= v[1] <= 1048576
+                 and type(v[2]) in (int, float) and v[2] > now - 60 and v[2] <= now}
+    except (OSError, ValueError, AttributeError, TypeError, LookupError):
+        cache = {}
+    stale, found = [], {}
+    for worker in workers:
+        try:
+            pid = (worker / "child").read_text().strip()
+        except (OSError, UnicodeError):
+            continue
+        if not re.fullmatch(r"[1-9][0-9]{0,9}", pid) or pid == "1":
+            continue
+        old = cache.get(worker.name)
+        if old and old[0] == pid:
+            found[worker.name] = old[1]
+            if now - old[2] < 5:
+                continue
+        stale.append((old[2] if old and old[0] == pid else 0, worker.name, pid))
+    snapshot = {}
+    for _, name, pid in sorted(stale)[:8]:
+        try:
+            found[name] = max(0, int(rss_mib(int(pid), snapshot)))
+        except Exception:
+            found[name] = 0
+        cache[name] = [pid, found[name], now]
+    if stale:
+        temporary = ROOT / f".hud-rss.{os.getpid()}"
+        try:
+            with open(temporary, "x") as handle:
+                json.dump(cache, handle)
+            os.replace(temporary, cache_file)
+        except OSError:
+            pass
+        finally:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
+    return found
+
+
+def wait_cause(why):
+    """What a waiter waits for, from meta waiting_reason, in a few cells; "" when it names no wait."""
+    if why == "host-load":
+        return L("CPU-terhelés", "CPU load")
+    if not why.startswith("low "):
+        return ""
+    if why.startswith(("low disk:", "low memory: disk hold", "low memory: single wait ·")) and "disk" in why:
+        return L("lemez", "disk")
+    if why.startswith("low memory: falling hold"):
+        return L("gyors RAM-csökkenés", "falling RAM")
+    psi = re.search(r"\bPSI hold\b.*\bPSI (\d+(?:\.\d+)?)%", why)
+    return f"PSI {psi[1]}%" if psi else L("memória", "memory")
+
+
 def capacity_line(counts, quota, previous_cpu):
     """Local counters only. A missing measurement is not a zero balance."""
     parts = []
@@ -166,10 +241,13 @@ def capacity_line(counts, quota, previous_cpu):
         left = quota.get(name.lower())
         remaining = f"{left}%" if type(left) is int and 0 <= left <= 100 else "—"
         parts.append(f"{name} {counts.get(name, 0)} ({remaining})")
-    parts += [f"FCC {counts.get('FCC', 0)}", L("vár", "waiting") + f" {counts.get('queued', 0)}"]
+    parts.append(f"FCC {counts.get('FCC', 0)}")
+    queued = L("vár", "waiting") + f" {counts.get('queued', 0)}"
     guard = ram_summary()
-    if guard:
-        parts.insert(0, f"RAM {guard} · ☁ {counts.get('cloud', 0)}")
+    if guard:  # first, so a cut at the right edge takes the quotas, not these
+        parts[:0] = [f"☁ {counts.get('cloud', 0)}", queued, f"RAM {guard}"]
+    else:
+        parts.append(queued)
     cpu = None
     try:
         mem = dict(re.findall(r"^(MemTotal|MemAvailable):\s+(\d+)", Path("/proc/meminfo").read_text(), re.M))
@@ -1587,7 +1665,7 @@ for worker, info, done, _ in found_workers:
             model = "FCC · " + (alias(model_raw) or "auto")
             route_note = (L("FCC · csak ingyenes", "FCC · free only") if info.get("kind") == "lean"
                           else L("FCC · szabad hely", "FCC · free slot"))
-    think = text = ""
+    think = text = waiting = ""
     focus = {}
     if (worker / "queued").exists():
         try: since = time.time() - float((worker / "queued").read_text().strip())
@@ -1595,6 +1673,10 @@ for worker, info, done, _ in found_workers:
         act, part, quiet = [f"⏳ sorban vár szabad helyre ({timer(since)})"], "", 0.0
         if info.get("waiting_reason", "").startswith("low memory"):
             act = [L(f"⏳ memóriára vár ({timer(since)})", f"⏳ waiting for memory ({timer(since)})")]
+        if (FCC_HOME / "adaptive-memory").is_file():
+            waiting = wait_cause(info.get("waiting_reason", ""))
+            if waiting:
+                act = [f"⏳ {L('vár', 'wait')}: {waiting} · {timer(since)}"]
     elif "kind" not in info:  # launched by an older fcc-worker: plain JSON, no live events
         act, part, quiet = ["régi formátum — csak a végén látszik"], "", 0.0
     else:
@@ -1615,7 +1697,7 @@ for worker, info, done, _ in found_workers:
                  {**note, "id": worker.name,
                   "done": done and done[0], "claude": who if claude else "", "short": short, "task": task_line(worker), "ago": time.time() - done[1] if done else 0,
                   "worker": worker, "started": started, "batch": info.get("hud_wave"), "route": route_note, "provider": route,
-                  "file": focus.get("file"), "part": part, "queued": (worker / "queued").exists(),
+                  "file": focus.get("file"), "part": part, "queued": (worker / "queued").exists(), "waiting": waiting,
                   "priority": (worker / "ctl.priority").is_file(),
                   "read_only": bool(re.fullmatch(r"(Read|Glob|Grep)(,(Read|Glob|Grep))*", allow))
                                and info.get("check") != "1" and bool(done and re.fullmatch(r"[1-9]\d*", done[0])),
@@ -2025,6 +2107,10 @@ if wave:
         summary = summary.replace(f"{percent}%", f"{bar} {percent}%", 1)
     lines = [paint(fit(summary, width), "1;31" if broken else "1;33" if stuck or held else "1;32" if ended == total else "1;35")]
     card = {}
+    rss = worker_rss([r[-1]["worker"] for r in running if not r[-1]["queued"]]
+                     if width >= 76 and os.getenv("FCC_HUD_COMPACT") != "1" else [])
+    rss = {name: f"{mib}MiB" for name, mib in rss.items() if mib}
+    rss_w = max(map(len, rss.values()), default=0)
     for row, tokens in zip(rows, usage):
         name, model, phase, act, stage, quiet, duration, *_, details = row
         job = fit(clean(name), min(20, max(5, width // 5)))
@@ -2088,13 +2174,20 @@ if wave:
             mark = paint(glyphs[int(time.time()) % len(glyphs)], "33" if details["queued"] else "35")
         meter = phase_meter(details) + " " if width >= 64 else ""
         space = max(1, width - len(job) - len(engine) - len(clock) - 8)
+        memory = ""
+        if rss_w:
+            shown_rss = rss.get(details["worker"].name, "") if details["done"] is None and not details["queued"] else ""
+            memory = paint(shown_rss.rjust(rss_w), "2") + "  "
+            space -= rss_w + 2
         space = max(1, space - len(meter))
         if note_of(details):
             shown, used = note_cell(details, current, space)
             shown += " " * max(0, space - used)
+        elif details.get("waiting"):
+            shown = paint(fit(current, space).ljust(space), "1;33")
         else:
             shown = color_counts(fit(current, space).ljust(space))
-        lines.append(f"{mark} {job}  {meter}{paint(engine, '36')}  {shown}  {clock}")
+        lines.append(f"{mark} {job}  {meter}{paint(engine, '36')}  {shown}  {memory}{clock}")
     if incident:
         lines.append(paint(fit_cells(incident, width), "33"))
     if answer_hint:
