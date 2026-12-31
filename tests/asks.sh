@@ -97,8 +97,11 @@ PY
 }
 export W CUE_MSG_BOX=box-of-another
 # The window: a process with the session note of Claude Code. Its mailbox has another ID, as in the real cue.
-mkdir -p "$tmp/config/sessions"; CLAUDE_CONFIG_DIR="$tmp/config" sleep 600 & window=$!; pids+=("$window"); echo "$window" > "$tmp/pid-$W"
-python3 -c 'import json,sys; p=sys.argv[1]; json.dump({"pid": int(p), "sessionId": sys.argv[2], "procStart": open(f"/proc/{p}/stat").read().rsplit(")",1)[1].split()[19]}, open(sys.argv[3], "w"))' "$window" "$W" "$tmp/config/sessions/$window.json"
+window() { # SESSION
+  mkdir -p "$tmp/config/sessions"; CLAUDE_CONFIG_DIR="$tmp/config" sleep 600 & window=$!; pids+=("$window"); echo "$window" > "$tmp/pid-$1"
+  python3 -c 'import json,sys; p=sys.argv[1]; json.dump({"pid": int(p), "sessionId": sys.argv[2], "procStart": open(f"/proc/{p}/stat").read().rsplit(")",1)[1].split()[19]}, open(sys.argv[3], "w"))' "$window" "$1" "$tmp/config/sessions/$window.json"
+}
+W2=bbbbbbbb-2222-4222-8222-222222222222; window "$W2"; window "$W"
 ask() { python3 - "$tmp/server.json" "$@" <<'PY'
 import json, os, sys
 f, key, ident, text, part = (sys.argv[1:] + [""])[:5]
@@ -301,7 +304,7 @@ cfresh; change 71 'x'; touch "$tmp/rival"; listen; until_true "rival" grep -q '^
 # Taken a day ago by a window that is gone, without a note here: Haszno gives it out again.
 cfresh; change 71 'x'; sed -i 's/"state": "new"/"state": "taken"/' "$tmp/changes.json"; touch "$tmp/day-old"; listen; until_true "taken a day ago" boxed 1; rm "$tmp/day-old"
 # The window that has it is open: not again. It is closed, and another one made the same link: that one gets it.
-cfresh; change 71 'x'; listen; until_true "first window" boxed 1; W2=${W%?}0; [[ $W2 != "$W" ]] || W2=${W%?}1; link "$W2"; touch "$tmp/day-old"; printf '%s\n' "$W" "$W2" > "$tmp/windows"; sleep 1.2; boxed 1 || fail "twice while its window is open"
+cfresh; change 71 'x'; listen; until_true "first window" boxed 1; link "$W2"; touch "$tmp/day-old"; printf '%s\n' "$W" "$W2" > "$tmp/windows"; sleep 1.2; boxed 1 || fail "twice while its window is open"
 echo "$W2" > "$tmp/windows"; until_true "the other window" grep -qr "box-of-$W2" "$tmp/box"; rm "$tmp/day-old"; echo "$W" > "$tmp/windows"
 echo "ok: lost answers and crashes of changes"
 
