@@ -156,7 +156,7 @@ def snapshot(index):
     # git add asks each submodule for its state, which runs filters from that submodule's own config: the worker can write it.
     links = [entry.split(b'\t', 1)[1] for entry in real.split(b'\0') if entry.startswith(b'160000 ')]
     git(*disable, 'add', '-A', '--', '.', *(b':(exclude,top,literal)' + path for path in links))
-    tree = git('write-tree')
+    tree = git(*disable, 'write-tree')   # it reads files again whose time is that of the index
     # Without its filter a file goes up as it lies here: git-crypt in plain text, LFS in full.
     changed = git('diff-tree', '-r', '-z', '--no-renames', '--name-only', '--diff-filter=d', parent, tree)
     top = git('rev-parse', '--show-toplevel')
