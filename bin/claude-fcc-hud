@@ -1802,8 +1802,22 @@ def test_rows():
                {"done": None, "claude": "", "short": "", "stuck": False, "server": True, "waits": waiting, "cloud": True, "ago": 0, "tokens": ""})
 
 
+def main_health_runs(folder, data):
+    """Is anybody still on it? The monitor holds its lock while it checks or repairs; an "FCC …" owner is a worker."""
+    owner = str(data["owner"])
+    if data["status"] == "MAIN_BLOCKED":
+        tail = owner.removeprefix("FCC ")
+        return tail != owner and bool(re.fullmatch(r"[\w-]{8,24}", tail)) and any(alive(w) for w in ROOT.glob("*" + tail))
+    lock = (folder / "monitor.lock").stat()
+    held = rf"FLOCK .*:0*{lock.st_ino} "
+    return any(re.search(held, line) for line in Path("/proc/locks").read_text().splitlines())
+
+
 def main_health():
-    """Local status only. Never count incidents as workers or shift their click targets."""
+    """Local status only. Never count incidents as workers or shift their click targets.
+
+    Only the newest record counts (main has moved on from the others), and only while something works on it.
+    """
     state = Path(os.getenv("XDG_STATE_HOME") or Path.home() / ".local/state")
     latest, message = 0, ""
     for path in (state / "gitguardex/main-health").glob("*.json"):
@@ -1814,9 +1828,10 @@ def main_health():
             data = json.loads(path.read_text())
             if data["base"] != path.stem or not 0 <= time.time() - data["updatedAt"] / 1000 < 7200:
                 continue
-            if data["updatedAt"] > latest and data["status"] in ("AUTO_FIXING", "MAIN_BLOCKED", "RECHECK"):
-                message = " · ".join([data["status"], path.stem[:8], clean(data["kind"], 24), clean(data["owner"], 36)])
-                latest = data["updatedAt"]
+            if data["updatedAt"] > latest:
+                latest, message = data["updatedAt"], ""
+                if data["status"] in ("AUTO_FIXING", "MAIN_BLOCKED", "RECHECK") and main_health_runs(path.parent, data):
+                    message = " · ".join([data["status"], path.stem[:8], clean(data["kind"], 24), clean(data["owner"], 36)])
     return message
 
 

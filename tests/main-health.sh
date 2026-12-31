@@ -65,8 +65,32 @@ fi
 
 [[ $(wc -l < "$tmp/launcher-calls") == 1 ]] || fail "launched more than one worker"
 printf '{"base":"%s","status":"AUTO_FIXING","kind":"docs","owner":"repair","updatedAt":%s}\n' "$wt_sha" "$(date +%s000)" > "$tmp/state/gitguardex/main-health/$wt_sha.json"
-hud=$(printf '{"session_id":"fixture"}' | "$bin/claude-fcc-hud")
-[[ $hud == *AUTO_FIXING*docs*repair* ]] || fail "missing shared incident in HUD"
+health=$tmp/state/gitguardex/main-health
+hud() { printf '{"session_id":"fixture"}' | FCC_HOME="$tmp/fcc" "$bin/claude-fcc-hud"; }
+record() { printf '{"base":"%s","status":"%s","kind":"docs","owner":"%s","updatedAt":%s}\n' "$1" "$2" "$3" "$(($(date +%s%3N) - $4))" > "$health/$1.json"; }
+: > "$health/monitor.lock"
+[[ $(hud) != *AUTO_FIXING* ]] || fail "an incident nobody works on is still in the HUD"
+exec 8> "$health/monitor.lock"
+flock -n 8
+[[ $(hud) == *AUTO_FIXING*docs*repair* ]] || fail "missing shared incident in HUD"
+
+# A blocked main shows only while its repair worker lives, whoever holds the monitor's lock.
+worker=$tmp/fcc/workers/1231-120138-main-health-1175066
+mkdir -p "$worker"
+echo $$ > "$worker/pid"
+record "$wt_sha" MAIN_BLOCKED "FCC 0138-main-health-1175066" 1000
+[[ $(hud) == *MAIN_BLOCKED*1175066* ]] || fail "missing running repair worker in HUD"
+echo 0 > "$worker/exit"
+[[ $(hud) != *MAIN_BLOCKED* ]] || fail "a finished repair worker is still in the HUD"
+record "$wt_sha" MAIN_BLOCKED "manual triage" 1000
+[[ $(hud) != *MAIN_BLOCKED* ]] || fail "a blocker without a worker is in the HUD"
+
+# A newer main that is fine hides the older incident.
+record "$wt_sha" RECHECK Haszno 1000
+[[ $(hud) == *RECHECK* ]] || fail "missing running recheck in HUD"
+record "$(printf 'b%.0s' {1..40})" READY Haszno 0
+[[ $(hud) != *RECHECK* ]] || fail "an incident of an older main is in the HUD"
+exec 8>&-
 echo "ok: main-health stub"
 
 # A lost launch acknowledgement must not cause another attempt.
