@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { access, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import http from 'node:http'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
@@ -157,4 +157,70 @@ test('a temporary file that is not ours is left alone', async t => {
   await writeFile(path.join(out, foreign), 'keep')
   await assert.rejects(capture(parseCli(['--origin', ORIGIN, '--out', out]), fakeChromium()), { code: 'EEXIST' })
   assert.equal(await readFile(path.join(out, foreign), 'utf8'), 'keep')
+})
+
+// Holds the first launch open, so another run can be started while the first one is active.
+function heldChromium() {
+  const chromium = fakeChromium()
+  let release, entered
+  const gate = new Promise(resolve => { release = resolve })
+  const started = new Promise(resolve => { entered = resolve })
+  return {
+    started, release,
+    launch: async options => { entered(); await gate; return chromium.launch(options) },
+  }
+}
+
+test('an overlapping run of the same phase fails without touching the output', async t => {
+  const out = await folder(t)
+  const alias = `${out}-alias`
+  await symlink(out, alias)
+  t.after(() => rm(alias, { force: true }))
+  const options = parseCli(['--origin', ORIGIN, '--out', out])
+  const held = heldChromium()
+  const first = capture(options, held)
+  t.after(async () => { held.release(); await first.catch(() => {}) })
+  await held.started
+  await writeFile(path.join(out, 'geometry-after.json'), 'first')
+  for (const target of [out, alias]) {
+    const second = fakeChromium()
+    await assert.rejects(capture({ ...options, out: target }, second), /another after capture/)
+    assert.equal(second.log.launch, undefined)
+  }
+  assert.equal(await readFile(path.join(out, 'geometry-after.json'), 'utf8'), 'first')
+  held.release()
+  assert.equal((await first).pages.length, 4)
+  assert.ok((await readdir(out)).every(name => !name.endsWith('.lock')))
+  await capture(options, fakeChromium())
+})
+
+test('of two runs started at once only one publishes', async t => {
+  const out = await folder(t)
+  const options = parseCli(['--origin', ORIGIN, '--out', out])
+  const runs = [fakeChromium(), fakeChromium()]
+  const results = await Promise.allSettled(runs.map(chromium => capture(options, chromium)))
+  assert.deepEqual(results.map(r => r.status).sort(), ['fulfilled', 'rejected'])
+  assert.match(results.find(r => r.status === 'rejected').reason.message, /another after capture/)
+  assert.equal(runs.filter(chromium => chromium.log.launch).length, 1)
+})
+
+test('before and after may run at the same time', async t => {
+  const out = await folder(t)
+  const held = heldChromium()
+  const before = capture(parseCli(['--origin', ORIGIN, '--phase', 'before', '--out', out]), held)
+  t.after(async () => { held.release(); await before.catch(() => {}) })
+  await held.started
+  await capture(parseCli(['--origin', ORIGIN, '--out', out]), fakeChromium())
+  held.release()
+  await before
+  assert.equal((await readdir(out)).filter(name => name.startsWith('geometry-')).length, 2)
+})
+
+test('a leftover lock fails the run and is left in place', async t => {
+  const out = await folder(t)
+  await mkdir(path.join(out, '.geometry-after.lock'))
+  await writeFile(path.join(out, 'geometry-after.json'), 'keep')
+  t.mock.method(console, 'error', () => {})
+  assert.equal(await main(['--origin', ORIGIN, '--out', out], () => fakeChromium()), 1)
+  assert.deepEqual((await readdir(out)).sort(), ['.geometry-after.lock', 'geometry-after.json'])
 })

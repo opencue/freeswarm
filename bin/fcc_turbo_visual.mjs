@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Screenshot synthetic loopback fixtures and measure layout geometry for a critic.
-import { mkdir, open, realpath, rename, rm } from 'node:fs/promises'
+import { mkdir, open, realpath, rename, rm, rmdir } from 'node:fs/promises'
 import { realpathSync } from 'node:fs'
 import http from 'node:http'
 import net from 'node:net'
@@ -23,6 +23,8 @@ Screenshot synthetic fixture previews served on loopback. Never point it at real
   -h, --help       show this help
 
 Writes DIR/NAME-THEME-PHASE-WIDTH.png and DIR/geometry-PHASE.json.
+One run per DIR and phase: an overlapping run fails and writes nothing. A killed run leaves
+DIR/.geometry-PHASE.lock behind; remove that folder once no run is active.
 Exit 0: captured (findings are in the JSON), 1: capture failed, 2: bad arguments.
 Needs an already installed Playwright with Chromium; nothing is downloaded.`
 
@@ -193,9 +195,23 @@ async function shoot(context, origin, url, width) {
   return { png, geometry }
 }
 
-export async function capture({ origin, states, phase, out, widths, themes }, chromium) {
-  await mkdir(out, { recursive: true })
-  const folder = await realpath(out)
+// Screenshots and manifest share names per phase, so two runs must never write them at once.
+export async function capture(options, chromium) {
+  await mkdir(options.out, { recursive: true })
+  const folder = await realpath(options.out)
+  const lock = path.join(folder, `.geometry-${options.phase}.lock`)
+  try {
+    await mkdir(lock)
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error
+    throw new Error(`another ${options.phase} capture is using this folder; if none is running, remove ${lock}`)
+  }
+  try {
+    return await publish(options, folder, chromium)
+  } finally { await rmdir(lock) }
+}
+
+async function publish({ origin, states, phase, widths, themes }, folder, chromium) {
   const manifest = path.join(folder, `geometry-${phase}.json`)
   await rm(manifest, { force: true }) // a failed run must not leave an older manifest looking current
   const gate = await startGate(origin)
