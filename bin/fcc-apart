@@ -57,7 +57,7 @@ snapshot_codex() {
     changed+=("$path")
   done < "$tmp/files"
   [[ -s $tmp/files ]] || die "no changes: $id"
-  # The isolated repository cannot run the writer's clean filters (e.g. LFS).
+  # Never stage through external clean filters (e.g. LFS).
   local attr value
   git -C "$dir" check-attr --cached -z filter -- "${changed[@]}" > "$tmp/attrs"
   git -C "$dir" check-attr -z filter -- "${changed[@]}" >> "$tmp/attrs"
@@ -66,7 +66,10 @@ snapshot_codex() {
   done < "$tmp/attrs"
   isolate "$tmp/git" || die "cannot isolate $id"
   own read-tree "$gather_head"
-  own --work-tree="$dir" --literal-pathspecs add -A -- "${changed[@]}"
+  # Use the writer's encoding/EOL settings, but only temporary objects and index.
+  GIT_INDEX_FILE="$apart/.git/index" GIT_OBJECT_DIRECTORY="$apart/.git/objects" \
+    git -C "$dir" -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.splitIndex=false \
+      --literal-pathspecs add -A -- "${changed[@]}"
   mkdir "$tmp/record"
   own diff --cached --binary --full-index --no-renames "$gather_head" > "$tmp/record/patch"
   [[ -s $tmp/record/patch ]] || die "empty snapshot: $id"

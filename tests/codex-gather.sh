@@ -18,7 +18,8 @@ set -eu
 [[ $* == *"-s workspace-write"* ]]
 cat >/dev/null
 file=${PWD##*/}.txt
-echo changed > "$file"
+if [[ -f "$HOME/stage" ]]; then git rm -q --cached -- "$file"; fi
+if [[ $file == two.txt ]]; then printf 'chang\351\n' > "$file"; else echo changed > "$file"; fi
 printf '{"type":"item.completed","item":{"type":"file_change","changes":[{"path":"%s"}]}}\n' "$file"
 echo '{"type":"item.completed","item":{"type":"agent_message","text":"done"}}'
 echo '{"type":"turn.completed"}'
@@ -67,13 +68,22 @@ if "$bin/codex-free-swarm" --codex --collect "$tmp/tasks"; then exit 1; fi
 [[ $(cat "$tmp/one/one.txt") == changed && -z $(ls -A "$FCC_WORKER_DIR/.codex") ]]
 rm .git/info/attributes
 echo original > "$tmp/one/one.txt"
+touch "$tmp/stage"
+echo one.txt >> .git/info/exclude
+if "$bin/codex-free-swarm" --codex --collect "$tmp/tasks"; then exit 1; fi
+[[ $(git -C "$tmp/one" diff --cached --name-only) == one.txt && -z $(ls -A "$FCC_WORKER_DIR/.codex") ]]
+rm "$tmp/stage"
+git -C "$tmp/one" restore --staged --worktree one.txt
+echo 'two.txt working-tree-encoding=ISO-8859-1' > .git/info/attributes
 row one one.txt > "$tmp/tasks"
 row two two.txt >> "$tmp/tasks"
 "$bin/codex-free-swarm" --codex --gather "$tmp/tasks" > "$tmp/out"
 branch=$(sed -n 's/^branch: //p' "$tmp/out")
 [[ $(git rev-list --count "HEAD..$branch") == 2 && $(git show "$branch:one.txt") == changed &&
-   $(git show "$branch:two.txt") == changed && $(git status --porcelain) == '?? mine' ]]
+   $(git show "$branch:two.txt") == changé && $(git status --porcelain) == '?? mine' ]]
 [[ $(git ls-remote origin "refs/heads/$branch" | cut -f1) == "$(git rev-parse "$branch")" ]]
+git -C "$tmp/two" diff --cached --quiet
+rm .git/info/attributes
 [[ $(grep -cx create "$tmp/argv") == 1 ]]
 grep -qx -- --draft "$tmp/argv"; grep -qx topic "$tmp/argv"
 read -ra ids <<< "$(sed -n 's/^collected: fcc-worker gather --codex //p' "$tmp/out")"

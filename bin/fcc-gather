@@ -60,6 +60,7 @@ ids=()
 for target in "${targets[@]}"; do
   if (( codex )); then
     [[ $target =~ $ID && -f $ROOT/$target/job ]] || die "give a collected Codex job id: $target"
+    [[ -s $ROOT/$target/ready ]] || die "incomplete collection: $target"
     [[ -n $scope && $(get "$target" session) == "$scope" ]] || die "another session: $target"
     [[ $(get "$target" common) == "$(git rev-parse --path-format=absolute --git-common-dir)" &&
        $(get "$target" repo) == "$repo" ]] || die "another repository: $target"

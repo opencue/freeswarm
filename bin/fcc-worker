@@ -3934,7 +3934,7 @@ cmd_swarm() {
         [[ $line == owns=* ]] || continue
         owns_path=${line#owns=}
         if [[ -e $d/$owns_path || -L $d/$owns_path ]]; then
-          git -C "$d" ls-files --error-unmatch -- "$owns_path" >/dev/null 2>&1 || die "untracked OWNS file: $owns_path"
+          git -C "$d" --literal-pathspecs ls-files --error-unmatch -- "$owns_path" >/dev/null 2>&1 || die "untracked OWNS file: $owns_path"
         fi
         [[ ! -d $d/$owns_path && -z ${used_files[$owns_path]:-} ]] || die "use disjoint OWNS files: $owns_path"
         used_files[$owns_path]=1
@@ -4125,7 +4125,13 @@ ${tasks[$i]}"
       snapshot_codex "$id" "${names[$i]}" "${dirs[$i]}" "${owns_record[$i]}"
       collected+=("$id")
     done
-    for id in "${collected[@]}"; do mv -T "$wave/$id/record" "$ROOT/.codex/$id"; done
+    # One shared inode makes the wave visible only after every move succeeds.
+    : > "$wave/ready"
+    for id in "${collected[@]}"; do
+      ln "$wave/ready" "$wave/$id/record/ready"
+      mv -T "$wave/$id/record" "$ROOT/.codex/$id"
+    done
+    echo done > "$wave/ready"
     printf 'collected: fcc-worker gather --codex %s\n' "${collected[*]}"
     if [[ $collect == gather ]]; then
       bash "${worker_path%/*}/fcc-gather" --codex "${collected[@]}"
