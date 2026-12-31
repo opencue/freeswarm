@@ -147,10 +147,13 @@ def repo_state(folder):
     head = git(top, "rev-parse", "--verify", "HEAD").decode().strip()
     seen = hashlib.sha256(head.encode())
     seen.update(git(top, "ls-files", "--stage", "-z"))
-    seen.update(git(top, "diff", "--raw", "--no-ext-diff", "--no-textconv", "-z"))
-    for name in git(top, "ls-files", "--modified", "--others", "--exclude-standard", "-z").split(b"\0"):
+    # Do not ask Git to compare working tree bytes: that can invoke repository clean filters.
+    for name in git(top, "ls-files", "--cached", "--others", "--exclude-standard", "-z").split(b"\0"):
         if name:
-            seen.update(name + b"\0" + file_hash(top / os.fsdecode(name)).encode())
+            path = top / os.fsdecode(name)
+            if path.parent.resolve() != path.parent:
+                raise ValueError("cannot fingerprint redirected working-tree paths")
+            seen.update(name + b"\0" + file_hash(path).encode())
     return top, digest(os.path.realpath(top / common)), seen.hexdigest()
 
 
@@ -502,9 +505,8 @@ def checkpoint(job):
             "next": ("read-only job: fcc-worker retry " + job) if safe else
                     "do not replay: inspect fcc-worker result and the working tree; writes may be partial",
             "advice": ADVICE.get(reason)}
-    with contextlib.suppress(ValueError, OSError, subprocess.SubprocessError):
-        top, _, note["repo_state"] = repo_state(meta.get("dir") or "/nonexistent")
-        note["changed_files"] = sum(1 for x in git(top, "status", "--porcelain").splitlines() if x)
+    # A worker-provided path is not a trusted checkout. Fingerprint only an explicitly
+    # selected repository via the memory commands; never run Git from this record.
     with locked() as home:
         save(home / "checkpoints" / f"{digest(job)}.json", note)
     return note

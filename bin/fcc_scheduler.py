@@ -177,7 +177,7 @@ def store(state):
             retired.remove(ident)
             continue
         with contextlib.suppress(OSError):
-            for name in ("attempted", "brief", "manifest", "log", "receipt"):
+            for name in ("attempted", "approved", "brief", "manifest", "log", "receipt"):
                 (folder/name).unlink(missing_ok=True)
             folder.rmdir()
             sync_dir(folder.parent)
@@ -266,6 +266,11 @@ def digest(folder):
             for p in (folder/"manifest", folder/"brief") if os.path.lexists(p)}
 
 
+def canonical_key(engine, facts, head):
+    return hashlib.sha256(json.dumps([engine, facts["kind"], facts["access"], facts["dir"], head,
+                                      facts["task"]]).encode()).hexdigest()
+
+
 def submit(manifest, cloud=False, priority=0, label="task"):
     if not session():
         raise Refused("set FCC_SESSION_ID or run inside Codex or Claude Code")
@@ -276,10 +281,13 @@ def submit(manifest, cloud=False, priority=0, label="task"):
     repo = git(facts["dir"], "rev-parse", "--show-toplevel")
     head = git(facts["dir"], "rev-parse", "HEAD")
     engine = "cloud" if cloud else "free"
-    key = hashlib.sha256(json.dumps([engine, facts["kind"], facts["access"], facts["dir"], head,
-                                     facts["task"]]).encode()).hexdigest()
+    key = canonical_key(engine, facts, head)
     with locked() as state:
         for job in state["jobs"]:
+            if job["state"] in PENDING:
+                approval = base()/"pilot"/"jobs"/job["id"]/"approved"
+                if read_file(approval) != job["key"].encode():
+                    raise Refused("pending key does not match approval")
             if job["key"] == key and job["state"] in PENDING:
                 return job["id"], False
         root = private(base()/"pilot"/"jobs")
@@ -305,6 +313,7 @@ def submit(manifest, cloud=False, priority=0, label="task"):
         if len(data) > LIMIT:
             raise Refused("expanded manifest too large")
         write_private(folder/"manifest", data)
+        write_private(folder/"approved", key.encode())
         state["jobs"].append(dict(id=ident, state="queued", priority=clamp(priority), kind=label,
                                   engine=engine, key=key, session=session(), dir=facts["dir"], repo=repo,
                                   head=head, sha=digest(folder), created=time.time(), started=0,
@@ -409,7 +418,8 @@ def stale(job):
                 or digest(folder) != job["sha"] or job["engine"] not in ("free", "cloud")):
             return "reviewed bytes changed"
         facts = parse(read_file(folder/"manifest"), job["engine"] == "cloud")
-        if facts["dir"] != job["dir"]:
+        if (facts["dir"] != job["dir"] or canonical_key(job["engine"], facts, job["head"]) != job["key"]
+                or read_file(folder/"approved") != job["key"].encode()):
             return "reviewed bytes changed"
         if (os.path.realpath(job["dir"]) != job["dir"] or
                 git(job["dir"], "rev-parse", "--show-toplevel") != job["repo"] or
@@ -496,7 +506,7 @@ def dispatch():
                 state["failures"] = state.get("failures", 0) + 1
         for ident in chosen:
             job = jobs[ident]
-            job.update(state="launching", token=secrets.token_hex(16), started=now, need=needs[ident])
+            job.update(state="launching", token=secrets.token_hex(16), started=time.time(), need=needs[ident])
             state["served"][job["session"]] = now + len(children) / 1000
             store(state)  # The claim is on disk before anything can start.
             log = None
@@ -576,10 +586,8 @@ def execute(ident, token):
             with locked(save=False) as state:
                 if not mine(state):
                     return 1
-                with (folder/"attempted").open("xb") as marker:
-                    marker.write(job["key"].encode())
-                    marker.flush()
-                    os.fsync(marker.fileno())
+                # Publish a fully synced record without overwriting an existing attempt.
+                os.link(folder/"approved", folder/"attempted", follow_symlinks=False)
                 sync_dir(folder)
             code = subprocess.run([launcher, "--cloud" if job["engine"] == "cloud" else "--lean",
                                    str(folder/"manifest")], cwd=job["dir"], env=env).returncode
