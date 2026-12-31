@@ -4128,6 +4128,7 @@ cmd_swarm() {
     done
   }
 
+  local -A no_site=()
   # A cloud worker reaches only the sites on the list of its environment: see to those its task names before it starts.
   {
     local i cloud_text=
@@ -4145,7 +4146,13 @@ cmd_swarm() {
       [[ ${FCC_CLOUD_SITES:-} == off || ( $cloud_text != *SITES:* && $cloud_text != *http?(s)://* ) ]] ||
         why=$("$HELPERS/fcc-sites" check <<< "$cloud_text" 2>/dev/null) || echo "note: sites that the start would first have to add for the cloud: ${why//$'\n'/, }" >&2
     elif [[ $cloud_text == *SITES:* || $cloud_text == *http?(s)://* ]]; then
-      FCC_LANG=$(ui_lang) "$HELPERS/fcc-sites" _swarm <<< "$cloud_text" || die "$(t "a felhős munkások nem érnék el a feladat oldalait, ezért nem indult el semmi" "the cloud workers could not open the sites of their tasks, so nothing was started")"
+      # One site that cannot be opened holds back the rows that name it, not the others.
+      if ! FCC_LANG=$(ui_lang) "$HELPERS/fcc-sites" _swarm <<< "$cloud_text"; then
+        for i in "${!tasks[@]}"; do
+          [[ ${kinds[$i]} != cloud* ]] || "$HELPERS/fcc-sites" _row <<< "${tasks[$i]}" || no_site[$i]=1
+        done
+        (( ${#no_site[@]} > 0 && ${#no_site[@]} < ${#tasks[@]} )) || die "$(t "a felhős munkások nem érnék el a feladat oldalait, ezért nem indult el semmi" "the cloud workers could not open the sites of their tasks, so nothing was started")"
+      fi
     fi
   }
 
@@ -4171,6 +4178,7 @@ ${tasks[$i]}"
   local id extra failed=0 ids=() labels=() after
   unset deps; local deps
   for i in "${order[@]}"; do
+    [[ -z ${no_site[$i]:-} ]] || { failed=1; echo "${kinds[$i]} ${names[$i]} FAILED-TO-START (it cannot open a site of its SITES: line)" >&2; continue; }
     if [[ ${kinds[$i]} == server* || ${kinds[$i]} == cloud* ]]; then
       local model=${FCC_SERVER_MODEL:-sonnet} launcher="" hint="scripts/server-worker.sh status"
       [[ ${kinds[$i]} != cloud* ]] || { model=${FCC_CLOUD_MODEL:-sonnet}; launcher=$HELPERS/fcc-cloud; hint=https://claude.ai/code; }
