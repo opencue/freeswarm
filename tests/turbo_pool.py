@@ -46,7 +46,25 @@ def save(name, data):
 
 packages = [package(n) for n in range(8)]
 script, key = b"#!/bin/sh\nexit 0\n", b"-----BEGIN PRIVATE KEY-----\n"
-lock = save("lock", "\n".join([*map(sri, packages), *(sha(p) for p in packages), sha(script), sha(key)]).encode())
+
+
+def url(name):
+    return f"https://registry.npmjs.org/{name}/-/{name}-1.0.0.tgz"
+
+
+def npm_lock(entries):
+    """A package-lock.json of (name, integrity, resolved)."""
+    return json.dumps({"name": "app", "lockfileVersion": 3, "packages": {"": {"name": "app"}} | {
+        f"node_modules/{n}": {"version": "1.0.0", "resolved": r, "integrity": i} for n, i, r in entries}}).encode()
+
+
+contents = {**{f"p{n}": data for n, data in enumerate(packages)}, "script": script, "key": key}
+SOURCES = {}
+for name, data in contents.items():
+    SOURCES[sri(data)] = SOURCES[sha(data)] = SOURCES["sha512:" + hashlib.sha512(data).hexdigest()] = url(name)
+lock = save("package-lock.json", npm_lock(
+    (name, f"{sri(data)} sha256-{base64.b64encode(hashlib.sha256(data).digest()).decode()}", url(name))
+    for name, data in contents.items()))
 files = [save(f"p{n}", data) for n, data in enumerate(packages)]
 
 
@@ -60,8 +78,8 @@ def run(*args, extra=None, **scope):
     return done
 
 
-def put(digest, path, source=SOURCE, **more):
-    return run("put", digest, path, "--source", source, **more).returncode
+def put(digest, path, source=None, **more):
+    return run("put", digest, path, "--source", source or SOURCES.get(digest, SOURCE), **more).returncode
 
 
 def get(digest, out=tmp / "out", **more):
@@ -88,7 +106,8 @@ assert stats()["files"] == 0 and not list(cache.iterdir())  # looking makes noth
 base = run("key").stdout
 for address in ("git@github.com:o/r.git", "https://user:secret@GitHub.com/o/r.git", "ssh://git@github.com:22/o/r/"):
     assert run("key", repo=address).stdout == base, address
-other = save("lock2", Path(lock).read_bytes() + b"\n")
+(tmp / "two").mkdir()
+other = save("two/package-lock.json", Path(lock).read_bytes() + b"\n")
 keys = [base, *(run("key", **scope).stdout for scope in (
     {"repo": "github.com/o/r2"}, {"lock": other}, {"runtime": "node-23"}, {"trust": "fork"}))]
 keys.append(turbo.namespace("github.com/o/r", Path(lock).read_bytes(), "node-22.1.0", "main", "other-platform"))
@@ -190,7 +209,7 @@ for value in ("0", "-1", "x"):
 jobs = []
 for turn in range(3):
     for number, path in enumerate(files):
-        jobs.append((0, subprocess.Popen(command("put", sha(packages[number]), path, "--source", SOURCE), env={**env, **room})))
+        jobs.append((0, subprocess.Popen(command("put", sha(packages[number]), path, "--source", SOURCES[sha(packages[number])]), env={**env, **room})))
         jobs.append((number, subprocess.Popen(command("get", sha(packages[number]), str(tmp / f"got{turn}-{number}")), env=env)))
 for number, job in jobs:
     assert job.wait() in (0, 1)
@@ -252,6 +271,82 @@ os.environ["FCC_CLOUD_CACHE"] = str(cache)
 with check.assertRaises(turbo.Unavailable):
     turbo.put("0" * 64, *turbo.parse_digest(one), files[1])
 os.close(holder)
+
+# Only an integrity field counts, and put wants the address that the lockfile binds to it.
+pkg, plain, want = packages[6], sha(packages[6]), sri(packages[6])
+hexa, good = plain.split(":")[1], url("a")
+npm_url = "https://registry.npmjs.org/a/-/a-1.0.0.tgz"
+crate_url = "https://static.crates.io/crates/a/a-1.0.0.crate"
+wheel = "https://files.pythonhosted.org/packages/ab/a-1.0.0-py3-none-any.whl"
+
+
+def lockfile(name, text):
+    folder = Path(tempfile.mkdtemp(dir=tmp))
+    (folder / name).write_bytes(text if isinstance(text, bytes) else text.encode())
+    return str(folder / name)
+
+
+def outcome(name, text, source, digest=plain):
+    return put(digest, files[6], source=source, lock=lockfile(name, text), trust="formats")
+
+
+def cargo(source):
+    return f'version = 4\n[[package]]\nname = "a"\nversion = "1.0.0"\nsource = "{source}"\nchecksum = "{hexa}"\n'
+
+
+def pnpm(extra=""):
+    return f"lockfileVersion: '9.0'\n\npackages:\n\n  a@1.0.0:\n    resolution: {{integrity: {want}{extra}}}\n"
+
+
+crates = "registry+https://github.com/rust-lang/crates.io-index"
+yarn = f'# yarn lockfile v1\n\na@^1:\n  version "1.0.0"\n  resolved "{good}#abc"\n  integrity {want}\n'
+for name, text, source, digest in (
+    ("package-lock.json", npm_lock([("a", want, good)]), good, want),
+    ("yarn.lock", yarn, good, want),
+    ("pnpm-lock.yaml", pnpm(), npm_url, want),
+    ("Cargo.lock", cargo(crates), crate_url, plain),
+    ("uv.lock", f'[[package]]\nname = "a"\nwheels = [{{url = "{wheel}", hash = "{plain}"}}]\n', wheel, plain),
+    ("poetry.lock", f'[[package]]\nname = "a"\nfiles = [{{file = "a-1.0.0-py3-none-any.whl", hash = "{plain}"}}]\n', wheel, plain),
+    ("requirements.txt", f"a==1.0.0 \\\n    --hash={plain}\n", wheel, plain),
+):
+    if name.endswith(("Cargo.lock", "uv.lock", "poetry.lock")) and sys.version_info < (3, 11):
+        continue
+    assert outcome(name, text, source, digest) == 0, name
+    assert outcome(name, text, source.replace("a-1.0.0", "b-1.0.0"), digest) == 2, name
+
+for name, text, source in (
+    ("lock", npm_lock([("a", want, good)]), good),  # unknown format
+    ("package-lock.json", f"# {want} {plain}", good),
+    ("package-lock.json", json.dumps({"lockfileVersion": 3, "packages": {}, "note": [want, hexa]}), good),
+    ("package-lock.json", npm_lock([("a", want, "https://npm.corp.example/a.tgz")]), good),
+    ("package-lock.json", npm_lock([("a", want, good), ("b", want, url("b"))]), good),  # two packages
+    ("package-lock.json", '{"lockfileVersion": 3, "packages": {}, "packages": {}}', good),
+    ("package-lock.json", "[]", good),
+    ("yarn.lock", f"# yarn lockfile v1\n# integrity {want}\n", good),
+    ("yarn.lock", f"__metadata:\n  version: 8\n\na@^1:\n  integrity {want}\n", good),
+    ("pnpm-lock.yaml", f"lockfileVersion: '9.0'\n# {want}\n", npm_url),
+    ("pnpm-lock.yaml", pnpm(", tarball: https://npm.corp.example/a.tgz"), npm_url),
+    ("Cargo.lock", cargo("registry+https://corp.example/index"), crate_url),
+    ("requirements.txt", f"# a==1.0.0 --hash={plain}\n", wheel),
+    ("requirements.txt", f"--index-url https://corp.example/simple\na==1.0.0 --hash={plain}\n", wheel),
+):
+    digest = plain if name in ("Cargo.lock", "requirements.txt") else want
+    assert outcome(name, text, source, digest) == 2, (name, text)
+
+# OUT is published only where nobody else can swap it, and others can never write it.
+shared = tmp / "shared"
+shared.mkdir()
+for mode in (0o777, 0o770):
+    shared.chmod(mode)
+    assert get(digest=sri(packages[0]), out=shared / "out") == 2 and not list(shared.iterdir()), oct(mode)
+shared.chmod(0o1777)
+assert put(sri(packages[0]), files[0]) == 0
+before_mask = os.umask(0)
+try:
+    assert get(sri(packages[0]), shared / "out") == 0
+finally:
+    os.umask(before_mask)
+assert (shared / "out").stat().st_mode & 0o777 == 0o644 and [p.name for p in shared.iterdir()] == ["out"]
 
 temporary.cleanup()
 print("turbo pool: ok")

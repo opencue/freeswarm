@@ -2,8 +2,8 @@
 """Warm cache of public dependency packages for the tests of one cloud machine.
 
 Opt-in: nothing happens until a test command calls it. It lives in $FCC_CLOUD_CACHE, the one folder
-those tests share, and keeps only packages whose digest stands in the lockfile. It never unpacks or
-runs one. Every test can write to that folder, so a package is trusted only after its digest was
+those tests share, and keeps only packages whose digest stands in an integrity field of the lockfile,
+from the address that the lockfile binds to it. It never unpacks or runs one. Every test can write to that folder, so a package is trusted only after its digest was
 checked again while it was copied out.
 """
 import argparse
@@ -69,12 +69,6 @@ def parse_digest(text):
     raise Refused("the digest must be sha256:HEX, sha512:HEX, sha256-BASE64 or sha512-BASE64")
 
 
-def listed(lock, algo, digest):
-    encoded = base64.b64encode(bytes.fromhex(digest))
-    return (re.search(rb"(?<![0-9a-f])" + digest.encode() + rb"(?![0-9a-f])", lock.lower()) is not None
-            or algo.encode() + b"-" + encoded in lock)
-
-
 def repo_identity(text):
     """One name for the ssh and https address of a repository, without the credentials in it."""
     match = re.fullmatch(r"(?:(?:https?|ssh|git)://)?(?:[^/@\s]+@)?([A-Za-z0-9.-]+)(?::[0-9]+(?=/))?[:/]/*(\S+)", text)
@@ -106,6 +100,162 @@ def check_source(url):
         good = False
     if not good:  # not repeated here: it may hold a token
         raise Refused("--source must be a plain https address, without login or query, at " + ", ".join(sorted(PUBLIC)))
+
+
+# The parsers below yield (integrity, binding) for each integrity field of a lockfile. The binding says which
+# address is that package: ("url", address), (kind, name, version), ("file", name) or None for no public one.
+
+
+def unique(pairs):
+    found = dict(pairs)
+    if len(found) != len(pairs):
+        raise ValueError("a key stands twice")
+    return found
+
+
+def npm_records(text):
+    lock = json.loads(text, object_pairs_hook=unique)
+    if lock["lockfileVersion"] not in (1, 2, 3):
+        raise ValueError("unknown version")
+    old = lock["lockfileVersion"] == 1
+    todo = list(lock["dependencies" if old else "packages"].values())
+    while todo:
+        entry = todo.pop()
+        if old:
+            todo += entry.get("dependencies", {}).values()
+        url = entry.get("resolved")
+        for integrity in entry.get("integrity", "").split():
+            yield integrity, ("url", url.partition("#")[0]) if url else None
+
+
+def yarn_records(text):
+    if "\n# yarn lockfile v1\n" not in "\n" + text:
+        raise ValueError("only yarn lockfile v1")
+    for block in re.split(r"\n(?=\S)", text):
+        fields = unique(re.findall(r'^  (resolved|integrity) "?([^"\n]*)"?$', block, re.M))
+        url = fields.get("resolved", "").partition("#")[0]
+        for integrity in fields.get("integrity", "").split():
+            yield integrity, ("url", url) if url else None
+
+
+def pnpm_records(text):
+    if not re.search(r"^lockfileVersion: '?[69]\.0'?$", text, re.M):
+        raise ValueError("only pnpm lockfile 6 and 9")
+    inside, package, seen = False, None, set()
+    for line in text.split("\n"):
+        if re.match(r"\S", line):
+            inside, package = line == "packages:", None
+        elif inside and re.match(r"  \S", line):
+            if line in seen:
+                raise ValueError("a package stands twice")
+            seen.add(line)
+            package = re.fullmatch(r"  '?/?((?:@[a-z0-9._~-]+/)?[A-Za-z0-9._~-]+)@"
+                                   r"([0-9]+\.[0-9]+\.[0-9]+[A-Za-z0-9.+-]*)(?:\(.*\))?'?:", line)
+        elif package:
+            found = re.fullmatch(r"    resolution: \{integrity: ([^\s,}]+)(?:, tarball: ([^\s,}]+))?\}", line)
+            if found:
+                yield found[1], ("url", found[2]) if found[2] else ("npm", package[1], package[2])
+
+
+def toml_packages(text):
+    try:
+        import tomllib
+    except ImportError:
+        raise Refused("this lockfile needs Python 3.11 or newer") from None
+    return tomllib.loads(text).get("package", [])
+
+
+def cargo_records(text):
+    public = ("registry+https://github.com/rust-lang/crates.io-index", "sparse+https://index.crates.io/")
+    for entry in toml_packages(text):
+        if "checksum" in entry:
+            binding = ("crate", entry["name"], entry["version"]) if entry.get("source") in public else None
+            yield "sha256:" + entry["checksum"], binding
+
+
+def uv_records(text):
+    for entry in toml_packages(text):
+        for file in (*entry.get("wheels", []), entry.get("sdist", {})):
+            if "hash" in file:
+                yield file["hash"], ("url", file["url"]) if "url" in file else None
+
+
+def poetry_records(text):
+    for entry in toml_packages(text):
+        for file in entry.get("files", []):
+            yield file["hash"], None if "source" in entry else ("file", file["file"])
+
+
+def pip_records(text):
+    elsewhere, found = False, []
+    for line in re.sub(r"\\\r?\n", " ", text).splitlines():
+        line = re.sub(r"(^|\s)#.*", "", line).strip()
+        if line.startswith("-"):  # another index, or another file that may name one
+            elsewhere |= not re.fullmatch(r"--require-hashes|--prefer-binary|--(only|no)-binary[ =]\S+"
+                                          r"|(-i |--index-url[ =])https://pypi\.org/simple/?", line)
+        entry = re.fullmatch(r"([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?\s*==\s*([A-Za-z0-9.!+_]+)\s*(?:;.*?)?"
+                             r"((?:\s+--hash=sha(?:256|512):[0-9a-fA-F]+)+)", line)
+        if entry:
+            found += [(h, ("pypi", entry[1], entry[2])) for h in re.findall(r"--hash=(\S+)", entry[3])]
+    for integrity, binding in found:
+        yield integrity, None if elsewhere else binding
+
+
+LOCKFILES = {"package-lock.json": npm_records, "npm-shrinkwrap.json": npm_records, "yarn.lock": yarn_records,
+             "pnpm-lock.yaml": pnpm_records, "Cargo.lock": cargo_records, "uv.lock": uv_records,
+             "poetry.lock": poetry_records, "requirements.txt": pip_records}
+
+
+def bindings(path, lock, algo, digest):
+    """What the integrity fields with this digest belong to; empty when there is none."""
+    parse = LOCKFILES.get(os.path.basename(path))
+    if not parse:
+        raise Refused("--lock must be named " + ", ".join(LOCKFILES))
+    found = set()
+    try:
+        for integrity, binding in parse(lock.decode().replace("\r\n", "\n")):
+            try:
+                same = parse_digest(integrity) == (algo, digest)
+            except Refused:  # a weaker or unknown kind of digest
+                continue
+            if same:
+                found.add(binding)
+    except Refused:
+        raise
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        raise Refused("the lockfile has a format that is not supported or is ambiguous") from None
+    return found
+
+
+def pypi_name(name):
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def belongs(url, binding):
+    """True when the public address `url` is that of the package in `binding`."""
+    if not binding:
+        return False
+    kind, name, *version = binding
+    if kind == "url":
+        return url == name
+    parts = urlsplit(url)
+    host, path = parts.netloc.lower(), parts.path
+    file = path.rsplit("/", 1)[-1]
+    if kind == "file":
+        return host == "files.pythonhosted.org" and file == name
+    version = version[0]
+    if kind == "npm":
+        return (host in ("registry.npmjs.org", "registry.yarnpkg.com")
+                and path == f"/{name}/-/{name.rsplit('/', 1)[-1]}-{version}.tgz")
+    if kind == "crate":
+        return ((host, path) == ("static.crates.io", f"/crates/{name}/{name}-{version}.crate")
+                or (host, path) == ("crates.io", f"/api/v1/crates/{name}/{version}/download"))
+    if file.endswith(".whl"):
+        found = file.split("-")[:2]
+    else:
+        found = re.sub(r"\.(tar\.(gz|bz2|xz)|zip)$", "", file).rsplit("-", 1)
+    return (host == "files.pythonhosted.org" and len(found) == 2
+            and (pypi_name(found[0]), found[1]) == (pypi_name(name), version))
 
 
 def is_package(head):
@@ -285,20 +435,34 @@ def put(space, algo, digest, path):
         count(root, "fills")
 
 
+@contextlib.contextmanager
+def destination(path):
+    """The folder of OUT, held open. Nobody else may be able to swap a file in it after its digest was checked."""
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        info = os.fstat(fd)
+        # In a sticky folder only the owner of a file, of the folder or root can rename or remove it.
+        if info.st_uid not in (0, os.geteuid()) or (info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX):
+            raise Refused("the folder of OUT belongs to somebody else or others can write to it")
+        yield fd
+    finally:
+        os.close(fd)
+
+
 def get(space, algo, digest, out):
     """True when `out` now holds the package with exactly this digest; otherwise `out` is as it was."""
     if os.path.isdir(out) or not os.path.isdir(os.path.dirname(out) or "."):
         raise Refused("OUT must be a file in a folder that exists")
     name, most_blob = f"{algo}-{digest}", limits()[1]
-    draft = os.path.join(os.path.dirname(out), f".fcc-turbo-{secrets.token_hex(8)}")
-    with pool() as root:
+    draft = f".fcc-turbo-{secrets.token_hex(8)}"
+    with destination(os.path.dirname(out) or ".") as folder, pool() as root:
         try:
             with directory(space, root, False) as fd:
                 if not stat.S_ISREG(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
                     discard(root, fd, name, None)
                     raise FileNotFoundError
                 with os.fdopen(os.open(name, READ, dir_fd=fd), "rb") as source:
-                    with os.fdopen(os.open(draft, NEW, 0o666), "wb") as target:
+                    with os.fdopen(os.open(draft, NEW, 0o644, dir_fd=folder), "wb") as target:
                         actual = copy(source, target, algo, most_blob)[1]
                     if actual == digest:
                         os.utime(source.fileno())  # the least recently used goes first
@@ -306,13 +470,13 @@ def get(space, algo, digest, out):
                         if actual is not None or damaged(source, algo, digest):
                             discard(root, fd, name, source)
                         raise FileNotFoundError
-            os.replace(draft, out)
+            os.replace(draft, os.path.basename(out), src_dir_fd=folder, dst_dir_fd=folder)
         except FileNotFoundError:
             count(root, "misses")
             return False
         finally:
             with contextlib.suppress(FileNotFoundError):
-                os.unlink(draft)
+                os.unlink(draft, dir_fd=folder)
         count(root, "hits")
         return True
 
@@ -337,7 +501,7 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--repo", required=True, help="HOST/OWNER/NAME or the address of the repository")
-    common.add_argument("--lock", required=True, metavar="FILE", help="the lockfile; another content is another namespace")
+    common.add_argument("--lock", required=True, metavar="FILE", help="the lockfile, under its usual name; another content is another namespace")
     common.add_argument("--runtime", required=True, help="with its version, such as node-22.12.0")
     common.add_argument("--trust", required=True, help="who wrote the code under test, such as main or fork; never shared")
     one = argparse.ArgumentParser(add_help=False)
@@ -362,11 +526,14 @@ def main(argv=None):
             print(space)
             return 0
         algo, digest = parse_digest(args.digest)
-        if not listed(lock, algo, digest):
-            raise Refused("this digest does not stand in the lockfile")
+        found = bindings(args.lock, lock, algo, digest)
+        if not found:
+            raise Refused("this digest does not stand in an integrity field of the lockfile")
         if args.command == "get":
             return 0 if get(space, algo, digest, args.out) else 1
         check_source(args.source)
+        if len(found) != 1 or not belongs(args.source, *found):
+            raise Refused("the lockfile does not bind this digest to this --source, or to more than one package")
         put(space, algo, digest, args.file)
         return 0
     except Refused as error:
