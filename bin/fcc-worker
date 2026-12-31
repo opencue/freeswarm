@@ -1790,6 +1790,8 @@ $task" > "$w/out.json" 2>> "$w/stderr.log" &
   fi
   echo "$child" > "$w/child"
   start=$(date +%s)
+  local peak=0 sample_at=0 sample ram_kind=$actual_route
+  (( ! codex )) || ram_kind=codex
   local think_stall=${FCC_THINK_STALL:-180} progress=$start off=0 size hit think think_at=0
   local fast=0 deadline=25
   if [[ ${FCC_FAST_START:-} == 1 && $kind == planned && $lane == fcc && $allow =~ ^(Read|Glob|Grep)(,(Read|Glob|Grep))*$ ]]; then
@@ -1810,6 +1812,11 @@ $task" > "$w/out.json" 2>> "$w/stderr.log" &
   while kill -0 "$child" 2>/dev/null; do
     sleep 2
     prev=$now; now=$(date +%s); last=$(stat -c %Y "$w/out.json" 2>/dev/null || echo "$now")
+    if (( now >= sample_at )) && adaptive_ram && [[ -f $HELPERS/fcc_resources.py ]] && kill -0 "$child" 2>/dev/null; then
+      sample_at=$((now + 10))
+      sample=$(timeout 2 python3 -I "$HELPERS/fcc_resources.py" sample "$FCC_HOME" "$ram_kind" "$child" "$peak" 2>/dev/null) || sample=""
+      [[ $sample =~ ^[1-9][0-9]{0,8}$ ]] && peak=$sample
+    fi
     # The helper owns this marker outside the writable door. Only silence gets credit.
     if [[ -n $server ]] && kill -0 "$server" 2>/dev/null; then
       if [[ -f $door.busy ]]; then backoff_at=$now
@@ -1898,6 +1905,9 @@ print(o+i, 1 if hit else 0, 1 if think else 0)' "$w/out.json" "$off" "$fast" 2>/
     fi
   done
   wait "$child" 2>/dev/null; ATTEMPT_CODE=$?
+  if (( peak > 0 )) && adaptive_ram; then
+    timeout 2 python3 -I "$HELPERS/fcc_resources.py" record "$FCC_HOME" "$ram_kind" "$peak" 2>/dev/null || :
+  fi
   if [[ -n $server ]]; then
     kill -TERM "$server" 2>/dev/null
     wait "$server" 2>/dev/null
