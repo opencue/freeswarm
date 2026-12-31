@@ -161,7 +161,11 @@ def fresh(entry, top, mark):
     """Lessons outlive commits unless a named file changed; the rest is for one exact state."""
     if entry.get("type") != "lesson" and entry.get("state") != mark:
         return False
-    return all(file_hash(top / name) == old for name, old in entry.get("files", {}).items())
+    for name, old in entry.get("files", {}).items():
+        path = top / name
+        if not path.is_relative_to(top) or path.resolve() != path or file_hash(path) != old:
+            return False
+    return True
 
 
 def memory_add(folder, kind, text, files=(), reviewed=False):
@@ -498,7 +502,7 @@ def checkpoint(job):
     # Only tools known not to write; anything else (shell, MCP, unknown) may have.
     policy = pairs(read(folder.parent / ".checks" / f"{job}.policy", 65536))
     read_only = set(policy.get("allow", "").split(",")) <= {"Read", "Glob", "Grep", "WebFetch", "WebSearch"}
-    safe = read_only and code is not None and code != 0 and running is not True
+    safe = read_only and code not in (None, 0, 130) and running is not True
     reason = "unfinished" if code is None else "ok" if code == 0 else EXITS.get(code, "error")
     note = {"id": job, "at": int(time.time()), "reason": reason, "running": running, "resume_safe": safe,
             "dir": meta.get("dir"), "repo_state": None, "changed_files": None,
@@ -554,7 +558,7 @@ def parser():
     sub = top.add_subparsers(dest="command", required=True)
     memory = sub.add_parser("memory", help="reviewed notes for this repository")
     acts = memory.add_subparsers(dest="action", required=True)
-    add = acts.add_parser("add", help="store a note (handoff, map: this exact state only; lesson: kept)")
+    add = acts.add_parser("add", allow_abbrev=False, help="store a note (handoff, map: this exact state only; lesson: kept)")
     add.add_argument("type", choices=MEMORY_TYPES)
     add.add_argument("text")
     add.add_argument("--file", action="append", default=[], help="file the note is about (repeatable)")

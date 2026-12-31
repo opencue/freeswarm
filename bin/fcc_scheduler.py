@@ -167,6 +167,8 @@ def store(state):
         state["jobs"].remove(job)
         retired.append(job["id"])
     state["history"] = state["history"][-HISTORY:]
+    live = {j["session"] for j in state["jobs"]}
+    state["served"] = {name: stamp for name, stamp in state["served"].items() if name in live}
     write_private(base()/"pilot"/"state.json", json.dumps(state).encode())
     # Never remove evidence before the new queue is durable or recurse into foreign content.
     for ident in retired.copy():
@@ -253,10 +255,23 @@ def parse(data, cloud):
     if cloud and (access == "write" or re.search(r"Edit|Write", access)):
         owned = [p for line in re.findall(r"(?m)^[ \t]*OWNS:(.*)$", task)
                  for p in re.split(r"[, \t]+", line.strip()) if p]
-        if not owned or any(p.startswith(("/", "~")) or ".." in p.split("/")
-                            or not re.fullmatch(r"[\w./@+-]+", p) or not re.search(r"[/.]", p)
-                            or p.strip("./") == "" for p in owned):
+        root = Path(folder).resolve()
+        if not owned:
             raise Refused("a cloud write task needs OWNS: lines with relative files only")
+        for name_path in owned:
+            if (not re.fullmatch(r"[\w./@+-]+", name_path) or not re.search(r"[/.]", name_path)
+                    or any(part.lower() in ("", ".", "..", ".git") for part in name_path.split("/"))):
+                raise Refused("expected a relative file name in OWNS")
+            target = root / name_path
+            entry = root
+            for part in name_path.split("/"):
+                entry = entry / part
+                try:
+                    mode = entry.lstat().st_mode
+                except FileNotFoundError:
+                    continue
+                if not (stat.S_ISREG(mode) if entry == target else stat.S_ISDIR(mode)):
+                    raise Refused("OWNS must name files, not directories or links")
     folder = os.path.realpath(folder)
     if "|" in folder or not folder.isprintable() or folder.strip() != folder:
         raise Refused("task directory cannot be represented in a manifest")
@@ -650,7 +665,7 @@ def drain(wait, interval):
         if never or (not busy and time.monotonic() - last >= wait):
             print(f"waiting: {len(queued)} queued ({', '.join(sorted(set(why.values()))) or 'blocked'})")
             return 1 if bad else 75
-        time.sleep(interval)
+        time.sleep(interval if busy else min(interval, max(0, wait - (time.monotonic() - last))))
 
 
 def resolve(ident, outcome):
