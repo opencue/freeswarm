@@ -69,6 +69,56 @@ hud=$(printf '{"session_id":"fixture"}' | "$bin/claude-fcc-hud")
 [[ $hud != *AUTO_FIXING* ]] || fail "a shared incident is on the HUD of a window"
 hud=$(printf '{"session_id":"*"}' | FCC_HUD_ALL=1 "$bin/claude-fcc-hud")
 [[ $hud == *AUTO_FIXING*docs*repair* ]] || fail "missing shared incident in the view of all sessions"
+# A window of the repository concerned is told, in words; others are not.
+health=$tmp/state/gitguardex/main-health
+record() { printf '{"base":"%s","status":"%s","kind":"%s","owner":"%s","updatedAt":%s}\n' "$1" "$2" "$3" "$4" "$(($(date +%s) - $5))000" > "$health/$1.json"; }
+window() { printf '{"session_id":"win","workspace":{"current_dir":"%s"}}' "$1" |
+  FCC_WORKER_DIR=$tmp/hb FCC_LANG=${2:-en} NO_COLOR=1 COLUMNS=160 "$bin/claude-fcc-hud"; }
+git init -q "$tmp/other repo"
+git -C "$tmp/other repo" commit -q --allow-empty -m elsewhere
+other=$(git -C "$tmp/other repo" rev-parse HEAD)
+record "$wt_sha" MAIN_BLOCKED tests repair 60
+record "$other" AUTO_FIXING typecheck theirs 0
+short=${wt_sha:0:8}
+[[ $(window "$tmp/repo") == "⚠ main is broken · tests · $short · repair" ]] || fail "window of the repository: $(window "$tmp/repo")"
+[[ $(window "$tmp/repo/api/src" hu) == "⚠ a main hibás · tesztek · $short · repair" ]] || fail "Hungarian line: $(window "$tmp/repo/api/src" hu)"
+[[ $(window "$tmp/other repo") == "🔧 main is being repaired · typecheck · ${other:0:8} · theirs" ]] ||
+  fail "window of the other repository: $(window "$tmp/other repo")"
+[[ $(window "$tmp/other repo" hu) == "🔧 a main javítása folyik · típusellenőrzés"* ]] || fail "Hungarian repair line"
+hud=$(printf '{"session_id":"win","cwd":"%s"}' "$tmp/repo" | FCC_WORKER_DIR=$tmp/hb FCC_LANG=en "$bin/claude-fcc-hud")
+[[ $hud == *"main is broken"* ]] || fail "cwd is not used: $hud"
+for folder in "$tmp/gone" "$tmp/bin" ""; do
+  [[ -z $(window "$folder") ]] || fail "incident on a window of '$folder'"
+done
+# Without git the window is not concerned, and the line does not break.
+mkdir "$tmp/nogit"; ln -s "$(command -v python3)" "$(command -v env)" "$tmp/nogit/"
+hud=$(PATH=$tmp/nogit window "$tmp/repo") || fail "HUD failed without git"
+[[ -z $hud ]] || fail "incident without git: $hud"
+record "$wt_sha" RECHECK tests repair 0
+[[ -z $(window "$tmp/repo") ]] || fail "a running check is on a window"
+printf 'broken' > "$health/$wt_sha.json"
+[[ -z $(window "$tmp/repo") ]] || fail "a broken record is on a window"
+
+# The heartbeat: one file per real window, old ones swept at most once a day.
+beat() { printf '%s' "$1" | sha256sum | cut -c1-32; }
+[[ -f $tmp/hb/.windows/$(beat win) ]] || fail "no heartbeat"
+stale=$tmp/hb/.windows/$(beat stale)
+touch -d '15 days ago' "$stale" "$tmp/hb/.windows/$(beat win)"
+window "$tmp/repo" >/dev/null
+[[ -f $stale ]] || fail "swept twice a day"
+[[ -n $(find "$tmp/hb/.windows/$(beat win)" -mmin -1) ]] || fail "heartbeat not renewed"
+touch -d '2 days ago' "$tmp/hb/.windows/.swept"
+window "$tmp/repo" >/dev/null
+[[ ! -e $stale ]] || fail "old heartbeat not removed"
+printf '{"session_id":"*"}' | FCC_WORKER_DIR=$tmp/hb2 "$bin/claude-fcc-hud"
+printf '{"session_id":"top"}' | FCC_WORKER_DIR=$tmp/hb2 FCC_HUD_ALL=1 "$bin/claude-fcc-hud" >/dev/null
+printf '{"session_id":"frame"}' | FCC_WORKER_DIR=$tmp/hb2 "$bin/claude-fcc-hud" --frame 1-1 >/dev/null
+FCC_SESSION_ID=report FCC_WORKER_DIR=$tmp/hb2 "$bin/claude-fcc-hud" --report stats >/dev/null
+[[ ! -e $tmp/hb2/.windows ]] || fail "heartbeat for what is no window"
+: > "$tmp/blocked"
+printf '{"session_id":"win"}' | FCC_WORKER_DIR=$tmp/blocked "$bin/claude-fcc-hud" || fail "a heartbeat error broke the status line"
+record "$wt_sha" AUTO_FIXING docs repair 0
+
 # Work that no window started: in the view of all sessions, on the HUD of no window. Its own window still sees its work.
 jobs=$tmp/own; mkdir -p "$jobs/.server" "$jobs/.cloud/.waits"; touch "$jobs/.server/.asked"
 for who in "" mine; do
