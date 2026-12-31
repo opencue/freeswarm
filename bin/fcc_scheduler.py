@@ -324,12 +324,14 @@ def submit(manifest, cloud=False, priority=0, label="task"):
         fields[2] = " " + facts["dir"] + " "
         if facts["brief"] is not None:
             # The row points at a private copy of the reviewed brief; nothing else changes.
-            write_private(folder/"brief", facts["brief"])
             fields[4] = " @" + str(folder.resolve()/"brief")
         lines[facts["row"]] = "|".join(fields)
         data = "\n".join(lines).encode()
         if len(data) > LIMIT:
+            folder.rmdir()
             raise Refused("expanded manifest too large")
+        if facts["brief"] is not None:
+            write_private(folder/"brief", facts["brief"])
         write_private(folder/"manifest", data)
         write_private(folder/"approved", key.encode())
         state["jobs"].append(dict(id=ident, state="queued", priority=clamp(priority), kind=label,
@@ -582,44 +584,49 @@ def execute(ident, token):
         return next((j for j in state["jobs"]
                      if j["id"] == ident and j["token"] == token and j["state"] in ACTIVE), None)
 
-    with locked() as state:
-        job = mine(state)
-        if not job or job["state"] != "launching":
-            return 1
-        job.update(state="running", pid=os.getpid(), born=born(os.getpid()))
-        job = dict(job)
     folder = base()/"pilot"/"jobs"/ident
     env = {k: v for k, v in os.environ.items()
            if k not in ("CODEX_THREAD_ID", "TMUX", "TMUX_PANE", "FCC_OWNS", "FCC_CLOUD_MODEL")
            and not k.startswith("GIT_")}
-    env["FCC_SESSION_ID"] = job["session"]
     env["FCC_HOME"] = str(base())
     if env.get("FCC_WORKER_DIR"):
         env["FCC_WORKER_DIR"] = os.path.abspath(env["FCC_WORKER_DIR"])
-    reason = stale(job)
-    outcome, code = ("ambiguous" if reason == "prior launch uncertain" else "stale"), None
-    if not reason:
+    with locked() as state:
+        job = mine(state)
+        if not job or job["state"] != "launching":
+            return 1
+        if state.get("paused") or (state.get("mode") == "emergency" and job["engine"] == "free"):
+            job["state"] = "queued"
+            return 0
+        env["FCC_SESSION_ID"] = job["session"]
         launcher = os.environ.get("FCC_PILOT_LAUNCHER") or str(HERE/"codex-free-swarm")
+        reason = stale(job)
+        if reason:
+            job["state"] = "ambiguous" if reason == "prior launch uncertain" else "stale"
+            if job["state"] == "stale":
+                state["failures"] = state.get("failures", 0) + 1
+            return 1
         try:
-            # Independent of the mutable queue: restoring an old state must not replay a launch.
-            with locked(save=False) as state:
-                if not mine(state):
-                    return 1
-                # Publish a fully synced record without overwriting an existing attempt.
-                os.link(folder/"approved", folder/"attempted", follow_symlinks=False)
-                sync_dir(folder)
-            code = subprocess.run([launcher, "--cloud" if job["engine"] == "cloud" else "--lean",
-                                   str(folder/"manifest")], cwd=job["dir"], env=env).returncode
+            # Keep validation, the single-use marker and spawn in one critical section.
+            os.link(folder/"approved", folder/"attempted", follow_symlinks=False)
+            sync_dir(folder)
+            child = subprocess.Popen([launcher, "--cloud" if job["engine"] == "cloud" else "--lean",
+                                      str(folder/"manifest")], cwd=job["dir"], env=env)
         except FileExistsError:
-            outcome = "ambiguous"
+            job["state"] = "ambiguous"
+            return 1
         except OSError:
-            outcome = "failed"  # The launcher itself did not start.
-    if code is not None and job["engine"] == "cloud":
+            job["state"] = "failed"
+            state["failures"] = state.get("failures", 0) + 1
+            return 1
+        job.update(state="running", pid=os.getpid(), born=born(os.getpid()), started=time.time())
+    code = child.wait()
+    if job["engine"] == "cloud":
         if not capture_receipt(folder) and code == 0:
             code = 96  # Submission may have succeeded but there is no unique worker ID.
     if code == 0:
         outcome = "launched" if job["engine"] == "cloud" else "done"
-    elif code is not None:
+    else:
         unsure = code < 0 or code >= 128 or job["engine"] == "cloud"
         outcome = "ambiguous" if unsure else "failed"
     with locked() as state:
