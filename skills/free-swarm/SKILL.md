@@ -42,6 +42,13 @@ the printed write IDs in commit order. For an explicitly requested immediate
 draft PR from a single wave use `--gather` instead of `--collect`. No PR
 for read-only runs. Keep repo-specific delivery, review and merge gates.
 
+**Explicit Claude Cloud request only:** after the owner authorizes paid Claude
+Cloud workers, use `codex-free-swarm doctor` in the target repository, then
+`codex-free-swarm --cloud TASKS_FILE` with only cloud, cloud:haiku, cloud:sonnet
+or cloud:opus rows. This submits asynchronously. Give writers disjoint OWNS
+lines in private briefs, check returned IDs and inspect results before integration.
+Never use as fallback for free jobs, approve trust, or change accounts.
+
 **Planner routing when the owner authorizes subscription use:** choose the
 route before launch and use `codex-free-swarm --plan tasks.txt` instead of
 the free-only command below. Use `simple` for lookups and mechanical changes
