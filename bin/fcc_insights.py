@@ -380,10 +380,10 @@ def groups():
     return found
 
 
-def report():
+def report(*, samples=None):
     """Numbers per kind and engine. None means unknown, never zero."""
     result = []
-    for (kind, engine), rows in sorted(groups().items()):
+    for (kind, engine), rows in sorted((groups() if samples is None else samples).items()):
         ran = [r for r in rows if r.get("code") not in (None, 75, 130)]
         known = {f: [r[f] for r in rows if r.get(f) is not None]
                  for f in ("duration_s", "peak_mib", "tokens", "accepted")}
