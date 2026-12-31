@@ -2811,7 +2811,9 @@ task_head() {
 cmd_status() {
   local any=0 st w line f why ask
   if adaptive_ram; then
-    printf 'RAM: %s\n' "$(ram_guard status)"
+    local summary
+    summary=$(ram_guard status)
+    [[ -z $summary ]] || printf 'RAM: %s\n' "$summary"
   fi
   server_ask
   for w in "$ROOT"/*/; do

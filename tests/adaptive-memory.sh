@@ -42,6 +42,39 @@ echo sample > "$ROOT/job/prompt.txt"
 status=$(bin/fcc-worker status)
 [[ $status == *"possible orphan PID/PGID $$"* ]]
 kill -0 $$
+mem 11000
+python3 -I - <<'PY'
+import os, runpy
+from pathlib import Path
+from unittest.mock import patch
+budget = runpy.run_path("bin/fcc_ram.py")["budget"]
+home = Path(os.environ["FCC_HOME"]) / "spacing"
+home.mkdir()
+with patch("time.monotonic") as clock:
+    clock.return_value = 100
+    assert not budget(home, "start", 3072)
+    clock.return_value = 104
+    assert "gradual wait" in budget(home, "check", 3072)
+    clock.return_value = 105
+    assert not budget(home, "check", 3072)
+    Path(os.environ["FCC_PROC_MEMINFO"]).write_text("MemAvailable: 20000000 kB")
+    Path(os.environ["FCC_PROC_PRESSURE"]).write_text("full avg10=2.50")
+    clock.return_value = 119
+    assert "single wait" in budget(home, "check", 3072)
+    clock.return_value = 120
+    assert "0G booked" in budget(home, "status", 3072)
+    assert not budget(home, "start", 3072)
+    clock.return_value = 121
+    Path(os.environ["FCC_PROC_PRESSURE"]).write_text("full avg10=0.00")
+    with patch("os.replace", side_effect=OSError("disk full")):
+        try:
+            budget(home, "start", 3072)
+        except OSError:
+            pass
+        else:
+            raise AssertionError("write unexpectedly succeeded")
+    assert "1G booked" in budget(home, "status", 3072)
+PY
 python3 -I - <<'PY'
 from pathlib import Path
 path = Path("bin/claude-fcc-hud")

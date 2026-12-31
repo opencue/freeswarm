@@ -4,6 +4,7 @@ import fcntl
 import os
 import re
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -18,12 +19,16 @@ def pressure():
 
 def budget(home, action, minimum, planned=0):
     # Keep one lock across the final measurement and the reservation, even across worker roots.
-    fd = os.open(home / ".ram-starts", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "r+") as ledger:
-        fcntl.flock(ledger, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    fd = os.open(home / ".ram-lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "r+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
         now = time.monotonic()
-        ledger.seek(0)
-        starts = [t for t in map(float, ledger) if 0 <= now - t < 20]
+        ledger = home / ".ram-starts"
+        try:
+            with os.fdopen(os.open(ledger, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)) as entries:
+                starts = [t for t in map(float, entries) if 0 <= now - t < 20]
+        except FileNotFoundError:
+            starts = []
         text = Path(os.getenv("FCC_PROC_MEMINFO", "/proc/meminfo")).read_text()
         match = re.search(r"^MemAvailable:\s+(\d+)", text, re.M)
         if not match:
@@ -43,9 +48,13 @@ def budget(home, action, minimum, planned=0):
             mode += " wait"
         elif action == "start":
             # Only cover startup lag. MemAvailable then reflects the real process.
-            ledger.seek(0)
-            ledger.truncate()
-            ledger.writelines(f"{t}\n" for t in [*starts, now])
+            pending = tempfile.NamedTemporaryFile(mode="w", dir=home, delete=False)
+            try:
+                with pending:
+                    pending.writelines(f"{t}\n" for t in [*starts, now])
+                os.replace(pending.name, ledger)
+            finally:
+                Path(pending.name).unlink(missing_ok=True)
         summary = f"{mode} · {free / 1024:.1f}G free · {len(starts)}G booked · PSI {psi:.1f}%"
         if action == "status":
             return summary
