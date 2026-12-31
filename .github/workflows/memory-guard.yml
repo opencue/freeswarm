@@ -9,6 +9,10 @@ on:
       - tests/resource-learning.sh
       - tests/resource-hud.sh
       - tests/resource-routing.sh
+      - tests/host-integration.sh
+      - tests/resource-queue.sh
+      - tests/resource-panel.sh
+      - tests/resource-pressure.sh
       - bin/claude-fcc-hud
       - tests/adaptive-memory.sh
       - tests/memory-gate.sh
@@ -24,6 +28,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - run: bash tests/host-integration.sh
+      - run: bash tests/resource-queue.sh
+      - run: bash tests/resource-panel.sh
+      - run: bash tests/resource-pressure.sh
       - run: bash tests/adaptive-memory.sh
       - run: bash tests/resource-routing.sh
       - run: bash tests/resource-learning.sh
