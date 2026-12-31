@@ -300,6 +300,9 @@ listen; until_true "noted" grep -q '"sent"' "$asks"/v*.json; boxed 1 && [[ $(sor
 cfresh; change 71 'x'; touch "$tmp/rival"; listen; until_true "rival" grep -q '^post' "$tmp/haszno.log"; sleep 0.8; rm "$tmp/rival"; boxed 0 && [[ -z $(ls "$asks" | grep '^v') ]] || fail "delivered what another one took"
 # Taken a day ago by a window that is gone, without a note here: Haszno gives it out again.
 cfresh; change 71 'x'; sed -i 's/"state": "new"/"state": "taken"/' "$tmp/changes.json"; touch "$tmp/day-old"; listen; until_true "taken a day ago" boxed 1; rm "$tmp/day-old"
+# The window that has it is open: not again. It is closed, and another one made the same link: that one gets it.
+cfresh; change 71 'x'; listen; until_true "first window" boxed 1; W2=${W%?}0; [[ $W2 != "$W" ]] || W2=${W%?}1; link "$W2"; touch "$tmp/day-old"; printf '%s\n' "$W" "$W2" > "$tmp/windows"; sleep 1.2; boxed 1 || fail "twice while its window is open"
+echo "$W2" > "$tmp/windows"; until_true "the other window" grep -qr "box-of-$W2" "$tmp/box"; rm "$tmp/day-old"; echo "$W" > "$tmp/windows"
 echo "ok: lost answers and crashes of changes"
 
 # `status` starts the listener for a young link alone; not for an old one, and not while off.
