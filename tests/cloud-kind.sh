@@ -27,6 +27,7 @@ if [ "$1" = -p ]; then echo "$*" >> "$FAKE/messages"; echo '{"ok": true}'; exit;
 [ -z "${ANTHROPIC_API_KEY:-}" ] || { echo "a key reached the session"; exit 1; }
 [ ! -e "$FAKE/asks" ] || { printf 'No, exit\n Yes, I trust this repository\n'; exec sleep 77; }
 [ ! -e "$FAKE/full" ] || { echo "no memory"; exit 75; }
+case $PWD in */.git/*) echo "Error: upload does not take a repository from inside .git"; exit 1 ;; esac   # as the real one, since 2026-12-31
 [ ! -e "$FAKE/refuse" ] || { echo "Error: not signed in"; exit 1; }
 printf '%s\n' "$*" >> "$FAKE/briefs"; echo "${CLAUDE_CONFIG_DIR:-default}" >> "$FAKE/accounts"
 LC_ALL=C ls -A | tr '\n' ' ' >> "$FAKE/trees"; echo >> "$FAKE/trees"   # what the session is started in

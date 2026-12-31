@@ -54,6 +54,7 @@ repo=$tmp/repo; git init -q "$repo"; cd "$repo"
 echo one > file; git add -A; git commit -qm first; git remote add origin "$tmp/hub.git"; git push -q origin main
 cat > "$tmp/claude" <<'STUB'
 #!/usr/bin/env bash
+case $PWD in */.git/*) echo "Error: upload does not take a repository from inside .git"; exit 1 ;; esac   # as the real one, since 2026-12-31
 [ ! -e "$FAKE/refuse" ] || { echo "Error: not signed in"; exit 1; }
 [ ! -e "$FAKE/theme" ] || { echo "Choose the text style"; sleep 15; exit 1; }
 [ ! -e "$FAKE/trust" ] || { echo "trust this folder"; sleep 15; exit 1; }
@@ -100,7 +101,7 @@ grep -q -- '--model haiku --cloud' "$tmp/briefs" && grep -q 'exit=0 (.* s in the
   grep -qE -- '--name Tests - hub [0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}$' "$tmp/briefs" &&
   [[ $(ls -A "$tmp"/vm.*/ | grep -v '^\.git$' | tr '\n' ' ') == ".claude run.sh " ]] || fail "model or note: $(cat "$tmp/err")"
 only_hosts && [[ $(hosts | wc -l) == 1 && $(git worktree list | wc -l) == 2 && -z $(git for-each-ref | grep -- -test-) &&
-  $(ls .git/fcc-cloud | wc -l) == 1 && -z $(bash "$bin/fcc-cloud" status) ]] || fail "only the machine should stay"
+  $(ls "$tmp/.local/share/fcc-cloud" | wc -l) == 1 && -z $(bash "$bin/fcc-cloud" status) ]] || fail "only the machine should stay"
 run 'echo no >&2; exit 7'; [[ $rc == 7 && $(cat "$tmp/out") == no ]] || fail "its own exit code: $rc"
 git checkout -qb red; git commit -q --allow-empty -m "of the branch itself"; git push -q origin red; run 'echo "FAILED t.py::one"; exit 1'
 git checkout -q main; git branch -qD red; git push -q origin :red
