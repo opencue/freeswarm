@@ -38,6 +38,21 @@ A quota refusal (75) or missing result (96) is
 not a pass. Use `pool` inside a remote test for verified public dependency
 blobs only. Don't cache secrets or restored executable trees.
 
+## Claude says “Too many tasks at once”
+
+A confirmed task limit pauses new starts for that account for three minutes.
+Existing test machines stay usable. With no session receipt the job waits in
+the normal queue. With a receipt FCC never launches a replacement: follow
+the link in `fcc-cloud status` and use **Try again** in the original session.
+Check for an existing replacement before retrying manually.
+
+Some refusals appear only in the web UI. For an active job, run
+`fcc-cloud capacity ID --reported` if you see that banner yourself, or
+`fcc-cloud capacity ID` to look for it read-only via signed-in Ego Browser.
+No confirmed banner (including login required) returns 96 and changes nothing.
+Set `FCC_CLOUD_WATCH_LIMIT=1` on the launcher to check each new session once
+after 45 seconds. Browser checks never click buttons or change accounts.
+
 ## Compare a synthetic fixture
 
 On a cloud test machine with Playwright and Chromium already installed,

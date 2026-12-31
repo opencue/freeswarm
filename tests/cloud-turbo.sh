@@ -47,6 +47,18 @@ rm "$dir/queued"
 printf '#!/bin/sh\necho "https://claude.ai/code/session_Test1"\necho "Too many tasks at once"\n' > "$CLAUDE"
 launch "$id"
 [[ ! -e $dir/queued && $(get "$id" session) == session_Test1 && -s $dir/task-limit ]]
+echo 1 > "$(limit_file "")"
+[[ $(job_limit "$id") != '0 '* ]]
+installed/fcc-cloud capacity "$id" --reported
+[[ $(job_limit "$id") == '0 '* ]]
+printf '#!/bin/sh\ncat >/dev/null\necho "FCC-CAPACITY limited"\n' > "$tmp/ego-browser"
+chmod +x "$tmp/ego-browser"
+PATH="$tmp:$PATH" installed/fcc-cloud capacity "$id"
+echo 1 > "$(limit_file "")"
+printf '#!/bin/sh\nexit 1\n' > "$tmp/ego-browser"
+rc=0; PATH="$tmp:$PATH" installed/fcc-cloud capacity "$id" || rc=$?
+[[ $rc == 96 && $(job_limit "$id") != '0 '* ]]
+installed/fcc-cloud capacity "$id" --reported
 printf 'config=%s\n' "$tmp/other" >> "$dir/job"
 [[ $(job_limit "$id") != '0 '* ]]
 printf '#!/bin/sh\necho "permission denied"\nexit 1\n' > "$CLAUDE"

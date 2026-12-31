@@ -383,8 +383,50 @@ def probe(args):
     return subprocess.run([os.path.join(os.path.dirname(os.path.realpath(__file__)), "fcc-worker"), "test", *where, command]).returncode
 
 
+def capacity(session):
+    """Read only the specific capacity banner. Never click Retry or print page content."""
+    if not re.fullmatch(r"session_[A-Za-z0-9]+", session):
+        return 2
+    script = r"""
+const url = 'https://claude.ai/code/__SESSION__'
+const space = 'fcc capacity __SESSION__'
+await taskSpaces.useOrCreate(space)
+try {
+  await page.goto(url, {waitUntil:'load'})
+  for (let i=0; i<10; i++) {
+    const state = await page.evaluate(expected => {
+      if (location.origin + location.pathname !== expected) return 'unavailable'
+      for (const b of document.querySelectorAll('button')) {
+        if (!b.getClientRects().length || b.innerText.trim() !== 'Try again') continue
+        let p = b
+        for (let depth=0; p && depth<5; depth++, p=p.parentElement) {
+          const text = p.innerText.replace(/\s+/g,' ')
+          if (text.length < 400 && text.includes('Too many tasks at once') &&
+              text.includes('limit for tasks Claude can work on at the same time')) return 'limited'
+        }
+      }
+      return 'unknown'
+    }, url)
+    if (state === 'limited') { console.log('FCC-CAPACITY limited'); break }
+    if (state === 'unavailable') break
+    await page.waitForTimeout(1000)
+  }
+} finally { await taskSpaces.complete(space,{keep:false}).catch(()=>{}) }
+""".replace("__SESSION__", session)
+    try:
+        run = subprocess.run(["ego-browser", "nodejs"], input=script, text=True, capture_output=True, timeout=45)
+        if run.returncode == 0 and "FCC-CAPACITY limited" in run.stdout.splitlines():
+            return 0
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    print("No confirmed Claude capacity banner; no change.", file=sys.stderr)
+    return 96
+
+
 def main(args):
     what, args = (args[0], args[1:]) if args else ("", [])
+    if what == "_capacity" and len(args) == 1:
+        return capacity(args[0])
     if what in ("-h", "--help", "help"):
         print(__doc__.strip())
         return 0

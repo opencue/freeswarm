@@ -4,6 +4,7 @@
 #   fcc-cloud swarm -f FILE   one row `NAME | ACCESS,model=M,time=S | @task.md`, started from the repository in the current folder
 #                      `,after=ID+ID` behind the time: it waits in the line until those write jobs are done, and starts from their changes
 #   fcc-cloud doctor | check | status | result ID | fetch ID | stop ID | clean ID | waiting ID
+#   fcc-cloud capacity ID [--reported]   check the session page or report "Too many tasks at once" yourself
 #   fcc-cloud msg ID [--from LABEL]   send the text on stdin to a running job: 0 arrived, 75 not started yet, 1 not delivered, 2 no such running job
 #   fcc-cloud fix ID [--again] [--log] < FINDINGS   a finished write job goes on from its own commits, with this report about them;
 #                      --again: though it was gathered; --log: of a long text keep the end, not the start
@@ -430,6 +431,14 @@ cmd_status() {
     state=$(refresh "$id") || rc=$?
     (( rc )) || answered=$((answered + open))
     names=""; [[ $state != queued ]] || names=$(waits_for "$id")
+    if [[ $state == running && -s $d/task-limit ]]; then
+      local blocked
+      read -r blocked < "$d/task-limit"
+      if [[ $blocked =~ ^session_[A-Za-z0-9]+$ && $blocked == "$(get "$id" session)" ]]; then
+        out+=$(printf '%s\t%s\t%s\tcloud\t%s\tClaude task limit reported; check https://claude.ai/code/%s' "$id" "$state" "$(($(date +%s) - $(get "$id" started)))" "$(get "$id" name)" "$blocked")$'\n'
+        continue
+      fi
+    fi
     out+=$(printf '%s\t%s\t%s\tcloud\t%s%s' "$id" "$state" "$(($(date +%s) - $(get "$id" started)))" "$(get "$id" name)" "${names:+$'\t'after $names}")$'\n'
   done
   wake
@@ -461,9 +470,47 @@ next_job() {  # the one that has waited longest, those that only read (reviews) 
   [[ -n $other ]] && echo "$other"
 }
 
+# A session URL is a receipt, not proof that the account had a free slot.
+# Pause only new starts. Never resubmit a job that already has a session.
+limit_file() {
+  local config key
+  config=$1; key=$(whose "$config")
+  [[ $key =~ ^[0-9a-f]{16}$ ]] || key=$(printf '%s' "$config" | sha256sum | cut -c1-16)
+  printf '%s/.task-limit-%s\n' "$ROOT" "$key"
+}
+limited() {
+  [[ -n ${1:-} ]] && compgen -G "$ROOT/.task-limit-*" >/dev/null && config_limited "$(get "$1" config)"
+}
+config_limited() {
+  local file until
+  file=$(limit_file "$1")
+  [[ -f $file ]] && read -r until < "$file" && [[ $until =~ ^[1-9][0-9]{0,10}$ ]] && (( until > $(date +%s) ))
+}
+pause_starts() {
+  local file until
+  file=$(limit_file "$(get "$1" config)"); until=$(($(date +%s) + 180))
+  printf '%s\n' "$until" > "$file.$BASHPID" && mv -f "$file.$BASHPID" "$file" || return 1
+  printf '%s\n' "$2" > "$ROOT/$1/task-limit"
+  echo "fcc-cloud: $1: Too many tasks at once; new starts paused for 3 minutes${2:+; use Try again in https://claude.ai/code/$2}" >&2
+}
+cmd_capacity() {
+  known "${1:-}"
+  local session
+  session=$(get "$1" session)
+  [[ $session =~ ^session_[A-Za-z0-9]+$ && ! -s $ROOT/$1/state ]] || die "no active session"
+  case ${2:-} in
+    --reported) ;;
+    '') "$(dirname "$(realpath "$0")")/fcc-sites" _capacity "$session" || return $? ;;
+    *) die "usage: fcc-cloud capacity ID [--reported]" ;;
+  esac
+  [[ ! -s $ROOT/$1/state && $(get "$1" session) == "$session" ]] || return 1
+  pause_starts "$1" "$session"
+}
+
 # Cloud jobs that may run at a time. The kept number is read at every start, so it also counts for a line that already waits.
 job_limit() {  # [ID]
   local n
+  if limited "${1:-}"; then echo '0 Claude task limit; waiting'; return; fi
   for n in "${FCC_CLOUD_MAX:-}" "$(cat "$ROOT/.max" 2>/dev/null)" 15; do
     [[ $n != auto ]] || { auto_limit "${1:-}"; return; }
     [[ ! $n =~ ^[1-9][0-9]{0,2}$ ]] || { echo "$n"; return; }
@@ -630,11 +677,24 @@ start_session() {  # ID
     ! grep -aiqE 'upload.{1,12}does.{1,12}not.{1,12}take.{1,12}a.{1,12}repository' "$dir/start.log" || { no_github "$1"; return 1; }
   fi
   session=$(grep -aoE 'claude\.ai/code/session_[A-Za-z0-9]+' "$dir/start.log" | head -n 1); session=${session##*/}
+  if why_not "$1" | grep -Ei 'too many tasks at once|at the limit for tasks Claude can work on at the same time' >/dev/null; then
+    if [[ -z $session ]]; then
+      # An incomplete receipt is not a definitive rejection. Never replay it.
+      grep -aq 'claude\.ai/code/' "$dir/start.log" && return 1
+      pause_starts "$1" "" || return 1
+      return 75
+    fi
+    pause_starts "$1" "$session" || echo "fcc-cloud: failed to record capacity pause" >&2
+  fi
   if [[ -z $session ]]; then
     [[ $rc == 75 ]] && return 75
     return 1
   fi
   echo "session=$session" >> "$dir/job"
+  if [[ ${FCC_CLOUD_WATCH_LIMIT:-0} == 1 ]]; then
+    setsid -f bash "$(realpath "$0")" _limit_watch "$1" "$session" </dev/null >/dev/null 2>&1 7>&- 8>&- 9>&-
+  fi
+  return 0
 }
 why_not() { sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g' "$ROOT/$1/start.log" | LC_ALL=C tr -d '\000-\010\013-\037\177' | grep -v '^[[:space:]]*$' | tail -n 5; }
 
@@ -842,7 +902,7 @@ cmd_swarm() {
   # With a free place it starts at once, so that a refusal (not signed in, no access) is seen here.
   if take "$id"; then
     launch "$id"; rc=$?
-    (( rc != 75 )) || { echo "fcc-cloud: $id waits, this computer has no memory for the start just now" >&2; wake; }
+    (( rc != 75 )) || { limited "$id" || echo "fcc-cloud: $id waits, this computer has no memory for the start just now" >&2; wake; }
     (( rc == 0 || rc == 75 )) || { why_not "$id" >&2
       # With its start branch still on GitHub the record stays, for `clean`.
       if drop_start "$id"; then rm -rf -- "$dir"; else echo failed > "$dir/state"; fi; die "no cloud session was started" 1; }
@@ -1396,6 +1456,7 @@ take_test() (  # attempt → test host new
         else echo "[fcc-cloud] no place now: $open machines open" >&2; fi
         exit 75; }
     fi
+    config_limited "$config" && exit 75
     new=1
     while :; do
       host=$(date +%m%d-%H%M%S)-host-$(openssl rand -hex 2) || exit 96
@@ -1838,6 +1899,8 @@ cmd_clean() {
 }
 
 case ${1:-} in
+  capacity) shift; cmd_capacity "$@" ;;
+  _limit_watch) known "$2"; sleep 45; [[ $(get "$2" session) == "$3" ]] && cmd_capacity "$2" ;;
   swarm|test|max|result|blocked|fetch|fix|msg|stop|clean|usage|_pump|_state|_own|_source) c=$1; shift; "cmd_$c" "$@" ;;
   check) cmd_check ;;
   doctor) cmd_doctor ;;
