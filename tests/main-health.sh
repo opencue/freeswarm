@@ -72,6 +72,8 @@ hud=$(printf '{"session_id":"*"}' | FCC_HUD_ALL=1 "$bin/claude-fcc-hud")
 # A window of the repository concerned is told, in words; others are not.
 health=$tmp/state/gitguardex/main-health
 record() { printf '{"base":"%s","status":"%s","kind":"%s","owner":"%s","updatedAt":%s}\n' "$1" "$2" "$3" "$4" "$(($(date +%s) - $5))000" > "$health/$1.json"; }
+mkdir -p "$tmp/.claude"; unset CLAUDE_CONFIG_DIR
+echo '{"statusLine":{"type":"command","command":"x","refreshInterval":10}}' > "$tmp/.claude/settings.json"
 window() { printf '{"session_id":"win","workspace":{"current_dir":"%s"}}' "$1" |
   FCC_WORKER_DIR=$tmp/hb FCC_LANG=${2:-en} NO_COLOR=1 COLUMNS=160 "$bin/claude-fcc-hud"; }
 git init -q "$tmp/other repo"
@@ -117,6 +119,12 @@ window "$tmp/repo" >/dev/null
 touch -d '2 days ago' "$tmp/hb/.windows/.swept"
 window "$tmp/repo" >/dev/null
 [[ ! -e $stale ]] || fail "old heartbeat not removed"
+# Without a refresh interval a resting window is silent: it must stay unknown, never look closed.
+for settings in '{"statusLine":{"type":"command","command":"x"}}' '{"statusLine":{"refreshInterval":900}}' '[]' broken; do
+  touch "$tmp/hb/.windows/$(beat win)"; echo "$settings" > "$tmp/.claude/settings.json"; window "$tmp/repo" >/dev/null
+  [[ ! -e $tmp/hb/.windows/$(beat win) ]] || fail "a heartbeat although the line is not redrawn at rest: $settings"
+done
+echo '{"statusLine":{"refreshInterval":10}}' > "$tmp/.claude/settings.json"
 printf '{"session_id":"*"}' | FCC_WORKER_DIR=$tmp/hb2 "$bin/claude-fcc-hud"
 printf '{"session_id":"top"}' | FCC_WORKER_DIR=$tmp/hb2 FCC_HUD_ALL=1 "$bin/claude-fcc-hud" >/dev/null
 printf '{"session_id":"frame"}' | FCC_WORKER_DIR=$tmp/hb2 "$bin/claude-fcc-hud" --frame 1-1 >/dev/null

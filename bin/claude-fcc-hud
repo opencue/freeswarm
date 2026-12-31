@@ -550,12 +550,25 @@ def keep_plan(limits, session):
 keep_plan(status.get("rate_limits"), session)
 
 
+def redrawn_at_rest():
+    """Whether Claude redraws the status line of a resting window too: only with a refreshInterval in its settings."""
+    home = os.getenv("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+    with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+        return 0 < float(json.loads(Path(home, "settings.json").read_text())["statusLine"]["refreshInterval"]) <= 120
+    return False
+
+
 def heartbeat(session):
     """A status line drawn for a window says that it is open: the other fcc commands read how old its file is."""
     windows = ROOT / ".windows"
     with contextlib.suppress(OSError, ValueError):
+        mine = windows / hashlib.sha256(session.encode()).hexdigest()[:32]
+        if not redrawn_at_rest():
+            # Silence would not mean that the window is closed: without a file nobody can tell, and its jobs stay its own.
+            mine.unlink(missing_ok=True)
+            return
         windows.mkdir(mode=0o700, parents=True, exist_ok=True)
-        (windows / hashlib.sha256(session.encode()).hexdigest()[:32]).touch(mode=0o600)
+        mine.touch(mode=0o600)
         swept, now = windows / ".swept", time.time()
         if swept.exists() and now - swept.stat().st_mtime < 86400:
             return

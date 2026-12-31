@@ -287,7 +287,7 @@ if kind == "status":
     elif "statusLine" in settings:
         skip()
     if action == "install":
-        settings["statusLine"] = {"type": "command", "command": source}
+        settings["statusLine"] = {"type": "command", "command": source, "refreshInterval": 30}
     result = (json.dumps(settings, indent=2) + "\n").encode()
 elif kind == "skill":
     result = Path(source).read_bytes() if action == "install" else None

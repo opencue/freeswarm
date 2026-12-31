@@ -38,6 +38,8 @@ echo "ok: one job, by id and by name"
 
 job 0101-000000-twin-0005 twin "" running; job 0101-000000-twin-0006 twin "" running
 adopt me twin; [[ $rc == 2 && -z $(of 0101-000000-twin-0005) ]] && says 0101-000000-twin-0005 && says 0101-000000-twin-0006 || fail "a name of two jobs"
+sed -i 's/^state=.*/state=done/' "$list/0101-000000-twin-0005"; adopt me twin
+[[ $rc == 0 && $(of 0101-000000-twin-0006) == me && -z $(of 0101-000000-twin-0005) ]] || fail "a name used before: the open job is meant"
 adopt "" $C; [[ $rc == 2 ]] && says "no session" || fail "without a session"
 for words in "" --here; do adopt "" $words; [[ $rc == 2 ]] || fail "without a session: '$words'"; done
 for words in "--here $C" "--here --force" --force "a b" --all; do adopt me $words; [[ $rc == 2 ]] && says usage || fail "wrong use: $words"; done
