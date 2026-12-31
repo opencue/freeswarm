@@ -289,7 +289,7 @@ def post(path, body):
 
 
 def inbox(known):
-    """The new messages about links of this computer, each with its sessions. An older Haszno has no inbox: nothing."""
+    """The messages about links of this computer that can be taken (`taken`: its window was lost a day ago), each with its sessions. An older Haszno has no inbox: nothing."""
     found, seen = [], 0
     for _ in range(20 if known else 0):
         answer, said = G.haszno("get", CHANGES + "inbox", "--query", f"offset={seen}")
@@ -306,7 +306,7 @@ def inbox(known):
             if not isinstance(said_, dict) or not isinstance(show_, dict):
                 continue
             key = show_of(show_.get("url"))
-            if (key in known and said_.get("state") == "new" and type(said_.get("id")) is int and said_["id"] > 0
+            if (key in known and said_.get("state") in ("new", "taken") and type(said_.get("id")) is int and said_["id"] > 0
                     and isinstance(said_.get("body"), str)):
                 found.append((item, known[key]))
     return found
