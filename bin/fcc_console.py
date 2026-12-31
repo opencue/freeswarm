@@ -382,7 +382,7 @@ async function send(body) {
 }
 function render(d) {
   const s = d.scheduler, m = d.machine;
-  $("sched").textContent = s ? `${s.paused ? "Paused" : "Running"} · mode ${s.mode}` : "Scheduler unavailable — controls are off.";
+  $("sched").textContent = s ? `${s.paused ? "Paused" : "Queue enabled"} · mode ${s.mode}` : "Scheduler unavailable — controls are off.";
   $("pause").disabled = !s || s.paused;
   $("resume").disabled = !s || !s.paused;
   $("mode").disabled = !s;
@@ -408,7 +408,7 @@ function render(d) {
         `${f.progress === null ? "unknown" : f.progress + "%"}${f.eta === null ? "" : ", about " + f.eta + " s left"}`)));
   draw("jobs", d.jobs, () => table("Running and queued", ["Job", "Place", "Kind", "State", "Seconds", "Waiting because"],
     open.map(j => [j.id, j.where, j.kind, j.state, j.seconds, j.wait]), d.jobs === null ? "Job records unavailable." : "No open jobs."));
-  draw("queue", s && s.queue, () => table("Higher priority starts first (-100 to 100)", ["Item", "Kind", "State", "Priority"],
+  draw("queue", s && s.queue, () => table("Priority boost (-100 to 100)", ["Item", "Kind", "State", "Priority"],
     (s ? s.queue : []).map(r => {
       if (r.state !== "queued") return [r.id, r.kind, r.state, r.priority];
       const form = el("form", null, {class: "row"});

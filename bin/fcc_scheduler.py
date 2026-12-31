@@ -455,7 +455,7 @@ def plan(state, now, free, load1):
     """Choose what starts now. Returns (chosen ids in order, {id: why not}, {id: MiB})."""
     mode = state["mode"]
     free_slots, cloud_slots, extra = MODES.get(mode, MODES["emergency"])
-    running = [j for j in state["jobs"] if j["state"] in ACTIVE]
+    running = [j for j in state["jobs"] if j["state"] in (*ACTIVE, "ambiguous")]
     slots = {"free": free_slots - sum(j["engine"] == "free" for j in running),
              "cloud": cloud_slots - sum(j["engine"] == "cloud" for j in running)}
     served, load_by = dict(state["served"]), {}
@@ -465,7 +465,9 @@ def plan(state, now, free, load1):
     recent = [h["free_mb"] for h in state["history"] if 0 <= now - h["time"] <= 60]
     room = None
     if free is not None:
-        booked = sum(j["need"] for j in running if j["engine"] == "free" and now - j["started"] < 20)
+        booked = sum(max(j["need"], 1024 if j["state"] == "ambiguous" else 0)
+                     for j in running if j["engine"] == "free"
+                     and (j["state"] in ("launching", "ambiguous") or now - j["started"] < 20))
         drop = max(0, max(recent, default=free) - free)
         room = free - booked - drop - extra - int(number("FCC_MIN_FREE_MB", 3072))
     blocked = gate(free, load1)
@@ -491,6 +493,8 @@ def plan(state, now, free, load1):
         need = need_mb(job["kind"], observed) if engine == "free" and not reason else 0
         if not reason and slots[engine] <= 0:
             reason = "mode " + mode if not MODES[mode][engine == "cloud"] else "slots full"
+            if any(j["engine"] == engine and j["state"] == "ambiguous" for j in running):
+                reason = "unresolved launch"
         if not reason and engine == "free":
             reason = blocked
             if not reason and (room is None or need > room):
@@ -668,7 +672,7 @@ def drain(wait, interval):
         if started or busy:
             last = time.monotonic()
         never = queued and not busy and all(
-            why.get(j["id"]) == "paused" or str(why.get(j["id"])).startswith("mode ") for j in queued)
+            why.get(j["id"]) in ("paused", "unresolved launch") or str(why.get(j["id"])).startswith("mode ") for j in queued)
         if never or (not busy and time.monotonic() - last >= wait):
             print(f"waiting: {len(queued)} queued ({', '.join(sorted(set(why.values()))) or 'blocked'})")
             return 1 if bad else 75
@@ -737,7 +741,10 @@ def main(argv=None):
             preview()
         elif args.command == "run":
             started, why = dispatch()
-            print(f"started {len(started)}; waiting {len(why)}")
+            errors = sum(reason in ("prior launch uncertain", "reviewed bytes changed", "repository revision changed",
+                                    "reviewed input unavailable", "supervisor unavailable") for reason in why.values())
+            print(f"started {len(started)}; waiting {len(why) - errors}; errors {errors}")
+            return 1 if errors else 0
         elif args.command == "drain":
             if not all(math.isfinite(n) and 0 <= n <= 86400 for n in (args.wait, args.interval)):
                 raise Refused("wait and interval must be between 0 and 86400 seconds")
@@ -748,6 +755,16 @@ def main(argv=None):
             resolve(args.id, args.outcome)
         else:
             with locked() as state:
+                # The same lock covers spawn. Revoke unstarted claims so that the next
+                # pass applies all new limits, including the eco reserve, together.
+                if args.command == "pause" or (args.command == "mode" and state["mode"] != args.mode):
+                    for job in state["jobs"]:
+                        if job["state"] == "launching":
+                            marker = base()/"pilot"/"jobs"/job["id"]/"attempted"
+                            if os.path.lexists(marker):
+                                job["state"] = "ambiguous"
+                            else:
+                                job.update(state="queued", token="", pid=0, born="", started=0, need=0)
                 if args.command == "mode":
                     state["mode"] = args.mode
                 elif args.command == "priority":
