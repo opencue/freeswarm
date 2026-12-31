@@ -602,6 +602,29 @@ def meta(path):
     return out
 
 
+def owner_of(worker, info):
+    """Whose worker of this machine it is now: like `meta_get ID owner` in fcc-worker. What the worker can write itself, its meta, comes last."""
+    checks = worker.parent / ".checks"
+    def kept(kind):
+        path = checks / f"{worker.name}.{kind}"
+        return {} if checks.is_symlink() or path.is_symlink() else meta(path)
+    return kept("owner").get("owner") or (kept("policy") or info).get("session")
+
+
+def waited_for(worker, info):
+    """Does the launcher of this worker still wait for it? The same rule as waited_for in fcc-worker."""
+    path = worker.parent / ".checks" / f"{worker.name}.launcher"
+    pid, _, start = ((meta(path).get("launcher", "") if path.is_file() and not path.is_symlink()
+                      else info.get("hud_wave", "").partition("-")[0])).partition(" ")
+    if not re.fullmatch(r"[1-9][0-9]{0,8}", pid):
+        return False
+    try:
+        os.kill(int(pid), 0)
+    except OSError:
+        return False
+    return not start or start == Path(f"/proc/{pid}/stat").read_text().rpartition(") ")[2].split()[19]
+
+
 def alive(worker):
     if (worker / "exit").exists():
         return False
@@ -1308,7 +1331,7 @@ def hud_log(root, scope, worker_id, changes=False, files=None):
     if not re.fullmatch(r"[\w.-]+", worker_id) or worker_id in (".", "..") or worker.is_symlink():
         return []
     try:
-        if (worker / "meta").is_symlink() or meta(worker / "meta").get("session") != scope:
+        if (worker / "meta").is_symlink() or owner_of(worker, meta(worker / "meta")) != scope:
             return []
         with open(worker / "out.json", "rb", opener=lambda path, flags: os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as handle:
             limit = 2**20
@@ -1437,7 +1460,7 @@ def history(root, scope, mode):
         try:
             info = meta(job / "meta")
             batch = info.get("hud_wave")
-            if not batch or info.get("session") != scope or info.get("kind") not in ("lean", "planned", "planned-design"):
+            if not batch or info.get("kind") not in ("lean", "planned", "planned-design") or owner_of(job, info) != scope:
                 continue
             start = int(info["started"])
             age = (today - date.fromtimestamp(start)).days
@@ -1631,7 +1654,7 @@ def unseen(exit_file):
         return True
 
 
-rows, found_workers = [], []
+rows, found_workers, names = [], [], []
 if ROOT.is_dir() and not main_mode:
     # Thousands of finished workers stay in the folder: skip them by name, before any other look at them.
     with os.scandir(ROOT) as found:
@@ -1641,7 +1664,8 @@ if ROOT.is_dir() and not main_mode:
         if not (wave or done or os.environ.get("FCC_HUD_FORCE_ALIVE") or alive(worker)):
             continue
         info = meta(worker / "meta")
-        if info.get("session") != session and not os.environ.get("FCC_HUD_ALL"):
+        info["session"] = owner_of(worker, info)
+        if info["session"] != session and not os.environ.get("FCC_HUD_ALL"):
             continue
         if wave and info.get("hud_wave") not in waves:
             continue
@@ -2184,6 +2208,9 @@ def left_jobs():
     if wave or session == "*" or os.environ.get("FCC_HUD_ALL") or not isinstance(folder, str) or not folder:
         return ""
     here, count = None, 0
+    def closed(owner):
+        # No heartbeat file: nobody knows whether that window is open.
+        return time.time() - (ROOT / ".windows" / hashlib.sha256(owner.encode()).hexdigest()[:32]).stat().st_mtime >= 600
     for record in (ROOT / ".server").glob("[0-9]*"):
         with contextlib.suppress(OSError, ValueError):
             info = meta(record)
@@ -2195,14 +2222,26 @@ def left_jobs():
             state = (ended.read_text().strip() if ended.is_file() else "") or info.get("state")
             if state not in ("queued", "running", "checking", "lost"):
                 continue
-            # No heartbeat file: nobody knows whether that window is open.
-            if time.time() - (ROOT / ".windows" / hashlib.sha256(owner.encode()).hexdigest()[:32]).stat().st_mtime < 600:
+            if not closed(owner):
                 continue
             here = git_store(folder) if here is None else here
             if not here:
                 return ""
             store = meta(job / "job").get("store") or (info.get("dir") and git_store(info["dir"]))
             count += bool(store) and os.path.realpath(store) == here
+    for worker in map(ROOT.joinpath, names):  # those of this machine that are not over, from the scan above
+        with contextlib.suppress(OSError, ValueError, IndexError):
+            launch = ROOT / ".checks" / f"{worker.name}.policy"
+            if not alive(worker) or worker.is_symlink() or launch.is_symlink() or not launch.is_file():
+                continue
+            record = meta(launch)
+            owner = owner_of(worker, record)
+            if not owner or owner == session or not closed(owner) or waited_for(worker, meta(worker / "meta")):
+                continue
+            here = git_store(folder) if here is None else here
+            if not here:
+                return ""
+            count += bool(record.get("dir")) and git_store(record["dir"]) == here
     if not count:
         return ""
     columns = os.environ.get("COLUMNS", "")

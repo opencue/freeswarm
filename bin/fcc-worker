@@ -73,15 +73,16 @@
 #   fcc-worker diag [--auto]     # health/load/model probes; --auto routes best healthy model first
 #   fcc-worker accounts [--json] # authmux accounts with the usage they have left
 #   fcc-worker status            # all workers: running / done / failed
-#   fcc-worker result ID         # final result text of one worker
+#   fcc-worker result ID|NAME    # final result text of one worker (NAME: the newest of this window that is called so)
 #   fcc-worker log ID            # raw stderr/stdout of one worker
 #   fcc-worker help              # short cheatsheet (also -h, --help, no arguments)
 #   fcc-worker top               # live view of every worker (all sessions); keys: s stop,
 #                                # t takeover, r retry (keeps free-only policy), m msg, ? help, q quit
 #   fcc-worker stop ID|all       # stop worker(s) — no Claude takeover
 #   fcc-worker takeover ID|all   # hand running free worker(s) to Claude now
-#   fcc-worker adopt ID|NAME [--force]  # this window becomes the owner of a cloud or server job that nobody owns or whose window is
-#                                # closed; --force: also of one whose window is open or unknown. Workers of this machine stay where they are
+#   fcc-worker adopt ID|NAME [--force]  # this window becomes the owner of a cloud or server job, or of a running or queued worker of this
+#                                # machine, that nobody owns or whose window is closed; --force: also of one whose window is open or
+#                                # unknown. Never of a worker whose launcher still waits for it (swarm -w, a batch, a mission, a flow)
 #   fcc-worker adopt [--here]    # all such jobs of this repository that are not over; without --here they are only listed
 #   fcc-worker main              # the fault main of this repository has now, and which window repairs it (exit 1: no fault)
 #   fcc-worker main take|drop    # this window becomes the repairer, or gives it back; --force: take it from an open or unknown window
@@ -686,6 +687,7 @@ def workers():
             if entry.name.startswith(".") or os.path.exists(entry.path + "/exit") or not entry.is_dir():
                 continue
             meta = read(entry.path + "/meta")
+            meta["session"] = read(root + "/.checks/" + entry.name + ".owner").get("owner") or meta.get("session", [""])  # adopted
             if "owns" in meta and alive(entry.path, meta):
                 queued = os.path.exists(entry.path + "/queued") and not os.path.exists(entry.path + "/active")
                 yield entry.name, meta, meta, queued
@@ -1073,6 +1075,12 @@ PY
   fi
   (set -C; umask 077; launch_policy "$w" > "$ROOT/.checks/$id.policy") ||
     die "could not record launch policy"
+  # Who waits for it: `adopt` leaves it to that process. Kept where the worker does not write; not for swarms the worker starts.
+  if [[ ${FCC_LAUNCHER:-} =~ ^[1-9][0-9]{0,8}$ ]]; then
+    (set -C; umask 077; printf 'launcher=%s %s\n' "$FCC_LAUNCHER" "$(process_start "$FCC_LAUNCHER")" > "$ROOT/.checks/$id.launcher") ||
+      die "could not record the launcher"
+  fi
+  unset FCC_LAUNCHER
   if [[ -n ${FCC_EXPECT_INPUTS:-} ]]; then
     # Check what actually got copied, not just the preflight paths.
     [[ $(grep '^input_sha=' "$ROOT/.checks/$id.policy") == "$FCC_EXPECT_INPUTS" ]] ||
@@ -2226,6 +2234,11 @@ meta_get() {
     dir|dir_id|adddir|allow|engine|kind|takeover|endpoint|timeout|role|pinned|check|name|session|account)
       # Use the supervisor's values even between two policy checks.
       if [[ -f $policy && ! -L $policy ]]; then file=$policy; fi ;;
+    owner)
+      # `session` is who started it and stays; this is whose it is now. Only `adopt` writes the mark, beside the launch record:
+      # a line owner= in the meta, where the worker can write, counts for nothing.
+      file=${policy%.policy}.owner
+      [[ -f $file && ! -L $file && ! -L $ROOT/.checks ]] || { meta_get "$1" session; return; } ;;
   esac
   sed -n "s/^$2=//p" "$file" 2>/dev/null | tail -1
 }
@@ -2958,10 +2971,21 @@ cmd_status() {
   [ $any = 1 ] || echo "no workers"
 }
 
+own_named() {  # NAME → the newest worker of this window that is called so
+  local w scope best=""
+  scope=$(session_id) || return 2
+  [[ -n $scope ]] || return 1
+  for w in "$ROOT"/*-"$1"-*/; do   # the name is a part of the id: only few records are read
+    w=${w%/}
+    [[ $(meta_get "$w" name) != "$1" || $(meta_get "$w" owner) != "$scope" ]] || best=$w
+  done
+  [[ -n $best ]] && printf '%s\n' "$best"
+}
+
 cmd_result() {
   [[ ${1:-} != */* && ${1:-} != . && ${1:-} != .. ]] || die "invalid worker id"
   if is_server_job "${1:-}"; then server_result "$1"; return; fi
-  local w="$ROOT/${1:?ID}"; [ -d "$w" ] || die "no worker $1"
+  local w="$ROOT/${1:?ID}"; [ -d "$w" ] || w=$(own_named "$1") || die "no worker $1"
   if [[ ! -s $w/out.json && ! -f $w/critic.txt ]]; then
     if [[ -f $w/exit ]]; then
       printf '%s (no model output, exit %s)\n' "$(state_of "$w")" "$(cat "$w/exit")"
@@ -3106,7 +3130,7 @@ running_rows() {
   for w in "$ROOT"/*/; do
     w=${w%/}
     is_running "$w" || continue
-    printf 'local\x1f%s\x1f%s\x1f%s\n' "${w##*/}" "$(meta_get "$w" session)" "$(meta_get "$w" name)"
+    printf 'local\x1f%s\x1f%s\x1f%s\n' "${w##*/}" "$(meta_get "$w" owner)" "$(meta_get "$w" name)"
   done
   for f in "$ROOT"/.server/*; do
     id=${f##*/}
@@ -3325,8 +3349,6 @@ cmd_takeover() {
   [ $n -gt 0 ] || die "no running free worker matches '${1:-}'"
 }
 
-adoptable() { case $(server_get "$1" state) in queued|running|checking|lost) return 0 ;; *) return 1 ;; esac; }  # by its record; _own decides
-
 cmd_main() {  # [take [--force] | drop]; the rules are in the HUD, which shows the same
   local scope
   case "$*" in ""|take|"take --force"|drop) ;; *) die "usage: fcc-worker main [take [--force] | drop]" ;; esac
@@ -3336,8 +3358,56 @@ cmd_main() {  # [take [--force] | drop]; the rules are in the HUD, which shows t
   FCC_SESSION_ID=$scope FCC_WORKER_DIR=$ROOT FCC_LANG=$(ui_lang) "$HELPERS/claude-fcc-hud" --main "$@"
 }
 
-# The calling window becomes the owner of jobs in the cloud or on the server. Not of workers of this machine: their session also stands
-# in the launch record that valid_policy compares, and the queue counts by it while they run.
+# When a process started, in clock ticks since boot: with its number it names one process, for numbers are used again.
+process_start() {
+  local stat rest
+  stat=$(cat "/proc/$1/stat" 2>/dev/null) || return 0
+  read -r -a rest <<< "${stat##*) }"
+  printf '%s' "${rest[19]:-}"
+}
+
+# Is the launcher that waits for this worker still there? A batch is known by its wave too, for workers of an older fcc-worker.
+waited_for() {  # ID
+  local file=$ROOT/.checks/$1.launcher pid="" start="" wave
+  if [[ -f $file && ! -L $file ]]; then read -r pid start < <(sed -n 's/^launcher=//p' "$file")
+  else wave=$(meta_get "$ROOT/$1" hud_wave); [[ ! $wave =~ ^[1-9][0-9]*-[0-9]+$ ]] || pid=${wave%-*}; fi
+  [[ $pid =~ ^[1-9][0-9]{0,8}$ ]] && kill -0 "$pid" 2>/dev/null && [[ -z $start || $start == "$(process_start "$pid")" ]]
+}
+
+# `own` of fcc-cloud for a worker of this machine: the same WHEN and the same exit codes, and 8: its launcher still waits for it, which
+# --force does not change either. The mark is a file of its own that is moved into place: the running worker appends to its meta
+# all the time, and valid_policy compares `session` there. The worker itself is not touched.
+own_local() {  # ID WHEN (closed|open|look|force)
+  local w=$ROOT/$1 dir=$ROOT/.checks
+  (
+    [[ ! -L $dir && ! -L $w && -f $dir/$1.policy && ! -L $dir/$1.policy ]] && exec 8>> "$dir/.adopt" && flock -w 10 8 || exit 7
+    me=$(session_id) was=$(meta_get "$w" owner) rc=0
+    beat() { printf '%s/.windows/%s' "$ROOT" "$(printf %s "$1" | sha256sum | cut -c1-32)"; }   # touched by the HUD of that window
+    if [[ -z $me ]]; then rc=2
+    elif ! is_running "$w"; then rc=6
+    elif [[ $was == "$me" ]]; then rc=3
+    else
+      if [[ -n $was && $2 != force ]]; then
+        if ! seen=$(stat -c %Y "$(beat "$was")" 2>/dev/null); then rc=5
+        elif (( $(date +%s) - seen < 600 )); then rc=4; fi
+      fi
+      # Of those that are only looked through, the ones of open windows are not worth a word.
+      [[ $rc != 0 && ( $2 == look || $2 == open ) ]] || ! waited_for "$1" || rc=8
+    fi
+    [[ $rc == 0 && $2 != look ]] || exit "$rc"
+    (umask 077; printf 'owner=%s\n' "$me" > "$dir/.adopt.new") && mv -fT -- "$dir/.adopt.new" "$dir/$1.owner" || exit 1
+    touch -c "$(beat "$me")" 2>/dev/null   # as in fcc-cloud: a window that takes work is open
+    exit 0
+  )
+}
+
+adoptable() {  # by its record; _own and own_local decide
+  if ! is_server_job "$1"; then is_running "$ROOT/$1"; return; fi
+  case $(server_get "$1" state) in queued|running|checking|lost) return 0 ;; *) return 1 ;; esac
+}
+# The calling window becomes the owner of jobs in the cloud or on the server, or of workers of this machine that run or are queued. For
+# those the owner is a mark of its own: `session` stays who started them, for valid_policy compares it and the queue counts by it.
+# So the owner is what the HUD, msg, questions, result and OWNS warnings go by; fair turns in the queue and collections go by `session`.
 cmd_adopt() {  # [ID|NAME [--force] | --here]
   local usage="usage: fcc-worker adopt [ID|NAME [--force] | --here]" target="" here=0 force=0 scope f id n=0 rc common store dir ids=() live=()
   while (( $# )); do
@@ -3346,15 +3416,19 @@ cmd_adopt() {  # [ID|NAME [--force] | --here]
   if [[ -n $target ]]; then (( ! here )); else (( ! force )); fi || die "$usage"
   scope=$(session_id) || return 2
   [[ -n $scope ]] || die "$(t "nincs munkamenet: csak egy Claude- vagy Codex-ablak vehet át munkát" "no session: only a window of Claude or Codex can take over jobs")"
+  local waits; waits=$(t "az indítója még fut és vár rá, ezért annál marad" "its launcher is still running and waits for it, so it stays there")
   one() {  # ID WHEN → what became of it
-    local rc=0 label; label=$(server_get "$1" name); label="$1 (${label//[^[:alnum:] ._-]/})"
-    bash "$HELPERS/fcc-cloud" _own "$1" "$2" || rc=$?
+    local rc=0 label
+    if is_server_job "$1"; then label=$(server_get "$1" name); bash "$HELPERS/fcc-cloud" _own "$1" "$2" || rc=$?
+    else label=$(meta_get "$ROOT/$1" name); own_local "$1" "$2" || rc=$?; fi
+    label="$1 (${label//[^[:alnum:] ._-]/})"
     case $rc in
       0) if [[ $2 == look ]]; then echo "$(t "átvehető" "can be taken") → $label"; else echo "$(t "átvéve" "taken") → $label"; fi ;;
       3) [[ $2 == open || $2 == look ]] || echo "$(t "már ezé az ablaké" "already of this window"): $label" ;;
       4) echo "fcc-worker: $label: $(t "egy nyitott ablaké; --force így is átveszi" "it belongs to a window that is open; --force takes it all the same")" >&2 ;;
       5) echo "fcc-worker: $label: $(t "olyan ablaké, amelyről nem tudni, nyitva van-e; --force így is átveszi" "it belongs to a window that may still be open, nobody can tell; --force takes it all the same")" >&2 ;;
-      6) ;;
+      6) [[ $2 == open || $2 == look ]] || echo "fcc-worker: $label: $(t "már nem fut" "not running any more")" >&2 ;;
+      8) echo "fcc-worker: $label: $waits" >&2 ;;
       *) echo "fcc-worker: $label: $(t "nem sikerült átvenni" "could not be taken")" >&2 ;;
     esac
     return "$rc"
@@ -3365,6 +3439,10 @@ cmd_adopt() {  # [ID|NAME [--force] | --here]
       for f in "$ROOT"/.server/*; do
         id=${f##*/}; is_server_job "$id" && [[ $(server_get "$id" name) == "$target" ]] && ids+=("$id") || true
       done
+      for f in "$ROOT"/*/; do
+        f=${f%/} id=${f##*/}
+        is_running "$f" && [[ $id == "$target" || $(meta_get "$f" name) == "$target" ]] && ids+=("$id") || true
+      done
     fi
     # A name that was used before: the job that is not over is meant.
     if (( ${#ids[@]} > 1 )); then
@@ -3372,13 +3450,23 @@ cmd_adopt() {  # [ID|NAME [--force] | --here]
       (( ${#live[@]} == 0 )) || ids=("${live[@]}")
     fi
     target=${target//[^[:alnum:] ._-]/}
-    (( ${#ids[@]} )) || die "$(t "nincs ilyen felhős vagy szerveres munka" "no cloud or server job has this name or id"): '$target'"
+    (( ${#ids[@]} )) || die "$(t "nincs ilyen felhős vagy szerveres munka, sem ilyen futó worker" "no cloud or server job and no running worker has this name or id"): '$target'"
     (( ${#ids[@]} == 1 )) || die "'$target': $(t "több munka neve, add meg az azonosítót" "several jobs have this name, give the id"):$(printf '\n  %s' "${ids[@]}")"
     rc=0; one "${ids[0]}" "$( (( force )) && echo force || echo closed)" || rc=$?
-    case $rc in 0|3) return 0 ;; 4|5) return 2 ;; *) return 1 ;; esac
+    case $rc in 0|3) return 0 ;; 4|5|8) return 2 ;; *) return 1 ;; esac
   fi
   common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || die "$(t "ez a mappa nem git-tároló" "this folder is no git repository")"
   local failed=0
+  consider() {  # ID
+    # Those of open and unknown windows are not meant: no word about each.
+    rc=0; one "$1" "$( (( here )) && echo open || echo look)" 2>/dev/null || rc=$?
+    case $rc in
+      0) n=$((n + 1)) ;;
+      3|4|5|6|7) ;;
+      8) echo "fcc-worker: $1: $waits" >&2 ;;
+      *) failed=1; echo "fcc-worker: $1: $(t "nem sikerült átvenni" "could not be taken")" >&2 ;;
+    esac
+  }
   for f in "$ROOT"/.server/*; do
     id=${f##*/}; is_server_job "$id" && adoptable "$id" || continue   # most records are over: no launcher is started for them
     # The worktree of a cloud job may be gone; its launcher noted the repository.
@@ -3386,9 +3474,13 @@ cmd_adopt() {  # [ID|NAME [--force] | --here]
     dir=$(server_get "$id" dir)
     [[ -n $store || -z $dir ]] || store=$(git -C "$dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || continue
     [[ $store == "$common" ]] || continue
-    # Those of open and unknown windows are not meant: no word about each.
-    rc=0; one "$id" "$( (( here )) && echo open || echo look)" 2>/dev/null || rc=$?
-    case $rc in 0) n=$((n + 1)) ;; 3|4|5|6|7) ;; *) failed=1; echo "fcc-worker: $id: $(t "nem sikerült átvenni" "could not be taken")" >&2 ;; esac
+    consider "$id"
+  done
+  for f in "$ROOT"/*/; do
+    f=${f%/}; is_running "$f" || continue
+    dir=$(meta_get "$f" dir)
+    [[ -n $dir ]] && store=$(git -C "$dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || continue
+    [[ $store != "$common" ]] || consider "${f##*/}"
   done
   if (( ! n && ! failed )); then echo "$(t "nincs átvehető munka ebben a tárolóban" "no job of this repository can be taken")"
   elif (( n && ! here )); then echo "$(t "átvétel" "take them"): fcc-worker adopt --here"; fi
@@ -3399,7 +3491,7 @@ hud_control() {
   local action=$1 id=$2 w="$ROOT/$2" scope other
   scope=$(session_id) || return 2
   [[ $id =~ ^[a-zA-Z0-9_.-]+$ && $id != .* && -d $w && ! -L $w &&
-     -n $scope && $(meta_get "$w" session) == "$scope" &&
+     -n $scope && $(meta_get "$w" owner) == "$scope" &&
      ${FCC_HUD_WAVE:-} =~ ^[0-9]+-[0-9]+$ && $(meta_get "$w" hud_wave) == "$FCC_HUD_WAVE" &&
      $(meta_get "$w" kind) =~ ^(lean|planned|planned-design)$ ]] &&
     valid_policy "$w" || die "not a verified worker in this session"
@@ -3539,7 +3631,7 @@ PY
       rm -rf -- "$w"
       [[ -L $ROOT/.codex ]] || rm -rf -- "$ROOT/.codex/${w##*/}"
       [[ -L $ROOT/.codex-missions ]] || rm -rf -- "$ROOT/.codex-missions/${w##*/}"
-      [[ -L $ROOT/.checks ]] || rm -f -- "$ROOT/.checks/${w##*/}" "$ROOT/.checks/${w##*/}.policy"{,.selection}
+      [[ -L $ROOT/.checks ]] || rm -f -- "$ROOT/.checks/${w##*/}" "$ROOT/.checks/${w##*/}."{policy,policy.selection,owner,launcher}
       n=$((n + 1))
     fi
   done
@@ -4353,7 +4445,7 @@ ${tasks[$i]}"
       esac
     elif (( lean )); then extra+=(-k lean); fi
     [[ -z ${checks[$i]} ]] || extra+=(-c "${checks[$i]}")
-    id=$(FCC_OWNS=${owns_record[$i]:-} FCC_EXPECT_DIR_ID="${dir_ids[$i]}" "$0" run -F "$row_policy" "${extra[@]}" -n "${names[$i]}" -d "${dirs[$i]}" -a "${access[$i]}" -t "$timeout" -P - <<< "${tasks[$i]}" 6>&-) ||
+    id=$(FCC_LAUNCHER=$( (( ! wait_flag )) || echo $$) FCC_OWNS=${owns_record[$i]:-} FCC_EXPECT_DIR_ID="${dir_ids[$i]}" "$0" run -F "$row_policy" "${extra[@]}" -n "${names[$i]}" -d "${dirs[$i]}" -a "${access[$i]}" -t "$timeout" -P - <<< "${tasks[$i]}" 6>&-) ||
       { failed=1
         if (( lean )); then ids+=(""); labels+=("${names[$i]}")
         else echo "${kinds[$i]} ${names[$i]} FAILED-TO-START" >&2; fi

@@ -6,6 +6,8 @@ on:
       - bin/claude-fcc-hud
       - bin/fcc-cloud
       - bin/fcc-worker
+      - bin/fcc-cue
+      - bin/fcc-flow
       - tests/main-health.sh
       - tests/hud-owners.sh
       - tests/adopt.sh
@@ -13,6 +15,7 @@ on:
       - bin/fcc-apart
       - tests/tidy.sh
       - tests/main-owner.sh
+      - tests/adopt-local.sh
       - .github/workflows/main-health.yml
 permissions:
   contents: read
@@ -29,3 +32,4 @@ jobs:
       - run: bash tests/adopt.sh
       - run: bash tests/tidy.sh
       - run: bash tests/main-owner.sh
+      - run: bash tests/adopt-local.sh
