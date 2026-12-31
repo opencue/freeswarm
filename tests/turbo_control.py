@@ -140,6 +140,42 @@ class TestControl(unittest.TestCase):
         self.assertEqual(sleep.call_count, 2)
         self.assertIn('content="5"', (out / "index.html").read_text())
 
+    def test_out_never_overwrites_geometry(self):
+        out = self.home / "page"
+        out.mkdir()
+        text = '{"pages": []}'
+        real = self.home / "geometry.json"
+        real.write_text(text)
+        (self.home / "page-alias").symlink_to(out)
+
+        def refused(geometry, folder=out):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as stop:
+                control.main(["--out", str(folder), "--geometry", str(geometry)])
+            self.assertEqual(stop.exception.code, 2, geometry)
+
+        for name in ("snapshot.json", "index.html"):
+            target = out / name
+            target.write_text(text)
+            refused(target)
+            refused(target, self.home / "page-alias")
+            refused(self.home / "page-alias" / name)
+            link = self.home / f"link-{name}"
+            link.symlink_to(target)
+            refused(link)
+            self.assertEqual(target.read_text(), text)
+            target.unlink()
+            refused(target)                      # not there yet: the first write would make it
+            os.link(real, target)
+            refused(real)                        # a hard link
+            target.unlink()
+            target.symlink_to(real)
+            refused(target)                      # the link itself would be replaced
+            refused(link)
+            self.assertTrue(target.is_symlink())
+            target.unlink()
+        self.assertEqual(real.read_text(), text)
+        self.assertEqual(control.main(["--out", str(out), "--geometry", str(real)]), 0)
+
     def test_usage_errors(self):
         for argv in (["--watch", "0"], ["--out", str(self.cloud / "page")]):
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as stop:
