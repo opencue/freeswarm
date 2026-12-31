@@ -100,6 +100,9 @@ case $(cat "$HOME/mode") in
   none) [[ -z ${FCC_TEST_DOOR+x} && $prompt != *'fcc-worker test'* ]] ;;
   stop) check 0 stop ;;
   hang)
+    ln -s "csk-$(printf 'c%.0s' {1..40})" pointer
+    check 96 0 2>&1 | grep -F pointer > /dev/null
+    rm pointer
     # A caller that is gone ends its test, and the next one gets its turn.
     timeout -s KILL 2 fcc-worker test -t 15 hang || :
     for _ in {1..150}; do [[ ! -e $HOME/hang-ended ]] || break; sleep .1; done

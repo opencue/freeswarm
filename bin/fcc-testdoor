@@ -209,13 +209,9 @@ def snapshot(index):
             raise ValueError('refusing possible secret ' + os.fsdecode(path))
     keys = git('diff-tree', '-r', '-z', '--no-renames', '--text', '--no-textconv', '--no-ext-diff', '--name-only', '--diff-filter=d', '-G', KEYS,
                parent, tree)
-    if keys:   # -G finds lines that were taken out too: only a file that still holds one counts
-        found = subprocess.run(['git', '-C', top, 'grep', '-l', '-z', '-a', '-E', '-e', KEYS, tree], env=env, stdout=subprocess.PIPE, timeout=120)
-        if found.returncode not in (0, 1):
-            raise ValueError('the search for keys failed')
-        held = {path.partition(b':')[2] for path in found.stdout.split(b'\0')}.intersection(keys.split(b'\0')) - {b''}
-        if held:
-            raise ValueError('refusing a possible key or password in ' + os.fsdecode(min(held)))
+    for path in filter(None, keys.split(b'\0')):   # -G finds lines that were taken out too: only a file that still holds one counts
+        if re.search(os.fsencode(KEYS), git('cat-file', 'blob', tree + b':' + path)):
+            raise ValueError('refusing a possible key or password in ' + os.fsdecode(path))
     sha = git('-c', 'user.name=fcc-worker', '-c', 'user.email=fcc@localhost',
               'commit-tree', tree, '-p', parent, '-m', 'Temporary cloud test [skip ci]').decode()
     for new in sorted((p for p in fresh.rglob('*') if p.is_file()), key=lambda p: p.suffix == '.idx'):  # a pack before its index
