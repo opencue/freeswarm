@@ -4,6 +4,7 @@ import fcntl
 import os
 import re
 import secrets
+import shlex
 import signal
 import stat
 import subprocess
@@ -15,7 +16,7 @@ from pathlib import Path
 LIMIT = 65536
 GITHUB = re.compile(r'(?:(?:https?|ssh|git)://(?:[\w.-]+@)?github\.com(?::[0-9]+)?/|ssh://git@ssh\.github\.com:443/|git@github\.com:)[\w-]+/[\w.-]+/?', re.ASCII)
 SECRET = re.compile(rb'(?:\.env.*|.*\.(?:pem|key|p12|pfx|jks|keystore)|id_(?:rsa|dsa|ecdsa|ed25519).*|\.?credentials.*|service[-_]?account.*\.json|\.npmrc|\.netrc|\.pgpass|\.pypirc|\.git-credentials)', re.I | re.S)
-stopping = False
+stopping = preparing = False
 
 
 def put(name, data):
@@ -103,6 +104,8 @@ def request(args):
 def stop(*unused):
     global stopping
     stopping = True
+    if preparing:
+        raise ValueError('attempt ended')  # subprocess kills the git command it waits for
 
 
 def ended():
@@ -154,6 +157,14 @@ def snapshot(index):
     links = [entry.split(b'\t', 1)[1] for entry in real.split(b'\0') if entry.startswith(b'160000 ')]
     git(*disable, 'add', '-A', '--', '.', *(b':(exclude,top,literal)' + path for path in links))
     tree = git('write-tree')
+    # Without its filter a file goes up as it lies here: git-crypt in plain text, LFS in full.
+    changed = git('diff-tree', '-r', '-z', '--no-renames', '--name-only', '--diff-filter=d', parent, tree)
+    top = git('rev-parse', '--show-toplevel')
+    attrs = subprocess.run(['git', '-C', top, 'check-attr', '-z', '--stdin', 'filter'], input=changed,
+                           stdout=subprocess.PIPE, timeout=60, check=True).stdout.split(b'\0')
+    for path, value in zip(attrs[::3], attrs[2::3]):
+        if value not in (b'unspecified', b'unset'):
+            raise ValueError('refusing a file with a git filter: ' + os.fsdecode(path))
     # Inspect the frozen tree, including new files staged in the real index.
     added = git('diff-tree', '-r', '-z', '--no-renames', '--name-only', '--diff-filter=A', parent, tree)
     for path in added.split(b'\0'):
@@ -165,6 +176,7 @@ def snapshot(index):
 
 
 def cloud(secs, command):
+    global preparing
     repos = set()
     for option in ([], ['--push']):
         urls = subprocess.check_output(['git', 'remote', 'get-url', *option, '--all', 'origin'],
@@ -176,7 +188,16 @@ def cloud(secs, command):
     if len(repos) != 1:
         raise ValueError('origin fetches from one repository and pushes to another')
     with tempfile.TemporaryDirectory(dir=folder.parent) as tmp:
-        sha = snapshot(tmp + '/index')
+        preparing = True
+        try:
+            if stopping:
+                raise ValueError('attempt ended')
+            sha = snapshot(tmp + '/index')
+            prefix = os.fsdecode(subprocess.check_output(['git', 'rev-parse', '--show-prefix'], timeout=10)[:-1])
+        finally:
+            preparing = False
+    if prefix:  # the cloud starts at the top of the repository, this worker does not
+        command = f'cd -- {shlex.quote(prefix)} || exit 96; {command}'
     ref = 'refs/heads/fcc-cloud/door-' + secrets.token_hex(16)
     push = ['git', 'push', '-q', '--no-verify', '--no-follow-tags']
     if ended():

@@ -48,7 +48,6 @@ git add tracked
 echo changed > tracked
 echo new > 'new file'
 echo private > ignored
-echo 'tracked filter=probe' > .gitattributes
 git config filter.probe.clean 'touch "$HOME/filter"; cat'
 # A submodule's own config is the worker's to write: its filter must not run outside the sandbox.
 git init -q mod
@@ -165,10 +164,14 @@ echo "ok: stop cancels the test and deletes the branch"
 # A worker in a subfolder: what others change beside it stays here.
 git add -A -- ':!mod'
 git -c user.name=test -c user.email=t@t commit -qm 'beside it, not on GitHub'
+echo 'tracked filter=probe' > .gitattributes
+attempt filter claude Write refused
+[[ ! -e $tmp/filter ]] || fail "a filter ran"
+rm .gitattributes
 mkdir part
 echo mine > part/mine
 cat > "$tmp/fcc-cloud" <<'CLOUD'
-git cat-file -e "$3:part/mine" && ! git cat-file -e "$3:new file" 2>/dev/null
+[[ $6 == 'cd -- part/ || exit 96; 0' ]] && git cat-file -e "$3:part/mine" && ! git cat-file -e "$3:new file" 2>/dev/null
 CLOUD
 cd part
 attempt part claude Write part
