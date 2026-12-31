@@ -177,7 +177,10 @@ def store(state):
             retired.remove(ident)
             continue
         with contextlib.suppress(OSError):
-            for name in ("attempted", "approved", "brief", "manifest", "log", "receipt"):
+            # A restored queue must never see launchable input without its attempt marker.
+            (folder/"manifest").unlink(missing_ok=True)
+            sync_dir(folder)
+            for name in ("brief", "approved", "log", "receipt", "attempted"):
                 (folder/name).unlink(missing_ok=True)
             folder.rmdir()
             sync_dir(folder.parent)
@@ -327,7 +330,8 @@ def clamp(number):
 
 def born(pid):
     try:
-        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        return "" if fields[0] in ("Z", "X") else fields[19]
     except (OSError, IndexError):
         return ""
 
@@ -713,6 +717,8 @@ def main(argv=None):
             started, why = dispatch()
             print(f"started {len(started)}; waiting {len(why)}")
         elif args.command == "drain":
+            if not all(math.isfinite(n) and 0 <= n <= 86400 for n in (args.wait, args.interval)):
+                raise Refused("wait and interval must be between 0 and 86400 seconds")
             return drain(args.wait, max(0.05, args.interval))
         elif args.command == "snapshot":
             print(json.dumps(snapshot()))
