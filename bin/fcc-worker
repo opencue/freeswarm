@@ -112,6 +112,11 @@
 #                    start 20 s apart; a worker held back for FCC_LOAD_WAIT_MAX s (default 600,
 #                    0 = no limit; waiting for a provider slot starts the count again) ends as
 #                    `no-memory` (exit 75). Running workers are never stopped.
+#   FCC_MAX_LOAD_PER_CPU  a new free worker waits while the 1-minute load per CPU is above this (default
+#                    2.5, decimals fine, 0 = off), at most FCC_LOAD_WAIT_MAX s, then starts anyway.
+#                    With $FCC_HOME/adaptive-memory every local start waits (accounts, takeover and
+#                    design review too) and after that time does not start (exit 75); the pauses
+#                    between two looks at load or memory grow from 3 to 15 s.
 #   FCC_SERVER_WORKER  the launcher `server` rows use (default: scripts/server-worker.sh of DIR's repository)
 #   FCC_SERVER_MODEL   its model when the row names none (default sonnet)
 #   FCC_BIG_TASK       a cloud task that writes and is longer than this many characters gets a hint to split it (default 6000)
@@ -445,7 +450,7 @@ PROMPT
   mem_wait "$w" || gate=$?
   if (( gate )); then
     (( gate != 130 )) || CRITIC_VERDICT=stopped
-    echo "no verdict: the reviewer was not started (stopped, or low memory)" > "$w/critic.txt"
+    echo "no verdict: the reviewer was not started (stopped, low memory or host load)" > "$w/critic.txt"
     forget_mem_wait "$w"
     rm -rf -- "$room"
     return
@@ -544,7 +549,7 @@ $(<"$w/critic.txt")"
       run_checked "$w" claude "$timeout" "" "$allow" "$adddir"; reason=$ATTEMPT_REASON
       if (( ! ATTEMPT_LAUNCHED )); then repair="not started"; mv -f "$w/first.json" "$w/out.json" 2>/dev/null
         # The work itself succeeded: no memory for the repair does not undo that.
-        if [[ $reason == no-memory ]]; then reason=""; forget_mem_wait "$w"; fi
+        if [[ $reason == no-memory || $reason == host-load ]]; then reason=""; forget_mem_wait "$w"; fi
       else case $reason in "") repair=done ;; stopped) repair=stopped ;; *) repair=failed ;; esac
       fi
       meta_set "$w" repair "$repair" ;;
@@ -1264,7 +1269,7 @@ cmd_exec() {
     task-directory) echo 2 > "$w/exit" ;;
     check|check-error) echo 3 > "$w/exit" ;;
     screenshots) echo 4 > "$w/exit" ;;
-    no-memory) echo 75 > "$w/exit" ;;
+    no-memory|host-load) echo 75 > "$w/exit" ;;
     *) [ "${ATTEMPT_CODE:-1}" -ne 0 ] && echo "$ATTEMPT_CODE" > "$w/exit" || echo 1 > "$w/exit" ;;
   esac
 }
@@ -1377,6 +1382,7 @@ run_checked() {
     mem_wait "$w" || gate=$?
     if (( gate )); then
       ATTEMPT_REASON=no-memory
+      [[ $(meta_get "$w" waiting_reason) != "$LOAD_HELD" ]] || ATTEMPT_REASON=host-load
       (( gate != 130 )) || ATTEMPT_REASON=stopped
       return 0
     fi
@@ -2356,10 +2362,10 @@ host_busy() {
   local nproc=${FCC_NPROC:-$(nproc 2>/dev/null || echo 1)}
   local max_load_per_cpu=${FCC_MAX_LOAD_PER_CPU:-2.5}
 
-  if [[ $max_load_per_cpu != 0 ]] && [[ -r $loadavg_file ]]; then
+  if [[ $max_load_per_cpu != 0 && -f $loadavg_file && -r $loadavg_file ]]; then
     local load1
     load1=$(awk '{print $1}' "$loadavg_file" 2>/dev/null) || load1=""
-    if [[ -n $load1 ]] && awk -v avg="$load1" -v cpus="$nproc" -v limit="$max_load_per_cpu" 'BEGIN { exit (avg/cpus > limit) ? 0 : 1 }'; then
+    if [[ -n $load1 ]] && awk -v avg="$load1" -v cpus="$nproc" -v limit="$max_load_per_cpu" 'BEGIN { exit (limit + 0 > 0 && avg/cpus > limit + 0) ? 0 : 1 }'; then
       return 0  # busy
     fi
   fi
@@ -2373,7 +2379,8 @@ host_busy() {
 # that waited start MEM_START_GAP seconds apart, so one's memory use shows before the next goes.
 # Polling never writes the stamp; only mem_start does, at a real start.
 MEM_START_GAP=20
-MEM_SINCE="" MEM_WAITED=""
+MEM_SINCE="" MEM_WAITED="" MEM_DEADLINE=0
+LOAD_HELD="host-load wait limit reached, not started"
 adaptive_ram() { [[ -n ${FCC_HOME:-} && -f $FCC_HOME/adaptive-memory ]]; }
 ram_guard() {
   local min=${FCC_MIN_FREE_MB:-3072}
@@ -2395,7 +2402,9 @@ mem_step() {
   (( 10#$min )) || return 0
   now=$(date +%s)
   why=""
-  if adaptive_ram; then
+  if [[ -n ${2:-} ]]; then
+    why=$2  # A final reservation can lose the race after a successful probe.
+  elif adaptive_ram; then
     why=$(ram_guard check)
   else
     free=$(awk '/^MemAvailable:/ {print int($2 / 1024)}' "${FCC_PROC_MEMINFO:-/proc/meminfo}" 2>/dev/null) || free=""
@@ -2406,12 +2415,14 @@ mem_step() {
       why="low memory: waiting workers start one at a time"
     fi
   fi
+  MEM_DEADLINE=0
   if [[ -z $why ]]; then
     [[ $(meta_get "$w" waiting_reason) != "low memory"* ]] || meta_set "$w" waiting_reason "" 2>/dev/null || true
     return 0
   fi
   MEM_WAITED=1
   MEM_SINCE=${MEM_SINCE:-$now}
+  (( ! 10#$max )) || MEM_DEADLINE=$(( MEM_SINCE + 10#$max ))
   [[ $(meta_get "$w" waiting_reason) == "$why" ]] || meta_set "$w" waiting_reason "$why" 2>/dev/null || true
   if (( 10#$max && now - MEM_SINCE >= 10#$max )); then
     meta_set "$w" reason "not started: $why (waited $max s)" 2>/dev/null || true
@@ -2442,52 +2453,97 @@ mem_start() {
 
 # A skipped optional step (design review, repair) leaves no "not started" note on the worker.
 forget_mem_wait() {
-  [[ $(meta_get "$1" waiting_reason) == "low memory"* ]] || return 0
+  local why
+  why=$(meta_get "$1" waiting_reason)
+  [[ $why == "low memory"* || $why == "$LOAD_HELD" ]] || return 0
   meta_set "$1" waiting_reason ""; meta_set "$1" reason ""
 }
 
-# Both callers keep their CPU deadline separate from the memory gate.
+# One pause between two looks for worker $1: 3 s. With the adaptive marker the pauses of one wait
+# grow 3, 6, 12, 15 s (the next one is kept in the variable named $2), end at the deadline $3
+# (epoch seconds, 0 = none), and a stop (with $4 = takeover also a takeover) ends one within a second.
+queue_pause() {
+  local w=$1 secs left i
+  adaptive_ram || { sleep 3; return 0; }
+  secs=${!2:-3}
+  printf -v "$2" %s "$(( secs < 8 ? secs * 2 : 15 ))"
+  if (( $3 )); then
+    left=$(( $3 - $(date +%s) ))
+    (( left >= secs )) || secs=$(( left > 1 ? left : 1 ))
+  fi
+  for (( i = 0; i < secs; i++ )); do
+    [[ ! -f $w/ctl.stop ]] || return 0
+    [[ ${4:-} != takeover || ! -f $w/ctl.takeover || $(meta_get "$w" takeover) == off ]] || return 0
+    sleep 1
+  done
+}
+
+# Both callers keep their CPU deadline separate from the memory gate. $2 as queue_pause's $4.
+# 0 = waited, look again; 1 = go on; 75 = do not start (only with the adaptive marker).
 wait_on_load() {
-  local w=$1 max=${FCC_LOAD_WAIT_MAX:-600}
+  local w=$1 max=${FCC_LOAD_WAIT_MAX:-600} deadline=0
   [[ $load_wait_since != done ]] || return 1
   if ! host_busy; then
-    if [[ -n $load_wait_since && $(meta_get "$w" waiting_reason) == host-load ]]; then
+    if { [[ -n $load_wait_since ]] || adaptive_ram; } && [[ $(meta_get "$w" waiting_reason) == host-load ]]; then
       meta_set "$w" waiting_reason "" 2>/dev/null || true
     fi
+    # Recovered: a later busy spell gets its own time limit and starts with short pauses again.
+    ! adaptive_ram || load_wait_since="" load_pause=""
     return 1
   fi
   load_wait_since=${load_wait_since:-$(date +%s)}
   [[ $max =~ ^[0-9]+$ ]] || max=600
-  if (( max && $(date +%s) - load_wait_since >= max )); then
+  (( ! 10#$max )) || deadline=$(( load_wait_since + 10#$max ))
+  if (( deadline && $(date +%s) >= deadline )); then
+    if adaptive_ram; then
+      local why="not started: host load per CPU stayed above ${FCC_MAX_LOAD_PER_CPU:-2.5} (waited $max s)"
+      meta_set "$w" waiting_reason "$LOAD_HELD" 2>/dev/null || true
+      meta_set "$w" reason "$why" 2>/dev/null || true
+      echo "fcc-worker: $why" >> "$w/stderr.log"
+      return 75
+    fi
     meta_set "$w" waiting_reason "host-load wait limit reached, starting anyway" 2>/dev/null || true
     load_wait_since=done
     return 1
   fi
   [[ -f $w/queued ]] || date +%s > "$w/queued"
-  meta_set "$w" waiting_reason host-load 2>/dev/null || true
-  sleep 3
+  [[ $(meta_get "$w" waiting_reason) == host-load ]] || meta_set "$w" waiting_reason host-load 2>/dev/null || true
+  queue_pause "$w" load_pause "$deadline" "${2:-}"
 }
 
 # The blocking form, for starts that take no provider slot (Claude and Codex accounts, takeovers,
 # design review). 0 = start, 75 = do not start, 130 = stopped while waiting.
 mem_wait() {
-  local w=$1 rc load_wait_since=""
+  local w=$1 rc load_wait_since="" load_pause="" mem_pause=""
   local FCC_RAM_KIND=claude
   if [[ ${planned_account:-} == codex:* || $(meta_get "$w" account) == codex:* ]]; then
     FCC_RAM_KIND=codex
   fi
   while :; do
     [[ ! -f $w/ctl.stop ]] || { rm -f "$w/queued"; return 130; }
-    if [[ ${FCC_FLOW_MAX:-} == 1 ]] && wait_on_load "$w"; then continue; fi
+    if adaptive_ram || [[ ${FCC_FLOW_MAX:-} == 1 ]]; then
+      rc=0; wait_on_load "$w" || rc=$?
+      (( rc )) || continue
+      if (( rc == 75 )); then MEM_SINCE="" MEM_WAITED=""; rm -f "$w/queued"; return 75; fi
+    fi
     rc=0; mem_step "$w" || rc=$?
-    if (( rc == 0 )); then mem_start || rc=1; fi
+    if (( rc == 0 )) && ! mem_start; then
+      rc=1
+      if adaptive_ram; then mem_step "$w" "low memory: reservation deferred" || rc=$?; fi
+    fi
     if (( rc != 1 )); then
       MEM_SINCE="" MEM_WAITED=""
       rm -f "$w/queued"; return "$rc"
     fi
     [[ -f $w/queued ]] || date +%s > "$w/queued"
-    sleep 3
+    queue_pause "$w" mem_pause "$MEM_DEADLINE"
   done
+}
+
+# tmux under a time limit: a hung tmux server must not hold the queue or the reservation lock.
+# A shell function standing in for tmux (tests) cannot run under timeout and runs as it is.
+bounded_tmux() {
+  if declare -F tmux >/dev/null; then tmux "$@"; else timeout -k 1 2 tmux "$@"; fi
 }
 
 # Called under the reservation lock. Give a less represented session one
@@ -2509,7 +2565,7 @@ yield_slot() {
     local focus pane
     if adaptive_ram && [[ -n ${TMUX:-} ]]; then
       pane=$(meta_get "$w" pane)
-      focus=$(tmux list-clients -F '#{client_activity} #{pane_id}' 2>/dev/null |
+      focus=$(bounded_tmux list-clients -F '#{client_activity} #{pane_id}' 2>/dev/null |
         awk '$1 > last {last=$1; pane=$2; next} $1 == last && $2 != pane {pane=""} END {print pane}') || focus=""
       if [[ $focus =~ ^%[0-9]+$ && $pane =~ ^%[0-9]+$ && $pane != "$focus" ]]; then
         for d in "${waiting[@]}"; do
@@ -2541,7 +2597,7 @@ yield_slot() {
 # up to far more than the free tiers bear at once. May switch to a model on a provider with
 # room. Only capacity contention is retryable; lock and I/O errors fail closed.
 claim_slot() {
-  local w=$1 max total_max d m p cands c orig caps load_wait_since="" yielded=0
+  local w=$1 max total_max d m p cands c orig caps load_wait_since="" load_pause="" mem_pause="" yielded=0
   local FCC_RAM_KIND=free
   [[ $(meta_get "$w" engine) != codex ]] || FCC_RAM_KIND=codex
   max=$(max_workers)
@@ -2552,16 +2608,21 @@ claim_slot() {
     [ -f "$w/ctl.takeover" ] && [ "$(meta_get "$w" takeover)" != off ] && { rm -f "$w/queued"; return 0; }
     # Host load gate: only new starts wait; running workers are never touched.
     # Waits at most FCC_LOAD_WAIT_MAX seconds (default 600, 0 = no limit), so a swarm whose own
-    # workers keep the load up cannot hold its later workers back for ever.
-    if wait_on_load "$w"; then continue; fi
+    # workers keep the load up cannot hold its later workers back for ever: then they start anyway,
+    # or, with the adaptive marker, end with 75.
+    local load=0
+    wait_on_load "$w" takeover || load=$?
+    (( load )) || continue
+    (( load != 75 )) || { rm -f "$w/queued"; return 75; }
     # Before the slot is taken: a worker waiting for memory must not hold one.
     local mem=0
     mem_step "$w" || mem=$?
     if (( mem == 1 )); then
       [ -f "$w/queued" ] || date +%s > "$w/queued"
-      sleep 3
+      queue_pause "$w" mem_pause "$MEM_DEADLINE" takeover
       continue
-    elif (( mem )); then
+    fi
+    if (( mem )); then
       rm -f "$w/queued"
       return "$mem"
     fi
@@ -2627,13 +2688,22 @@ claim_slot() {
       case $? in
         75) (( ${plan_start:-0} )) && return 77   # distinct from memory timeout (75)
             MEM_SINCE="" ;;   # held back by the slots now, not by memory
-        76) ;;                # another waiter started first
+        76) # Another waiter started first, or pressure rose after the probe.
+            if adaptive_ram; then
+              mem_step "$w" "low memory: reservation deferred" || mem=$?
+              if (( mem == 75 )); then rm -f "$w/queued"; return 75; fi
+              [[ -f $w/queued ]] || date +%s > "$w/queued"
+              queue_pause "$w" mem_pause "$MEM_DEADLINE" takeover
+              continue
+            fi ;;
         78) yielded=1 ;;      # bounded fairness: try again after the other session
         *) echo 'Could not reserve a provider slot' >&2; return 2 ;;
       esac
     fi
+    mem_pause=""
     [ -f "$w/queued" ] || date +%s > "$w/queued"
-    sleep 3
+    local slot_pause=3
+    queue_pause "$w" slot_pause 0 takeover
   done
 }
 
@@ -2662,9 +2732,9 @@ tmux_update() {
   local n=0 w
   for w in "$ROOT"/*/; do is_running "${w%/}" && n=$((n + 1)); done
   if [ "$n" -gt 0 ]; then
-    tmux set -g @fcc_workers "FCC ◯ $n $(t fut running)" 2>/dev/null || true
+    bounded_tmux set -g @fcc_workers "FCC ◯ $n $(t fut running)" 2>/dev/null || true
   else
-    tmux set -gu @fcc_workers 2>/dev/null || true
+    bounded_tmux set -gu @fcc_workers 2>/dev/null || true
   fi
 }
 
@@ -2937,6 +3007,7 @@ cmd_status() {
     fi
     why=""
     [[ $st != queued && $st != no-memory ]] || why=$(meta_get "$w" waiting_reason)
+    [[ $st != "failed(75)" || $(meta_get "$w" waiting_reason) != "$LOAD_HELD" ]] || st="$st ($LOAD_HELD)"
     if [[ $why == "low memory"* ]]; then
       [[ $st != no-memory ]] || why+="; $(t "a memória hiánya tartotta vissza, újra lehet próbálni" "held back for lack of memory, can be retried")"
       st="$st ($why)"
@@ -3000,7 +3071,7 @@ cmd_result() {
   if [[ ! -s $w/out.json && ! -f $w/critic.txt ]]; then
     if [[ -f $w/exit ]]; then
       printf '%s (no model output, exit %s)\n' "$(state_of "$w")" "$(cat "$w/exit")"
-      [[ $(state_of "$w") != no-memory ]] || meta_get "$w" reason
+      [[ $(state_of "$w") != no-memory && $(meta_get "$w" waiting_reason) != "$LOAD_HELD" ]] || meta_get "$w" reason
     else
       echo "(no output yet)"
     fi
@@ -3727,6 +3798,7 @@ cmd_help() {  # short cheatsheet; the long version is the comment at the top of 
   help_row 'accounts' "$(t "authmux-fiókok és a megmaradt keretük" "authmux accounts and the usage they have left")"
   help_row 'pictures [list|publish]' "$(t "a felhős és böngészős képek: lista, feltöltés a Haszno Artifactsba" "cloud and browser pictures: list, upload to Haszno Artifacts")"
   help_row 'page ID...|auto on' "$(t "egy raj eredménye egy privát Haszno-oldalon, saját linkkel" "a swarm's results as one private Haszno page with its own link")"
+  help_row 'asks [done ID "…"|off|on]' "$(t "amit a tulajdonos egy Haszno-oldalra írt: hol tart, kész, ki-be" "what the owner wrote on a Haszno page: where it is, done, off, on")"
   help_row 'diag [--auto]' "$(t "modellek állapota; --auto újrarangsorol (indításkor 15 percenként magától is)" "model health; --auto re-ranks routing (also runs every 15 min on launch)")"
   help_row 'clean [--days N]' "$(t "régi, befejezett workerek törlése" "delete old finished workers")"
   help_row 'tidy [--all|--apply]' "$(t "mi lett a régi felhős munkákkal; --apply törli a beolvasztottakat és az üreseket" "what became of old cloud jobs; --apply removes the merged and the empty ones")"
@@ -4549,6 +4621,7 @@ case "${1:-}" in
   accounts) shift; accounts list "$@" ;;
   pictures) shift; exec "$HELPERS/fcc-gallery" "$@" ;;
   page) shift; exec "$HELPERS/fcc-swarm-page" "$@" ;;
+  asks) shift; exec "$HELPERS/fcc-asks" "$@" ;;
   status) cmd_status ;;
   result) shift; cmd_result "$@" ;;
   log) shift; cmd_log "$@" ;;

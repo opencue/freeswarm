@@ -488,7 +488,11 @@ SIZE: <one goal; a task that needs more than about 40 steps or touches unrelated
 
 **Host load gate** — In `claim_slot`, new free workers wait (re-queue with `waiting_reason=host-load`)
 while the 1-minute load average / CPU count > `FCC_MAX_LOAD_PER_CPU` (default `2.5`, `0` = off).
-A worker waits at most `FCC_LOAD_WAIT_MAX` seconds (default `600`, `0` = no limit), then starts anyway.
+Normally a worker waits at most `FCC_LOAD_WAIT_MAX` seconds (default `600`, `0` = no limit),
+then starts anyway. With the adaptive guard, all local FCC workers (including account
+workers and takeovers) wait instead of starting under sustained overload. On timeout
+they exit with code 75. Polls back off from 3 to 6, 12 and then 15 seconds, with a
+stop check every second. Running jobs are not interrupted.
 
 **Memory gate** — No new worker of any kind (free, Codex, Claude, account, design and its review,
 takeover) starts while MemAvailable < `FCC_MIN_FREE_MB` (MiB, default `3072`, `0` = off). `status`
@@ -502,7 +506,11 @@ memory: nothing failed, and it can be retried.
 
 **Adaptive RAM guard (Linux, opt in):** create an empty `$FCC_HOME/adaptive-memory`
 (default `touch ~/.fcc/adaptive-memory`); remove the marker to restore the normal gate.
-All local FCC windows sharing that home recheck memory under one lock before launch.
+All local FCC windows sharing that home recheck memory, CPU load and swap traffic
+under one lock before launch. The guard pauses starts when swap reads and writes
+total at least 1 MiB/s over a recent 2–30 second interval. Occupied but idle swap
+does not block a start. The HUD shares status snapshots for 3 seconds across windows
+with matching settings and filesystem; these snapshots never authorize a start.
 Each start books memory for 20 seconds to cover startup lag. The estimate starts
 at 1 GiB per engine (free, Claude, Codex). It uses the highest of the last 20
 sampled process-group RSS peaks plus 25%, with a 256 MiB minimum; it can only
@@ -557,11 +565,21 @@ fcc-worker pictures note --group api --result "…"                  # change th
 fcc-worker pictures publish ID|GROUP  # a job, or one picture, as a private page in Haszno Artifacts; prints its link
 fcc-worker page ID...              # a whole swarm (tasks, answers, pictures) as one private page in Haszno Artifacts, shown in ego-browser; its title is asked from Claude haiku
 fcc-worker page auto on            # by itself after every swarm, of a single worker only when it brought pictures (`auto off` stops it, FCC_SWARM_PAGE=0 leaves one out)
+fcc-worker asks [list]             # what the owner wrote on such pages, and where each ask is
+fcc-worker asks done ID "…"        # the window says that it is done; the owner reads the sentence on the page
+fcc-worker asks off|on             # no page takes asks and nothing listens (FCC_ASKS=0: for one call)
 fcc-worker pictures cloud ID          # what a job added or changed, straight from git
 ```
 
 `pictures publish` uploads through the signed-in `haszno` command (`@haszno/cli`), to a page that only the owner of that
 account can open; again: a new version of the same page.
+
+What the owner writes on a swarm's page in Haszno goes back to the Claude window that started the swarm. The upload starts
+a listener (`fcc-worker asks listen`, one per computer) that looks once a minute through the same `haszno` command and hands
+a new ask over with `fcc-cue`. While that window is closed, the ask waits. The window gets the owner's words, what they pointed at
+(marked as a quote from the page) and the IDs of the workers, puts the result of new workers on the same link (`fcc-worker page --on ASK ID...`) and says `asks done`.
+The listener ends when no page is younger than 7 days; the next upload starts it again. It needs cue, and keeps its
+notes in `~/.fcc/workers/.asks`. An older Haszno without this gets the page as before.
 
 A picture older than 7 days is deleted from this computer when the next one comes; what is in Haszno Artifacts stays there
 (uploading the same job again after that makes a version without the deleted pictures). The store stays under 1 GB:
