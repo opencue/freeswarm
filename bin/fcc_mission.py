@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""Coordinate bounded Codex waves. Only publish explicitly reviewed missions."""
+import argparse
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+BIN = Path(__file__).resolve().parent
+sys.path.insert(0, str(BIN))
+import fcc_quality as quality
+from fcc_control import render
+from fcc_notes import handoff, read_note
+from fcc_waves import plan
+
+ROOT = Path(os.getenv("FCC_WORKER_DIR") or Path(os.getenv("FCC_HOME") or Path.home()/".fcc")/"workers").resolve()
+SESSION = os.getenv("CODEX_THREAD_ID") or os.getenv("FCC_SESSION_ID")
+ID = r"[0-9]{4}-[0-9]{6}-[a-zA-Z0-9_.-]+-[0-9]+"
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args], text=True).strip()
+
+
+def save(folder, state):
+    with tempfile.NamedTemporaryFile(mode="w", dir=folder, delete=False) as out:
+        json.dump(state, out)
+    os.replace(out.name, folder/"state.json")
+
+
+def batch(folder, rows, review=False):
+    with tempfile.TemporaryDirectory(dir=folder) as temp:
+        tasks = Path(temp)/"tasks"
+        with tasks.open("w") as out:
+            for i, (name, tree, prompt) in enumerate(rows):
+                brief = Path(temp)/str(i)
+                brief.write_text(prompt)
+                print("codex", name, tree, "read" if review else "write", "@"+str(brief),
+                      sep=" | ", file=out)
+        cmd = [BIN/"codex-free-swarm", "--codex"]
+        if not review:
+            cmd.append("--collect")
+        report = subprocess.check_output([*cmd, tasks], text=True)
+    if review:
+        ids = re.findall(r"^("+ID+r") done check=", report, re.M)
+    else:
+        prefix = "collected: fcc-worker gather --codex "
+        ids = [part for line in report.splitlines() if line.startswith(prefix)
+               for part in line[len(prefix):].split()]
+    if len(ids) != len(rows) or not all(re.fullmatch(ID, token) for token in ids):
+        raise ValueError("incomplete wave receipt")
+    for (name, tree, _), token in zip(rows, ids):
+        meta = (ROOT/token/"meta").read_text().splitlines()
+        if not all(item in meta for item in ("name="+name, "session="+SESSION, "dir="+str(tree), "engine=codex")):
+            raise ValueError("wrong worker receipt")
+    return ids
+
+
+def run_wave(folder, state, wave, notes, repair):
+    pending, findings = wave, {}
+    while pending:
+        rows = []
+        for job in pending:
+            name = job["name"]
+            item = state["jobs"][name]
+            item.update(status="writing", repairs=int(name in findings))
+            tree = folder/("retry" if name in findings else "work")/name
+            git("-c", "core.hooksPath=/dev/null", "worktree", "add", "-q", "--detach", str(tree), state["head"])
+            prompt = ("OWNS: "+", ".join(job["files"])+"\nImplement this task on a clean base: "
+                      + json.dumps(job["task"]) + handoff(job, notes)
+                      + "\nNo staging, commits, delegation, tests or builds. Return one short evidence note.")
+            if name in findings:
+                prompt += "\nRedo the entire original task from scratch, addressing this previous defect:\n"
+                prompt += quality.repair_prompt(job["task"], findings[name])
+            rows.append((name, tree, prompt))
+        save(folder, state)
+        ids = batch(folder, rows)
+        for job, token in zip(pending, ids):
+            name = job["name"]
+            state["jobs"][name].update(id=token, status="reviewing" if repair else "done")
+            notes[name] = read_note(ROOT/token)
+        save(folder, state)
+        if not repair:
+            return
+        checks = [(name, tree, quality.review_prompt(job["task"]))
+                  for (name, tree, _), job in zip(rows, pending)]
+        retry = []
+        for job, token in zip(pending, batch(folder, checks, review=True)):
+            name = job["name"]
+            feedback = read_note(ROOT/token, verdict=True).strip()
+            verdict = quality.verdict(feedback)
+            if verdict == "pass":
+                state["jobs"][name]["status"] = "done"
+            elif (verdict == "repair" and name not in findings and
+                  any(feedback.startswith("REPAIR: "+path+":") for path in job["files"])):
+                findings[name] = feedback
+                retry.append(job)
+            else:
+                raise ValueError("blocked or repair exhausted: "+name)
+        pending = retry
+        save(folder, state)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    commands = parser.add_subparsers(dest="action", required=True)
+    for action in ("plan", "start", "status", "publish"):
+        sub = commands.add_parser(action)
+        if action != "plan":
+            sub.add_argument("id")
+        if action in ("plan", "start"):
+            sub.add_argument("file", type=Path)
+            sub.add_argument("--jobs", type=int, default=4)
+        if action == "start":
+            sub.add_argument("--repair", action="store_true")
+    args = parser.parse_args()
+    if args.action in ("plan", "start"):
+        manifest = json.loads(args.file.read_text())
+        if not isinstance(manifest, dict) or set(manifest) != {"jobs"}:
+            raise ValueError("expected jobs manifest")
+        waves = plan(manifest["jobs"], args.jobs)
+        if not waves:
+            raise ValueError("empty mission")
+        for job in manifest["jobs"]:
+            if set(job) - {"name", "task", "files", "after"}:
+                raise ValueError("unknown job field")
+            if any(not re.search(r"[./]", path) or path.endswith(".") for path in job["files"]):
+                raise ValueError("OWNS paths need an extension or directory and no trailing dot")
+        for i, wave in enumerate(waves, 1):
+            print("wave", i, *(job["name"] for job in wave), flush=True)
+        if args.action == "plan":
+            return
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,47}", args.id):
+        raise ValueError("invalid mission ID")
+    folder = ROOT/".missions"/args.id
+    if args.action == "status":
+        print(render(json.loads((folder/"state.json").read_text())))
+        return
+    if not SESSION or not SESSION.isprintable() or "|" in str(folder) or not str(folder).isprintable():
+        raise ValueError("need a Codex session and safe FCC worker directory")
+    os.environ["FCC_SESSION_ID"] = SESSION
+    repo = git("rev-parse", "--path-format=absolute", "--git-common-dir")
+    if args.action == "start":
+        folder.mkdir(parents=True, mode=0o700)
+        state = dict(status="running", wave=0, head=git("rev-parse", "HEAD"), repo=repo, session=SESSION,
+                     jobs={j["name"]: dict(status="queued") for wave in waves for j in wave})
+        notes = {}
+        try:
+            for i, wave in enumerate(waves, 1):
+                state["wave"] = i
+                if git("rev-parse", "HEAD") != state["head"]:
+                    raise ValueError("leader moved")
+                run_wave(folder, state, wave, notes, args.repair)
+            state["status"] = "ready"
+        except BaseException:
+            state["status"] = "blocked"
+            for item in state["jobs"].values():
+                if item["status"] not in ("queued", "done"):
+                    item["status"] = "blocked"
+            raise
+        finally:
+            save(folder, state)
+            print(render(state))
+        return
+    with (folder/"lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        state = json.loads((folder/"state.json").read_text())
+        if state["status"] != "ready" or state["repo"] != repo or state["session"] != SESSION:
+            raise ValueError("mission is not ready in this repository and session")
+        ids = [item["id"] for item in state["jobs"].values()]
+        report = subprocess.check_output([BIN/"fcc-worker", "gather", "--codex", *ids], text=True)
+        print(report, end="")
+        state.update(status="published", pr=report.split("pull request: ")[-1].strip())
+        save(folder, state)
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    try:
+        main()
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        sys.exit("mission: "+str(error))

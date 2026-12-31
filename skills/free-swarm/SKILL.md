@@ -18,7 +18,15 @@ and only `codex` rows, including lookups. This pins the free FCC Codex CLI.
 Never substitute `free` (Claude CLI), auto investigation, planner or paid fallback.
 If unavailable, report the blocker. For other free-only runs pass `--lean`.
 
-For Codex FCC delivery group related changes in one draft PR, not one PR per
+For multiple related Codex writers prefer `codex-free-swarm mission plan FILE`
+then `codex-free-swarm mission start ID FILE --repair` with the README jobs
+manifest. Only name approved exact files, disjoint across the mission.
+`after` shares sanitized notes, not source changes. Check `mission status ID`
+and inspect selected snapshots before `mission publish ID` (one draft PR).
+Respect repository locks and delivery rules. Never run tests or builds on
+the coordinator's computer, including through workers.
+
+For manual Codex FCC delivery group related changes in one draft PR, not one PR per
 worker. Run `codex-free-swarm --codex --collect tasks.txt` for each wave from
 the same leader/base. Give every writer a separate clean Git worktree at the
 leader HEAD and disjoint exact files on its own `OWNS:` line. Verify the

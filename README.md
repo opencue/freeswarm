@@ -139,6 +139,37 @@ In Claude Code, ask for **free swarm** or use the same batch command below.
 
 ### One PR for an FCC Codex swarm
 
+For a related set of approved tasks, save a private JSON manifest:
+
+```json
+{"jobs":[
+  {"name":"menu","task":"Simplify the mobile menu","files":["src/menu.ts"]},
+  {"name":"cards","task":"Add mobile covers","files":["src/cards.ts"]},
+  {"name":"guide","task":"Document both changes","files":["docs/mobile.md"],"after":["menu","cards"]}
+]}
+```
+
+```sh
+codex-free-swarm mission plan jobs.json --jobs 3
+codex-free-swarm mission start mobile jobs.json --jobs 3 --repair
+codex-free-swarm mission status mobile
+# Inspect the selected patches and run your repository's required checks.
+codex-free-swarm mission publish mobile
+```
+
+Plan is offline. Start creates isolated worktrees from the same leader HEAD
+and schedules independent jobs in parallel (default 4, maximum 16).
+Use disjoint exact file lists. A dependency passes only a short sanitized
+evidence note, **not** the other writer's files. With `--repair`, read-only
+Codex workers check the changes. A concrete in-scope finding gets one fresh
+attempt from the original base and another check. Ambiguous or repeated
+failures block publication. This does not replace tests or independent PR review.
+
+Run status in another terminal for progress and selected snapshot IDs.
+Worktrees stay under `$FCC_WORKER_DIR/.missions/ID/{work,retry}` for inspection.
+Use a new ID per run. Only publish opens a draft PR, in the original repository
+and session, with one commit per selected result. No automatic merge.
+
 `codex-free-swarm --codex tasks.txt` accepts only `codex` rows, even with the
 planner enabled. It never switches to Claude or paid workers. For a change
 spread across writers, start in the leader checkout on the intended base

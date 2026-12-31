@@ -1648,7 +1648,7 @@ run_attempt() {
   local w=$1 lane=$2 timeout=$3 model=$4 allow=$5 adddir=$6
   local stall=${FCC_STALL:-150} preamble lean_prompt=""
   if [[ $(meta_get "$w" kind) =~ ^(lean|planned)$ ]]; then
-    lean_prompt="Only the assigned task in $PWD. No delegation, commits, pushes or secrets. Use only granted tools; respect denials. The file tools see only this folder${adddir:+ and $adddir}. Create a requested new file with Write; Edit needs an existing file. Return one line (160 characters): files or finding, evidence, blocker."
+    lean_prompt="Only the assigned task in $PWD. No delegation, commits, pushes or secrets. Do not run tests, typechecks or builds, even to verify your edits. The coordinator runs them remotely. Use only granted tools; respect denials. The file tools see only this folder${adddir:+ and $adddir}. Create a requested new file with Write; Edit needs an existing file. Return the requested verdict or one line (160 characters): files or finding, evidence, blocker."
   fi
   preamble="You are a headless worker. Do exactly the task below inside $(pwd) and nothing else. \
 Do not spawn agents, subagents, workflows or other workers. Do not commit or push. \

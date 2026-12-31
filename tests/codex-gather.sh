@@ -124,3 +124,45 @@ mv "$tmp/saved" "$patch"
 [[ $(grep -cx create "$tmp/argv") == 1 && -z $(git ls-remote origin refs/heads/swarm/local) ]]
 if "$bin/fcc-worker" gather --codex "${ids[@]}" --no-pr -b swarm/repeat; then exit 1; fi
 echo "ok: private snapshots across waves, caller order, same session, no repeat"
+
+# A mission runs isolated writers, optionally requests one fresh correction,
+# and publishes the selected snapshots only on explicit request.
+cat > "$tmp/fcc-codex" <<'STUB'
+#!/usr/bin/env bash
+set -eu
+prompt=$(cat)
+name=${PWD##*/}
+if [[ $* == *"-s read-only"* ]]; then
+  result=PASS
+  if [[ $name == api && $PWD == */work/* ]]; then result='REPAIR: api.txt:1 missing contract'; fi
+else
+  [[ $* == *"-s workspace-write"* ]]
+  if [[ $name == web ]]; then [[ $prompt == *contract-v2* ]]; fi
+  if [[ $PWD == */retry/* ]]; then [[ $prompt == *'missing contract'* ]]; fi
+  result=contract-v2
+  echo "$PWD" > "$name.txt"
+  printf '{"type":"item.completed","item":{"type":"file_change","changes":[{"path":"%s.txt"}]}}\n' "$name"
+fi
+printf '{"type":"item.completed","item":{"type":"agent_message","text":"%s"}}\n' "$result"
+echo '{"type":"turn.completed"}'
+STUB
+cat > "$tmp/mission.json" <<'JSON'
+{"jobs":[{"name":"web","task":"use contract","files":["web.txt"],"after":["api"]},
+         {"name":"api","task":"write contract","files":["api.txt"]}]}
+JSON
+mission() { "$bin/codex-free-swarm" mission "$@"; }
+mission plan "$tmp/mission.json" | grep -q '^wave 1 api$'
+mission start release "$tmp/mission.json" --repair
+mission status release > "$tmp/status"
+grep -q 'ready' "$tmp/status"
+grep -q 'repairs=1' "$tmp/status"
+[[ $(grep -cx create "$tmp/argv") == 1 ]]
+if FCC_SESSION_ID=other mission publish release; then exit 1; fi
+mission publish release > "$tmp/pub"
+topic=$(sed -n 's/^branch: //p' "$tmp/pub")
+[[ $(git log -2 --format=%s "$topic") == $'web\napi' ]]
+[[ $(git show "$topic:api.txt") == */retry/api ]]
+if mission publish release; then exit 1; fi
+[[ $(grep -cx create "$tmp/argv") == 2 ]]
+mission status release | grep -q '/pull/42'
+echo 'ok: mission dependencies, repair, handoff, dashboard and one draft PR'
