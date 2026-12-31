@@ -20,6 +20,7 @@ git init -q "$tmp/main"
 cd "$tmp/main"
 git remote add origin "$tmp/origin"
 echo original > tracked
+echo "csk-$(printf 'b%.0s' {1..40})" > cleaned
 echo 'locked filter=probe' > .gitattributes
 echo cipher > locked
 echo public > .env
@@ -48,6 +49,7 @@ git add -f ignored-but-tracked
 echo staged > tracked
 git add tracked
 echo changed > tracked
+echo 'no key any more' > cleaned
 echo new > 'new file'
 echo private > ignored
 git config filter.probe.clean 'echo "$PWD: $(ps -o args= $PPID)" >> "$HOME/filter"; cat'
@@ -99,7 +101,8 @@ case $(cat "$HOME/mode") in
   stop) check 0 stop ;;
   part) check 0 0 ;;
   refused) check 96 0 ;;
-  token) check 96 0 2> "$HOME/said"; grep -q 'git ls-remote failed' "$HOME/said"; ! grep -q sometoken "$HOME/said" ;;
+  token) check 96 0 2> "$HOME/said"; grep -q 'git ls-remote failed' "$HOME/said"
+         if grep -q sometoken "$HOME/said"; then exit 1; fi ;;
   write)
     [[ $prompt == *'fcc-worker test "COMMAND"'* && $* == *"--add-dir $FCC_TEST_DOOR"* ]]
     [[ $(stat -c %a "$FCC_TEST_DOOR") == 700 ]]
@@ -119,6 +122,10 @@ case $(cat "$HOME/mode") in
     done
     printf -- 'a\0b\n-----BEGIN RSA PRIVATE KEY-----\n' > notes.md   # binary for git
     check 96 0 2>&1 | grep -F notes.md > /dev/null
+    for key in nvapi- sk-or-v1- csk-; do
+      echo "$key$(printf 'a%.0s' {1..40})" > notes.md
+      check 96 0 2>&1 | grep -F notes.md > /dev/null
+    done
     rm notes.md
     # A caller that is gone ends its test, and the next one gets its turn.
     timeout -s KILL 2 fcc-worker test -t 15 hang || :
