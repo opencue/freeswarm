@@ -540,8 +540,6 @@ start_commit() {  # ID
     "${g[@]}" commit-tree -m "FCC-CLOUD $1 start" "$tree"
 }
 
-# Where sessions are started from: claude refuses to upload a repository from a folder inside .git (since 2026-12-31).
-TREES=${FCC_CLOUD_TREES:-$HOME/.local/share/fcc-cloud}
 # The branch and the folder a lean session is started from. All through the job's own clone: the caller may stand anywhere.
 publish_start() {  # ID
   local store name=fcc-cloud/$1-start sha
@@ -549,14 +547,13 @@ publish_start() {  # ID
   sha=$(start_commit "$1") && echo "start=$sha" >> "$ROOT/$1/job" &&
     timeout 60 git --git-dir="$store" push -q --no-verify "$(get "$1" url)" "+$sha:refs/heads/$name" &&
     git --git-dir="$store" update-ref "refs/remotes/origin/$name" "$sha" &&
-    git --git-dir="$store" -c core.hooksPath=/dev/null worktree add -q -b "$name" "$TREES/$1-start" "$sha"
+    git --git-dir="$store" -c core.hooksPath=/dev/null worktree add -q -b "$name" "$store/$name" "$sha"
 }
 drop_start() {  # ID; 1: the branch is still on GitHub, or nobody could say
   local store url name=fcc-cloud/$1-start left
   [[ -n $(get "$1" start) ]] || return 0
   store=$(get "$1" store) url=$(get "$1" url)
-  git --git-dir="$store" worktree remove --force "$TREES/$1-start" 2>/dev/null
-  git --git-dir="$store" worktree remove --force "$store/$name" 2>/dev/null   # of a job from before
+  git --git-dir="$store" worktree remove --force "$store/$name" 2>/dev/null
   git --git-dir="$store" update-ref -d "refs/heads/$name" 2>/dev/null
   git --git-dir="$store" update-ref -d "refs/remotes/origin/$name" 2>/dev/null
   timeout 30 git --git-dir="$store" push -q --no-verify "$url" ":refs/heads/$name" 2>/dev/null ||
@@ -580,7 +577,7 @@ start_session() {  # ID
   tree=$(get "$1" tree)
   if account_of "$1" > "$dir/start.log" && {
       [[ -n $(get "$1" kind) || $(get "$1" lean) != 1 ]] || {
-        drop_start "$1"; tree=$TREES/$1-start; publish_start "$1" >> "$dir/start.log" 2>&1; }
+        drop_start "$1"; tree=$(get "$1" store)/fcc-cloud/$1-start; publish_start "$1" >> "$dir/start.log" 2>&1; }
     } && cd -- "$tree" 2>> "$dir/start.log"; then
     # One plain command, so that $! is timeout itself and a kill reaches everything under it.
     "${as[@]}" TERM=xterm-256color timeout -k 5 "${FCC_CLOUD_START:-90}" script -qec \
@@ -1214,7 +1211,7 @@ take_test() (  # attempt → test host new
     done
     mkdir "$ROOT/$host" && openssl genpkey -algorithm ed25519 -out "$ROOT/$host/key" 2> /dev/null &&
       printf 'kind=host\nurl=%s\nstore=%s\ntree=%s\nbase=%s\nmodel=%s\nconfig=%s\naccount=%s\nversion=%s\nstarted=%s\nidle=%s\nlife=%s\nbeat=%s\nper=%s\n' \
-        "$url" "$store" "$TREES/$host" "$sha" "$model" "$config" "$account" "$version" "$(date +%s)" "$idle" "$life" "$beat" "$per" > "$ROOT/$host/job" || exit 96
+        "$url" "$store" "$store/fcc-cloud/$host" "$sha" "$model" "$config" "$account" "$version" "$(date +%s)" "$idle" "$life" "$beat" "$per" > "$ROOT/$host/job" || exit 96
   fi
   id=$(date +%m%d-%H%M%S)-test-$(openssl rand -hex 2)-${host##*-} || exit 96
   (( $1 && ! new )) || echo "$id" >> "$book" || exit 96
@@ -1239,7 +1236,7 @@ publish() {  # ID [SHA COMMAND SECONDS]
 start_host() (
   local dir=$ROOT/$host rc=0 FCC_CLOUD_OWN=$host
   { publish "$host" && git update-ref "refs/remotes/origin/fcc-cloud/$host" "$job" &&
-    git -c core.hooksPath=/dev/null worktree add -q -b "fcc-cloud/$host" "$TREES/$host" "$job"; } > "$dir/start.log" 2>&1 &&
+    git -c core.hooksPath=/dev/null worktree add -q -b "fcc-cloud/$host" "$store/fcc-cloud/$host" "$job"; } > "$dir/start.log" 2>&1 &&
     test_brief > "$dir/brief" &&
     ( flock 7; echo "started=$(date +%s)" >> "$dir/job"; launch "$host" 7>&- ) 7>> "$ROOT/.start$((RANDOM % 3))" || rc=$?
   (( rc )) || exit 0
@@ -1611,8 +1608,7 @@ forget() {  # ID: what a job left on this computer
   if [[ -n $(get "$1" kind) ]]; then
     git --git-dir="$store" update-ref -d "refs/fcc-cloud/$1" 2>/dev/null
     if [[ -n $(get "$1" tree) ]]; then
-      git --git-dir="$store" worktree remove --force "$TREES/$1" 2>/dev/null
-      git --git-dir="$store" worktree remove --force "$store/fcc-cloud/$1" 2>/dev/null   # of a machine from before
+      git --git-dir="$store" worktree remove --force "$store/fcc-cloud/$1" 2>/dev/null
       git --git-dir="$store" update-ref -d "refs/heads/fcc-cloud/$1" "$(get "$1" job)" 2>/dev/null
     fi
   fi
