@@ -47,6 +47,11 @@ snapshot_codex() {
   while IFS= read -r path; do
     [[ $path != owns=* ]] || allowed[${path#owns=}]=1
   done <<< "$claims"
+  for path in "${!allowed[@]}"; do
+    if [[ -e $dir/$path || -L $dir/$path ]] && git -C "$dir" check-ignore -q -- "$path"; then
+      die "$id created an ignored OWNS file: $path"
+    fi
+  done
   # Only the writer checkout knows its local and global excludes. Never scan
   # the entire directory with the temporary repository's ignore rules.
   git -C "$dir" diff --no-ext-diff --no-textconv --no-renames --name-only -z "$gather_head" > "$tmp/files"
@@ -59,6 +64,10 @@ snapshot_codex() {
   [[ -s $tmp/files ]] || die "no changes: $id"
   # Never stage through external clean filters (e.g. LFS).
   local attr value
+  # Git prints these literal driver names exactly like the attribute states.
+  if git -C "$dir" config --get-regexp '^filter\.(unset|unspecified)\.(clean|process)$' >/dev/null; then
+    die "ambiguous Git filter configuration"
+  fi
   git -C "$dir" check-attr --cached -z filter -- "${changed[@]}" > "$tmp/attrs"
   git -C "$dir" check-attr -z filter -- "${changed[@]}" >> "$tmp/attrs"
   while IFS= read -r -d '' path && IFS= read -r -d '' attr && IFS= read -r -d '' value; do
