@@ -606,6 +606,12 @@ claude | auth-fix | ~/wt/c | write | @brief-c.md
 design | landing  | ~/wt/d | write | @brief-d.md
 ```
 
+Writing `gpt` workers run targeted tests, typechecks and builds in the Claude cloud with
+`fcc-worker test [-t SECONDS] "COMMAND"` (up to 20 per attempt). Each call temporarily
+pushes a snapshot to GitHub including uncommitted changes and non-ignored untracked files.
+Submodules stay at their committed state, and a new file that looks like a secret is refused.
+The worker's own deadline still applies.
+
 **Design work.** `design` is for layout, styling, component looks, landing pages and visual polish. It runs on real
 Claude like `claude-auto`, or like `claude` when no authmux Claude account is available. It is paid, so `--lean` and
 `-F off` reject it before anything starts. A `free` row is never upgraded to it automatically; when a writing `free` or

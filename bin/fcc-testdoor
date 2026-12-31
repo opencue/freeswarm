@@ -1,0 +1,221 @@
+#!/usr/bin/env python3
+"""One private file queue per writing Codex attempt."""
+import fcntl
+import os
+import re
+import secrets
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+LIMIT = 65536
+GITHUB = re.compile(r'(?:(?:https?|ssh|git)://(?:[\w.-]+@)?github\.com(?::[0-9]+)?/|ssh://git@ssh\.github\.com:443/|git@github\.com:)[\w-]+/[\w.-]+/?', re.ASCII)
+SECRET = re.compile(rb'(?:\.env.*|.*\.(?:pem|key)|id_rsa.*|credentials.*\.json)', re.I | re.S)
+stopping = False
+
+
+def put(name, data):
+    tmp = '.' + secrets.token_hex(16)
+    with os.fdopen(os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=door), 'wb') as f:
+        f.write(data)
+    os.replace(tmp, name, src_dir_fd=door, dst_dir_fd=door)
+
+
+def read(name, limit=None):
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=door)
+    with os.fdopen(fd, 'rb') as f:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError('expected a regular file')
+        data = f.read(limit + 1 if limit else -1)
+        if limit and len(data) > limit:
+            raise ValueError('request too large')
+        return data
+
+
+def validate(data):
+    secs, _, command = data.partition(b'\n')
+    if (len(data) > LIMIT or not re.fullmatch(rb'[1-9][0-9]{0,5}', secs)
+            or not command or command.startswith(b'-') or b'\0' in command):
+        raise ValueError('expected [-t SECONDS] "COMMAND" (up to 64 KiB)')
+    return secs.decode(), os.fsdecode(command)
+
+
+def request(args):
+    secs = '1800'
+    while args and args[0] in ('-d', '-t') and len(args) >= 2:
+        opt, value, *args = args
+        if opt == '-d':
+            if not os.path.samefile(value, os.getenv('FCC_TEST_DIR', '.')):
+                raise ValueError('-d must be the worker folder')
+        else:
+            secs = value
+    if len(args) != 1 or args[0].startswith('-'):
+        raise ValueError('use [-d DIR] [-t SECONDS] "COMMAND"; -s, --day and --detach are unavailable')
+    if not re.fullmatch('[1-9][0-9]{0,5}', secs):
+        raise ValueError('invalid -t SECONDS')
+    data = os.fsencode(secs + '\n' + args[0])
+    validate(data)
+    key = secrets.token_hex(16)
+    put(key + '.req', data)
+    start = time.monotonic()
+    while time.monotonic() - start < int(secs) + 600:
+        try:
+            answer = read(key + '.out')
+        except FileNotFoundError:
+            try:
+                fcntl.flock(door, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                pass
+            else:
+                fcntl.flock(door, fcntl.LOCK_UN)
+                if time.monotonic() - start > 2:
+                    break
+            time.sleep(.1)
+            continue
+        if answer:
+            sys.stdout.buffer.write(answer[1:])
+            return answer[0]
+        break
+    raise ValueError('no answer from test supervisor')
+
+
+def stop(*unused):
+    global stopping
+    stopping = True
+
+
+def ended():
+    return stopping or os.getppid() != parent
+
+
+def snapshot(index):
+    env = dict(os.environ, GIT_INDEX_FILE=index)
+
+    def git(*args):
+        return subprocess.check_output(['git', *args], env=env, timeout=60).rstrip(b'\n')
+
+    head = git('rev-parse', '--verify', 'HEAD')
+    # A worker can select any configured clean/process driver via .gitattributes.
+    keys = git('config', '-z', '--name-only', '--list').split(b'\0')
+    disable = []
+    for key in keys:
+        if re.fullmatch(rb'filter\..+\.(clean|process|required)', key, re.S):
+            disable.extend(['-c', key + (b'=false' if key.endswith(b'.required') else b'=')])
+    git(*disable, 'read-tree', head)
+    # git add asks each submodule for its state, which runs filters from that submodule's own config: the worker can write it.
+    links = [entry.split(b'\t', 1)[1] for entry in git('ls-tree', '-r', '-z', '--full-tree', head).split(b'\0')
+             if entry.startswith(b'160000 ')]
+    git(*disable, 'add', '-A', '--', ':/', *(b':(exclude,top,literal)' + path for path in links))
+    tree = git('write-tree')
+    # Inspect the frozen tree, including new files staged in the real index.
+    added = git('diff-tree', '-r', '-z', '--no-renames', '--name-only', '--diff-filter=A', head, tree)
+    for path in added.split(b'\0'):
+        name = os.path.basename(path)
+        if SECRET.fullmatch(name) and name != b'.env.example':
+            raise ValueError('refusing possible secret ' + os.fsdecode(path))
+    return git('-c', 'user.name=fcc-worker', '-c', 'user.email=fcc@localhost',
+               'commit-tree', tree, '-p', head, '-m', 'Temporary cloud test').decode()
+
+
+def cloud(secs, command):
+    for option in ([], ['--push']):
+        urls = subprocess.check_output(['git', 'remote', 'get-url', *option, '--all', 'origin'],
+                                       timeout=10).decode().splitlines()
+        if len(urls) != 1 or not (GITHUB.fullmatch(urls[0]) or os.getenv('FCC_CLOUD_ANY_REMOTE')):
+            raise ValueError('cloud tests need a GitHub origin')
+    with tempfile.TemporaryDirectory(dir=folder.parent) as tmp:
+        sha = snapshot(tmp + '/index')
+    ref = 'refs/heads/fcc-cloud/door-' + secrets.token_hex(16)
+    push = ['git', 'push', '-q', '--no-verify', '--no-follow-tags']
+    if ended():
+        raise ValueError('attempt ended')
+    try:
+        subprocess.run(push + ['--force-with-lease=' + ref + ':', 'origin', sha + ':' + ref],
+                       timeout=60, check=True)
+        if ended():
+            raise ValueError('attempt ended')
+        args = ['bash', os.environ['FCC_BIN_DIR'] + '/fcc-cloud', 'test', '-s', sha, '-t', secs, command]
+        with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              start_new_session=True) as proc:
+            deadline = time.monotonic() + int(secs) + 480
+            while not ended() and time.monotonic() < deadline:
+                try:
+                    output, _ = proc.communicate(timeout=.25)
+                    return bytes([proc.returncode if proc.returncode >= 0 else 96]) + output
+                except subprocess.TimeoutExpired:
+                    pass
+            # fcc-cloud traps TERM and schedules cleanup of its own test job.
+            os.killpg(proc.pid, signal.SIGTERM)
+            try:
+                proc.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.communicate()
+            raise ValueError('cloud test interrupted')
+    finally:
+        delete = push + ['--force-with-lease=' + ref + ':' + sha, 'origin', ':' + ref]
+        try:
+            subprocess.run(delete, timeout=30, check=True)
+        except subprocess.SubprocessError:
+            # The push may have landed even if its acknowledgement was lost.
+            if subprocess.check_output(['git', 'ls-remote', 'origin', ref], timeout=15):
+                subprocess.run(delete, timeout=30, check=True)
+
+
+def serve():
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(sig, stop)
+    fcntl.flock(door, fcntl.LOCK_EX)
+    os.environ['FCC_RED'] = '0'
+    for key, value in [('core.hooksPath', '/dev/null'), ('core.fsmonitor', 'false')]:
+        n = int(os.getenv('GIT_CONFIG_COUNT', '0'))
+        os.environ.update({f'GIT_CONFIG_KEY_{n}': key, f'GIT_CONFIG_VALUE_{n}': value,
+                           'GIT_CONFIG_COUNT': str(n + 1)})
+    busy = Path(str(folder) + '.busy')
+    done = Path(str(folder) + '.done')
+    count = 0
+    while not ended():
+        for name in os.listdir(door):
+            if ended() or not re.fullmatch(r'[0-9a-f]{32}\.req', name):
+                continue
+            try:
+                try:
+                    data = read(name, LIMIT)
+                finally:
+                    os.unlink(name, dir_fd=door)
+                secs, command = validate(data)
+                if count >= 20:
+                    raise ValueError('20 tests per attempt')
+                count += 1
+                busy.touch()
+                answer = cloud(secs, command)
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                answer = bytes([96]) + os.fsencode(f'fcc-worker test: {exc}\n')
+            finally:
+                if busy.exists():
+                    busy.touch()
+                    busy.replace(done)
+            try:
+                put(name[:-4] + '.out', answer)
+            except OSError as exc:
+                print(exc, file=sys.stderr)
+        time.sleep(.1)
+
+
+if __name__ == '__main__':
+    mode, path, *args = sys.argv[1:]
+    folder = Path(path)
+    try:
+        door = os.open(path, os.O_DIRECTORY | os.O_NOFOLLOW)
+        if mode == 'request':
+            sys.exit(request(args))
+        parent = int(args[0])
+        serve()
+    except (OSError, ValueError, KeyError) as exc:
+        print('fcc-worker test:', exc, file=sys.stderr)
+        sys.exit(96)

@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+# Exercise the real attempt monitor without accounts, network or model calls.
+set -euo pipefail
+worker=$(realpath "$(dirname "$0")/../bin/fcc-worker")
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+export HOME=$tmp PATH="$tmp:$(getconf PATH)" FCC_BIN_DIR=$tmp FCC_HOME=$tmp/.fcc
+export FCC_WORKER_DIR=$FCC_HOME/workers FCC_CODEX_BIN=$tmp/codex FCC_CODEX_STALL=3
+export FCC_CLOUD_ANY_REMOTE=1 FCC_REQUIRE_WRITES=0 GIT_CONFIG_GLOBAL=/dev/null
+unset FCC_TEST_DOOR FCC_URL FCC_FAST_START FCC_BACKOFF_MAX GIT_INDEX_FILE GIT_DIR GIT_WORK_TREE
+ln -s "$worker" "$tmp/fcc-worker"
+ln -s "${worker%/*}/fcc-testdoor" "$tmp/fcc-testdoor"
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+# Load the worker functions without launching the scheduler.
+source <(sed '/^case "${1:-}" in$/,$d' "$worker")
+
+git init -q --bare "$tmp/origin"
+git init -q "$tmp/main"
+cd "$tmp/main"
+git remote add origin "$tmp/origin"
+echo original > tracked
+echo ignored > .gitignore
+git add .
+git update-index --add --cacheinfo 160000,1111111111111111111111111111111111111111,mod
+git -c user.name=test -c user.email=t@t commit -qm base
+git worktree add -q --detach "$tmp/work tree" HEAD
+cd "$tmp/work tree"
+echo staged > tracked
+git add tracked
+echo changed > tracked
+echo new > 'new file'
+echo private > ignored
+echo 'tracked filter=probe' > .gitattributes
+git config filter.probe.clean 'touch "$HOME/filter"; cat'
+# A submodule's own config is the worker's to write: its filter must not run outside the sandbox.
+git init -q mod
+echo a > mod/a
+git -C mod add a
+git -C mod -c user.name=test -c user.email=t@t commit -qm mod
+echo '* filter=probe' > mod/.gitattributes
+git -C mod config filter.probe.clean 'touch "$HOME/filter"; cat'
+echo b > mod/a
+head=$(git rev-parse HEAD)
+index=$(git rev-parse --git-path index)
+cp "$index" "$tmp/index"
+
+cat > "$tmp/fcc-cloud" <<'CLOUD'
+set -eu
+[[ $FCC_RED == 0 && $1 == test && $2 == -s && $4 == -t && $5 == 15 && $# == 6 ]] || exit 91
+git ls-remote origin 'refs/heads/fcc-cloud/door-*' | grep -q "^$3" || exit 92
+[[ $(git show "$3:tracked") == changed && $(git show "$3:new file") == new ]] || exit 93
+[[ $(git rev-parse "$3:mod") == 1111111111111111111111111111111111111111 ]] || exit 95
+if git cat-file -e "$3:ignored" 2>/dev/null; then exit 94; fi
+echo "$6" >> "$HOME/calls"
+case "$6" in
+  wait) sleep 6 ;;
+  stop) trap 'touch "$HOME/cancelled"; exit 143' TERM
+        touch "$HOME/running"; sleep 60 ;;
+  'literal; touch LOCAL') printf 'a\0\377b' ;;
+  *) exit "$6" ;;
+esac
+CLOUD
+
+cat > "$tmp/codex" <<'CODEX'
+#!/usr/bin/env bash
+set -euo pipefail
+prompt=$(cat)
+check() {
+  local expected=$1 rc=0
+  shift
+  fcc-worker test -d "$PWD" -t 15 "$@" || rc=$?
+  [[ $rc == "$expected" ]] || { echo "expected $expected, got $rc for $*" >&2; exit 1; }
+}
+case $(cat "$HOME/mode") in
+  none) [[ -z ${FCC_TEST_DOOR+x} && $prompt != *'fcc-worker test'* ]] ;;
+  stop) check 0 stop ;;
+  write)
+    [[ $prompt == *'fcc-worker test "COMMAND"'* && $* == *"--add-dir $FCC_TEST_DOOR"* ]]
+    [[ $(stat -c %a "$FCC_TEST_DOOR") == 700 ]]
+    check 0 wait
+    for code in 0 1 75 96; do check "$code" "$code"; done
+    check 0 'literal; touch LOCAL' > "$HOME/output"
+    cmp "$HOME/output" <(printf 'a\0\377b')
+    check 0 0 & first=$!
+    check 1 1 & second=$!
+    wait "$first"; wait "$second"
+    touch .env.local
+    check 96 0 | grep -F .env.local
+    rm .env.local
+    for flag in -s --day --detach; do check 96 "$flag"; done
+    check 96 -d / 0
+    ;;
+esac
+echo '{"type":"item.completed","item":{"type":"command_execution"}}'
+echo '{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}'
+echo '{"type":"turn.completed"}'
+CODEX
+chmod +x "$tmp/codex"
+ln -s codex "$tmp/fcc-codex"
+
+accounts() { echo "$HOME"; }
+trusted_prompt=fixture handoff_note="" kind=run
+attempt() {
+  local job="$ROOT/$1" lane=$2 allow=$3 account=codex:fake
+  [[ $lane != fcc ]] || account=""
+  mkdir -p "$job"
+  printf 'kind=%s\naccount=%s\nengine=codex\nname=test\n' "$kind" "$account" > "$job/meta"
+  echo "$4" > "$tmp/mode"
+  set +e
+  run_attempt "$job" "$lane" 40 "" "$allow" ""
+  set -e
+  if [[ ${ATTEMPT_REASON:-ok} != "${5:-ok}" ]]; then
+    cat "$job/stderr.log" "$job/attempts.log" >&2
+    fail "$1: $ATTEMPT_REASON"
+  fi
+  [[ -z $(git --git-dir="$tmp/origin" for-each-ref refs/heads/fcc-cloud/door-\*) ]] || fail "branch left behind"
+}
+attempt write claude Write write
+[[ $(wc -l < "$tmp/calls") == 8 && ! -e LOCAL && ! -e $tmp/filter ]] || fail "unsafe command or filter"
+[[ $(git rev-parse HEAD) == "$head" && $(<tracked) == changed && $(<"new file") == new && $(<ignored) == private ]] || fail "worktree changed"
+cmp "$index" "$tmp/index"
+echo "ok: snapshot, exit codes, binary output, concurrent calls, secrets and stall credit"
+attempt free fcc Write none
+attempt read claude Read none
+kind=planned attempt planned claude Write none
+echo "ok: free, read-only and planned attempts have no door"
+( for _ in {1..100}; do
+    if [[ -e $tmp/running ]]; then touch "$ROOT/stop/ctl.stop"; exit 0; fi
+    sleep .1
+  done
+  exit 1
+) & stopper=$!
+attempt stop claude Write stop stopped
+wait "$stopper"
+[[ -e $tmp/cancelled ]] || fail "cloud not cancelled"
+echo "ok: stop cancels the test and deletes the branch"
