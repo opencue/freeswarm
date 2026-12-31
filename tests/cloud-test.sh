@@ -250,12 +250,15 @@ echo many > "$FCC_WORKER_DIR/.cloud/.day"; run --day; [[ $(head -n1 "$tmp/out") 
 FCC_CLOUD_TESTS=2 FCC_CLOUD_TESTS_DAY=$((used + 1)) run 'echo beside'; [[ $rc == 0 ]] || fail "a second place: $rc"
 [[ $(wc -l < "$tmp/briefs") == "$starts" ]] || fail "second test opened another session"
 id=$(basename "$(ls -d "$cloud"/*-test-*)")
-"$worker" test "touch $tmp/second; until [ -e $tmp/release ]; do sleep .2; done" > /dev/null 2> "$tmp/second.err" & second=$!
+FCC_SESSION_ID='' CLAUDE_CODE_SESSION_ID='' FCC_SOURCE=night "$worker" test "touch $tmp/second; until [ -e $tmp/release ]; do sleep .2; done" > /dev/null 2> "$tmp/second.err" & second=$!
 soon '[[ -e $tmp/second ]]' && [[ $(hosts | wc -l) == 1 ]] || fail "not beside the first"
+[[ $(grep -lx source=night "$cloud"/*-test-*/job | wc -l) == 1 ]] && ! grep -q '^source=' "$cloud/$id/job" || fail "who started a test of nobody"
 FCC_CLOUD_MACHINES=1 run true; [[ $rc == 75 ]] && grep -q 'no place now' "$tmp/err" || fail "machine limit"
 hud() { echo "{\"session_id\":\"$1\"}" | FCC_LANG=en NO_COLOR=1 COLUMNS=160 "$bin/claude-fcc-hud" > "$tmp/hud"; }
 hud test; grep -q 'waiting for a test machine · true' "$tmp/hud" || fail "a test that waits is not on the HUD: $(cat "$tmp/hud")"
 hud other; ! grep -q 'waiting for a test machine' "$tmp/hud" || fail "it is on the HUD of another window"
+FCC_SESSION_ID='' CLAUDE_CODE_SESSION_ID='' FCC_SOURCE=night FCC_CLOUD_MACHINES=1 run true
+[[ $rc == 75 && $(grep -lx source=night "$cloud"/.waits/* | wc -l) == 1 ]] || fail "who started a waiting test of nobody: $rc"
 FCC_CLOUD_PER_MACHINE=5 run true; [[ $rc == 0 && $(hosts | wc -l) == 2 ]] || fail "no second machine"
 FCC_CLOUD_PER_MACHINE=1 run true; [[ $rc == 0 && $(hosts | wc -l) == 2 ]] || fail "free second machine"
 FCC_CLOUD_TEST_MODEL=other run true; [[ $rc == 0 && $(hosts | wc -l) == 2 ]] || fail "idle machine was not replaced"

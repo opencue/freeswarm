@@ -94,7 +94,15 @@ FCC_SESSION_ID=fixer fix "$id" --log < "$tmp/findings"; [[ $rc == 0 ]] && grep -
 soon '[[ $("$worker" _server_refresh; cat "$cloud/$id/state" 2>/dev/null) == done ]]' || fail "the second fix"
 [[ $(grep '^session=' "$record") == session=fixer && $(hud fixer) == *edit* && -z $(hud test) ]] || fail "the fix is not on the HUD of its window: $(cat "$record")"
 FCC_SESSION_ID=other fix "$id" <<< more; [[ $rc == 0 && $(grep '^session=' "$record") == session=fixer ]] || fail "a fix took the job from its window ($rc)"
+[[ $(grep '^asked=' "$record") == asked=other && $(hud other) == *'you asked for the fix'* && $(hud fixer) == *edit* ]] || fail "the fix is not on both HUDs: $(cat "$record")"
 soon '[[ $("$worker" _server_refresh; cat "$cloud/$id/state" 2>/dev/null) == done ]]' || fail "the third fix"
+rc=0; FCC_SESSION_ID=other "$worker" gather edit > "$tmp/out" 2>&1 || rc=$?; [[ $rc != 0 ]] && grep -q 'of another session' "$tmp/out" || fail "gather takes a job by asked= ($rc)"
+again() { soon '[[ $("$worker" _server_refresh; cat "$cloud/$id/state" 2>/dev/null) == done ]]' || fail "$1"; }
+FCC_SESSION_ID=third fix "$id" <<< more; [[ $rc == 0 && $(grep '^asked=' "$record") == asked=third ]] || fail "the next window that asks: $(cat "$record")"; again "the fourth fix"
+FCC_SESSION_ID=fixer fix "$id" <<< more; [[ $rc == 0 ]] && ! grep -q '^asked=' "$record" || fail "the owner's own fix: $(cat "$record")"; again "the fifth fix"
+# Without a record, and by nobody: who sent it on is written down.
+rm "$record"; FCC_SESSION_ID='' CLAUDE_CODE_SESSION_ID='' FCC_SOURCE=night fix "$id" <<< more
+[[ $rc == 0 && $(grep '^session=' "$record") == session= ]] && grep -qx source=night "$record" || fail "no source ($rc): $(cat "$record")"; again "the sixth fix"
 fix "$id" < /dev/null; [[ $rc == 2 ]] || fail "no findings ($rc)"
 fix 0101-000000-none-0000 <<< x; [[ $rc == 2 ]] || fail "an unknown job"
 echo "ok: fix opens the same job again"
@@ -137,6 +145,8 @@ new; record=$tmp/jobs/.server/$id; sed -i 's/^session=.*/session=/' "$record"; e
 FCC_SESSION_ID=looper loop "$id"; [[ $rc == 0 && $(briefs) == 1 && $(grep '^session=' "$record") == session=looper ]] || fail "loop on a job of nobody ($rc): $(cat "$record")"
 grep -qx state=done "$record" || fail "the loop changed the state"
 echo 'VERDICT: CLEAN' > "$tmp/verdicts"; FCC_SESSION_ID=other loop "$id"; [[ $rc == 0 && $(grep '^session=' "$record") == session=looper ]] || fail "a loop took the job from its window ($rc)"
+printf 'VERDICT: BLOCKED\nVERDICT: CLEAN\n' > "$tmp/verdicts"; FCC_SESSION_ID=other loop "$id"
+[[ $rc == 0 && $(grep '^session=' "$record") == session=looper && $(grep '^asked=' "$record") == asked=other ]] || fail "the fix of another window's loop ($rc): $(cat "$record")"
 echo "ok: a loop takes a job of nobody"
 
 new; printf '75\n75\n96\n0\n' > "$tmp/codes"; echo 'VERDICT: CLEAN' > "$tmp/verdicts"; loop "$id" -c t; [[ $rc == 0 && $(briefs) == 1 ]] || fail "75, then 96, then green ($rc)"

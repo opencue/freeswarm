@@ -2711,7 +2711,7 @@ server_launcher() {  # ID
 server_open() { case $1 in queued|running|checking|unknown) return 0 ;; *) return 1 ;; esac; }
 
 server_start() {  # NAME DIR ACCESS TIMEOUT MODEL [LAUNCHER [ID+ID that it waits for]] < task → id
-  local name dir=$2 access=read script tmp out id
+  local name dir=$2 access=read script tmp out id who from=""
   script=${6:-$(server_script "$dir")}
   [[ -n $script ]] || { echo "fcc-worker: no scripts/server-worker.sh in $dir" >&2; return 1; }
   if [[ $3 == write || $3 == full ]] || can_edit "$3"; then access=write; fi
@@ -2723,8 +2723,10 @@ server_start() {  # NAME DIR ACCESS TIMEOUT MODEL [LAUNCHER [ID+ID that it waits
   out=$(cd "$dir" && bash "$script" swarm -f "$tmp/tasks.txt" < /dev/null) || out=""
   rm -rf -- "$tmp"
   id=$(printf '%s\n' "$out" | grep -E "$SERVER_ID" | tail -n 1) || return 1
-  printf 'script=%s\ndir=%s\nname=%s\nsession=%s\nmodel=%s\naccess=%s\nstate=queued\nsince=%s\n' "$script" "$dir" "$1" \
-    "$(session_id 2>/dev/null || true)" "$5" "$access" "$(date +%s)" > "$ROOT/.server/$id"
+  who=$(session_id 2>/dev/null || true)
+  [[ -n $who ]] || from=$(bash "$HELPERS/fcc-cloud" _source) || true
+  printf 'script=%s\ndir=%s\nname=%s\nsession=%s\nmodel=%s\naccess=%s\nstate=queued\nsince=%s\n%s' "$script" "$dir" "$1" \
+    "$who" "$5" "$access" "$(date +%s)" "${from:+source=$from$'\n'}" > "$ROOT/.server/$id"
   printf '%s\n' "$id"
 }
 
