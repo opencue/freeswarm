@@ -248,7 +248,8 @@ mkdir "$tmp/acc-a" "$tmp/acc-b"; trust "$tmp/acc-a"; trust "$tmp/acc-b"; : > "$t
 sleep 1.1; CLAUDE_CONFIG_DIR=$tmp/acc-a "$worker" swarm -f "$tmp/one" > "$tmp/o2" 2>/dev/null
 pkill -f "$bin/fcc-cloud _pump" || true; rm "$tmp/full"; sleep 1.2
 for _ in $(seq 20); do CLAUDE_CONFIG_DIR=$tmp/acc-b "$worker" _server_refresh; [[ $(wc -l < "$tmp/accounts") == 2 ]] && break; sleep .5; done
-[[ $(cat "$tmp/accounts") == "default"$'\n'"$tmp/acc-a" ]] || fail "accounts: $(cat "$tmp/accounts")"
+# Both start together: each on its own account, in either order.
+[[ $(sort "$tmp/accounts") == "$(printf '%s\n' default "$tmp/acc-a" | sort)" ]] || fail "accounts: $(cat "$tmp/accounts")"
 for f in o1 o2; do answer "$(grep -oE '[0-9]{4}-[0-9]{6}-third-[0-9a-f]{4}' "$tmp/$f")" done; done; "$worker" _server_refresh
 ! CLAUDE_CONFIG_DIR=$tmp/nowhere "$worker" swarm -f "$tmp/one" > /dev/null 2> "$tmp/err" || fail "an account that is gone"
 grep -q 'account folder of this job is gone' "$tmp/err" || fail "gone: $(cat "$tmp/err")"
@@ -357,10 +358,12 @@ sleep 1; seen "^$h3 .*stopped" || fail "a stopped job goes on: $(cat "$tmp/seen"
 # No memory for the start, then there is some: the waiting job starts, though its start folder was removed in between.
 touch "$tmp/full"; h4=$(job); seen "^$h4 .*queued" || fail "no memory: $(cat "$tmp/seen")"; rm "$tmp/full"
 for _ in $(seq 20); do "$worker" _server_refresh; seen "^$h4 .*running" && break; sleep .5; done
-seen "^$h4 .*running" || fail "a job that waited for memory: $(cat "$tmp/seen")"; answer "$h4" done; "$worker" _server_refresh
+seen "^$h4 .*running" || fail "a job that waited for memory: $(cat "$tmp/seen")"
+# It counts as running from the moment it has its place; its session comes a little later.
+for _ in $(seq 20); do ! grep -q '^session=' "$FCC_WORKER_DIR/.cloud/$h4/job" || break; sleep .5; done; answer "$h4" done; "$worker" _server_refresh
 p=$(FCC_CLOUD_LEAN=0 job)
 grep -qF "git checkout -B fcc-cloud/$p $(git rev-parse HEAD)" "$tmp/briefs" && [[ $(tail -n 1 "$tmp/trees") == *file* &&
-  -z $(git ls-remote origin "refs/heads/fcc-cloud/$p-start") ]] || fail "FCC_CLOUD_LEAN=0"
+  -z $(git ls-remote origin "refs/heads/fcc-cloud/$p-start") ]] || fail "FCC_CLOUD_LEAN=0 ($p): $(tail -n 3 "$tmp/trees"; grep -c "checkout -B fcc-cloud/$p " "$tmp/briefs"; git ls-remote origin "refs/heads/fcc-cloud/$p*"; ls "$FCC_WORKER_DIR/.cloud/$p"; cat "$FCC_WORKER_DIR/.cloud/$p/job")"
 s=$(FCC_CLOUD_STEPS=3 job)
 git show "refs/remotes/origin/fcc-cloud/$s-start:.claude/steps.sh" > "$tmp/steps.sh"
 for n in $(seq 8); do
