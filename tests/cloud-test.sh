@@ -79,7 +79,7 @@ if python3 -I -c 'import tomllib' 2>/dev/null; then
   printf '[shell_environment_policy.set]\nPATH = "%s"\n' "$bin" > "$tmp/codex/config.toml"
   CODEX_HOME=$tmp/codex "$bin/codex-free-swarm" doctor > "$tmp/doctor" || fail 'doctor rejected worker PATH'
   printf '[shell_environment_policy.set]\nPATH = "/missing"\nTOKEN = "private-token"\n' > "$tmp/codex/config.toml"
-  if CODEX_HOME=$tmp/codex "$bin/codex-free-swarm" doctor > "$tmp/doctor" 2>&1; then fail 'doctor accepted missing worker'; fi
+  CODEX_HOME=$tmp/codex "$bin/codex-free-swarm" doctor > "$tmp/doctor" 2>&1 || fail 'a Codex setting stopped cloud jobs'
   grep -Fq "$bin" "$tmp/doctor" && grep -q 'fcc-worker.*PATH' "$tmp/doctor" && ! grep -q private-token "$tmp/doctor" || fail 'doctor worker hint'
 fi
 for foreign in 'https://notgithub.com/org/repo' 'https://example.org?@github.com/org/repo' 'https://example.org#@github.com/org/repo'; do
@@ -402,7 +402,7 @@ touch "$tmp/refuse"; run --detach true; rm "$tmp/refuse"
 mkdir "$tmp/work-account"; touch "$tmp/upload"; starts=$(wc -l < "$tmp/briefs")
 CLAUDE_CONFIG_DIR=$tmp/work-account run --detach true; rm "$tmp/upload"
 [[ $rc == 96 && ! -s $tmp/out && $(wc -l < "$tmp/briefs") == "$starts" ]] && nothing &&
-  grep -q 'work-account.*cannot start this repository from GitHub.*Connect GitHub.*https://claude.ai/code.*try again.*Nothing was uploaded' "$tmp/err" &&
+  grep -q 'work-account.*cannot start this repository from GitHub.*Connect GitHub.*https://claude.ai/code.*try again.*upload.*declined' "$tmp/err" &&
   ! grep -Fq "$tmp/work-account" "$tmp/err" || fail "upload question: $rc $(cat "$tmp/err")"
 touch "$tmp/no-receipt"; run --detach true; rm "$tmp/no-receipt"
 [[ $rc == 96 && ! -s $tmp/out && -z $(tests) ]] && nothing || fail "a session that never confirms left something: $rc $(cat "$tmp/err")"

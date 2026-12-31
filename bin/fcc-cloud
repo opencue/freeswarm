@@ -603,7 +603,7 @@ start_session() {  # ID
         kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
         folder=$(get "$1" config); folder=${folder##*/}
         [[ $folder != *@* ]] || folder=redacted
-        echo "This Claude account (${folder:-.claude}) cannot start this repository from GitHub. Connect GitHub for this account at https://claude.ai/code, then try again. Nothing was uploaded." > "$dir/start.log"
+        echo "This Claude account (${folder:-.claude}) cannot start this repository from GitHub. Connect GitHub for this account at https://claude.ai/code, then try again. The upload of the local repository to Anthropic was declined." > "$dir/start.log"
         return 1
       fi
       sleep .5
@@ -772,8 +772,7 @@ try:
 except (ImportError, OSError, ValueError, KeyError, TypeError):
     path = None
 if isinstance(path, str) and not shutil.which("fcc-worker", path=path):
-    print(f"Codex cannot find fcc-worker. Add {pathlib.Path(launcher).resolve().parent} to [shell_environment_policy.set] PATH.")
-    sys.exit(1)
+    print(f"Codex cannot find fcc-worker. Add {pathlib.Path(launcher).resolve().parent} to [shell_environment_policy.set] PATH.")   # told, not counted: a swarm asks doctor too
 sys.exit(0 if onboarded and trusted and signed else 1)
 PY
   (( rc )) || echo "cloud: local prerequisites found (remote access and quota not probed)"
