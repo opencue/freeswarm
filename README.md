@@ -628,6 +628,12 @@ a new ask over with `fcc-cue`. While that window is closed, the ask waits. The w
 The listener ends when no page is younger than 7 days; the next upload starts it again. It needs cue, and keeps its
 notes in `~/.fcc/workers/.asks`. An older Haszno without this gets the page as before.
 
+The same listener takes what the owner writes on a "before and after" page (`/valtozas/…`) of Haszno to the window that made
+its link (read from `~/.local/state/claude-pages/done/`, `XDG_STATE_HOME` respected): the words, the marked places and the
+addresses of their pictures. The window answers with `fcc-worker asks done ID "…"` (these IDs begin with `v`; 2000 characters).
+A message for a closed window waits in Haszno. After a link was made in the last 7 days, `fcc-worker swarm` or `status`
+starts the listener; `asks off` turns off both. An older Haszno without these addresses is left alone.
+
 A picture older than 7 days is deleted from this computer when the next one comes; what is in Haszno Artifacts stays there
 (uploading the same job again after that makes a version without the deleted pictures). The store stays under 1 GB:
 when room is short, the oldest go first. `fcc-worker pictures serve` still runs a local page by hand and prints its address.

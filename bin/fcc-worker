@@ -4608,6 +4608,14 @@ ${tasks[$i]}"
   return "$failed"
 }
 
+# A "before and after" link made here in the last 7 days: what the owner writes on its page needs the listener (fcc-asks).
+wake_asks() {
+  local made=${XDG_STATE_HOME:-$HOME/.local/state}/claude-pages/done
+  [[ -d $made && -n $(find "$made" -name '*.json' -mtime -7 -print -quit 2>/dev/null) ]] || return 0
+  "$HELPERS/fcc-asks" wake < /dev/null > /dev/null 2>&1 &
+  disown || true
+}
+
 case "${1:-}" in
   run) shift; cmd_run "$@" ;;
   shots) shift; cmd_shots "$@" ;;
@@ -4623,7 +4631,7 @@ case "${1:-}" in
   pictures) shift; exec "$HELPERS/fcc-gallery" "$@" ;;
   page) shift; exec "$HELPERS/fcc-swarm-page" "$@" ;;
   asks) shift; exec "$HELPERS/fcc-asks" "$@" ;;
-  status) cmd_status ;;
+  status) wake_asks; cmd_status ;;
   result) shift; cmd_result "$@" ;;
   log) shift; cmd_log "$@" ;;
   _server_refresh) server_refresh ;;
@@ -4656,7 +4664,7 @@ case "${1:-}" in
   tidy) shift; cmd_tidy "$@" ;;
   top) cmd_top ;;
   hud) shift; cmd_hud "$@" ;;
-  swarm) shift; cmd_swarm "$@" ;;
+  swarm) shift; wake_asks; cmd_swarm "$@" ;;
   board) shift; exec python3 -I "${worker_path%/*}/fcc_board.py" "$@" ;;
   flow) shift; exec python3 -I -B "${worker_path%/*}/fcc-flow" "$@" ;;
   _flow_candidates) candidates ;;
