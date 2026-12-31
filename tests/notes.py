@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""Unit tests for bin/fcc_notes.py: read_note and handoff."""
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "bin"))
+import fcc_notes
+
+
+def write_out(folder, lines):
+    (folder / "out.json").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+class ReadNoteTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.tmp = Path(temp.name)
+
+    def test_valid_result(self):
+        folder = self.tmp / "ok"
+        folder.mkdir()
+        write_out(folder, ['{"type":"log"}', '{"type":"result","result":"final note"}'])
+        self.assertEqual(fcc_notes.read_note(folder), "final note")
+
+    def test_clean_note_applied(self):
+        folder = self.tmp / "clean"
+        folder.mkdir()
+        note = "x " * 500
+        write_out(folder, [json.dumps({"type": "result", "result": note})])
+        self.assertEqual(fcc_notes.read_note(folder), note.strip()[:512])
+
+    def test_missing_file(self):
+        self.assertEqual(fcc_notes.read_note(self.tmp / "missing"), "")
+
+    def test_malformed_json(self):
+        folder = self.tmp / "bad"
+        folder.mkdir()
+        (folder / "out.json").write_text("{not json", encoding="utf-8")
+        self.assertEqual(fcc_notes.read_note(folder), "")
+
+    def test_not_a_result(self):
+        folder = self.tmp / "log"
+        folder.mkdir()
+        write_out(folder, ['{"type":"log","text":"hi"}'])
+        self.assertEqual(fcc_notes.read_note(folder), "")
+
+    def test_is_error(self):
+        folder = self.tmp / "err"
+        folder.mkdir()
+        write_out(folder, [json.dumps({"type": "result", "is_error": True, "result": "boom"})])
+        self.assertEqual(fcc_notes.read_note(folder), "")
+
+    def test_non_string_result(self):
+        folder = self.tmp / "num"
+        folder.mkdir()
+        write_out(folder, [json.dumps({"type": "result", "result": 42})])
+        self.assertEqual(fcc_notes.read_note(folder), "")
+
+    def test_secret(self):
+        folder = self.tmp / "sec"
+        folder.mkdir()
+        write_out(folder, [json.dumps({"type": "result", "result": "sk-abcdefghijklmnopqrstuv"})])
+        self.assertEqual(fcc_notes.read_note(folder), "")
+
+    def test_oversize_note(self):
+        folder = self.tmp / "big"
+        folder.mkdir()
+        write_out(folder, [json.dumps({"type": "result", "result": "x" * 9000})])
+        self.assertEqual(fcc_notes.read_note(folder), "")
+
+    def test_64kib_tail(self):
+        folder = self.tmp / "tail"
+        folder.mkdir()
+        junk = ("j " * 1000 + "\n") * 500
+        write_out(folder, [junk, json.dumps({"type": "result", "result": "tail note"})])
+        self.assertEqual(fcc_notes.read_note(folder), "tail note")
+
+
+class HandoffTests(unittest.TestCase):
+    def test_only_after_keys(self):
+        notes = {"a": "note a", "b": "note b", "c": "secret note c"}
+        self.assertEqual(
+            fcc_notes.handoff({"after": ["a", "c"]}, notes),
+            fcc_notes.quality.context({"a": "note a", "c": "secret note c"}),
+        )
+
+    def test_unknown_after_key_ignored(self):
+        notes = {"a": "note a"}
+        self.assertEqual(
+            fcc_notes.handoff({"after": ["a", "missing"]}, notes),
+            fcc_notes.quality.context({"a": "note a"}),
+        )
+
+    def test_empty_after(self):
+        self.assertEqual(fcc_notes.handoff({"after": []}, {"a": "x"}), "")
+
+    def test_no_after_key(self):
+        self.assertEqual(fcc_notes.handoff({}, {"a": "x"}), "")
+
+
+if __name__ == "__main__":
+    unittest.main()
