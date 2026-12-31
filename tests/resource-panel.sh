@@ -74,7 +74,7 @@ for path in caches():
 # expired, future, malformed, oversized, unprintable, pipe and link caches are measured again
 ram()
 cache, = caches()
-bad = [json.dumps([time.time() - 60, "old"]), json.dumps([time.time() + 60, "future"]), "{", "null", "{}",
+bad = [json.dumps([10**400, "overflow"]), json.dumps([time.time() - 60, "old"]), json.dumps([time.time() + 60, "future"]), "{", "null", "{}",
        '["x","y"]', json.dumps([time.time(), 5]), json.dumps([time.time(), "\x1b[2J"]),
        json.dumps([time.time(), "big"]) + " " * 70000, "[" * 60000]
 for text in bad:

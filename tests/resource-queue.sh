@@ -75,13 +75,25 @@ for path in mem_wait claim_slot; do
 
   # Waiting for memory backs off the same way, keeps its own limit and answers a stop.
   new adaptive; load 0
-  ram_guard() { echo $((NOW - 1000)) >> "$tmp/looks"; echo 'low memory: hold'; }
+  : > "$tmp/memory-looks"
+  ram_guard() { echo $((NOW - 1000)) >> "$tmp/memory-looks"; echo 'low memory: hold'; }
   FCC_MIN_FREE_MB=1 FCC_LOAD_WAIT_MAX=40 run "$path"
   [[ $rc == 75 && ! -e $ROOT/job/active && ! -e $ROOT/job/queued ]] || fail "$path: memory expiry gave $rc"
-  [[ $(grep -vx host "$tmp/looks" | sort -nu | tr '\n' ' ') == '0 3 9 21 36 40 ' ]] || fail "$path: memory looks $(looks)"
+  [[ $(tr '\n' ' ' < "$tmp/memory-looks") == '0 3 9 21 36 40 ' ]] || fail "$path: memory looks $(cat "$tmp/memory-looks")"
   [[ $(lines waiting_reason 'low memory') == 1 ]] || fail "$path: memory note written twice"
   new adaptive; load 0; at 25 'touch "$ROOT/job/ctl.stop"'; FCC_MIN_FREE_MB=1 run "$path"
   [[ $rc == 130 && $NOW == 1025 ]] || fail "$path: stop on memory gave $rc at $((NOW - 1000))"
+  # Pressure can rise between the initial check and the locked reservation.
+  new adaptive; load 0; at 45 'touch "$ROOT/job/ctl.stop"'
+  : > "$tmp/reservations"
+  ram_guard() {
+    [[ $1 == start ]] || return 0
+    echo $((NOW - 1000)) >> "$tmp/reservations"
+    echo 'low memory: hold'
+  }
+  FCC_MIN_FREE_MB=1 FCC_LOAD_WAIT_MAX=40 run "$path"
+  [[ $rc == 75 && ! -e $ROOT/job/active ]] || fail "$path: repeated reservation veto gave $rc"
+  [[ $(tr '\n' ' ' < "$tmp/reservations") == '0 3 9 21 36 40 ' ]] || fail "$path: reservation polling"
   unset -f ram_guard
   source <(sed -n '/^ram_guard() {/,/^}/p' "$worker")
 done
@@ -90,6 +102,10 @@ done
 printf '#!/bin/sh\nexec /bin/sleep 30\n' > "$tmp/tmux"; chmod +x "$tmp/tmux"
 SECONDS=0 rc=0; PATH="$tmp:$PATH" bounded_tmux list-clients || rc=$?
 [[ $rc == 124 ]] && (( SECONDS < 10 )) || fail "tmux call was not bounded: $rc after $SECONDS s"
+rm "$tmp/tmux"
+printf '#!/bin/sh\ntrap "" TERM\nexec /bin/sleep 30\n' > "$tmp/tmux"; chmod +x "$tmp/tmux"
+SECONDS=0 rc=0; PATH="$tmp:$PATH" bounded_tmux list-clients || rc=$?
+[[ $rc == 137 ]] && (( SECONDS < 10 )) || fail "stubborn tmux was not killed: $rc after $SECONDS s"
 rm "$tmp/tmux"
 
 # A takeover ends a free worker's pause at once.

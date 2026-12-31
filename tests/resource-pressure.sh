@@ -51,6 +51,8 @@ fresh; vmstat 900000 900000
 is "" "$(guard check)" "used swap with no earlier sample"
 fresh; sample 10 0 0; vmstat $((20 * mib)) 0
 is "low memory: swap hold*" "$(guard check)" "swap in"
+fresh; sample 10 -9999999 0
+is "" "$(guard check)" "negative swap baseline is invalid"
 sample 10 0 0; vmstat 0 $((20 * mib))
 is "low memory: swap hold*" "$(guard start)" "swap out"
 sample 10 0 0; is "swap hold *" "$(guard status)" "swap status"
