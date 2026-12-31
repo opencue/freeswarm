@@ -64,6 +64,11 @@ echo 'ok: an overloaded computer sends a claude row to the cloud'
 echo new > "$repo/untracked"; row claude dirty; swarm; went claude dirty "dirty tree"; rm "$repo/untracked"
 trust false; row claude refused; swarm; went claude refused "doctor refuses"; trust true
 row claude checked write; swarm -c true; went claude checked "a row with a check"
+row claude writes write; swarm; went claude writes "a row that writes: its changes would stay a patch"
+for what in 'sum up /etc/hostname' 'read ~/notes.txt' 'open ./secret' 'look at http://localhost:3000'; do
+  printf 'claude | local | %s | read | %s\n' "$repo" "$what" > "$tmp/tasks"; swarm; went claude local "a task that needs this computer: $what"
+done
+printf 'claude | inside | %s | read | compare src/a.ts and/or docs\n' "$repo" > "$tmp/tasks"; swarm; went cloud inside "paths of the repository"
 row claude reads; swarm -c true; went cloud reads "a read row loses no check"
 ! grep -q -- '-c is not used' "$tmp/err" || fail "a note about -c for a read row"
 row claude off; FCC_LOAD_CLOUD=0 swarm; went claude off "switched off"; ! grep -q overloaded "$tmp/err" || fail "a note although off"

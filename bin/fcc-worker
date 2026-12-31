@@ -29,8 +29,8 @@
 #                                # --lean: free-only retries, no paid takeover, wait and return one line per task
 #                                # server[:MODEL]: paid Claude on the project's own machine, through DIR's scripts/server-worker.sh:
 #                                #   only committed code goes there; its patch is fetched, never applied. No -F off, no --lean
-#                                # claude: when this computer is overloaded (CPU load or memory) the row starts as `cloud`, with a note,
-#                                # if `any` could send it there; never with a -c check it would lose. FCC_LOAD_CLOUD=0 turns this off.
+#                                # claude: when this computer is overloaded (CPU load or memory) a row that only reads starts as `cloud`, with a note,
+#                                # if `any` could send it there and it names no local file or server. FCC_LOAD_CLOUD=0 turns this off.
 #                                # any: cloud when all is committed and on GitHub and Claude trusts the folder; else claude here while memory allows, else (and only
 #                                #   for committed code) server
 #                                # cloud[:MODEL]: paid Claude in a cloud session (claude.ai/code) with a machine of its own, where its
@@ -2957,9 +2957,10 @@ cloud_takes() {  # DIR
 }
 
 # A task that needs more than the cloud has stays here: AFTER: is judged differently there, and a site that is not yet
-# on the cloud's list could hold the row back.
+# on the cloud's list could hold the row back. Files outside the commit and servers of this computer do not exist there.
 movable_task() {  # TASK
-  [[ $1 != *AFTER:* ]] || return 1
+  local here='(^|[^[:alnum:]_/.:~-])(~|\.{1,2})?/[[:alnum:]_.]|localhost|127\.0\.0\.1'
+  [[ $1 != *AFTER:* && ! $1 =~ $here ]] || return 1
   [[ ${FCC_CLOUD_SITES:-} == off || ( $1 != *SITES:* && $1 != *http?(s)://* ) ]] || "$HELPERS/fcc-sites" check <<< "$1" > /dev/null 2>&1
 }
 
@@ -4238,9 +4239,9 @@ cmd_swarm() {
       reason=$(opus_reason "$inline" "$task")
       [[ $reason == *[[:alnum:]]* && $reason != '<'* ]] || die "line $n: $(t "cloud:opus csak indoklással ír kódot: írd a feladatba, hogy 'MODEL: opus, because <ok>'. Opus kell biztonsághoz, pénzhez, adatmigrációhoz, párhuzamossághoz, több részt érintő tervezési döntéshez vagy olyan hibához, amin a Sonnet elakadt; különben cloud:sonnet" "cloud:opus writes code only with a reason: add 'MODEL: opus, because <reason>' to the task. Use opus for security, money, data migrations, concurrency, a design decision across several parts, or a bug Sonnet failed on; else cloud:sonnet")"
     fi
-    # Same subscription in the cloud. Not with a -c check, which would be lost there.
+    # Same subscription in the cloud. Only rows that read: what a writer changes there would stay a patch that nobody applies.
     if [[ $asked == claude && ${FCC_LOAD_CLOUD:-1} != 0 ]]; then
-      if [[ -z $row_check ]] && cause=$(load_cause "$here" "$d") && movable_task "$task" && cloud_takes "$d"; then
+      if (( ! edits )) && [[ -z $row_check ]] && cause=$(load_cause "$here" "$d") && movable_task "$task" && cloud_takes "$d"; then
         kind=cloud moved[${#kinds[@]}]=1
         local shown said
         shown=$(printf '%s' "$name" | LC_ALL=C tr -d '\000-\037\177')
