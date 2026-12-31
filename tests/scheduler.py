@@ -341,6 +341,23 @@ class Scheduler(unittest.TestCase):
         self.assertEqual(self.states("queued"), ["1"])
         self.assertFalse(self.calls())
 
+    def test_staggered_probe_timeouts_cannot_restart_a_drain(self):
+        self.cli("mode", "turbo")
+        for i in range(5):
+            self.repo = self.tmp/f"repo-{i}"
+            self.repo.mkdir()
+            self.git("init", "-q")
+            self.commit()
+            self.add()
+        git = self.tmp/"git"
+        git.write_text("#!/bin/sh\nif grep -qa _exec /proc/$PPID/cmdline; then\n"
+                       "  if [ -e \"$2\"/.retry ]; then exit 1; fi\n"
+                       "  touch \"$2\"/.retry; exec sleep 6\nfi\nexec " + shutil.which("git") + " \"$@\"\n")
+        git.chmod(0o755)
+        self.drain(code=75, PATH=str(self.tmp)+":"+self.env["PATH"])
+        self.assertEqual(len(self.states("queued")), 5)
+        self.assertFalse(self.calls())
+
     def test_pin_directory(self):
         link = self.tmp/"work"
         link.symlink_to(self.repo)
