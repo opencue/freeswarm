@@ -19,12 +19,14 @@ here=$(dirname "$(readlink -f "$0")")
 W=${FCC_WORKER_DIR:-${FCC_HOME:-$HOME/.fcc}/workers}
 ROOT=$W/.cloud
 ID='^[0-9]{4}-[0-9]{6}-[a-z0-9][a-z0-9-]{0,30}-[0-9a-f]{4}$'
-usage='usage: fcc-worker gather ID|NAME|WORD ... [-b BRANCH] [-t TITLE] [--no-pr] [--partial]'
+usage='usage: fcc-worker gather [--codex ID ... | ID|NAME|WORD ...] [-b BRANCH] [-t TITLE] [--no-pr] [--partial]'
+codex=0
 die() { echo "fcc-gather: $1" >&2; exit "${2:-2}"; }
 get() { sed -n "s/^$2=//p" "$ROOT/$1/job" 2>/dev/null | tail -n 1; }
 targets=() branch="" title="" pr=1 partial=0 list=0 record=""
 while (( $# )); do
   case $1 in
+    --codex) codex=1 ;;
     -b) [[ $# -ge 2 && -n $2 ]] || die "$usage"; branch=$2; shift ;;
     -t) [[ $# -ge 2 && -n $2 ]] || die "$usage"; title=$2; shift ;;
     --no-pr) pr=0 ;;
@@ -37,6 +39,11 @@ while (( $# )); do
   shift
 done
 (( ${#targets[@]} )) || die "$usage"
+if (( codex )); then
+  [[ -z $record && $partial == 0 ]] || die "$usage"
+  ROOT=$W/.codex
+  ID='^[0-9]{4}-[0-9]{6}-[[:alnum:]_.-]{1,48}-[0-9]+$'
+fi
 top=$(git rev-parse --show-toplevel 2>/dev/null) || die "run it in a clone or worktree of the repository"
 # A git alias or hook sets GIT_DIR and the like: every git below would work there instead of where it is told to.
 for var in $(git rev-parse --local-env-vars); do [[ $var == GIT_CONFIG_* ]] || unset "$var"; done
@@ -51,6 +58,16 @@ scope=${FCC_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-${CODEX_THREAD_ID:-}}}
 declare -A seen=() whole=()
 ids=()
 for target in "${targets[@]}"; do
+  if (( codex )); then
+    [[ $target =~ $ID && -f $ROOT/$target/job ]] || die "give a collected Codex job id: $target"
+    [[ -n $scope && $(get "$target" session) == "$scope" ]] || die "another session: $target"
+    [[ $(get "$target" common) == "$(git rev-parse --path-format=absolute --git-common-dir)" &&
+       $(get "$target" repo) == "$repo" ]] || die "another repository: $target"
+    [[ ! -e $ROOT/$target/gathered ]] || die "already gathered: $target"
+    [[ -n ${seen[$target]:-} ]] || ids+=("$target")
+    seen[$target]=1
+    continue
+  fi
   if [[ $target =~ $ID && -f $ROOT/$target/job ]]; then
     whole[$target]=1; match=("$target")
   else
@@ -71,6 +88,8 @@ for target in "${targets[@]}"; do
   fi
   for id in "${match[@]}"; do [[ -n ${seen[$id]:-} ]] || ids+=("$id"); seen[$id]=1; done
 done
+# Codex IDs stay in the order the coordinator supplied across batches.
+if (( ! codex )); then
 # In the order they were started.
 mapfile -t ids < <(for id in "${ids[@]}"; do printf '%s %s\n' "$(sed -n 's/^started=//p' "$ROOT/$id/job" | head -n 1)" "$id"; done | sort -k1,1n -k2 | cut -d' ' -f2)
 # One that was started from the changes of others comes after them, also when the clock says nothing, or when one between is not taken.
@@ -84,6 +103,7 @@ place() {  # ID
   [[ -z ${seen[$1]:-} ]] || ids+=("$1")
 }
 for id in "${sorted[@]}"; do place "$id"; done
+fi
 (( ! list )) || { printf '%s\n' "${ids[@]}"; exit 0; }
 
 declare -A nothing=()   # those without a change of their own: nobody misses them
@@ -96,7 +116,7 @@ leave() {  # ID WHY [clash|none]: its patch does not apply | it has nothing to b
 for id in "${ids[@]}"; do
   state=$(cat "$ROOT/$id/state" 2>/dev/null)
   if [[ -n $(get "$id" kind) ]]; then leave "$id" "a test, it changes nothing" none
-  elif other=$(repo_of "$(get "$id" url)"); [[ ${other,,} != "${repo,,}" ]]; then leave "$id" "another repository"
+  elif (( ! codex )) && [[ $(repo_of "$(get "$id" url)" | tr '[:upper:]' '[:lower:]') != "${repo,,}" ]]; then leave "$id" "another repository"
   elif [[ -z $state ]]; then
     busy=1; if [[ -e $ROOT/$id/queued ]]; then leave "$id" "still queued"; else leave "$id" "still running"; fi
   elif [[ $state != done ]]; then leave "$id" "$(clean <<< "$state")"
@@ -122,7 +142,15 @@ free() {  # on origin
 }
 ! git show-ref --verify -q "refs/heads/$branch" || die "the branch exists here: $branch"
 free
-def=$(git ls-remote --symref origin HEAD | sed -n 's#^ref: refs/heads/\(.*\)\tHEAD$#\1#p')
+if (( codex )); then
+  def=$(get "${ids[0]}" base)
+  git check-ref-format "refs/heads/$def" || die "invalid base"
+  for id in "${ids[@]}"; do
+    [[ $(get "$id" base) == "$def" ]] || die "mixed base branches"
+  done
+else
+  def=$(git ls-remote --symref origin HEAD | sed -n 's#^ref: refs/heads/\(.*\)\tHEAD$#\1#p')
+fi
 [[ -n $def ]] && git fetch -q --no-tags --recurse-submodules=no origin "refs/heads/$def" 9>&- && base=$(git rev-parse FETCH_HEAD) || die "the default branch of origin could not be fetched" 1
 
 # Objects that only origin has cannot be fetched from the temporary repository.
@@ -140,7 +168,9 @@ own read-tree "$tip" || die "the default branch could not be read" 1
 declare -A who=() several=()
 got=()
 for id in "${take[@]}"; do
-  if ! bash "$here/fcc-cloud" fetch "$id" > "$tmp/fetch" 2>&1 < /dev/null 9>&-; then
+  if (( codex )) && ! git merge-base --is-ancestor "$(get "$id" head)" "$base"; then
+    die "the starting commit of $id is not on origin/$def"
+  elif (( ! codex )) && ! bash "$here/fcc-cloud" fetch "$id" > "$tmp/fetch" 2>&1 < /dev/null 9>&-; then
     leave "$id" "could not be fetched: $(tail -n 1 "$tmp/fetch" | clean)"
   elif [[ ! -s $ROOT/$id/patch ]]; then leave "$id" "changed nothing" none
   else
@@ -179,6 +209,7 @@ for id in "${got[@]}"; do
   lines+=("\`$name\` (\`$id\`): \`$(tr '`' "'" <<< "${report:-no report}")\`")
   echo "taken: $name ($id)"
 done
+if (( codex && ${#left[@]} )); then die "incomplete Codex batch; no branch created" 1; fi
 (( ${#taken[@]} )) || [[ -n $record && ${#clash[@]} != 0 ]] || die "nothing to take" 1
 
 # A job that was started from the changes of another one may need them: say so when they are neither here nor gathered before.
@@ -225,6 +256,7 @@ body=$ROOT/${taken[0]}/pr-body.md
 if (( $(wc -c < "$tmp/body") > 60000 )); then { head -c 60000 "$tmp/body" | iconv -c -f UTF-8 -t UTF-8 | sed '$d'; printf '\n(cut: too long)\n'; } > "$body"
 else cp -- "$tmp/body" "$body"; fi
 create=(gh --repo "$repo" pr create --head "$branch" --base "$def" --title "$title" --body-file "$body")
+(( ! codex )) || create+=(--draft)
 free   # again: it may have appeared meanwhile
 again=$(printf '%q ' "${create[@]}")
 push="git push --no-follow-tags --recurse-submodules=no origin $(printf '%q' "$branch")"

@@ -12,7 +12,20 @@ Offload the implementation and evidence gathering, not the decisions.
 **At startup:** if the owner enabled `~/.config/freeswarm/planner` (content
 `enabled`), use the planner for ordinary swarm requests. Honor free-only
 instructions, explicit tool choices and narrower restrictions first.
-For a free-only run pass `--lean` and use only `free` or `codex` rows.
+**Explicit Codex Swarm via FCC** (also “Codex swarm FCC-vel” or “codex swarml fc vel”)
+means Codex **workers**, not just a Codex leader. Use `codex-free-swarm --codex tasks.txt`
+and only `codex` rows, including lookups. This pins the free FCC Codex CLI.
+Never substitute `free` (Claude CLI), auto investigation, planner or paid fallback.
+If unavailable, report the blocker. For other free-only runs pass `--lean`.
+
+For Codex FCC delivery group related changes in one draft PR, not one PR per
+worker. Run `codex-free-swarm --codex --collect tasks.txt` for each wave from
+the same leader/base. Give every writer a separate clean Git worktree at the
+leader HEAD and disjoint exact files on its own `OWNS:` line. Verify the
+saved patches, then use `fcc-worker gather --codex ID1 ID2 ...` once with
+the printed write IDs in commit order. For an explicitly requested immediate
+draft PR from a single wave use `--gather` instead of `--collect`. No PR
+for read-only runs. Keep repo-specific delivery, review and merge gates.
 
 **Planner routing when the owner authorizes subscription use:** choose the
 route before launch and use `codex-free-swarm --plan tasks.txt` instead of
@@ -97,11 +110,11 @@ free | test | /path/to/test-copy | write | Create only tests/retry.sh with Write
    For a common writer
    check, use e.g. `codex-free-swarm -c 'bash -n tests/retry.sh' tasks.txt`
    instead (Linux bubblewrap, read-only /work, no network). Use `free` rows
-   by default; `codex` selects the FCC-routed Codex CLI. Never use `claude`,
+   only when no worker engine was specified; explicit Codex uses `--codex` above. Never use `claude`,
    `-F on` or takeover. Visual/UI work (layout, styling, landing pages, polish)
    uses the paid KIND `design` in a swarm, never `free` or `codex`: leave it out
    of this batch and hand it back to the coordinator. Purely mechanical edits in
-   UI files (renames, bulk text replacement) stay on `free`. The batch HUD closes
+   UI files (renames, bulk text replacement) use the requested free engine. The batch HUD closes
    ten seconds after success or thirty seconds after failure. Press q on a
    finished summary to close it early. The timer restarts when returning from
    details or reports. Click a worker or press

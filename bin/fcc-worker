@@ -3300,6 +3300,7 @@ cmd_clean() {
     [ -f "$w/exit" ] || continue
     if [ -n "$(find "$w/exit" -mtime +"$((days - 1))" -print 2>/dev/null)" ] || [ "$days" = 0 ]; then
       rm -rf -- "$w"
+      [[ -L $ROOT/.codex ]] || rm -rf -- "$ROOT/.codex/${w##*/}"
       [[ -L $ROOT/.checks ]] || rm -f -- "$ROOT/.checks/${w##*/}" "$ROOT/.checks/${w##*/}.policy"{,.selection}
       n=$((n + 1))
     fi
@@ -3363,7 +3364,7 @@ cmd_help() {  # short cheatsheet; the long version is the comment at the top of 
   help_row 'result <id>' "$(t "egy worker válasza" "a worker's answer")"
   help_row 'msg <id|name|all> "text"' "$(t "üzenet egy futó workernek, a felhőben is" "message a running worker, in the cloud too")"
   help_row 'msg --swarm WORD "text"' "$(t "üzenet minden WORD vagy WORD-… nevű workernek" "message all workers called WORD or WORD-…")"
-  help_row 'gather <id|name|word>…' "$(t "kész felhős munkák egy ágra és egy PR-be" "finished cloud jobs into one branch and one PR")"
+  help_row 'gather <id|name|word>…' "$(t "felhős munkák egy PR-be; --codex ID… az FCC Codex rajhoz" "cloud jobs into one PR; --codex ID… for collected FCC Codex jobs")"
   help_row 'fix <id> < report' "$(t "kész felhős munka folytatja a hibajelentéssel" "a finished cloud job goes on with this report")"
   help_row 'loop <id> [-c CMD]…' "$(t "teszt, átnézés, javítás körben, amíg jó nem lesz" "test, review and fix in turn until it is good")"
   help_row 'questions [--all]' "$(t "a workerek nyitott kérdései (--all: minden munkamenetből)" "open questions of the workers (--all: of every session)")"
@@ -3668,7 +3669,7 @@ swarm_page() {  # ID...
 WEB_WORK='\b(search|browse|crawl|scrape|research)\b[^.]{0,40}\b(the (web|internet)|online|websites|web ?pages)\b|WebSearch|WebFetch|\bweb search\b|\bcite\b[^.]{0,20}\bsources?\b|\b(primary|official) sources?\b|\bofficial (home ?)?(page|site)s?\b|\b(interneten|neten|weben|weboldalak|honlapok|források)\b'
 
 cmd_swarm() {
-  local plan=0 dry=0
+  local plan=0 dry=0 codex_only=0 collect=""
   local OPTIND=1 file="" timeout=900 wait_flag=0 check="" opt lean=0 takeover="" rules=1 strict_owns=0
   while getopts "f:t:wc:F:-:" opt; do
     case $opt in
@@ -3678,6 +3679,8 @@ cmd_swarm() {
          [[ -z $takeover || $takeover == "$OPTARG" ]] || die "conflicting -F options"
          takeover=$OPTARG ;;
       -) case $OPTARG in
+           codex) codex_only=1; lean=1; wait_flag=1 ;;
+           collect|gather) [[ -z $collect ]] || die "choose --collect or --gather"; collect=$OPTARG; strict_owns=1 ;;
            lean) lean=1; wait_flag=1 ;;
            plan) plan=1; wait_flag=1 ;;
            wait) wait_flag=1 ;;
@@ -3690,6 +3693,8 @@ cmd_swarm() {
   done
   shift "$((OPTIND - 1))"
   [[ $# == 0 ]] || die "unexpected swarm argument: $1"
+  [[ -z $collect || $codex_only == 1 ]] || die "--$collect requires --codex"
+  (( ! codex_only || ! plan )) || die "--codex conflicts with --plan"
   # The planner refuses rows of paid Claude, so with one in the file --plan means: show what would start.
   if (( plan )) && [[ -f $file ]] && grep -qE '^[[:space:]]*(any|server|cloud)(:[^|]*)?[[:space:]]*\|' -- "$file"; then plan=0 dry=1; fi
   if (( plan )); then
@@ -3718,6 +3723,9 @@ cmd_swarm() {
     [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
     IFS='|' read -r kind name d acc task <<< "$line"
     kind=$(trim "$kind"); name=$(trim "$name"); d=$(trim "$d"); acc=$(trim "$acc"); task=$(trim "$task")
+    if (( codex_only )); then
+      [[ $kind == codex ]] || die "line $n: --codex requires KIND codex (FCC only)"
+    fi
     # What people call it. `codex` was already the free one.
     [[ $kind != gpt ]] || kind=codex:auto
     local paid=0
@@ -3892,6 +3900,43 @@ cmd_swarm() {
     owns_record[$i]+=$'\n'"owns=$owns_path"
     owns_new+="$repo"$'\t'"$owns_path"$'\t'"$owns_line"$'\t'"${names[$i]}"$'\n'
   done <<< "$owns_rows"
+  # Capture the leader's base and ownership before any writer runs. Never infer
+  # the batch from a job name or from a worker's report.
+  local gather_base gather_head gather_url gather_top gather_common gather_session
+  local -a gather_rows=() collected=()
+  if [[ -n $collect ]]; then
+    gather_session=$(session_id); [[ -n $gather_session ]] || die "collection needs a session"
+    gather_top=$(git rev-parse --show-toplevel) || die "collection needs a repository"
+    gather_common=$(git rev-parse --path-format=absolute --git-common-dir)
+    gather_head=$(git rev-parse --verify HEAD)
+    gather_url=$(git remote get-url origin) || die "collection needs origin"
+    gather_base=$(git symbolic-ref --short HEAD) || die "collection needs a base branch"
+    if [[ $gather_base == agent/* ]]; then
+      gather_base=$(git config --get "branch.$gather_base.guardexBase") || die "missing guardexBase"
+    fi
+    git check-ref-format "refs/heads/$gather_base" || die "invalid base"
+    local -A used_dirs=() used_files=()
+    for i in "${!dirs[@]}"; do
+      [[ ${access[$i]} != read ]] || continue
+      d=${dirs[$i]}
+      [[ ${access[$i]} == write && -n ${owns_record[$i]:-} ]] || die "line ${linenos[$i]}: use write and OWNS: files"
+      [[ $d != "$gather_top" && -z ${used_dirs[$d]:-} && $(git -C "$d" rev-parse --show-toplevel) == "$d" &&
+         $(git -C "$d" rev-parse --path-format=absolute --git-common-dir) == "$gather_common" &&
+         $(git -C "$d" rev-parse HEAD) == "$gather_head" ]] || die "use separate worktrees of this HEAD"
+      used_dirs[$d]=1
+      local dirty
+      dirty=$(git -C "$d" status --porcelain --untracked-files=normal) || die "cannot inspect $d"
+      [[ -z $dirty ]] || die "dirty worktree: $d"
+      while IFS= read -r line; do
+        [[ $line == owns=* ]] || continue
+        owns_path=${line#owns=}
+        [[ ! -d $d/$owns_path && -z ${used_files[$owns_path]:-} ]] || die "use disjoint OWNS files: $owns_path"
+        used_files[$owns_path]=1
+      done <<< "${owns_record[$i]}"
+      gather_rows+=("$i")
+    done
+    (( ${#gather_rows[@]} )) || die "no write jobs to collect"
+  fi
   if [[ -n $owns_new ]]; then
     # Two swarms at once: the second looks after the first has written its records.
     exec 6>> "$ROOT/.owns.lock"
@@ -4062,6 +4107,17 @@ ${tasks[$i]}"
     fi
     [ "$st" = done ] || failed=1
   done
+  if [[ -n $collect && $failed == 0 ]]; then
+    for i in "${gather_rows[@]}"; do
+      id=${ids[$i]}
+      ( . "${worker_path%/*}/fcc-apart"; snapshot_codex "$id" "${names[$i]}" "${dirs[$i]}" "${owns_record[$i]}" )
+      collected+=("$id")
+    done
+    printf 'collected: fcc-worker gather --codex %s\n' "${collected[*]}"
+    if [[ $collect == gather ]]; then
+      bash "${worker_path%/*}/fcc-gather" --codex "${collected[@]}"
+    fi
+  fi
   return "$failed"
 }
 

@@ -137,6 +137,35 @@ Claude Code CLI with an FCC model. A `codex` row uses `fcc-codex exec`
 with an FCC model and a separate Codex home. Install Codex CLI for that engine.
 In Claude Code, ask for **free swarm** or use the same batch command below.
 
+### One PR for an FCC Codex swarm
+
+`codex-free-swarm --codex tasks.txt` accepts only `codex` rows, even with the
+planner enabled. It never switches to Claude or paid workers. For a change
+spread across writers, start in the leader checkout on the intended base
+(or a GitGuardex lane with a recorded base). Give every writer a separate
+clean Git worktree at the leader's HEAD and list exact files in its brief:
+
+```text
+codex | menu | /work/menu | write | @/briefs/menu
+codex | cards | /work/cards | write | @/briefs/cards
+```
+
+In each brief put e.g. `OWNS: src/menu.ts, tests/menu.ts` on its own line.
+Use disjoint files, not folders. Read rows produce no commit.
+
+* `codex-free-swarm --codex --gather tasks.txt` captures the successful wave
+  and opens **one draft PR**, one commit per writer. No automatic merge.
+* For several waves use `--collect` instead. Review the saved patches under
+  `$FCC_WORKER_DIR/.codex/ID/patch` (default `~/.fcc/workers/.codex`), then
+  run `fcc-worker gather --codex ID1 ID2 ... -b swarm/topic -t "Title"`
+  once in the same session, before cleaning jobs. IDs set commit order.
+  Add `--no-pr` for a local branch only; this also marks the jobs gathered.
+
+Only collect from dedicated worktrees with no unrelated edits. Failed workers,
+out-of-scope changes, empty patches or conflicts stop publication. Changes in
+the writer checkouts remain for inspection. The recorded starting commit must
+be on the remote base. Keep the project's checks, review and merge policy.
+
 For a separate FCC server set `FCC_URL` and use `free` rows. The Codex
 worker engine uses local FCC settings and rejects custom endpoints. The
 default server keeps `~/.fcc`; other servers use `~/.fcc/endpoints/<id>`,
