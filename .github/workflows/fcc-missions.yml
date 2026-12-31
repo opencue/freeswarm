@@ -44,6 +44,10 @@ jobs:
           bash tests/codex-batch.sh
       - name: Check cloud admission, planning and visual evidence with isolated fixtures
         run: |
+          # A glob alone would silently drop a missing suite. Require the complete tracked set.
+          git ls-files --error-unmatch tests/{cloud-ram,cloud-turbo,turbo-gallery}.sh \
+            tests/{storage,governor,registry,drafts,context,recovery,cost,dashboard,autopilot}2.py \
+            tests/turbo_{control,coordinator,critic,efficiency,matrix,pool}.py tests/turbo_{video,visual}.mjs
           bash tests/cloud-ram.sh
           bash tests/cloud-turbo.sh
           bash tests/turbo-gallery.sh

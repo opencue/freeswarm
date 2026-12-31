@@ -38,7 +38,7 @@ import time
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fcc_quality import _SECRET  # noqa: E402
 
 WORKER = str(Path(__file__).resolve().with_name("fcc-worker"))

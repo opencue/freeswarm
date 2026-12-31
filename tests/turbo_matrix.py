@@ -49,6 +49,13 @@ def tests_of(*entries):
 
 
 class Parse(unittest.TestCase):
+    def test_invocation_symlink_cannot_supply_imports(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            link = Path(tmp) / "matrix"
+            link.symlink_to(BIN / "fcc_turbo_matrix.py")
+            (link.parent / "fcc_quality.py").write_text("raise SystemExit(42)")
+            self.assertEqual(subprocess.run([sys.executable, link, "--help"], stdout=subprocess.DEVNULL).returncode, 0)
+
     def test_example_is_valid_and_complete(self):
         tests = matrix.parse(json.dumps(matrix.EXAMPLE))
         self.assertEqual(set(tests), {"unit", "api", "database", "build", "type", "e2e-chromium", "e2e-firefox",
