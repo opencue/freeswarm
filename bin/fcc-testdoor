@@ -104,10 +104,15 @@ def snapshot(index):
         return subprocess.check_output(['git', *args], env=env, timeout=60).rstrip(b'\n')
 
     head = git('rev-parse', '--verify', 'HEAD')
-    # A push takes along every commit GitHub does not have. The snapshot stands on the newest one it has.
+    # A push takes along every commit GitHub does not have, so the snapshot stands on the newest one it has. GitHub is
+    # asked: refs/remotes may name a branch that is gone.
+    there = {line.split(b'\t')[0] for line in git('ls-remote', '--heads', 'origin').split(b'\n') if line}
+    here = subprocess.run(['git', 'cat-file', '--batch-check=%(objectname) %(objecttype)'], input=b'\n'.join(there) + b'\n',
+                          stdout=subprocess.PIPE, timeout=60, check=True).stdout.splitlines()
+    there = [line.split()[0] for line in here if line.endswith(b' commit')]
     parent = head
-    if git('rev-list', '-n', '1', head, '--not', '--remotes=origin'):
-        known = [line[1:] for line in git('rev-list', '--boundary', head, '--not', '--remotes=origin').split(b'\n')
+    if git('rev-list', '-n', '1', head, '--not', *there):
+        known = [line[1:] for line in git('rev-list', '--boundary', head, '--not', *there).split(b'\n')
                  if line.startswith(b'-')]
         if not known:
             raise ValueError('push first: GitHub has no commit of this branch')
@@ -118,11 +123,20 @@ def snapshot(index):
     for key in keys:
         if re.fullmatch(rb'filter\..+\.(clean|process|required)', key, re.S):
             disable.extend(['-c', key + (b'=false' if key.endswith(b'.required') else b'=')])
-    git(*disable, 'read-tree', head)
+    # Outside the worker's folder everything stays as GitHub has it.
+    git(*disable, 'read-tree', parent)
     # git add asks each submodule for its state, which runs filters from that submodule's own config: the worker can write it.
-    links = [entry.split(b'\t', 1)[1] for entry in git('ls-tree', '-r', '-z', '--full-tree', head).split(b'\0')
+    links = [entry.split(b'\t', 1)[1] for entry in git('ls-tree', '-r', '-z', '--full-tree', parent).split(b'\0')
              if entry.startswith(b'160000 ')]
     git(*disable, 'add', '-A', '--', '.', *(b':(exclude,top,literal)' + path for path in links))
+    # Files git tracks here although an ignore rule names them.
+    real = subprocess.check_output(['git', 'ls-files', '-s', '-z', '--', '.'], timeout=60).split(b'\0')
+    have = set(git('ls-files', '-z', '--', '.').split(b'\0'))
+    forced = [path for mode, _, path in (entry.partition(b'\t') for entry in real if entry)
+              if path not in have and not mode.startswith(b'160000') and os.path.lexists(path) and not os.path.isdir(path)]
+    if forced:
+        subprocess.run(['git', '--literal-pathspecs', *disable, 'add', '-f', '--pathspec-from-file=-', '--pathspec-file-nul'],
+                       input=b'\0'.join(forced), env=env, timeout=60, check=True)
     tree = git('write-tree')
     # Inspect the frozen tree, including new files staged in the real index.
     added = git('diff-tree', '-r', '-z', '--no-renames', '--name-only', '--diff-filter=A', parent, tree)
@@ -135,11 +149,16 @@ def snapshot(index):
 
 
 def cloud(secs, command):
+    repos = set()
     for option in ([], ['--push']):
         urls = subprocess.check_output(['git', 'remote', 'get-url', *option, '--all', 'origin'],
                                        timeout=10).decode().splitlines()
         if len(urls) != 1 or not (GITHUB.fullmatch(urls[0]) or os.getenv('FCC_CLOUD_ANY_REMOTE')):
             raise ValueError('cloud tests need a GitHub origin')
+        name = re.split('[/:]', urls[0].rstrip('/').lower())[-2:]
+        repos.add((name[0], name[-1].removesuffix('.git')))
+    if len(repos) != 1:
+        raise ValueError('origin fetches from one repository and pushes to another')
     with tempfile.TemporaryDirectory(dir=folder.parent) as tmp:
         sha = snapshot(tmp + '/index')
     ref = 'refs/heads/fcc-cloud/door-' + secrets.token_hex(16)

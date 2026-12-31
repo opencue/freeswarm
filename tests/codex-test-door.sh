@@ -34,6 +34,10 @@ git -c user.name=test -c user.email=t@t commit -qm 'not on GitHub'
 git rm -q unpushed-secret
 git -c user.name=test -c user.email=t@t commit -qm 'still not on GitHub'
 echo "$pushed" > "$tmp/pushed"
+echo forced > ignored-but-tracked
+echo ignored-but-tracked > .git-ignore-extra
+git config core.excludesFile "$PWD/.git-ignore-extra"
+git add -f ignored-but-tracked
 echo staged > tracked
 git add tracked
 echo changed > tracked
@@ -60,6 +64,7 @@ git ls-remote origin 'refs/heads/fcc-cloud/door-*' | grep -q "^$3" || exit 92
 [[ $(git show "$3:tracked") == changed && $(git show "$3:new file") == new ]] || exit 93
 [[ $(git rev-parse "$3:mod") == 1111111111111111111111111111111111111111 ]] || exit 95
 [[ $(git rev-parse "$3^") == "$(cat "$HOME/pushed")" ]] || exit 97
+[[ $(git show "$3:ignored-but-tracked") == forced ]] || exit 98
 if git cat-file -e "$3:ignored" 2>/dev/null; then exit 94; fi
 echo "$6" >> "$HOME/calls"
 case "$6" in
@@ -85,6 +90,7 @@ case $(cat "$HOME/mode") in
   none) [[ -z ${FCC_TEST_DOOR+x} && $prompt != *'fcc-worker test'* ]] ;;
   stop) check 0 stop ;;
   part) check 0 0 ;;
+  refused) check 96 0 ;;
   write)
     [[ $prompt == *'fcc-worker test "COMMAND"'* && $* == *"--add-dir $FCC_TEST_DOOR"* ]]
     [[ $(stat -c %a "$FCC_TEST_DOOR") == 700 ]]
@@ -150,6 +156,8 @@ wait "$stopper"
 echo "ok: stop cancels the test and deletes the branch"
 
 # A worker in a subfolder: what others change beside it stays here.
+git add -A -- ':!mod'
+git -c user.name=test -c user.email=t@t commit -qm 'beside it, not on GitHub'
 mkdir part
 echo mine > part/mine
 cat > "$tmp/fcc-cloud" <<'CLOUD'
@@ -158,3 +166,16 @@ CLOUD
 cd part
 attempt part claude Write part
 echo "ok: a snapshot holds only the worker's folder"
+cd ..
+calls=$(git --git-dir="$tmp/origin" rev-parse refs/heads/main)
+# A remote-tracking ref of a branch that is gone proves nothing.
+git update-ref refs/remotes/origin/gone HEAD
+cat > "$tmp/fcc-cloud" <<'CLOUD'
+[[ $(git rev-parse "$3^") == "$(cat "$HOME/pushed")" ]]
+CLOUD
+attempt gone claude Write part
+git init -q --bare "$tmp/other"
+git remote set-url --push origin "$tmp/other"
+attempt pushurl claude Write refused
+[[ -z $(git --git-dir="$tmp/other" for-each-ref) && $(git --git-dir="$tmp/origin" rev-parse refs/heads/main) == "$calls" ]] || fail "pushed elsewhere"
+echo "ok: the parent is asked from the remote, another push repository is refused"
