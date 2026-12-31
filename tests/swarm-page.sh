@@ -92,3 +92,20 @@ grep -q 'Paint the wall' "$tmp/asked" && ! grep -q QQhunter2 "$tmp/asked" || fai
 "$here/fcc-swarm-page" --no-show "${two[@]}" > "$tmp/out" 2> "$tmp/err" || fail "page with a title in words"
 python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["title"] == "The house gets painted"' "$tmp/sent.json" || fail "title of the page"
 echo "ok: waits, refuses nothing, off until switched on"
+
+# A single worker: a page only when it brought pictures, and it is not called a swarm.
+job 0101-000006-solo 'Paint the gate' 'Green.' 0
+rm -f "$tmp/sent.json" "$tmp/says"
+"$here/fcc-swarm-page" --no-show --if-pictures 0101-000006-solo > "$tmp/out" 2> "$tmp/err" || fail "a worker without pictures is no failure"
+[[ ! -e $tmp/sent.json && ! -s $tmp/out ]] || fail "a page without pictures"
+convert -size 40x30 xc:green "$tmp/gate.png"
+python3 - "$here/fcc-gallery" "$tmp/gate.png" <<'PY' || fail "a picture of the worker"
+import importlib.machinery, importlib.util, sys
+sys.dont_write_bytecode = True
+load = importlib.machinery.SourceFileLoader("g", sys.argv[1]); g = importlib.util.module_from_spec(importlib.util.spec_from_loader("g", load)); load.exec_module(g)
+meta = dict.fromkeys(("model", "url", "before_url", "after_url", "variant"), "")
+assert isinstance(g.put(g.store(), open(sys.argv[2], "rb").read(), dict(meta, source="cloud", session="s", job="0101-000006-solo", group="solo", title="gate", name="gate.png")), dict)
+PY
+"$here/fcc-swarm-page" --no-show --if-pictures 0101-000006-solo > "$tmp/out" 2> "$tmp/err" || fail "the page of one worker: $(cat "$tmp/err")"
+python3 -c 'import json,sys; d = json.load(open(sys.argv[1])); assert d["title"] == "solo" and "data:image/" in d["html"], d["title"]' "$tmp/sent.json" || fail "what the page of one worker holds"
+echo "ok: a single worker with pictures"

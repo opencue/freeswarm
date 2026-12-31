@@ -23,7 +23,7 @@ MAX_FILE = 20 << 20
 MAX_CALL = 60
 MAX_PIXELS = 50_000_000          # a small file can unpack to gigabytes
 MAX_STORE = int(os.environ.get("FCC_GALLERY_MAX_BYTES") or 1 << 30)
-SEEN_DAYS, UNSEEN_DAYS = 7, 30
+KEEP_DAYS = 7
 MAX_UNSEEN_PER_KEY = 20
 PRUNE_EVERY = 600
 PAGE_JOBS = 60
@@ -249,25 +249,24 @@ def count_bytes(root, total):
 
 
 def prune(root, room=0):
-    """Seen pictures go after a week. An unseen one never goes before 30 days, also not for space."""
+    """A picture goes after a week, seen or not. When room is short, the oldest go first."""
     now, kept = time.time(), []
     for item in items(root):
-        old = (now - item["seen"] > SEEN_DAYS * 86400) if item.get("seen") else (now - item["added"] > UNSEEN_DAYS * 86400)
-        if old:
+        if now - item["added"] > KEEP_DAYS * 86400:
             remove(root, item)
         else:
             kept.append(item)
     total = sum(i["size"] for i in kept) + room
     gone = set()
-    for item in sorted((i for i in kept if i.get("seen")), key=lambda i: i["seen"]):
-        if total <= MAX_STORE:
+    for item in sorted((i for i in kept if i["size"]), key=lambda i: i["added"]):
+        if total <= MAX_STORE or room > MAX_STORE:   # for one that never fits, nothing has to go
             break
         remove(root, item)
         gone.add(item["id"])
         total -= item["size"]
     # Words go with the job's last picture, but words may also come before the first one.
     for words in all_words(root):
-        if now - words.get("changed", 0) > (86400 if words["source"] else UNSEEN_DAYS * 86400) and not any(
+        if now - words.get("changed", 0) > (86400 if words["source"] else KEEP_DAYS * 86400) and not any(
                 belongs(i, words) for i in kept if i["id"] not in gone):
             with contextlib.suppress(OSError):
                 os.unlink(os.path.join(root, "jobs", words["id"] + ".json"))
@@ -384,8 +383,7 @@ def put(root, data, meta, again=False):
         return "known"
     if not make_room(root, len(data)):
         leave_out(root, sha)
-        say(L("a tár megtelt csupa meg nem nézett képpel: `fcc-worker pictures serve`, ott jelöld látottnak",
-              "the store is full of unseen pictures: run `fcc-worker pictures serve` and mark them as seen there"))
+        say(L("a kép nagyobb, mint az egész tár", "the picture is larger than the whole store"))
         return "full"
     total = stored_bytes(root)
     if meta.get("label") is None and same:

@@ -556,16 +556,16 @@ fcc-worker pictures add --group api --before-url U --after-url U   # no pictures
 fcc-worker pictures note --group api --result "…"                  # change the words later
 fcc-worker pictures publish ID|GROUP  # a job, or one picture, as a private page in Haszno Artifacts; prints its link
 fcc-worker page ID...              # a whole swarm (tasks, answers, pictures) as one private page in Haszno Artifacts, shown in ego-browser; its title is asked from Claude haiku
-fcc-worker page auto on            # by itself after every swarm of two workers or more (`auto off` stops it, FCC_SWARM_PAGE=0 leaves one out)
+fcc-worker page auto on            # by itself after every swarm, of a single worker only when it brought pictures (`auto off` stops it, FCC_SWARM_PAGE=0 leaves one out)
 fcc-worker pictures cloud ID          # what a job added or changed, straight from git
 ```
 
 `pictures publish` uploads through the signed-in `haszno` command (`@haszno/cli`), to a page that only the owner of that
 account can open; again: a new version of the same page.
 
-Seen pictures are deleted after 7 days, unseen ones not before 30; the store stays under 1 GB, and when unseen pictures fill
-it, new ones are refused. Only the local page marks pictures as seen; `fcc-worker pictures serve` runs it by hand and
-prints its address. `echo hu > ~/.fcc/gallery/lang` sets the language. Needs ImageMagick.
+Every picture is deleted from this computer after 7 days; what is in Haszno Artifacts stays there. The store stays under 1 GB:
+when room is short, the oldest go first. `fcc-worker pictures serve` still runs a local page by hand and prints its address.
+`echo hu > ~/.fcc/gallery/lang` sets the language. Needs ImageMagick.
 
 ## What you get
 

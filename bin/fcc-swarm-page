@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """fcc-swarm-page: a whole swarm as one private page in Haszno Artifacts, with a link of its own.
 
-  fcc-swarm-page [--title T] [--no-wait] [--no-show] [-o FILE] ID...
+  fcc-swarm-page [--title T] [--no-wait] [--no-show] [--if-pictures] [-o FILE] ID...
         waits until these workers are over, then puts what each was asked, what it answered and its pictures on one page,
         uploads it through the signed-in `haszno` command, opens it in ego-browser, tells the window that started the swarm,
         and prints the link. Again with the same IDs: a new version of the same page, the link stays.
-        -o FILE writes the page there and uploads nothing.
+        -o FILE writes the page there and uploads nothing. --if-pictures: without a picture of these workers, nothing at all.
         --title-only prints the title and does nothing else. Without --title, Claude (haiku) says in a few words what the swarm
         was about, once per swarm; FCC_SWARM_TITLE=0, or no answer: the names of the workers.
   fcc-swarm-page auto [on|off]
-        by itself after every `fcc-worker swarm` with two workers or more. Off until switched on: it uploads the answers.
+        by itself after every `fcc-worker swarm`; of a single worker only when it brought pictures. Off until switched on: it uploads the answers.
 
 Only the owner of the Haszno account can open the page. Keys, passwords and e-mail addresses are blacked out before the upload.
 FCC_SWARM_PAGE=0 leaves one swarm out.
@@ -246,7 +246,7 @@ def page(title, workers, root):
     left = len(chosen) - len(fits)
     lead = L(f"{len(workers)} feladatból {done} készült el.", f"{done} of {len(workers)} tasks are done.")
     if left:
-        lead += " " + L(f"Még {left} kép a gépeden, a Képek oldalon van.", f"{left} more pictures are on your computer: `fcc-worker pictures`.")
+        lead += " " + L(f"Még {left} kép a gépeden van: `fcc-worker pictures list`.", f"{left} more pictures are on your computer: `fcc-worker pictures list`.")
     claim = L("A válaszokat a munkások írták, külön ellenőrzés nélkül.", "The workers wrote the answers; nobody has checked them here.")
     return (f'<!DOCTYPE html><html lang="{G.LANG}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
             f'<title>{esc(title)}</title><style>{STYLE}</style></head><body><main><h1>{esc(title)}</h1><p class="got">{esc(lead)} {esc(claim)}</p>'
@@ -390,6 +390,7 @@ def main():
     ask.add_argument("--title-only", action="store_true")
     ask.add_argument("--no-wait", action="store_true")
     ask.add_argument("--no-show", action="store_true")
+    ask.add_argument("--if-pictures", action="store_true")
     ask.add_argument("-o", dest="file")
     args = ask.parse_args()
     ids = list(dict.fromkeys(args.ids))
@@ -403,8 +404,10 @@ def main():
         session = next((w["session"] for w in workers if w["session"]), session)
         if not any(w["task"] or w["answer"] for w in workers):
             raise ValueError(L("nincs ilyen munkás", "no such worker"))
+        if args.if_pictures and not any(i["file"] and i.get("job") in ids for i in G.items(G.store())):
+            return 0
         shorten(workers)
-        title = G.clean(black_out(args.title) or in_words(ids, workers) or L("Raj: ", "Swarm: ") + ", ".join(w["name"] for w in workers), 98)
+        title = G.clean(black_out(args.title) or in_words(ids, workers) or ("" if len(ids) == 1 else L("Raj: ", "Swarm: ")) + ", ".join(w["name"] for w in workers), 98)
         if args.title_only:
             print(title)
             return 0
@@ -423,7 +426,8 @@ def main():
         return 1
     print(url)
     opened = not args.no_show and show(url)
-    tell(session, L("A raj kész. Az eredménye a Hasznóban: ", "The swarm is over. Its results in Haszno: ") + url
+    tell(session, (L("A munkás kész. Az eredménye a Hasznóban: ", "The worker is done. Its result in Haszno: ") if len(ids) == 1 else
+                  L("A raj kész. Az eredménye a Hasznóban: ", "The swarm is over. Its results in Haszno: ")) + url
          + (L(" (az Egóban is nyitva van)", " (also open in ego-browser)") if opened else "")
          + L(". Add meg a linket a felhasználónak.", ". Give the user this link."))
     return 0
