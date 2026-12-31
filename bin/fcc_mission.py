@@ -38,6 +38,8 @@ def leader_base():
 def origin_key():
     fetch = subprocess.check_output(["git", "remote", "get-url", "--all", "origin"])
     push = subprocess.check_output(["git", "remote", "get-url", "--push", "--all", "origin"])
+    if fetch != push or fetch.count(b"\n") != 1:
+        raise ValueError("mission needs one matching fetch and push URL")
     return hashlib.sha256(fetch + push).hexdigest()
 
 
@@ -85,6 +87,8 @@ def run_wave(folder, state, wave, notes, repair):
                 raise ValueError("missing dependency evidence: "+name)
             item = state["jobs"][name]
             item.update(status="writing", repairs=int(name in findings))
+            item.pop("id", None)
+            item.pop("checksum", None)
             tree = folder/("retry" if name in findings else "work")/name
             git("-c", "core.hooksPath=/dev/null", "worktree", "add", "-q", "--detach", str(tree), state["head"])
             prompt = ("OWNS: "+", ".join(job["files"])+"\nImplement this task on a clean base: "
@@ -186,9 +190,9 @@ def main():
     if args.action == "start":
         os.environ["FCC_MISSION_ID"] = args.id
         os.environ["FCC_MISSION_ORIGIN"] = origin
-        folder.mkdir(parents=True, mode=0o700)
         state = dict(status="running", wave=0, head=git("rev-parse", "HEAD"), base=leader_base(), repo=repo, origin=origin, session=SESSION,
                      jobs={j["name"]: dict(status="queued") for wave in waves for j in wave})
+        folder.mkdir(parents=True, mode=0o700)
         notes = {}
         try:
             for i, wave in enumerate(waves, 1):

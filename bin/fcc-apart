@@ -50,7 +50,10 @@ for path in sys.stdin.buffer.read().split(b"\0"):
 print(digest.hexdigest())' "$1"
 }
 origin_key() {
-  { git remote get-url --all origin && git remote get-url --push --all origin; } | sha256sum | cut -d' ' -f1
+  local fetch push
+  fetch=$(git remote get-url --all origin) && push=$(git remote get-url --push --all origin) || return 1
+  [[ -n $fetch && $fetch == "$push" && $fetch != *$'\n'* ]] || die "collection needs one matching fetch and push URL"
+  printf '%s\n%s\n' "$fetch" "$push" | sha256sum | cut -d' ' -f1
 }
 
 snapshot_key() {

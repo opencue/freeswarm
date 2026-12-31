@@ -162,8 +162,9 @@ grep -q 'repairs=1' "$tmp/status"
 [[ $(grep -cx create "$tmp/argv") == 1 ]]
 if FCC_SESSION_ID=other mission publish release; then exit 1; fi
 git remote set-url --push origin "$tmp/another.git"
+git remote set-url --add --push origin "$tmp/o/r.git"
 if mission publish release; then exit 1; fi
-git config --unset remote.origin.pushurl
+git config --unset-all remote.origin.pushurl
 selected=$(sed -n 's/^  api: done id=\([^ ]*\).*/\1/p' "$tmp/status")
 selected_patch=$FCC_WORKER_DIR/.codex-missions/$selected/patch
 cp "$selected_patch" "$tmp/reviewed"

@@ -298,10 +298,10 @@ create=(gh --repo "$repo" pr create --head "$branch" --base "$def" --title "$tit
 free   # again: it may have appeared meanwhile
 again=$(printf '%q ' "${create[@]}")
 push="git push --no-follow-tags --recurse-submodules=no origin $(printf '%q' "$branch")"
-branch_here; mark "" "$push && $again"
 if (( codex )); then
   [[ $(tail -1 "$W/${ids[0]}/collection") == "origin=$(origin_key)" ]] || die "origin changed before push"
 fi
+branch_here; mark "" "$push && $again"
 # From the user's own folder: a pre-push hook is then theirs, not one a job has changed.
 git push -q --no-follow-tags --recurse-submodules=no origin "refs/heads/$branch:refs/heads/$branch" 9>&- ||
   die "the push failed. The branch $branch stays here; go on with: $push && $again" 1
