@@ -18,7 +18,7 @@ LIMIT = 65536
 GITHUB = re.compile(r'(?:(?:https?|ssh|git)://(?:[\w.-]+@)?github\.com(?::[0-9]+)?/|ssh://git@ssh\.github\.com:443/|git@github\.com:)[\w-]+/[\w.-]+/?', re.ASCII)
 SECRET = re.compile(rb'(?:\.env.*|.*\.(?:env|pem|key|p12|pfx|jks|keystore)|id_(?:rsa|dsa|ecdsa|ed25519).*|\.?credentials.*|service[-_]?account.*\.json|\.npmrc|\.netrc|\.pgpass|\.pypirc|\.git-credentials|secrets?\.(?:json|ya?ml|toml|txt|ini))', re.I | re.S)
 KEYS = ('-----BEGIN [A-Z ]*PRIVATE KEY|(AKIA|ASIA)[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{40}|sk-ant-[A-Za-z0-9_-]{20}'
-        '|sk_live_[A-Za-z0-9]{16}|xox[abpr]-[A-Za-z0-9-]{20}|AIza[A-Za-z0-9_-]{35}|"auths?"[[:space:]]*:[[:space:]]*["{]')
+        '|sk_live_[A-Za-z0-9]{16}|xox[abpr]-[A-Za-z0-9-]{20}|AIza[A-Za-z0-9_-]{35}')
 PUSH = ['push', '-q', '--no-verify', '--no-follow-tags', '--no-recurse-submodules']
 RECORDS = Path(os.getenv('FCC_WORKER_DIR', '/nonexistent')) / '.testdoor'
 stopping = preparing = False
@@ -204,7 +204,7 @@ def snapshot(index):
     # The frozen tree, not the worktree. A changed file counts too: its new content may be the real key.
     for path in changed.split(b'\0'):
         name = os.path.basename(path)
-        if SECRET.fullmatch(name) and name != b'.env.example':
+        if (SECRET.fullmatch(name) or path.endswith(b'.docker/config.json')) and name != b'.env.example':
             raise ValueError('refusing possible secret ' + os.fsdecode(path))
     keys = git('diff-tree', '-r', '-z', '--no-renames', '--no-textconv', '--no-ext-diff', '--name-only', '--diff-filter=d', '-G', KEYS,
                parent, tree)
