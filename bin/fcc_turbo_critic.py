@@ -23,7 +23,7 @@ import zlib
 
 MAX_ROUNDS = 3
 MAX_REPORT = 256 * 1024
-MAX_PAGES = 64
+MAX_PAGES = 12 * 8 * 2  # visual: states × widths × themes per phase
 MAX_PNG = 8 * 1024 * 1024
 MAX_PIXELS = 20_000_000
 MAX_FILES = 1000
@@ -126,7 +126,7 @@ def pixel_diff(before, after, pixels, timeout):
     return int(changed)
 
 
-def critique(report, shots, round_number=1, diff=False):
+def critique(report, shots, round_number=1, diff=False, before=None):
     if round_number not in range(1, MAX_ROUNDS + 1):
         raise ValueError("round must be 1 to %d" % MAX_ROUNDS)
     findings, diffs, views = [], [], {}
@@ -137,6 +137,12 @@ def critique(report, shots, round_number=1, diff=False):
 
     try:
         pages = load_pages(report)
+        if before is not None:
+            baseline = load_pages(before)
+            for entries, phase in ((baseline, "before"), (pages, "after")):
+                if any(not isinstance(page, dict) or page.get("phase") != phase for page in entries):
+                    raise ValueError("unexpected capture phase")
+            pages = baseline + pages
     except (OSError, ValueError, RecursionError):
         pages = []
         add("unknown", "report_unreadable",
@@ -232,12 +238,13 @@ def main(argv=None):
         epilog="Exit: 0 pass, 1 fail, 3 unknown (missing or untrusted evidence), 2 wrong usage.\n"
                "nextRound null on a fail or unknown means the rounds are used up: stop repairing.")
     parser.add_argument("report", help="geometry report (JSON)")
+    parser.add_argument("--before", help="separate visual baseline JSON; report must then contain after pages only")
     parser.add_argument("--shots", default="fcc-shots", help="picture folder (default: %(default)s)")
     parser.add_argument("--round", type=int, default=1, choices=range(1, MAX_ROUNDS + 1),
                         help="review round (default: %(default)s)")
     parser.add_argument("--diff", action="store_true", help="count changed pixels with ImageMagick")
     args = parser.parse_args(argv)
-    result = critique(args.report, args.shots, args.round, args.diff)
+    result = critique(args.report, args.shots, args.round, args.diff, args.before)
     print(json.dumps(result, indent=2))
     return {"pass": 0, "fail": 1, "unknown": 3}[result["verdict"]]
 

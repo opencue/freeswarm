@@ -41,7 +41,7 @@ export function parseOrigin(value) {
 }
 
 export function parseState(value, origin) {
-  const match = /^([a-z0-9][a-z0-9-]{0,47})=(\/.*)$/.exec(value)
+  const match = /^([a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?)=(\/.*)$/.exec(value)
   if (!match || !/^[\x21-\x7e]+$/.test(match[2]) || /[?\\]/.test(match[2]))
     throw new Error('--state must be NAME=/path without spaces or query')
   const url = new URL(match[2], origin)

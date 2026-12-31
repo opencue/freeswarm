@@ -49,6 +49,13 @@ class Critic(TestCase):
     def kinds(self, result):
         return [f["kind"] for f in result["findings"]]
 
+    def test_separate_visual_manifests(self):
+        baseline = self.root / "geometry-before.json"
+        baseline.write_text(json.dumps({"pages": [entry("before")]}))
+        result = self.run_critic([entry("after")], before=baseline)
+        self.assertEqual(result["verdict"], "pass")
+        self.assertEqual(self.run_critic(before=baseline)["verdict"], "unknown")
+
     def test_pass_and_scaled_pictures(self):
         self.assertEqual(self.run_critic()["verdict"], "pass")
         self.picture("after").write_bytes(png(780))
