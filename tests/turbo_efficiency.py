@@ -41,7 +41,7 @@ with tempfile.TemporaryDirectory() as temp:
     # Two rounds; a launch that had to be tried again (two `started`, one session) is one attempt.
     done = "1231-000000-a-0001"
     job(root, done, head + "started=105\nstarted=110\nsession=SECRET-S1\nround=2\nsession=\nqueued_at=200\nstarted=200\n"
-        "started=230\nsession=SECRET-S2\n", "done", [FIRST, SECOND, SECOND])
+        "started=230\nsession=SECRET-S2\n", "done", [FIRST, SECOND])
     job(root, "1231-000000-b-0002", head + "started=120\nsession=x\n", "failed")
     job(root, "1231-000000-c-0003", head.replace("sonnet", "someone@example.com"), queued=True)
     job(root, "1231-000000-host-0004", "kind=host\nmodel=haiku\n")
@@ -81,6 +81,23 @@ with tempfile.TemporaryDirectory() as temp:
     job(Path(temp), "1231-000000-a-0001", "model=sonnet\nstarted=1\nstarted=2\nsession=x\n", "done", [FIRST])
     budget = summarize(temp, max_tokens=100)["budgets"]["tokens"]
     assert budget == {"limit": 100, "used": 100, "usage_complete": True, "remaining": 0, "exceeded": False}
+
+with tempfile.TemporaryDirectory() as temp:
+    root = Path(temp)
+    same, host, check = "1231-000000-a-0001", "1231-000000-host-0004", "1231-000000-test-00aa-0004"
+    job(root, same, "kind=job\nmodel=sonnet\nstarted=1\nstarted=2\nsession=x\nstarted=3\nsession=y\n", "done",
+        [FIRST, FIRST])
+    job(root, host, "kind=host\nmodel=haiku\n")
+    # The books repeat the folder's two reports; tests and machines never count, with or without a folder.
+    (root / ".usage-2026-12-30").write_text(f"sonnet {same} {FIRST[6:]}\n")
+    (root / ".usage-2026-12-31").write_text("".join(f"sonnet {name} {FIRST[6:]}\n" for name in (
+        same, host, check, "1231-000000-host-0009")))
+    report = summarize(root)
+    assert report["jobs"] == 1 and report["test_records_skipped"] == 1
+    assert report["tokens"]["total"] == 200 and report["usage_complete_jobs"] == 1
+    # A cleaned job keeps both attempts, also when they used the same.
+    (root / ".usage-2026-12-31").write_text(f"sonnet 1231-000000-gone-0005 {SECOND[6:]}\n" * 2)
+    assert summarize(root)["by_model"]["sonnet"]["tokens"]["total"] == 220
 
 assert run("--help").returncode == 0
 assert run("--max-tokens", "-1").returncode == 2

@@ -74,7 +74,21 @@ with tempfile.TemporaryDirectory() as folder:
     assert rows["mixed", "write"]["tokens"]["total"] is None
     assert rows["mixed", "write"]["attempts"]["total"] == 2
     assert rows["free", "other"]["tokens"]["total"] == 7
-    assert rows["free", "other"]["cost_usd"]["total"] is None
+    assert rows["free", "other"]["cost_usd"]["total"] == 0
+    free = tmp / "free"
+    free.mkdir()
+    free_meta = {**meta, "actual_route": "free"}
+    job(free, "retried", free_meta, 0, ("fcc", "fcc"))
+    job(free, "running", free_meta)
+    job(free, "left-free", free_meta, 0, ("claude",))
+    costs = {name: cost.job_record(free / name).get("cost_usd") for name in ("retried", "running", "left-free")}
+    assert costs == {"retried": 0, "running": None, "left-free": None}, costs
+
+    # A later null or invalid measurement makes the older one unknown; a missing key keeps it.
+    later = tmp / "later.json"
+    old = {"id": "a", "tokens": 5, "cost_usd": 1, "attempts": 2, "accepted_commits": 1}
+    later.write_text(json.dumps([old, {"id": "a", "tokens": None, "cost_usd": -1, "attempts": "2"}]))
+    assert cost.collect([], [later]) == [{"accepted_commits": 1}]
     assert rows["codex", "read"]["tokens"]["total"] is None
 
     # A record with a job's id adds what the folder lacks, without counting it twice.
@@ -99,6 +113,12 @@ with tempfile.TemporaryDirectory() as folder:
     out = json.loads(run(*args).stdout)
     assert out["daily"]["tokens"]["headroom"] is None
     assert out["projects"][0]["tokens"]["headroom"] is None
+
+    # Every job classified and none on that day or in that project: nothing was spent.
+    other = cost.clean({"project": "other", "day": "2030-01-03", "tokens": 1})
+    out = cost.report([other], {"daily": {"tokens": 100}, "projects": {"p": {"cost_usd": 5}}}, "2030-01-02")
+    assert out["daily"]["tokens"] == {"limit": 100, "spent": 0, "headroom": 100}
+    assert out["projects"][0]["cost_usd"] == {"limit": 5, "spent": 0, "headroom": 5}
 
     run("--records", records, "--limits", limits, code=2)
     for bad in ({"daily": {"token": 1}}, {"daily": {"tokens": -1}}, {"weekly": {}}, []):

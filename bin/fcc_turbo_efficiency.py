@@ -9,11 +9,14 @@ import json
 import os
 import re
 import sys
+from collections import Counter
 from pathlib import Path
 
 JOB_ID = re.compile(r"[0-9]{4}-[0-9]{6}-[a-z0-9][a-z0-9-]{0,30}-[0-9a-f]{4}")
 MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/\[\]-]{0,63}")
 USAGE = re.compile(r"(?:[a-z_]+=[0-9]{1,12})(?: [a-z_]+=[0-9]{1,12})*")
+# Test machines and their tests, as fcc-cloud names them; for lines whose job folder is gone.
+TEST_ID = re.compile(r"[0-9]{4}-[0-9]{6}-(?:host|test-[0-9a-f]{4})-[0-9a-f]{4}")
 TOKENS = ("input", "output", "cache_write", "cache_read")
 STATES = ("done", "failed", "lost", "stopped", "running", "queued", "unknown")
 
@@ -61,41 +64,45 @@ def read_job(folder):
             sessions.add(value)
             if queued is not None and launched is not None and launched >= queued:
                 waits.append(launched - queued)
-    if record.get("kind"):
+    if record.get("kind") not in (None, "", "job"):
         return None
     state = "".join(lines(folder / "state")).strip()
     if not state:
         state = "queued" if (folder / "queued").exists() else "running"
-    used = set()
-    for line in lines(folder / "usage"):
-        if line.startswith("USAGE "):
-            used.add(usage(line[6:]))
-    used.discard(None)
+    # One line per report: two attempts may well have used the same numbers.
+    used = Counter(usage(line[6:]) for line in lines(folder / "usage") if line.startswith("USAGE "))
+    del used[None]
     return {"model": model_name(record.get("model")), "state": state if state in STATES else "unknown",
             "attempts": len(sessions), "waits": waits, "usage": used}
 
 
 def collect(root):
-    jobs, skipped = {}, 0
+    jobs, skipped = {}, set()
     for folder in sorted(root.glob("*/")):
         if JOB_ID.fullmatch(folder.name) and (folder / "job").is_file():
             job = read_job(folder)
             if job is None:
-                skipped += 1
+                skipped.add(folder.name)
             else:
                 jobs[folder.name] = job
-    # The books of the day outlive a cleaned job. A line that the job's folder also has counts once.
+    # The books of the day outlive a cleaned job. A report is in one book and in the job's folder.
+    booked, models = {}, {}
     for book in sorted(root.glob(".usage-*")):
         for line in lines(book):
             model, _, rest = line.partition(" ")
             job_id, _, numbers = rest.partition(" ")
             used = usage(numbers)
-            if used is None or not JOB_ID.fullmatch(job_id):
+            if used is None or not JOB_ID.fullmatch(job_id) or job_id in skipped:
                 continue
-            job = jobs.setdefault(job_id, {"model": model_name(model), "state": "unknown", "attempts": None,
-                                           "waits": [], "usage": set()})
-            job["usage"].add(used)
-    return list(jobs.values()), skipped
+            if job_id not in jobs and TEST_ID.fullmatch(job_id):
+                continue
+            booked.setdefault(job_id, Counter())[used] += 1
+            models.setdefault(job_id, model_name(model))
+    for job_id, used in booked.items():
+        job = jobs.setdefault(job_id, {"model": models[job_id], "state": "unknown", "attempts": None,
+                                       "waits": [], "usage": Counter()})
+        job["usage"] |= used    # the larger count of each report, not the sum of both sources
+    return list(jobs.values()), len(skipped)
 
 
 def total(records):
@@ -108,7 +115,7 @@ def total(records):
 
 def complete(job):
     """Has every session of this job reported? Unknown for a cleaned job."""
-    return bool(job["attempts"]) and len(job["usage"]) >= job["attempts"]
+    return bool(job["attempts"]) and sum(job["usage"].values()) >= job["attempts"]
 
 
 def aggregate(jobs):
@@ -116,9 +123,9 @@ def aggregate(jobs):
     finished = states["done"] + states["failed"] + states["lost"]   # stopped is the caller's choice, not an outcome
     attempts = [job["attempts"] for job in jobs if job["attempts"] is not None]
     waits = sorted(wait for job in jobs for wait in job["waits"])
-    used = [record for job in jobs for record in job["usage"]]
+    used = [record for job in jobs for record in job["usage"].elements()]
     good = [job for job in jobs if job["state"] == "done" and complete(job)]
-    per_success = total([record for job in good for record in job["usage"]])
+    per_success = total([record for job in good for record in job["usage"].elements()])
     return {
         "jobs": len(jobs),
         "states": states,
