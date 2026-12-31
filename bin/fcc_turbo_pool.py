@@ -193,7 +193,8 @@ def count(root, name):
         fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
                      0o600, dir_fd=root)
         try:
-            if stat.S_ISREG(os.fstat(fd).st_mode):
+            info = os.fstat(fd)
+            if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:  # never into a file that has another name too
                 os.write(fd, b".")
         finally:
             os.close(fd)
@@ -209,6 +210,24 @@ def copy(source, target, algo, limit):
         digest.update(chunk)
         target.write(chunk)
     return size, digest.hexdigest()
+
+
+def discard(root, space, name, judged):
+    """Counts a bad entry and removes it, unless a fill has put another file there since it was judged."""
+    count(root, "corrupt")
+    with contextlib.suppress(OSError, Unavailable), locked(root):  # a fill renames only under this lock
+        now = os.stat(name, dir_fd=space, follow_symlinks=False)
+        # `judged` is still open, so no new file can have got its inode.
+        if (not stat.S_ISREG(now.st_mode) if judged is None else os.path.samestat(now, os.fstat(judged.fileno()))):
+            os.unlink(name, dir_fd=space)
+
+
+def damaged(source, algo, digest):
+    """For a blob over this reader's size limit: a fill with a higher limit may have left it, and rightly."""
+    source.seek(0)
+    with open(os.devnull, "wb") as sink:
+        actual = copy(source, sink, algo, max(limits()[0], LIMITS["FCC_TURBO_POOL_BYTES"]))[1]
+    return actual is not None and actual != digest  # too large to check: left alone
 
 
 def inventory(root, clean=False):
@@ -275,18 +294,18 @@ def get(space, algo, digest, out):
     with pool() as root:
         try:
             with directory(space, root, False) as fd:
-                actual = None
-                if stat.S_ISREG(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
-                    with os.fdopen(os.open(name, READ, dir_fd=fd), "rb") as source:
-                        with os.fdopen(os.open(draft, NEW, 0o666), "wb") as target:
-                            actual = copy(source, target, algo, most_blob)[1]
-                        if actual == digest:
-                            os.utime(source.fileno())  # the least recently used goes first
-                if actual != digest:
-                    count(root, "corrupt")
-                    with contextlib.suppress(OSError):
-                        os.unlink(name, dir_fd=fd)
+                if not stat.S_ISREG(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
+                    discard(root, fd, name, None)
                     raise FileNotFoundError
+                with os.fdopen(os.open(name, READ, dir_fd=fd), "rb") as source:
+                    with os.fdopen(os.open(draft, NEW, 0o666), "wb") as target:
+                        actual = copy(source, target, algo, most_blob)[1]
+                    if actual == digest:
+                        os.utime(source.fileno())  # the least recently used goes first
+                    else:
+                        if actual is not None or damaged(source, algo, digest):
+                            discard(root, fd, name, source)
+                        raise FileNotFoundError
             os.replace(draft, out)
         except FileNotFoundError:
             count(root, "misses")

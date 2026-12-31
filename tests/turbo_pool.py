@@ -199,6 +199,49 @@ for path in tmp.glob("got*"):
     assert path.read_bytes() == packages[int(path.name[-1])]
 assert stats()["files"] == 2 and stats()["corrupt"] == 4 and not (pool / turbo.FILL).exists() and not list(tmp.glob(".fcc-turbo-*"))
 
+# A reader with a lower size limit misses, and leaves a sound blob for the others.
+assert put(one, files[1]) == 0
+corrupt = stats()["corrupt"]
+assert get(one, extra={"FCC_TURBO_POOL_BLOB_BYTES": "500"}) == 1 and blob(packages[1]).read_bytes() == packages[1]
+assert stats()["corrupt"] == corrupt and get(one) == 0 and not list(tmp.glob(".fcc-turbo-*"))
+
+# A counter that is a hard link to another file is never appended to.
+victim = tmp / "victim"
+victim.write_bytes(b"keep")
+for name in turbo.COUNTS:
+    (pool / name).unlink(missing_ok=True)
+    os.link(victim, pool / name)
+assert get(one) == 0 and get(sha(packages[7]), trust="fork2") == 1 and put(one, files[1]) == 0
+assert victim.read_bytes() == b"keep"
+harmed = blob(packages[1])
+harmed.chmod(0o600)
+harmed.write_bytes(b"x")
+assert get(one) == 1 and victim.read_bytes() == b"keep"
+for name in turbo.COUNTS:
+    (pool / name).unlink()
+
+# A fill that repairs a bad entry while a reader still judges the old one keeps its file.
+os.environ["FCC_CLOUD_CACHE"] = str(cache)
+space_name = turbo.namespace("github.com/o/r", Path(lock).read_bytes(), "node-22.1.0", "main")
+real_count = turbo.count
+
+
+def repair_first(root, name):
+    real_count(root, name)
+    if name == "corrupt":
+        turbo.put(space_name, *turbo.parse_digest(one), files[1])
+
+
+turbo.count = repair_first
+for harm in ("changed", "pipe"):
+    assert put(one, files[1]) == 0
+    harmed = blob(packages[1])
+    harmed.unlink()
+    harmed.write_bytes(b"x") if harm == "changed" else os.mkfifo(harmed)
+    assert turbo.get(space_name, *turbo.parse_digest(one), str(tmp / "raced")) is False, harm
+    assert blob(packages[1]).read_bytes() == packages[1] and get(one) == 0, harm
+turbo.count = real_count
+
 # Without a cache, or with one that is busy, the caller goes on by itself.
 assert put(one, files[1], extra={"FCC_CLOUD_CACHE": ""}) == 1 and get(one, extra={"FCC_CLOUD_CACHE": ""}) == 1
 assert get(one, extra={"FCC_CLOUD_CACHE": str(tmp / "none")}) == 1 and get(one, extra={"FCC_CLOUD_CACHE": "cache"}) == 2
