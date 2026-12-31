@@ -98,6 +98,14 @@ for path in mem_wait claim_slot; do
   source <(sed -n '/^ram_guard() {/,/^}/p' "$worker")
 done
 
+# Waiting for a full provider remains cancellable between admission checks.
+(
+  new adaptive; load 0; at 1 'touch "$ROOT/job/ctl.stop"'
+  provider_caps() { echo a=0; }
+  run claim_slot
+  [[ $rc == 130 && $NOW == 1001 ]] || fail "stop during provider contention: $rc at $NOW"
+)
+
 # A hung tmux cannot hold the queue.
 printf '#!/bin/sh\nexec /bin/sleep 30\n' > "$tmp/tmux"; chmod +x "$tmp/tmux"
 SECONDS=0 rc=0; PATH="$tmp:$PATH" bounded_tmux list-clients || rc=$?

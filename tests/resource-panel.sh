@@ -41,6 +41,11 @@ def L(hu, en): return hu if os.environ["FCC_LANG"] == "hu" else en
 space = {}
 exec((tmp / "part.py").read_text(), space)
 ram, rss = space["ram_summary"], space["worker_rss"]
+target = tmp / "collision"
+occupied = tmp / f"collision.{os.getpid()}"
+occupied.write_text("not ours")
+space["write_cache"](target, [1, "new"])
+assert occupied.read_text() == "not ours"
 def calls(name="status-calls"):
     path = tmp / name
     return len(path.read_text().split()) if path.exists() else 0

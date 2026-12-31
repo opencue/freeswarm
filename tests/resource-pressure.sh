@@ -102,4 +102,6 @@ del os.environ["FCC_PROC_MEMINFO"]
 assert live("FCC_PROC_LOADAVG", "/proc/loadavg")
 PY
 
+mkfifo "$tmp/pipe"
+FCC_PROC_VMSTAT=$tmp/pipe FCC_PROC_LOADAVG=$tmp/pipe timeout 5 python3 -I bin/fcc_ram.py "$tmp" status 3072 >/dev/null
 echo "resource-pressure: ok"
