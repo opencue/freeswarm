@@ -319,7 +319,9 @@ sleep 1; seen "^$h3 .*stopped" || fail "a stopped job goes on: $(cat "$tmp/seen"
 # No memory for the start, then there is some: the waiting job starts, though its start folder was removed in between.
 touch "$tmp/full"; h4=$(job); seen "^$h4 .*queued" || fail "no memory: $(cat "$tmp/seen")"; rm "$tmp/full"
 for _ in $(seq 20); do "$worker" _server_refresh; seen "^$h4 .*running" && break; sleep .5; done
-seen "^$h4 .*running" || fail "a job that waited for memory: $(cat "$tmp/seen")"; answer "$h4" done; "$worker" _server_refresh
+seen "^$h4 .*running" || fail "a job that waited for memory: $(cat "$tmp/seen")"
+# It counts as running from the moment it has its place; its session comes a little later.
+for _ in $(seq 20); do ! grep -q '^session=' "$FCC_WORKER_DIR/.cloud/$h4/job" || break; sleep .5; done; answer "$h4" done; "$worker" _server_refresh
 p=$(FCC_CLOUD_LEAN=0 job)
 grep -qF "git checkout -B fcc-cloud/$p $(git rev-parse HEAD)" "$tmp/briefs" && [[ $(tail -n 1 "$tmp/trees") == *file* &&
   -z $(git ls-remote origin "refs/heads/fcc-cloud/$p-start") ]] || fail "FCC_CLOUD_LEAN=0 ($p): $(tail -n 3 "$tmp/trees"; grep -c "checkout -B fcc-cloud/$p " "$tmp/briefs"; git ls-remote origin "refs/heads/fcc-cloud/$p*"; ls "$FCC_WORKER_DIR/.cloud/$p"; cat "$FCC_WORKER_DIR/.cloud/$p/job")"

@@ -1652,6 +1652,13 @@ cmd_stop() {
   case $(refresh "$1") in done|failed|stopped) return 0 ;; queued) cmd_stop "$1"; return ;; esac   # it has just handed over
   # Lost without a session, so it waited too long in the line: nothing can push for it.
   if ( flock 9; [[ $(cat "$ROOT/$1/state" 2>/dev/null) == lost && -z $(get "$1" session) ]] && echo stopped > "$ROOT/$1/state" ) 9>> "$ROOT/$1/.more"; then drop_start "$1" || true; return 0; fi
+  # Its start is under way: most take a few seconds, and it may also go back into the line or fail.
+  local n
+  for ((n = 0; n < 40; n++)); do
+    [[ -z $(get "$1" session) ]] || break
+    [[ ! -e $ROOT/$1/queued && ! -s $ROOT/$1/state ]] || { cmd_stop "$1"; return; }
+    sleep .5
+  done
   [[ -n $(get "$1" session) ]] || die "$1 is just starting, try again in a minute" 1
   local as was; was=$(get "$1" session); account_of "$1" >&2 || die "stop it at https://claude.ai/code/$was" 1
   say "$was" "Stop now: start nothing more, push nothing more." "$ROOT/$1/stop.json" ||
