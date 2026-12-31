@@ -34,7 +34,7 @@ STUB
 git -C "$repo" init -q && git -C "$repo" add -A && git -C "$repo" -c user.name=t -c user.email=t@t commit -qm x
 
 printf 'server:opus | Big Review | %s | read | look at it\nserver | edit | %s | write | change it\n' "$repo" "$repo" > "$tmp/tasks"
-wave=777-$(date +%s)
+wave=777-$(($(date +%s) - 120))
 out=$(FCC_HUD_WAVE="$wave" "$worker" swarm -f "$tmp/tasks" -t 1200)
 a=1224-190001-big-review-00a1 b=1224-190002-edit-00a2
 [[ $out == *"$a"* && $out == *"$b"* ]] || fail "ids: $out"
@@ -75,7 +75,7 @@ frame | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["ids"]
 ! grep -q '^stop' "$tmp/calls" || fail "stop all reached the server"
 "$worker" stop "$b" | grep -q "stop → $b" || fail "stop"
 grep -q "^stop $b$" "$tmp/calls" || fail "stop did not reach the server"
-frame | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["ids"]) == 2 and d["finished"] and d["failed"], d'
+frame | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["ids"]) == 2 and d["finished"] and d["failed"] and "2m " in d["lines"][0], d'
 "$worker" clean --days 0 > /dev/null
 [[ $("$worker" status) == "no workers" ]] || fail "clean"
 echo "ok: stop and clean"

@@ -117,6 +117,19 @@ import json,sys
 d=json.load(sys.stdin)
 assert d["counts"] == {"cloud": 2, "queued": 1}, d'
 frame "$wave" other | python3 -c 'import json,sys; assert not json.load(sys.stdin)["ids"]'
+for local_job in local-active local-waiting; do
+  dir="$FCC_WORKER_DIR/$local_job"
+  mkdir "$dir"
+  printf 'session=test\nname=%s\nkind=lean\nstarted=%s\nhud_wave=%s\n' "$local_job" "$(date +%s)" "$wave" > "$dir/meta"
+  echo $$ > "$dir/pid"
+done
+date +%s > "$FCC_WORKER_DIR/local-waiting/queued"
+FCC_HUD_SAMPLE_CLOUD=1 frame "$wave+$next" test | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+assert sorted(d["ids"]) == sorted(sys.argv[1:]) and not d["finished"], d
+assert d["counts"] == {"cloud": 2, "queued": 2, "FCC": 1}, d' "$a" "$b" "$q" local-active local-waiting
+rm -r "$FCC_WORKER_DIR/local-active" "$FCC_WORKER_DIR/local-waiting"
 grep -q 'Opus · ☁️' "$tmp/out" && grep -q 'dolgozik a felhőben' "$tmp/out" && grep -q '2 Claude · 1 sorban vár' "$tmp/out" && grep -q 'sorban vár a felhőre' "$tmp/out" || fail "hud: $(cat "$tmp/out")"
 echo "ok: status, limit and HUD"
 

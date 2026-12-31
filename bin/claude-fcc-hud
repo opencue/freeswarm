@@ -2069,7 +2069,16 @@ if wave:
     rows.sort(key=asked_first)
     total, finished = len(rows), ended + broken + held
     percent = 100 * finished // total
-    elapsed = max(r[-1]["started"] + r[6] for r in rows) - min(r[-1]["started"] for r in rows)
+    # Remote "since" moves at each state transition. Anchor the wave clock
+    # to the launch epoch even when its last queued job starts or finishes.
+    def wave_start(row):
+        info = row[-1]
+        batch = info.get("batch") or ""
+        if info.get("server") and re.fullmatch(r"\d+-\d{1,12}", batch):
+            return min(info["started"], int(batch.split("-")[1]))
+        return info["started"]
+
+    elapsed = max(r[-1]["started"] + r[6] for r in rows) - min(map(wave_start, rows))
     bar = "█" * (percent // 10) + "░" * (10 - percent // 10)
     usage = [None if r[-1].get("server") else hud_usage(r[-1]["worker"]) for r in rows]
     measured = [pair for pair in usage if pair is not None]
