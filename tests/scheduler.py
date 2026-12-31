@@ -240,6 +240,23 @@ class Scheduler(unittest.TestCase):
         self.assertEqual(self.add(), "2")
         self.assertFalse((path.parent/"jobs/1/attempted").exists())
 
+    def test_retirement_unlinks_manifest_before_launch_evidence(self):
+        self.add()
+        self.drain()
+        path = self.tmp/"fcc/pilot/state.json"
+        state = json.loads(path.read_text())
+        state.update(jobs=[], retired=["1"])
+        path.write_text(json.dumps(state))
+        job = path.parent/"jobs/1"
+        (job/"approved").unlink()
+        (job/"approved").mkdir()  # simulate an interrupted unlink, never recurse
+        self.cli("pause")
+        self.assertTrue((job/"attempted").exists())
+        self.assertFalse((job/"manifest").exists())
+        (job/"approved").rmdir()
+        self.cli("resume")
+        self.assertFalse(job.exists())
+
     def test_pin_directory(self):
         link = self.tmp/"work"
         link.symlink_to(self.repo)
