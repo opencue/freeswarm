@@ -240,8 +240,9 @@ def shared_status(minimum):
 
     def cached(age):
         data = cached_json(cache_file)
+        now = time.time()
         if (isinstance(data, list) and len(data) == 2 and type(data[0]) in (int, float)
-                and 0 <= time.time() - data[0] < age
+                and now - age < data[0] <= now
                 and isinstance(data[1], str) and len(data[1]) <= 300 and data[1].isprintable()):
             return data[1]
         return None

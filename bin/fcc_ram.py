@@ -123,7 +123,7 @@ def swapping(home, now):
         samples = []
     # Drop stale ones, and those from before a counter reset.
     samples = [(t, read, wrote) for t, read, wrote in samples
-               if 0 <= now - t <= 30 and read <= pages[0] and wrote <= pages[1]]
+               if 0 <= now - t <= 30 and 0 <= read <= pages[0] and 0 <= wrote <= pages[1]]
     page = os.sysconf("SC_PAGE_SIZE")
     busy = any(now - t >= 2 and (sum(pages) - read - wrote) * page / (now - t) >= 1048576
                for t, read, wrote in samples)

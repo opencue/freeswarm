@@ -2380,7 +2380,9 @@ mem_step() {
   (( 10#$min )) || return 0
   now=$(date +%s)
   why=""
-  if adaptive_ram; then
+  if [[ -n ${2:-} ]]; then
+    why=$2  # A final reservation can lose the race after a successful probe.
+  elif adaptive_ram; then
     why=$(ram_guard check)
   else
     free=$(awk '/^MemAvailable:/ {print int($2 / 1024)}' "${FCC_PROC_MEMINFO:-/proc/meminfo}" 2>/dev/null) || free=""
@@ -2503,8 +2505,10 @@ mem_wait() {
       if (( rc == 75 )); then MEM_SINCE="" MEM_WAITED=""; rm -f "$w/queued"; return 75; fi
     fi
     rc=0; mem_step "$w" || rc=$?
-    (( rc == 1 )) || mem_pause=""
-    if (( rc == 0 )); then mem_start || rc=1; fi
+    if (( rc == 0 )) && ! mem_start; then
+      rc=1
+      if adaptive_ram; then mem_step "$w" "low memory: reservation deferred" || rc=$?; fi
+    fi
     if (( rc != 1 )); then
       MEM_SINCE="" MEM_WAITED=""
       rm -f "$w/queued"; return "$rc"
@@ -2517,7 +2521,7 @@ mem_wait() {
 # tmux under a time limit: a hung tmux server must not hold the queue or the reservation lock.
 # A shell function standing in for tmux (tests) cannot run under timeout and runs as it is.
 bounded_tmux() {
-  if declare -F tmux >/dev/null; then tmux "$@"; else timeout 2 tmux "$@"; fi
+  if declare -F tmux >/dev/null; then tmux "$@"; else timeout -k 1 2 tmux "$@"; fi
 }
 
 # Called under the reservation lock. Give a less represented session one
@@ -2596,7 +2600,6 @@ claim_slot() {
       queue_pause "$w" mem_pause "$MEM_DEADLINE" takeover
       continue
     fi
-    mem_pause=""
     if (( mem )); then
       rm -f "$w/queued"
       return "$mem"
@@ -2663,11 +2666,19 @@ claim_slot() {
       case $? in
         75) (( ${plan_start:-0} )) && return 77   # distinct from memory timeout (75)
             MEM_SINCE="" ;;   # held back by the slots now, not by memory
-        76) ;;                # another waiter started first
+        76) # Another waiter started first, or pressure rose after the probe.
+            if adaptive_ram; then
+              mem_step "$w" "low memory: reservation deferred" || mem=$?
+              if (( mem == 75 )); then rm -f "$w/queued"; return 75; fi
+              [[ -f $w/queued ]] || date +%s > "$w/queued"
+              queue_pause "$w" mem_pause "$MEM_DEADLINE" takeover
+              continue
+            fi ;;
         78) yielded=1 ;;      # bounded fairness: try again after the other session
         *) echo 'Could not reserve a provider slot' >&2; return 2 ;;
       esac
     fi
+    mem_pause=""
     [ -f "$w/queued" ] || date +%s > "$w/queued"
     sleep 3
   done
