@@ -3499,7 +3499,7 @@ cmd_help() {  # short cheatsheet; the long version is the comment at the top of 
   help_row 'stop <id|all>' "$(t "leállítás, Claude-átvétel nélkül" "stop without takeover")"
   help_row 'retry <id> [-m claude|MODEL]' "$(t "egy befejezett worker feladatának újrafuttatása" "re-run a finished worker's task")"
   help_row 'accounts' "$(t "authmux-fiókok és a megmaradt keretük" "authmux accounts and the usage they have left")"
-  help_row 'pictures [show|page]' "$(t "a felhős és böngészős képek egy helyi weboldalon" "cloud and browser pictures on one local page")"
+  help_row 'pictures [list|publish]' "$(t "a felhős és böngészős képek: lista, feltöltés a Haszno Artifactsba" "cloud and browser pictures: list, upload to Haszno Artifacts")"
   help_row 'page ID...|auto on' "$(t "egy raj eredménye egy privát Haszno-oldalon, saját linkkel" "a swarm's results as one private Haszno page with its own link")"
   help_row 'diag [--auto]' "$(t "modellek állapota; --auto újrarangsorol (indításkor 15 percenként magától is)" "model health; --auto re-ranks routing (also runs every 15 min on launch)")"
   help_row 'clean [--days N]' "$(t "régi, befejezett workerek törlése" "delete old finished workers")"
