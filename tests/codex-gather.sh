@@ -18,6 +18,7 @@ set -eu
 [[ $* == *"-s workspace-write"* ]]
 cat >/dev/null
 file=${PWD##*/}.txt
+if [[ -f "$HOME/hidden" ]]; then echo hidden > private.txt; fi
 if [[ -f "$HOME/stage" ]]; then git rm -q --cached -- "$file"; fi
 if [[ $file == two.txt ]]; then printf 'chang\351\n' > "$file"; else echo changed > "$file"; fi
 printf '{"type":"item.completed","item":{"type":"file_change","changes":[{"path":"%s"}]}}\n' "$file"
@@ -52,6 +53,11 @@ if "$bin/codex-free-swarm" --codex --gather "$tmp/tasks"; then exit 1; fi
 [[ -f $tmp/wrong/wrong.txt && ! -e $tmp/argv && -z $(ls -A "$FCC_WORKER_DIR/.codex") ]]
 rm "$tmp/three/three.txt"
 echo private.txt >> .git/info/exclude
+touch "$tmp/hidden"
+row three 'three.txt, private.txt' > "$tmp/tasks"
+if "$bin/codex-free-swarm" --codex --collect "$tmp/tasks"; then exit 1; fi
+[[ -f $tmp/three/three.txt && -f $tmp/three/private.txt && -z $(ls -A "$FCC_WORKER_DIR/.codex") ]]
+rm "$tmp/hidden" "$tmp/three/three.txt" "$tmp/three/private.txt"
 echo private > "$tmp/one/private.txt"
 row one private.txt > "$tmp/tasks"
 if "$bin/codex-free-swarm" --codex --collect "$tmp/tasks"; then exit 1; fi

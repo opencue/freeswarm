@@ -54,7 +54,7 @@ snapshot_codex() {
   done
   # Only the writer checkout knows its local and global excludes. Never scan
   # the entire directory with the temporary repository's ignore rules.
-  git -C "$dir" diff --no-ext-diff --no-textconv --no-renames --name-only -z "$gather_head" > "$tmp/files"
+  git -C "$dir" diff --ignore-submodules=none --no-ext-diff --no-textconv --no-renames --name-only -z "$gather_head" > "$tmp/files"
   git -C "$dir" ls-files --others --exclude-standard -z >> "$tmp/files"
   while IFS= read -r -d '' path; do
     [[ -n ${allowed[$path]:-} ]] || die "$id changed a file outside OWNS: $path"
