@@ -25,3 +25,16 @@ rm "$w/ctl.priority"
 tmux() { printf '20 %%2\n30 %%1\n'; }
 if yield_slot; then exit 1; fi
 echo 'ok: an active tmux pane gets at most one turn, never over manual priority'
+python3 -I - <<'PY'
+import os, runpy
+from pathlib import Path
+from unittest.mock import patch
+floor = runpy.run_path("bin/fcc_gx.py")["reserve_mib"]
+home = Path(os.environ["FCC_HOME"])
+with patch("subprocess.check_output", return_value=b'{"enabled":true,"reserveBytes":6442450944,"activeNeedBytes":2147483648}') as gx:
+    assert floor(home) == floor(home) == 8192
+    gx.assert_called_once()
+(home / ".gx-budget").unlink()
+with patch("subprocess.check_output", side_effect=FileNotFoundError):
+    assert floor(home) == 0
+PY

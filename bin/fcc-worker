@@ -2343,7 +2343,12 @@ ram_guard() {
   local min=${FCC_MIN_FREE_MB:-3072}
   [[ $min =~ ^[0-9]{1,9}$ ]] || min=3072
   (( 10#$min )) || return 0
-  python3 -I "$HELPERS/fcc_ram.py" "$FCC_HOME" "$1" "$min" "${2:-0}" ||
+  local gx_floor=${FCC_GX_RESERVE_MB:-}
+  if [[ -z $gx_floor && -f ${XDG_CONFIG_HOME:-$HOME/.config}/gitguardex/heavy.env && -f $HELPERS/fcc_gx.py ]]; then
+    gx_floor=$(python3 -I "$HELPERS/fcc_gx.py" "$FCC_HOME" 2>/dev/null) || gx_floor=0
+  fi
+  local -x FCC_GX_RESERVE_MB=${gx_floor:-0}
+  FCC_RAM_KIND=${FCC_RAM_KIND:-free} python3 -I "$HELPERS/fcc_ram.py" "$FCC_HOME" "$1" "$min" "${2:-0}" ||
     echo 'low memory: guard unavailable'
 }
 mem_step() {
@@ -2431,6 +2436,10 @@ wait_on_load() {
 # design review). 0 = start, 75 = do not start, 130 = stopped while waiting.
 mem_wait() {
   local w=$1 rc load_wait_since=""
+  local FCC_RAM_KIND=claude
+  if [[ ${planned_account:-} == codex:* || $(meta_get "$w" account) == codex:* ]]; then
+    FCC_RAM_KIND=codex
+  fi
   while :; do
     [[ ! -f $w/ctl.stop ]] || { rm -f "$w/queued"; return 130; }
     if [[ ${FCC_FLOW_MAX:-} == 1 ]] && wait_on_load "$w"; then continue; fi
@@ -2497,6 +2506,8 @@ yield_slot() {
 # room. Only capacity contention is retryable; lock and I/O errors fail closed.
 claim_slot() {
   local w=$1 max total_max d m p cands c orig caps load_wait_since="" yielded=0
+  local FCC_RAM_KIND=free
+  [[ $(meta_get "$w" engine) != codex ]] || FCC_RAM_KIND=codex
   max=$(max_workers)
   total_max=${FCC_MAX_ACTIVE:-6}
   [[ "$total_max" =~ ^[1-9][0-9]*$ ]] || total_max=6
@@ -2810,7 +2821,7 @@ server_result() {  # ID
 # KIND any: memory here for one more Claude? $1 = how many this swarm already starts (they do not show in the numbers yet).
 room_here() {
   if adaptive_ram; then
-    [[ -z $(ram_guard check "$1") ]]
+    [[ -z $(FCC_RAM_PATH=${2:-$PWD} FCC_RAM_KIND=claude ram_guard check "$1") ]]
     return
   fi
   local min=${FCC_MIN_FREE_MB:-3072} free
@@ -3872,7 +3883,7 @@ cmd_swarm() {
       # The cloud first: it costs no memory here. It and the server only get committed code: with uncommitted
       # changes or new files the row waits for memory here instead. A folder Claude does not trust yet stays here too.
       if [[ -z $(git -C "$d" status --porcelain --untracked-files=normal 2>/dev/null) ]] && (cd -- "$d" && bash "$HELPERS/fcc-cloud" check && bash "$HELPERS/fcc-cloud" doctor) < /dev/null > /dev/null 2>&1; then kind=cloud doctored[$d]=1
-      elif room_here "$here" || [[ -n $(git -C "$d" status --porcelain 2>/dev/null) ]] || ! server_script "$d" > /dev/null; then kind=claude
+      elif room_here "$here" "$d" || [[ -n $(git -C "$d" status --porcelain 2>/dev/null) ]] || ! server_script "$d" > /dev/null; then kind=claude
       else kind=server; fi
       [[ $kind != claude ]] || here=$((here + 1))
     fi
