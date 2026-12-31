@@ -396,6 +396,8 @@ def main(args):
         return probe(args)
     if what == "_swarm":
         return 0 if os.environ.get("FCC_CLOUD_SITES") == "off" else ensure(*gather(sys.stdin.read()))
+    if what == "_row":   # after a failed _swarm: does this one task name a site that is still missing?
+        return 1 if any(public(n) for n in missing(gather(sys.stdin.read())[0], known())) else 0
     if what in ("check", "add"):
         named, met = ([], []) if args else gather(sys.stdin.read())
         for word in args:
