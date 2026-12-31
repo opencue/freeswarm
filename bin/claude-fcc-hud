@@ -1782,16 +1782,19 @@ def test_rows():
 def main_health():
     """Local status only. Never count incidents as workers or shift their click targets."""
     state = Path(os.getenv("XDG_STATE_HOME") or Path.home() / ".local/state")
+    latest, message = 0, ""
     for path in (state / "gitguardex/main-health").glob("*.json"):
-        with contextlib.suppress(OSError, ValueError, TypeError, KeyError):
+        with contextlib.suppress(OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
             if not re.fullmatch(r"[a-f0-9]{40}", path.stem) or path.stat().st_size > 4096:
                 continue
             data = json.loads(path.read_text())
             if data["base"] != path.stem or not 0 <= time.time() - data["updatedAt"] / 1000 < 7200:
                 continue
-            if data["status"] in ("AUTO_FIXING", "MAIN_BLOCKED", "RECHECK"):
-                return " · ".join([data["status"], path.stem[:8], clean(data["kind"], 24), clean(data["owner"], 36)])
-    return ""
+            if data["updatedAt"] > latest:
+                latest, message = data["updatedAt"], ""
+                if data["status"] in ("AUTO_FIXING", "MAIN_BLOCKED", "RECHECK"):
+                    message = " · ".join([data["status"], path.stem[:8], clean(data["kind"], 24), clean(data["owner"], 36)])
+    return message
 
 
 incident = main_health()

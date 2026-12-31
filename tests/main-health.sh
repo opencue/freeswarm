@@ -26,33 +26,40 @@ refuse() { PATH="$tmp/bin:$PATH" bash "$launcher" "$@" >/dev/null 2>&1 || return
 
 # A clean git worktree on an agent/*main-health* branch.
 git init -q "$tmp/repo"
+mkdir -p "$tmp/repo/api/src"
+echo "export const x = 1" > "$tmp/repo/api/src/a.ts"
+git -C "$tmp/repo" add api/src/a.ts
 git -C "$tmp/repo" commit -q --allow-empty -m root
 sha=$(git -C "$tmp/repo" rev-parse HEAD)
 git -C "$tmp/repo" worktree add -q "$tmp/wt" -b agent/main-health-1
 wt_sha=$(git -C "$tmp/wt" rev-parse HEAD)
 
-PATH="$tmp/bin:$PATH" bash "$launcher" "$wt_sha" typecheck "$tmp/wt" > "$tmp/out" ||
+refuse deadbeef typecheck "$tmp/wt" api/src/a.ts
+refuse "$sha" bogus "$tmp/wt" api/src/a.ts
+refuse "$sha" tests "$tmp/repo" api/src/a.ts
+refuse "$sha" tests "$tmp/wt"
+refuse "$sha" tests "$tmp/wt" api/src/a.test.ts
+refuse "$sha" tests "$tmp/wt" api/src/missing.ts
+touch "$tmp/wt/dirty"
+refuse "$sha" tests "$tmp/wt" api/src/a.ts
+rm "$tmp/wt/dirty"
+claim=$tmp/state/gitguardex/main-health/$wt_sha.worker
+bash "$launcher" "$wt_sha" typecheck "$tmp/wt" api/src/a.ts > "$tmp/out" ||
   fail "launch failed: $(cat "$tmp/out")"
 [[ $(cat "$tmp/out") == "stub-id" ]] || fail "wrong id: $(cat "$tmp/out")"
-grep -qF "run -F off -d $tmp/wt -n main-health -a Read,Glob,Grep,Edit,Write" "$tmp/launcher-calls" ||
+grep -qF "run -F off -k lean -d $claim/source -n main-health -a Read,Glob,Grep,Edit" "$tmp/launcher-calls" ||
   fail "wrong fcc-worker call: $(cat "$tmp/launcher-calls")"
 grep -q 'typecheck' "$tmp/launcher-calls" || fail "KIND not interpolated"
 claim=$tmp/state/gitguardex/main-health/$wt_sha.worker
+cmp "$tmp/wt/api/src/a.ts" "$claim/source/api/src/a.ts"
+grep -qF "OWNS: api/src/a.ts" "$tmp/launcher-calls"
 [[ -d $claim ]] || fail "claim dir missing"
 [[ $(stat -c %a "$claim") == 700 ]] || fail "claim dir not private (700)"
 
 # Never replay, even though the fake worker "succeeded".
-if PATH="$tmp/bin:$PATH" bash "$launcher" "$wt_sha" typecheck "$tmp/wt" >/dev/null 2>&1; then
+if PATH="$tmp/bin:$PATH" bash "$launcher" "$wt_sha" typecheck "$tmp/wt" api/src/a.ts >/dev/null 2>&1; then
   fail "a replayed launch was not refused"
 fi
-
-# Invalid inputs are refused.
-refuse deadbeef typecheck "$tmp/wt"
-refuse "$wt_sha" bogus "$tmp/wt"
-refuse "$wt_sha" typecheck "$tmp/no-such-dir"
-refuse "$sha" typecheck "$tmp/repo"   # right SHA, wrong branch (not agent/*main-health*)
-touch "$tmp/wt/dirty"
-refuse "$wt_sha" typecheck "$tmp/wt"   # dirty worktree
 
 [[ $(wc -l < "$tmp/launcher-calls") == 1 ]] || fail "launched more than one worker"
 printf '{"base":"%s","status":"AUTO_FIXING","kind":"docs","owner":"repair","updatedAt":%s}\n' "$wt_sha" "$(date +%s000)" > "$tmp/state/gitguardex/main-health/$wt_sha.json"
