@@ -32,12 +32,13 @@ if path.startswith("/api/change-shows/"):
     path = path[len("/api/change-shows/"):]
     if verb == "get":
         assert path == "inbox", path
-        print(json.dumps({"items": [s for s in shows if s["message"]["state"] == "new"][int(rest[1].split("=")[1]):][:2]})); sys.exit()
+        print(json.dumps({"items": [s for s in shows if s["message"]["state"] == "new" or is_on("day-old") and s["message"]["state"] == "taken"][int(rest[1].split("=")[1]):][:2]})); sys.exit()
     assert verb == "post" and rest[0] == "--yes" and rest[1] == "--data", rest
     body = json.load(open(rest[2][1:]))
     _, ident, what = path.split("/")
     said = next(s["message"] for s in shows if s["message"]["id"] == int(ident))
     if is_on("rival"): said["state"] = "taken"; json.dump(shows, open(fake + "/changes.json", "w"))
+    if is_on("day-old") and what == "take": said["state"] = "new"
     if said["state"] != {"take": "new", "finish": "taken"}[what]: refuse(409, "conflict")
     if is_on("lost-before"): refuse(503, "down")
     said["state"] = "taken" if what == "take" else body["state"]
@@ -96,8 +97,11 @@ PY
 }
 export W CUE_MSG_BOX=box-of-another
 # The window: a process with the session note of Claude Code. Its mailbox has another ID, as in the real cue.
-mkdir -p "$tmp/config/sessions"; CLAUDE_CONFIG_DIR="$tmp/config" sleep 600 & window=$!; pids+=("$window"); echo "$window" > "$tmp/pid-$W"
-python3 -c 'import json,sys; p=sys.argv[1]; json.dump({"pid": int(p), "sessionId": sys.argv[2], "procStart": open(f"/proc/{p}/stat").read().rsplit(")",1)[1].split()[19]}, open(sys.argv[3], "w"))' "$window" "$W" "$tmp/config/sessions/$window.json"
+window() { # SESSION
+  mkdir -p "$tmp/config/sessions"; CLAUDE_CONFIG_DIR="$tmp/config" sleep 600 & window=$!; pids+=("$window"); echo "$window" > "$tmp/pid-$1"
+  python3 -c 'import json,sys; p=sys.argv[1]; json.dump({"pid": int(p), "sessionId": sys.argv[2], "procStart": open(f"/proc/{p}/stat").read().rsplit(")",1)[1].split()[19]}, open(sys.argv[3], "w"))' "$window" "$1" "$tmp/config/sessions/$window.json"
+}
+W2=bbbbbbbb-2222-4222-8222-222222222222; window "$W2"; window "$W"
 ask() { python3 - "$tmp/server.json" "$@" <<'PY'
 import json, os, sys
 f, key, ident, text, part = (sys.argv[1:] + [""])[:5]
@@ -297,6 +301,11 @@ cfresh; change 71 'x'; touch "$tmp/lost-before"; listen; until_true "tried" grep
 cfresh; change 71 'x'; touch "$tmp/crash"; listen; until_true "arrived" boxed 1; until_true "killed" gone "$listener"; rm "$tmp/crash"
 listen; until_true "noted" grep -q '"sent"' "$asks"/v*.json; boxed 1 && [[ $(sort -u "$tmp/sends" | wc -l) == 1 ]] || fail "change twice after a crash"
 cfresh; change 71 'x'; touch "$tmp/rival"; listen; until_true "rival" grep -q '^post' "$tmp/haszno.log"; sleep 0.8; rm "$tmp/rival"; boxed 0 && [[ -z $(ls "$asks" | grep '^v') ]] || fail "delivered what another one took"
+# Taken a day ago by a window that is gone, without a note here: Haszno gives it out again.
+cfresh; change 71 'x'; sed -i 's/"state": "new"/"state": "taken"/' "$tmp/changes.json"; touch "$tmp/day-old"; listen; until_true "taken a day ago" boxed 1; rm "$tmp/day-old"
+# The window that has it is open: not again. It is closed, and another one made the same link: that one gets it.
+cfresh; change 71 'x'; listen; until_true "first window" boxed 1; link "$W2"; touch "$tmp/day-old"; printf '%s\n' "$W" "$W2" > "$tmp/windows"; sleep 1.2; boxed 1 || fail "twice while its window is open"
+echo "$W2" > "$tmp/windows"; until_true "the other window" grep -qr "box-of-$W2" "$tmp/box"; rm "$tmp/day-old"; echo "$W" > "$tmp/windows"
 echo "ok: lost answers and crashes of changes"
 
 # `status` starts the listener for a young link alone; not for an old one, and not while off.

@@ -289,7 +289,7 @@ def post(path, body):
 
 
 def inbox(known):
-    """The new messages about links of this computer, each with its sessions. An older Haszno has no inbox: nothing."""
+    """The messages about links of this computer that can be taken (`taken`: its window was lost a day ago), each with its sessions. An older Haszno has no inbox: nothing."""
     found, seen = [], 0
     for _ in range(20 if known else 0):
         answer, said = G.haszno("get", CHANGES + "inbox", "--query", f"offset={seen}")
@@ -306,7 +306,7 @@ def inbox(known):
             if not isinstance(said_, dict) or not isinstance(show_, dict):
                 continue
             key = show_of(show_.get("url"))
-            if (key in known and said_.get("state") == "new" and type(said_.get("id")) is int and said_["id"] > 0
+            if (key in known and said_.get("state") in ("new", "taken") and type(said_.get("id")) is int and said_["id"] > 0
                     and isinstance(said_.get("body"), str)):
                 found.append((item, known[key]))
     return found
@@ -420,7 +420,7 @@ def deliver(j, windows):
     try:
         done = cue("send", j["session"], "--from", "haszno", text=message(j), FCC_CUE_BIN=os.path.join(HERE, "fcc-asks"),
                    FCC_ASKS_CUE=os.environ.get("FCC_CUE_BIN") or "cue",
-                   FCC_ASKS_MESSAGE=str(uuid.uuid5(uuid.NAMESPACE_URL, f"freeswarm:change:{j['id']}" if j.get("kind") == "change"
+                   FCC_ASKS_MESSAGE=str(uuid.uuid5(uuid.NAMESPACE_URL, f"freeswarm:change:{j['id']}:{j['session']}" if j.get("kind") == "change"
                                                    else f"freeswarm:ask:{j['key']}:{j['id']}")))
         # `waiting`: it lies in the mailbox, which goes when the window closes. Sent again until the window has it.
         there = done.returncode == 0 and done.stdout.startswith("delivered")
@@ -481,16 +481,20 @@ def look():
         trouble = error
     changes, turn, refused = [], time.monotonic() >= INBOX["next"], None
     try:
-        changes = [(i, s) for i, s in (inbox(links()) if turn else []) if not os.path.exists(path_of(change_ref(i["message"]["id"])))]
+        for item, sessions in inbox(links()) if turn else []:
+            held = read_json(path_of(change_ref(item["message"]["id"])))
+            if not held or item["message"]["state"] == "taken":
+                changes.append((item, sessions, held.get("session")))
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         refused = error
     windows = open_windows() if aside or new or changes else set()
-    for item, sessions in changes:
+    for item, sessions, holder in changes:
         try:
             session = next((s for s in sessions if s in windows), None)
-            if session:   # a closed window: it stays `new`
+            # No open window: it stays in Haszno. The window that has it is open: it still works on it. Closed: another one gets it.
+            if session and holder not in windows:
                 j = new_change(item, session)
-                if not os.path.exists(path_of(j["ref"])) and take_change(j):
+                if take_change(j):
                     deliver(j, windows)
         except (ValueError, OSError, subprocess.SubprocessError) as error:
             refused = error
