@@ -132,7 +132,7 @@ for w in three four; do
 done
 if FCC_SESSION_ID=other "$bin/fcc-worker" gather --codex "${ids[@]}" --no-pr; then exit 1; fi
 patch=$FCC_WORKER_DIR/.codex/${ids[0]}/patch
-if flock -s "$FCC_WORKER_DIR" "$bin/fcc-worker" clean --days 0; then exit 1; fi
+if flock -s "$FCC_WORKER_DIR/.cleanup.lock" "$bin/fcc-worker" clean --days 0; then exit 1; fi
 [[ -f $patch && -f $FCC_WORKER_DIR/${ids[0]}/collection ]]
 mv "$patch" "$tmp/saved"
 sed 's/changed/altered/g' "$tmp/saved" > "$patch"
@@ -158,12 +158,10 @@ if [[ $PWD == */discussion/* ]]; then
   echo '{"type":"item.completed","item":{"type":"command_execution","command":"git ls-files","status":"completed","exit_code":0}}'
   result="contract-$name"
 elif [[ $* == *"-s read-only"* ]]; then
-  python3 - <<'PY'
-import json, subprocess
-cmd = ("env LC_ALL=C GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 "
-       "GIT_CONFIG_COUNT=0 git -c core.hooksPath=/dev/null -c core.fsmonitor=false "
-       "diff --cached --no-ext-diff --no-textconv")
-diff = subprocess.check_output(cmd.split(), text=True)
+  python3 - "$prompt" <<'PY'
+import json, subprocess, shlex, sys
+cmd = sys.argv[1].split("without pipes: ", 1)[1].splitlines()[0]
+diff = subprocess.check_output(shlex.split(cmd), text=True)
 assert "diff --git" in diff
 print(json.dumps(dict(type="item.completed", item=dict(type="command_execution", command=cmd,
     status="completed", exit_code=0, aggregated_output=diff))))
@@ -180,6 +178,7 @@ else
   if [[ $PWD == */retry/* ]]; then [[ $prompt == *'missing contract'* ]]; fi
   result=contract-v2
   echo "$PWD" > "$name.txt"
+  if [[ $name == web ]]; then printf 'extra\351\r\n' >> "$name.txt"; fi
   printf '{"type":"item.completed","item":{"type":"file_change","changes":[{"path":"%s.txt"}]}}\n' "$name"
 fi
 printf '{"type":"item.completed","item":{"type":"agent_message","text":"%s"}}\n' "$result"

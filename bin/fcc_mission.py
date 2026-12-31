@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -213,7 +214,7 @@ def run_wave(folder, state, wave, notes, repair):
                 subprocess.run([*cmd, "update-ref", "--no-deref", "HEAD", state["head"]], env=isolated, check=True)
                 subprocess.run([*cmd, "read-tree", "HEAD"], env=isolated, check=True)
                 subprocess.run([*cmd, "apply", "--cached", "--whitespace=nowarn", "-"], env=isolated, input=patch, check=True)
-                diff = subprocess.check_output(quality.REVIEW_DIFF.split(), cwd=tree)
+                diff = subprocess.check_output(shlex.split(quality.REVIEW_DIFF), cwd=tree)
                 if not diff or re.search(rb"^Binary files .* differ$", diff, re.M):
                     raise ValueError("review requires a nonempty text diff")
                 expected[name] = hashlib.sha256(diff).digest()

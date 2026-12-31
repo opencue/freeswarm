@@ -2,6 +2,7 @@
 """Pure routing and evidence boundaries for independent flow reviews."""
 import json
 import re
+import shlex
 
 
 def identity(meta):
@@ -113,7 +114,13 @@ def verified_note(answer):
     return "" if needs_review(note) or re.search(r"\b(BLOCKED|REPAIR)\b", note) else note
 
 
-REVIEW_DIFF = ("env LC_ALL=C GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 "
+# Preserve line endings and arbitrary text bytes through JSON and universal
+# newline conversion. Escape literal backslashes before introducing escapes.
+_DISPLAY = (r'import subprocess,sys; data=subprocess.check_output(sys.argv[1:]); '
+            r'sys.stdout.buffer.write(data.replace(b"\\",b"\\\\").replace(b"\r",b"\\r")'
+            r'.decode("utf8","backslashreplace").encode("utf8"))')
+REVIEW_DIFF = (f"python3 -I -c {shlex.quote(_DISPLAY)} "
+               "env LC_ALL=C GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 "
                "GIT_CONFIG_COUNT=0 git -c core.hooksPath=/dev/null -c core.fsmonitor=false "
                "diff --cached --no-ext-diff --no-textconv")
 
