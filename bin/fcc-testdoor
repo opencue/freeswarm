@@ -71,7 +71,7 @@ def request(args):
     put(key + '.req', data)
     began = start = time.monotonic()
     # The time in the line does not count. A fresh request file says that somebody still waits for it.
-    while time.monotonic() - start < int(secs) + 1200:
+    while time.monotonic() - start < int(secs) + 2700:
         try:
             os.utime(key + '.req', dir_fd=door)
             start = time.monotonic()
@@ -162,8 +162,8 @@ def snapshot(index):
     # Without its filter a file goes up as it lies here: git-crypt in plain text, LFS in full.
     changed = git('diff-tree', '-r', '-z', '--no-renames', '--name-only', '--diff-filter=d', parent, tree)
     top = git('rev-parse', '--show-toplevel')
-    # The rules of the parent count too: a rule taken out here has protected the file until now.
-    for source in ([], ['--source=' + parent.decode()]):
+    # Earlier rules count too, on GitHub, in HEAD and in the index: one taken out here has protected the file until now.
+    for source in ([], ['--cached'], ['--source=' + head.decode()], ['--source=' + parent.decode()]):
         attrs = subprocess.run(['git', '-C', top, 'check-attr', *source, '-z', '--stdin', 'filter'], input=changed,
                                stdout=subprocess.PIPE, timeout=60)
         if attrs.returncode:
@@ -178,7 +178,7 @@ def snapshot(index):
         if SECRET.fullmatch(name) and name != b'.env.example':
             raise ValueError('refusing possible secret ' + os.fsdecode(path))
     return git('-c', 'user.name=fcc-worker', '-c', 'user.email=fcc@localhost',
-               'commit-tree', tree, '-p', parent, '-m', 'Temporary cloud test').decode()
+               'commit-tree', tree, '-p', parent, '-m', 'Temporary cloud test [skip ci]').decode()
 
 
 def cloud(secs, command):
@@ -211,16 +211,16 @@ def cloud(secs, command):
     where = subprocess.check_output(['git', 'rev-parse', '--path-format=absolute', '--git-common-dir'], timeout=10)
     RECORDS.mkdir(mode=0o700, exist_ok=True)
     record = RECORDS / ref.rsplit('-', 1)[1]
-    record.write_text('\n'.join([os.fsdecode(where[:-1]), ref, sha, str(os.getpid())]))
+    record.write_text('\n'.join([os.fsdecode(where[:-1]), ref, sha, str(os.getpid()), urls[0]]))
     try:
-        subprocess.run(['git', *PUSH, '--force-with-lease=' + ref + ':', 'origin', sha + ':' + ref],
+        subprocess.run(['git', *PUSH, '--force-with-lease=' + ref + ':', urls[0], sha + ':' + ref],
                        timeout=60, check=True)
         if ended():
             raise ValueError('attempt ended')
         args = ['bash', os.environ['FCC_BIN_DIR'] + '/fcc-cloud', 'test', '-s', sha, '-t', secs, command]
         with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               start_new_session=True) as proc:
-            deadline = time.monotonic() + int(secs) + 480
+            deadline = time.monotonic() + int(secs) + 1800   # fcc-cloud tries up to four machines, each may start slowly
             while not ended() and time.monotonic() < deadline:
                 try:
                     output, notes = proc.communicate(timeout=.25)
@@ -243,11 +243,11 @@ def remove(record):
     """Delete the branch of a record. The record stays until the branch is known to be gone."""
     ref = record.name
     try:
-        where, ref, sha, _ = record.read_text().split('\n')
+        where, ref, sha, _, url = record.read_text().split('\n')
         git = ['git', '--git-dir=' + where]
-        gone = subprocess.run([*git, *PUSH, '--force-with-lease=' + ref + ':' + sha, 'origin', ':' + ref], timeout=30).returncode == 0
+        gone = subprocess.run([*git, *PUSH, '--force-with-lease=' + ref + ':' + sha, url, ':' + ref], timeout=30).returncode == 0
         # The push may have landed even if its acknowledgement was lost, or never have.
-        if gone or not subprocess.check_output([*git, 'ls-remote', 'origin', ref], timeout=15):
+        if gone or not subprocess.check_output([*git, 'ls-remote', url, ref], timeout=15):
             record.unlink()
     except FileNotFoundError:
         pass  # another helper has done it

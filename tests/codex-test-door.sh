@@ -69,7 +69,7 @@ set -eu
 git ls-remote origin 'refs/heads/fcc-cloud/door-*' | grep -q "^$3" || exit 92
 [[ $(git show "$3:tracked") == changed && $(git show "$3:new file") == new ]] || exit 93
 [[ $(git rev-parse "$3:mod") == 2222222222222222222222222222222222222222 ]] || exit 95
-[[ $(git rev-parse "$3^") == "$(cat "$HOME/pushed")" ]] || exit 97
+[[ $(git rev-parse "$3^") == "$(cat "$HOME/pushed")" && $(git log -1 --format=%s "$3") == *"[skip ci]" ]] || exit 97
 ! git cat-file -e "$3:.env" 2>/dev/null || exit 99
 [[ $(git show "$3:ignored-but-tracked") == forced ]] || exit 98
 if git cat-file -e "$3:ignored" 2>/dev/null; then exit 94; fi
@@ -197,7 +197,11 @@ git --git-dir="$tmp/origin" config receive.denyDeletes true
 left=$( (attempt left claude Write part) 2>&1 ) && fail "the branch should be left"
 [[ $left == *'branch left behind'* && -n $(doors) ]] || fail "leftover: $left"
 git --git-dir="$tmp/origin" config receive.denyDeletes false
+git init -q --bare "$tmp/moved"
+git remote set-url origin "$tmp/moved"   # the branch is deleted where it was pushed to
+git push -q origin "$pushed:refs/heads/main"
 attempt swept claude Write part
+git remote set-url origin "$tmp/origin"
 [[ -z $(doors) && -z $(ls "$ROOT/.testdoor") ]] || fail "leftover not swept"
 echo "ok: a branch that could not be deleted is deleted later"
 # A tracked .env with a real password in it.
