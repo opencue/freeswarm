@@ -59,6 +59,14 @@ git -C "$tmp/one" update-index --skip-worktree one.txt
 row one one.txt > "$tmp/tasks"
 if "$bin/codex-free-swarm" --codex --collect "$tmp/tasks"; then exit 1; fi
 git -C "$tmp/one" update-index --no-skip-worktree one.txt
+git -C "$tmp/one" update-index --assume-unchanged one.txt
+if "$bin/codex-free-swarm" --codex --collect "$tmp/tasks"; then exit 1; fi
+git -C "$tmp/one" update-index --no-assume-unchanged one.txt
+echo 'one.txt filter=custom' > .git/info/attributes
+if "$bin/codex-free-swarm" --codex --collect "$tmp/tasks"; then exit 1; fi
+[[ $(cat "$tmp/one/one.txt") == changed && -z $(ls -A "$FCC_WORKER_DIR/.codex") ]]
+rm .git/info/attributes
+echo original > "$tmp/one/one.txt"
 row one one.txt > "$tmp/tasks"
 row two two.txt >> "$tmp/tasks"
 "$bin/codex-free-swarm" --codex --gather "$tmp/tasks" > "$tmp/out"
@@ -82,6 +90,12 @@ for w in three four; do
   echo later > "$tmp/$w/$w.txt"
 done
 if FCC_SESSION_ID=other "$bin/fcc-worker" gather --codex "${ids[@]}" --no-pr; then exit 1; fi
+patch=$FCC_WORKER_DIR/.codex/${ids[0]}/patch
+mv "$patch" "$tmp/saved"
+echo invalid > "$patch"
+if "$bin/fcc-worker" gather --codex "${ids[1]}" "${ids[0]}" --no-pr -b swarm/incomplete; then exit 1; fi
+if git show-ref --verify --quiet refs/heads/swarm/incomplete; then exit 1; fi
+mv "$tmp/saved" "$patch"
 "$bin/fcc-worker" gather --codex "${ids[1]}" "${ids[0]}" --no-pr -b swarm/local
 [[ $(git log -2 --format=%s swarm/local) == $'three\nfour' && $(git show swarm/local:three.txt) == changed ]]
 [[ $(grep -cx create "$tmp/argv") == 1 && -z $(git ls-remote origin refs/heads/swarm/local) ]]

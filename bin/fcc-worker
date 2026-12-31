@@ -3916,6 +3916,7 @@ cmd_swarm() {
       gather_base=$(git config --get "branch.$gather_base.guardexBase") || die "missing guardexBase"
     fi
     git check-ref-format "refs/heads/$gather_base" || die "invalid base"
+    . "${worker_path%/*}/fcc-apart"
     local -A used_dirs=() used_files=()
     for i in "${!dirs[@]}"; do
       [[ ${access[$i]} != read ]] || continue
@@ -3925,9 +3926,8 @@ cmd_swarm() {
          $(git -C "$d" rev-parse --path-format=absolute --git-common-dir) == "$gather_common" &&
          $(git -C "$d" rev-parse HEAD) == "$gather_head" ]] || die "use separate worktrees of this HEAD"
       used_dirs[$d]=1
-      local dirty flags
-      flags=$(git -C "$d" ls-files -v | cut -c1 | sort -u) || die "cannot inspect index"
-      [[ $flags != *[Ss]* ]] || die "sparse worktree: $d"
+      local dirty
+      check_codex_index "$d"
       dirty=$(git -C "$d" status --porcelain --untracked-files=normal) || die "cannot inspect $d"
       [[ -z $dirty ]] || die "dirty worktree: $d"
       while IFS= read -r line; do
@@ -4120,7 +4120,6 @@ ${tasks[$i]}"
     local wave
     wave=$(mktemp -d "$ROOT/.codex/.wave.XXXXXXXX")
     trap 'rm -rf -- "$wave"' EXIT
-    . "${worker_path%/*}/fcc-apart"
     for i in "${gather_rows[@]}"; do
       id=${ids[$i]}
       snapshot_codex "$id" "${names[$i]}" "${dirs[$i]}" "${owns_record[$i]}"

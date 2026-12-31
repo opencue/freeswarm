@@ -27,6 +27,12 @@ own() {
     GIT_AUTHOR_NAME="$me" GIT_AUTHOR_EMAIL="$mail" GIT_COMMITTER_NAME="$me" GIT_COMMITTER_EMAIL="$mail" \
     git -C "$apart" -c core.hooksPath=/dev/null -c core.attributesFile=/dev/null "$@" 9>&-
 }
+check_codex_index() {
+  local flags
+  flags=$(git -C "$1" ls-files -v | cut -c1 | sort -u) || die "cannot inspect index"
+  [[ $flags != *[S[:lower:]]* ]] || die "sparse or assume-unchanged worktree: $1"
+  git -C "$1" diff --cached --quiet --no-ext-diff "$gather_head" -- || die "unexpected staged changes: $1"
+}
 # Called in a subshell by the coordinator after the whole Codex wave succeeds.
 # Stage in a throwaway index, never in the writer's or coordinator's checkout.
 snapshot_codex() {
@@ -37,6 +43,7 @@ snapshot_codex() {
   local tmp=$wave/$id
   mkdir "$tmp"
   [[ $(git -C "$dir" rev-parse HEAD) == "$gather_head" ]] || die "worker changed HEAD: $id"
+  check_codex_index "$dir"
   while IFS= read -r path; do
     [[ $path != owns=* ]] || allowed[${path#owns=}]=1
   done <<< "$claims"
@@ -46,15 +53,23 @@ snapshot_codex() {
   git -C "$dir" ls-files --others --exclude-standard -z >> "$tmp/files"
   while IFS= read -r -d '' path; do
     [[ -n ${allowed[$path]:-} ]] || die "$id changed a file outside OWNS: $path"
-    [[ ! -d $dir/$path && ! -L $dir/$path ]] || die "not a regular file: $path"
+    [[ ! -L $dir/$path && ( ! -e $dir/$path || -f $dir/$path ) ]] || die "not a regular file: $path"
     changed+=("$path")
   done < "$tmp/files"
   [[ -s $tmp/files ]] || die "no changes: $id"
+  # The isolated repository cannot run the writer's clean filters (e.g. LFS).
+  local attr value
+  git -C "$dir" check-attr --cached -z filter -- "${changed[@]}" > "$tmp/attrs"
+  git -C "$dir" check-attr -z filter -- "${changed[@]}" >> "$tmp/attrs"
+  while IFS= read -r -d '' path && IFS= read -r -d '' attr && IFS= read -r -d '' value; do
+    [[ $value == unspecified || $value == unset ]] || die "unsupported Git filter: $path"
+  done < "$tmp/attrs"
   isolate "$tmp/git" || die "cannot isolate $id"
   own read-tree "$gather_head"
-  own --work-tree="$dir" --literal-pathspecs add -f -A -- "${changed[@]}"
+  own --work-tree="$dir" --literal-pathspecs add -A -- "${changed[@]}"
   mkdir "$tmp/record"
   own diff --cached --binary --full-index --no-renames "$gather_head" > "$tmp/record/patch"
+  [[ -s $tmp/record/patch ]] || die "empty snapshot: $id"
   printf 'name=%s\naccess=write\nsession=%s\nbase=%s\nhead=%s\nrepo=%s\ncommon=%s\n' \
     "$name" "$gather_session" "$gather_base" "$gather_head" "$(repo_of "$gather_url")" "$gather_common" > "$tmp/record/job"
   echo done > "$tmp/record/state"
