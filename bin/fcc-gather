@@ -52,6 +52,12 @@ top=$(git rev-parse --show-toplevel 2>/dev/null) || die "run it in a clone or wo
 for var in $(git rev-parse --local-env-vars); do [[ $var == GIT_CONFIG_* ]] || unset "$var"; done
 cd "$top" && [[ $(git rev-parse --show-toplevel 2>/dev/null) == "$top" ]] || die "run it in a clone or worktree of the repository"
 url=$(git remote get-url origin 2>/dev/null) || die "no origin in $PWD"
+if (( codex )); then
+  # Recovery commands are stored on disk. Never embed credentials in them.
+  [[ $url =~ ^(https://|ssh://git@|git@|/)[a-zA-Z0-9._:/-]+$ ]] || die "use a credential-free HTTPS, Git SSH or absolute origin"
+  pinned=$(printf '%s\n%s\n' "$url" "$url" | sha256sum | cut -d' ' -f1)
+  [[ $pinned == "$(origin_key)" ]] || die "origin changed during collection"
+fi
 repo=$(repo_of "$url")
 mkdir -p "$ROOT" && exec 9>> "$ROOT/.gather.lock" || die "no lock in $ROOT" 1
 flock -w 120 9 || die "another gather is still at work, try again" 75  # two at once take no job twice
@@ -67,7 +73,7 @@ for target in "${targets[@]}"; do
     [[ $target =~ $ID && -f $ROOT/$target/job ]] || die "give a collected Codex job id: $target"
     [[ ! -L $ROOT/$target && -f $W/$target/collection ]] || die "missing worker provenance"
     receipt=$(snapshot_key "$ROOT/$target") || die "cannot inspect snapshot"
-    [[ $(cat "$W/$target/collection") == "$receipt"$'\n'"origin=$(origin_key)" ]] || die "snapshot or origin changed: $target"
+    [[ $(cat "$W/$target/collection") == "$receipt"$'\n'"origin=$pinned" ]] || die "snapshot or origin changed: $target"
     claims=$(sed -n 's/^owns=//p' "$ROOT/$target/job") || die "cannot load ownership"
     [[ -n $claims ]] || die "snapshot has no ownership: $target"
     while IFS= read -r path; do
@@ -194,10 +200,10 @@ else
 fi
 if (( codex )); then
   # FETCH_HEAD belongs to the checkout, not to this publication.
-  advertised=$(git ls-remote --refs --exit-code origin "refs/heads/$def") || die "cannot resolve origin/$def"
+  advertised=$(git ls-remote --refs --exit-code "$url" "refs/heads/$def") || die "cannot resolve origin/$def"
   base=${advertised%%$'\t'*}
   [[ $base =~ ^[a-f0-9]{40}([a-f0-9]{24})?$ && $advertised == "$base"$'\t'"refs/heads/$def" ]] || die "unexpected origin ref"
-  git fetch -q --no-tags --no-write-fetch-head --recurse-submodules=no origin "$base" 9>&- || die "cannot fetch origin/$def" 1
+  git fetch -q --no-tags --no-write-fetch-head --recurse-submodules=no "$url" "$base" 9>&- || die "cannot fetch origin/$def" 1
 else
   [[ -n $def ]] && git fetch -q --no-tags --recurse-submodules=no origin "refs/heads/$def" 9>&- && base=$(git rev-parse FETCH_HEAD) || die "the default branch of origin could not be fetched" 1
 fi
@@ -315,19 +321,28 @@ create=(gh --repo "$repo" pr create --head "$branch" --base "$def" --title "$tit
 free   # again: it may have appeared meanwhile
 again=$(printf '%q ' "${create[@]}")
 lease=()
+destination=origin
 source_ref=refs/heads/$branch
 push="git push --no-follow-tags --recurse-submodules=no origin $(printf '%q' "$branch")"
 if (( codex )); then
   lease=("--force-with-lease=refs/heads/$branch:")
   source_ref=$tip
-  push=$(printf '%q ' git push --no-follow-tags --recurse-submodules=no "${lease[@]}" origin "$source_ref:refs/heads/$branch")
+  destination=$url
+  push=$(printf '%q ' git push --no-follow-tags --recurse-submodules=no "${lease[@]}" "$destination" "$source_ref:refs/heads/$branch")
+  expected=$tip$'\t'refs/heads/$branch
+  again=$(printf 'test "$(git ls-remote --refs %q %q)" = %q && %s' "$destination" "refs/heads/$branch" "$expected" "$again")
+  [[ $pinned == "$(origin_key)" ]] || die "destination changed before push"
   [[ $(tail -1 "$W/${ids[0]}/collection") == "origin=$(origin_key)" ]] || die "origin changed before push"
 fi
 branch_here; mark "" "$push && $again"
 # From the user's own folder: a pre-push hook is then theirs, not one a job has changed.
-git push -q --no-follow-tags --recurse-submodules=no "${lease[@]}" origin "$source_ref:refs/heads/$branch" 9>&- ||
+git push -q --no-follow-tags --recurse-submodules=no "${lease[@]}" "$destination" "$source_ref:refs/heads/$branch" 9>&- ||
   die "the push failed. The branch $branch stays here; go on with: $push && $again" 1
 mark "" "$again"
+if (( codex )); then
+  [[ $(git ls-remote --refs "$destination" "refs/heads/$branch") == "$expected" ]] ||
+    die "publication head changed; inspect remote before continuing. Verified head required to go on with: $again" 1
+fi
 link=$("${create[@]}" 9>&-) || die "the branch $branch is pushed, but no pull request was opened; go on with: $again" 1
 link=$(grep -Eo 'https://[^[:space:]]+' <<< "$link" | tail -n 1)
 mark "$link"
