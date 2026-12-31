@@ -1790,10 +1790,9 @@ def main_health():
             data = json.loads(path.read_text())
             if data["base"] != path.stem or not 0 <= time.time() - data["updatedAt"] / 1000 < 7200:
                 continue
-            if data["updatedAt"] > latest:
-                latest, message = data["updatedAt"], ""
-                if data["status"] in ("AUTO_FIXING", "MAIN_BLOCKED", "RECHECK"):
-                    message = " · ".join([data["status"], path.stem[:8], clean(data["kind"], 24), clean(data["owner"], 36)])
+            if data["updatedAt"] > latest and data["status"] in ("AUTO_FIXING", "MAIN_BLOCKED", "RECHECK"):
+                message = " · ".join([data["status"], path.stem[:8], clean(data["kind"], 24), clean(data["owner"], 36)])
+                latest = data["updatedAt"]
     return message
 
 

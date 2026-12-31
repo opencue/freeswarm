@@ -16,6 +16,7 @@ launcher=$tmp/bin/fcc-main-health
 cp "$bin/fcc-main-health" "$launcher"
 cat > "$tmp/bin/fcc-worker" <<'STUB'
 #!/usr/bin/env bash
+[[ $6 == -d && -s $7/api/src/a.ts && ! -e $7/.git ]] || exit 1
 printf '%s\n' "$*" >> "$tmp/launcher-calls"
 echo "stub-id"
 STUB

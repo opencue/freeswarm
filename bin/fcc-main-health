@@ -51,9 +51,11 @@ if ! mkdir -m 700 -- "$claim" 2>/dev/null; then
   die "cannot create claim directory $claim"
 fi
 
-here=$(dirname "$(realpath -e -- "$0")")
-worker=$here/fcc-worker
-[[ -x $worker ]] || die "fcc-worker not found at $worker"
+mkdir "$claim/source"
+for file; do
+  mkdir -p "$claim/source/$(dirname "$file")"
+  git -C "$dir" show "$sha:$file" > "$claim/source/$file"
+done
 
 prompt="Propose the smallest fix to the shared $kind failure. Inspect only the reported source locations and necessary references. OWNS: $*. Do not edit outside those paths. If no path is provided or the cause cannot be established, report blocked. Do not edit tests, use a shell, run checks, commit, push or delegate. Return changed files and evidence."
 id=$("$worker" run -F off -k lean -d "$claim/source" -n main-health -a Read,Glob,Grep,Edit "$prompt") ||
