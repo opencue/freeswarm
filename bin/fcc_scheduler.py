@@ -117,16 +117,31 @@ def load():
             if not re.fullmatch(r"[1-9][0-9]*", job["id"]) or not previous < int(job["id"]) < saved["next"]:
                 raise Refused("invalid job id")
             previous = int(job["id"])
-            if job["state"] == "queued" and os.path.lexists(path.parent/"jobs"/job["id"]/"attempted"):
-                job["state"] = "ambiguous"
+            if not isinstance(job.get("key"), str) or not re.fullmatch(r"[a-f0-9]{64}", job["key"]):
+                raise Refused("invalid launch key")
+            marker = path.parent/"jobs"/job["id"]/"attempted"
+            if os.path.lexists(marker):
+                if read_file(marker) != job["key"].encode():
+                    raise Refused("launch key disagrees with worker evidence")
+                if job["state"] == "queued":
+                    job["state"] = "ambiguous"
+            elif job["state"] == "launched":
+                raise Refused("missing cloud launch marker")
         state.update(saved)
     # A rollback can also omit entire jobs. Do not issue a new ID for work
     # whose launch is no longer represented in the queue.
     jobs = path.parent/"jobs"
     if jobs.is_symlink():
         raise Refused("unsafe jobs directory")
+    known = {job["id"] for job in state["jobs"]}
+    retired = state.get("retired", [])
+    if not isinstance(retired, list) or any(
+        not isinstance(i, str) or not re.fullmatch(r"[1-9][0-9]*", i)
+        or int(i) >= state["next"] or i in known for i in retired
+    ):
+        raise Refused("invalid retention journal")
     if jobs.is_dir():
-        known = {job["id"] for job in state["jobs"]}
+        known.update(retired)
         for folder in jobs.iterdir():
             if folder.name.isdecimal() and folder.name not in known and os.path.lexists(folder/"attempted"):
                 raise Refused("queue missing launch evidence; recover state before submitting")
@@ -147,24 +162,37 @@ def locked(save=True):
 
 def store(state):
     done = [j for j in state["jobs"] if j["state"] in TERMINAL]
+    retired = state.setdefault("retired", [])
     for job in done[:-KEEP]:
         state["jobs"].remove(job)
+        retired.append(job["id"])
     state["history"] = state["history"][-HISTORY:]
     write_private(base()/"pilot"/"state.json", json.dumps(state).encode())
     # Never remove evidence before the new queue is durable or recurse into foreign content.
-    for job in done[:-KEEP]:
-        folder = base()/"pilot"/"jobs"/job["id"]
+    for ident in retired.copy():
+        folder = base()/"pilot"/"jobs"/ident
         if folder.is_symlink() or folder.parent.is_symlink():
+            continue
+        if not os.path.lexists(folder):
+            retired.remove(ident)
             continue
         with contextlib.suppress(OSError):
             for name in ("attempted", "brief", "manifest", "log", "receipt"):
                 (folder/name).unlink(missing_ok=True)
             folder.rmdir()
+            sync_dir(folder.parent)
+            retired.remove(ident)
+
+
+def current_state():
+    with locked(save=False) as state:
+        reconcile(state)
+        return state
 
 
 def snapshot():
     """Counters only: never prompts, paths or session names."""
-    state = load()
+    state = current_state()
     return dict(mode=state["mode"], paused=bool(state["paused"]),
                 queue=[{k: j[k] for k in ("id", "priority", "state", "kind")} for j in state["jobs"]],
                 history=state["history"][-HISTORY:])
@@ -545,8 +573,14 @@ def execute(ident, token):
         launcher = os.environ.get("FCC_PILOT_LAUNCHER") or str(HERE/"codex-free-swarm")
         try:
             # Independent of the mutable queue: restoring an old state must not replay a launch.
-            (folder/"attempted").touch(mode=0o600, exist_ok=False)
-            sync_dir(folder)
+            with locked(save=False) as state:
+                if not mine(state):
+                    return 1
+                with (folder/"attempted").open("xb") as marker:
+                    marker.write(job["key"].encode())
+                    marker.flush()
+                    os.fsync(marker.fileno())
+                sync_dir(folder)
             code = subprocess.run([launcher, "--cloud" if job["engine"] == "cloud" else "--lean",
                                    str(folder/"manifest")], cwd=job["dir"], env=env).returncode
         except FileExistsError:
@@ -582,11 +616,11 @@ def preview():
 
 def drain(wait, interval):
     children, last = [], time.monotonic()
-    failures = load().get("failures", 0)
+    failures = current_state().get("failures", 0)
     while True:
         started, why = dispatch()
         children = [c for c in children + started if c.poll() is None]
-        current = load()
+        current = current_state()
         jobs = current["jobs"]
         queued = [j for j in jobs if j["state"] == "queued"]
         busy = any(j["state"] in ACTIVE for j in jobs)
@@ -594,7 +628,7 @@ def drain(wait, interval):
         if not queued and not busy:
             print(f"drained; needs attention: {bad}")
             return 1 if bad else 0
-        if not busy and queued and (started or set(why.values()) == {"slots full"}):
+        if not busy and queued and (started or ("slots full" in why.values() and "supervisor unavailable" not in why.values())):
             # Capacity may have changed between the locked plan and this snapshot.
             continue
         if started or busy:
@@ -658,7 +692,7 @@ def main(argv=None):
             ident, new = submit(args.manifest, args.cloud, args.priority, args.kind)
             print(ident if new else f"{ident} (identical work is already pending)")
         elif args.command == "receipt":
-            job = next((j for j in load()["jobs"] if j["id"] == args.id and j["engine"] == "cloud"), None)
+            job = next((j for j in current_state()["jobs"] if j["id"] == args.id and j["engine"] == "cloud"), None)
             if not job:
                 raise Refused("unknown cloud submission")
             path = base()/"pilot"/"jobs"/job["id"]/"receipt"

@@ -92,8 +92,11 @@ def save(path, data):
             json.loads(old)
         except (ValueError, RecursionError):
             os.replace(path, f"{path}.corrupt")  # keep what could not be read
-    with tempfile.NamedTemporaryFile("w", dir=path.parent, prefix=".tmp-", delete=False) as temp:
-        json.dump(data, temp)
+    encoded = json.dumps(data).encode()
+    if len(encoded) > 1 << 22:
+        raise ValueError("insights store exceeds 4 MiB")
+    with tempfile.NamedTemporaryFile("wb", dir=path.parent, prefix=".tmp-", delete=False) as temp:
+        temp.write(encoded)
     os.replace(temp.name, path)
 
 
@@ -164,7 +167,7 @@ def memory_add(folder, kind, text, files=(), reviewed=False):
     text = text.strip()
     if kind not in MEMORY_TYPES or not text or len(text) > TEXT_MAX:
         raise ValueError(f"need a type of {MEMORY_TYPES} and 1..{TEXT_MAX} characters")
-    if SECRET.search(text) or '"type":' in text.replace(" ", ""):
+    if SECRET.search(text) or re.search(r'"type"\s*:', text):
         raise ValueError("refused: looks like a secret or a raw transcript")
     top, key, mark = repo_state(folder)
     named = {}
@@ -290,7 +293,8 @@ def local_row(folder):
 
 def cloud_row(path):
     if path.is_dir():
-        if not read(path / "job", 65536):
+        meta = pairs(read(path / "job", 65536))
+        if not meta:
             return None
         state = (read(path / "state", 32) or b"").decode(errors="replace").strip()
         at = mtime(path / "state")
@@ -300,7 +304,8 @@ def cloud_row(path):
             return None
         state, at = meta.get("state"), mtime(path)
     code = {"done": 0, "failed": 1, "stopped": 130}.get(state)
-    return ({"id": path.name, "kind": "task", "engine": "cloud", "code": code, "at": at,
+    kind = meta.get("kind", "")
+    return ({"id": path.name, "kind": kind if WORD.match(kind) else "task", "engine": "cloud", "code": code, "at": at,
              "duration_s": None, "peak_mib": None, "tokens": None, "accepted": None, "rework": False},
             digest("cloud", path.name))
 
