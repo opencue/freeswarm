@@ -18,8 +18,6 @@ import tempfile
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-
 MEMORY_TYPES = ("handoff", "map", "lesson")
 TEXT_MAX, ENTRIES_MAX, REPOS_MAX, LEDGER_MAX, HEAL_MAX = 2000, 50, 64, 2000, 50
 RECENT, STALL_S, OLD_S = 20, 900, 14 * 86400
@@ -377,6 +375,7 @@ def record(job, peak=None, tokens=None, accepted=None, duration=None, kind=None,
         keys = [k for k, r in known.items() if r["id"] == job]
         if keys:
             key = max(keys, key=lambda k: (k in disk, known[k].get("at") or 0))
+            data["jobs"].setdefault(key, known[key])
         elif kind and engine:
             key = digest("manual", job)
             data["jobs"][key] = {"id": job, "kind": kind, "engine": engine, "code": None, "at": time.time(),
@@ -452,7 +451,7 @@ def local_jobs():
 def health(now=None, stall=STALL_S):
     now = now or time.time()
     stalled, orphaned, streaks = [], [], {}
-    for folder in sorted(local_jobs(), key=lambda p: meta_of(p).get("started", "")):
+    for folder in sorted(local_jobs(), key=lambda p: mtime(p / "exit") or 0):
         meta, code, running = meta_of(folder), exit_code(folder), alive(folder)
         if code is None:
             if (folder / "queued").exists() and not (folder / "active").exists():
@@ -571,7 +570,7 @@ def parser():
     watch.add_argument("--stall", type=int, default=STALL_S, help="quiet seconds (default %(default)s)")
     save_point = sub.add_parser("checkpoint", help="save a handoff for a local worker")
     save_point.add_argument("id")
-    mend = sub.add_parser("heal", help="list, or with --apply remove, this tool's stale files")
+    mend = sub.add_parser("heal", allow_abbrev=False, help="list, or with --apply remove, this tool's stale files")
     mend.add_argument("--apply", action="store_true")
     return top
 

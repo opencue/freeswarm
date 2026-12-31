@@ -29,6 +29,7 @@ MODES = {"eco": (1, 1, 2048), "balanced": (3, 3, 0), "turbo": (6, 6, 0),
          "cloud-first": (1, 6, 0), "night": (2, 2, 0), "emergency": (0, 1, 0)}
 ACTIVE = ("launching", "running")
 PENDING = ("queued",) + ACTIVE + ("ambiguous",)
+TERMINAL = ("done", "failed", "launched", "stale")
 LIMIT, KEEP, HISTORY = 65536, 100, 240
 
 
@@ -55,13 +56,15 @@ def private(path):
     return path
 
 
-def read_file(path):
+def read_file(path, *, tail=False):
     """Bytes of a small regular file; no symlinks, devices or pipes."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, "rb") as source:
             if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
                 raise Refused("not a regular file")
+            if tail:
+                source.seek(max(0, os.fstat(source.fileno()).st_size - LIMIT))
             data = source.read(LIMIT + 1) or b""
     except OSError as error:
         raise Refused("cannot read file: " + (error.strerror or "error")) from None
@@ -95,8 +98,16 @@ def load():
             raise Refused("incomplete scheduler state")
         if type(saved["next"]) is not int or saved["next"] < 1:
             raise Refused("invalid next job id")
+        if (saved["mode"] not in MODES or type(saved["paused"]) is not bool
+                or not isinstance(saved["jobs"], list) or not isinstance(saved["served"], dict)
+                or not isinstance(saved["history"], list) or type(saved.get("failures", 0)) is not int):
+            raise Refused("invalid scheduler state")
         previous = 0
         for job in saved["jobs"]:
+            if (not isinstance(job, dict) or job.get("state") not in PENDING + TERMINAL
+                    or job.get("engine") not in ("free", "cloud") or not isinstance(job.get("id"), str)
+                    or type(job.get("priority")) is not int or not isinstance(job.get("sha"), dict)):
+                raise Refused("invalid job state")
             if not re.fullmatch(r"[1-9][0-9]*", job["id"]) or not previous < int(job["id"]) < saved["next"]:
                 raise Refused("invalid job id")
             previous = int(job["id"])
@@ -117,7 +128,7 @@ def locked(save=True):
 
 
 def store(state):
-    done = [j for j in state["jobs"] if j["state"] not in PENDING]
+    done = [j for j in state["jobs"] if j["state"] in TERMINAL]
     for job in done[:-KEEP]:
         state["jobs"].remove(job)
         shutil.rmtree(private(base()/"pilot"/"jobs")/job["id"], ignore_errors=True)
@@ -236,6 +247,8 @@ def submit(manifest, cloud=False, priority=0, label="task"):
             fields[4] = " @" + str(folder.resolve()/"brief")
         lines[facts["row"]] = "|".join(fields)
         data = "\n".join(lines).encode()
+        if len(data) > LIMIT:
+            raise Refused("expanded manifest too large")
         write_private(folder/"manifest", data)
         state["jobs"].append(dict(id=ident, state="queued", priority=clamp(priority), kind=label,
                                   engine=engine, key=key, session=session(), dir=facts["dir"], repo=repo,
@@ -518,6 +531,9 @@ def drain(wait, interval):
             bad = current.get("failures", 0) - failures + sum(j["state"] == "ambiguous" for j in jobs)
             print(f"drained; needs attention: {bad}")
             return 1 if bad else 0
+        if not busy and queued and (started or set(why.values()) == {"slots full"}):
+            # Capacity may have changed between the locked plan and this snapshot.
+            continue
         if started or busy:
             last = time.monotonic()
         never = queued and not busy and all(
@@ -535,6 +551,8 @@ def resolve(ident, outcome):
         if not job or job["state"] != "ambiguous":
             raise Refused("only an ambiguous job can be resolved")
         job["state"] = outcome
+        if outcome == "failed":
+            state["failures"] = state.get("failures", 0) + 1
 
 
 def main(argv=None):
@@ -580,7 +598,7 @@ def main(argv=None):
             job = next((j for j in load()["jobs"] if j["id"] == args.id and j["engine"] == "cloud"), None)
             if not job:
                 raise Refused("unknown cloud submission")
-            log = read_file(base()/"pilot"/"jobs"/job["id"]/"log")
+            log = read_file(base()/"pilot"/"jobs"/job["id"]/"log", tail=True)
             ids = re.findall(rb"(?m)^cloud(?::[a-z]+)?\s+\S+\s+(\d{4}-\d{6}-[\w.-]+)[ \t]*$", log)
             if len(ids) != 1:
                 raise Refused("no unique receipt yet; check fcc-worker status before retrying")
