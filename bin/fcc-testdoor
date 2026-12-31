@@ -66,8 +66,14 @@ def request(args):
     validate(data)
     key = secrets.token_hex(16)
     put(key + '.req', data)
-    start = time.monotonic()
-    while time.monotonic() - start < int(secs) + 600:
+    began = start = time.monotonic()
+    # The time in the line does not count. A fresh request file says that somebody still waits for it.
+    while time.monotonic() - start < int(secs) + 1200:
+        try:
+            os.utime(key + '.req', dir_fd=door)
+            start = time.monotonic()
+        except FileNotFoundError:
+            pass
         try:
             answer = read(key + '.out')
         except FileNotFoundError:
@@ -77,7 +83,7 @@ def request(args):
                 pass
             else:
                 fcntl.flock(door, fcntl.LOCK_UN)
-                if time.monotonic() - start > 2:
+                if time.monotonic() - began > 2:
                     break
             time.sleep(.1)
             continue
@@ -231,7 +237,7 @@ def serve():
                 finally:
                     os.unlink(name, dir_fd=door)
                 secs, command = validate(data)
-                if age > int(secs) + 600:
+                if age > 30:
                     continue  # its caller has given up
                 if count >= 20:
                     raise ValueError('20 tests per attempt')
