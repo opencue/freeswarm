@@ -143,7 +143,7 @@ print(json.dumps(dict(type="item.completed", item=dict(type="command_execution",
     status="completed", exit_code=0, aggregated_output=diff))))
 PY
   result=PASS
-  if [[ -f api.txt ]] && grep -q '/work/api' api.txt; then result='REPAIR: api.txt:1 missing contract'; fi
+  if git show :api.txt 2>/dev/null | grep -q '/work/api'; then result='REPAIR: api.txt:1 missing contract'; fi
   if [[ -f "$HOME/block" ]]; then result=BLOCKED; fi
 else
   [[ $* == *"-s workspace-write"* ]]

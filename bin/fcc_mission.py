@@ -124,10 +124,16 @@ def run_wave(folder, state, wave, notes, repair):
                 if hashlib.sha256(patch).hexdigest() != state["jobs"][name]["checksum"]:
                     raise ValueError("snapshot changed before review")
                 git("clone", "--shared", "--no-checkout", "--template=", "-q", state["repo"], str(tree))
-                git("-C", str(tree), "-c", "core.hooksPath=/dev/null", "checkout", "-q", "--detach", state["head"])
-                subprocess.run(["git", "-C", tree, "apply", "--index", "--whitespace=nowarn", "-"], input=patch, check=True)
-                diff = subprocess.check_output(["git", "-C", tree, "diff", "--cached", "--no-ext-diff", "--no-textconv"])
-                if not diff or b"Binary files " in diff:
+                # Only populate the index. Never materialize worker-supplied
+                # attributes or invoke checkout filters in the coordinator.
+                isolated = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+                                GIT_ATTR_NOSYSTEM="1")
+                cmd = ["git", "-C", tree, "-c", "core.hooksPath=/dev/null"]
+                subprocess.run([*cmd, "update-ref", "--no-deref", "HEAD", state["head"]], env=isolated, check=True)
+                subprocess.run([*cmd, "read-tree", "HEAD"], env=isolated, check=True)
+                subprocess.run([*cmd, "apply", "--cached", "--whitespace=nowarn", "-"], env=isolated, input=patch, check=True)
+                diff = subprocess.check_output([*cmd, "diff", "--cached", "--no-ext-diff", "--no-textconv"], env=isolated)
+                if not diff or re.search(rb"^Binary files .* differ$", diff, re.M):
                     raise ValueError("review requires a nonempty text diff")
                 expected[name] = hashlib.sha256(diff).digest()
                 checks.append((name, tree, quality.review_prompt(job["task"] + handoff(job, notes), staged=True)))
