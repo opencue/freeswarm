@@ -4613,7 +4613,7 @@ wake_asks() {
   local made=${XDG_STATE_HOME:-$HOME/.local/state}/claude-pages/done
   [[ -d $made && -n $(find "$made" -name '*.json' -mtime -7 -print -quit 2>/dev/null) ]] || return 0
   "$HELPERS/fcc-asks" wake < /dev/null > /dev/null 2>&1 &
-  disown
+  disown || true
 }
 
 case "${1:-}" in
