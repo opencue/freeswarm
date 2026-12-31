@@ -19,6 +19,7 @@ Reads the status-line JSON on stdin (session_id) and ~/.fcc/workers/<id>/
 messages and question are in ~/.fcc/workers/.cloud/<id>/.
 """
 import contextlib
+import fcntl
 import hashlib
 import math
 import json
@@ -1808,9 +1809,12 @@ def main_health_runs(folder, data):
     if data["status"] == "MAIN_BLOCKED":
         tail = owner.removeprefix("FCC ")
         return tail != owner and bool(re.fullmatch(r"[\w-]{8,24}", tail)) and any(alive(w) for w in ROOT.glob("*" + tail))
-    lock = (folder / "monitor.lock").stat()
-    held = rf"FLOCK .*:0*{lock.st_ino} "
-    return any(re.search(held, line) for line in Path("/proc/locks").read_text().splitlines())
+    with open(folder / "monitor.lock") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)   # given back at once by the close
+        except BlockingIOError:
+            return True
+    return False
 
 
 def main_health():
