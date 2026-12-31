@@ -133,8 +133,10 @@ set -eu
 prompt=$(cat)
 name=${PWD##*/}
 if [[ $* == *"-s read-only"* ]]; then
+  echo '{"type":"item.completed","item":{"type":"command_execution","command":"git diff --cached"}}'
   result=PASS
-  if [[ $name == api && $PWD == */work/* ]]; then result='REPAIR: api.txt:1 missing contract'; fi
+  if [[ -f api.txt ]] && grep -q '/work/api' api.txt; then result='REPAIR: api.txt:1 missing contract'; fi
+  if [[ -f "$HOME/block" ]]; then result=BLOCKED; fi
 else
   [[ $* == *"-s workspace-write"* ]]
   if [[ $name == web ]]; then [[ $prompt == *contract-v2* ]]; fi
@@ -165,4 +167,14 @@ topic=$(sed -n 's/^branch: //p' "$tmp/pub")
 if mission publish release; then exit 1; fi
 [[ $(grep -cx create "$tmp/argv") == 2 ]]
 mission status release | grep -q '/pull/42'
+touch "$tmp/block"
+if mission start blocked "$tmp/mission.json" --repair; then exit 1; fi
+mission status blocked > "$tmp/status"
+grep -q 'Mission: blocked' "$tmp/status"
+[[ ! -e $FCC_WORKER_DIR/.missions/blocked/work/web ]]
+if mission publish blocked; then exit 1; fi
+bad=$(sed -n 's/^  api: blocked id=\([^ ]*\).*/\1/p' "$tmp/status")
+[[ -n $bad ]]
+if "$bin/fcc-worker" gather --codex "$bad"; then exit 1; fi
+[[ $(grep -cx create "$tmp/argv") == 2 ]]
 echo 'ok: mission dependencies, repair, handoff, dashboard and one draft PR'

@@ -82,7 +82,7 @@ def plan(jobs, limit):
         after = job.get("after", [])
 
         if not _is_safe_name(name):
-            raise ValueError(f"unsafe job name: {name!r}")
+            raise ValueError("unsafe job name")
         if name in seen_names:
             raise ValueError(f"duplicate job name: {name!r}")
         seen_names.add(name)
@@ -95,8 +95,8 @@ def plan(jobs, limit):
         if not isinstance(files, list) or len(files) == 0:
             raise ValueError(f"job {name!r} files must be a non-empty list")
         for f in files:
-            if not _is_safe_path(f):
-                raise ValueError(f"unsafe file path: {f!r}")
+            if not _is_safe_path(f) or _SECRET.search(f):
+                raise ValueError("unsafe file path")
             if any(f == p or f.startswith(p+"/") or p.startswith(f+"/") for p in seen_files):
                 raise ValueError(f"overlapping file: {f!r}")
             seen_files.add(f)
@@ -105,7 +105,7 @@ def plan(jobs, limit):
             raise ValueError(f"job {name!r} after must be a list")
         for dep in after:
             if not isinstance(dep, str) or not _is_safe_name(dep):
-                raise ValueError(f"unsafe dependency name: {dep!r}")
+                raise ValueError("unsafe dependency name")
 
         job_map[name] = job
 
@@ -113,7 +113,7 @@ def plan(jobs, limit):
     for job in jobs:
         for dep in job.get("after", []):
             if dep not in seen_names:
-                raise ValueError(f"missing dependency: {dep!r}")
+                raise ValueError("missing dependency")
 
     positions = {name: i for i, name in enumerate(job_map)}
     graph = TopologicalSorter({name: row.get("after", []) for name, row in job_map.items()})

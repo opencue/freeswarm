@@ -3903,7 +3903,7 @@ cmd_swarm() {
   # Capture the leader's base and ownership before any writer runs. Never infer
   # the batch from a job name or from a worker's report.
   local gather_base gather_head gather_url gather_top gather_common gather_session
-  local -a gather_rows=() collected=()
+  local -a gather_rows=() collected=() ignored_before=()
   if [[ -n $collect ]]; then
     gather_session=$(session_id); [[ -n $gather_session ]] || die "collection needs a session"
     gather_top=$(git rev-parse --show-toplevel) || die "collection needs a repository"
@@ -3928,6 +3928,7 @@ cmd_swarm() {
       used_dirs[$d]=1
       local dirty
       check_codex_index "$d"
+      ignored_before[$i]=$(ignored_digest "$d") || die "cannot inspect ignored files"
       dirty=$(writer_git "$d" status --ignore-submodules=none --porcelain --untracked-files=normal) || die "cannot inspect $d"
       [[ -z $dirty ]] || die "dirty worktree: $d"
       while IFS= read -r line; do
@@ -4122,7 +4123,7 @@ ${tasks[$i]}"
     trap 'rm -rf -- "$wave"' EXIT
     for i in "${gather_rows[@]}"; do
       id=${ids[$i]}
-      snapshot_codex "$id" "${names[$i]}" "${dirs[$i]}" "${owns_record[$i]}"
+      snapshot_codex "$id" "${names[$i]}" "${dirs[$i]}" "${owns_record[$i]}" "${ignored_before[$i]}"
       collected+=("$id")
     done
     # One shared inode makes the wave visible only after every move succeeds.

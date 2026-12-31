@@ -27,6 +27,28 @@ own() {
     GIT_AUTHOR_NAME="$me" GIT_AUTHOR_EMAIL="$mail" GIT_COMMITTER_NAME="$me" GIT_COMMITTER_EMAIL="$mail" \
     git -C "$apart" -c core.hooksPath=/dev/null -c core.attributesFile=/dev/null "$@" 9>&-
 }
+ignored_digest() {
+  git -C "$1" ls-files -z --others --ignored --exclude-standard | python3 -I -c '
+import hashlib, os, stat, sys
+os.chdir(sys.argv[1])
+digest = hashlib.sha256()
+for path in sys.stdin.buffer.read().split(b"\0"):
+    if not path:
+        continue
+    info = os.lstat(path)
+    digest.update(path + b"\0" + str(info.st_mode).encode() + b"\0")
+    if stat.S_ISLNK(info.st_mode):
+        digest.update(hashlib.sha256(os.readlink(path)).digest())
+    elif stat.S_ISREG(info.st_mode):
+        content = hashlib.sha256()
+        with open(path, "rb") as stream:
+            for block in iter(lambda: stream.read(1024*1024), b""):
+                content.update(block)
+        digest.update(content.digest())
+    else:
+        sys.exit("unsupported ignored entry")
+print(digest.hexdigest())' "$1"
+}
 check_codex_index() {
   local flags
   # Never recurse into another repository with its own executable drivers.
@@ -60,6 +82,9 @@ snapshot_codex() {
   mkdir "$tmp"
   [[ $(git -C "$dir" rev-parse HEAD) == "$gather_head" ]] || die "worker changed HEAD: $id"
   check_codex_index "$dir"
+  local ignored
+  ignored=$(ignored_digest "$dir") || die "cannot inspect ignored files"
+  [[ $ignored == "$5" ]] || die "ignored files changed: $id"
   while IFS= read -r path; do
     [[ $path != owns=* ]] || allowed[${path#owns=}]=1
   done <<< "$claims"
@@ -100,5 +125,8 @@ snapshot_codex() {
   printf 'name=%s\naccess=write\nsession=%s\nbase=%s\nhead=%s\nrepo=%s\ncommon=%s\n' \
     "$name" "$gather_session" "$gather_base" "$gather_head" "$(repo_of "$gather_url")" "$gather_common" > "$tmp/record/job"
   echo done > "$tmp/record/state"
+  if [[ -n ${FCC_MISSION_ID:-} ]]; then
+    printf '%s\n' "$FCC_MISSION_ID" > "$tmp/record/mission"
+  fi
   printf 'Codex FCC: %s file(s)\n' "${#changed[@]}" > "$tmp/record/answer.md"
 }

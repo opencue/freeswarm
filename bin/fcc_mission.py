@@ -18,7 +18,7 @@ from fcc_notes import handoff, read_note
 from fcc_waves import plan
 
 ROOT = Path(os.getenv("FCC_WORKER_DIR") or Path(os.getenv("FCC_HOME") or Path.home()/".fcc")/"workers").resolve()
-SESSION = os.getenv("CODEX_THREAD_ID") or os.getenv("FCC_SESSION_ID")
+SESSION = os.getenv("FCC_SESSION_ID") or os.getenv("CLAUDE_CODE_SESSION_ID") or os.getenv("CODEX_THREAD_ID")
 ID = r"[0-9]{4}-[0-9]{6}-[a-zA-Z0-9_.-]+-[0-9]+"
 
 
@@ -86,8 +86,13 @@ def run_wave(folder, state, wave, notes, repair):
         save(folder, state)
         if not repair:
             return
-        checks = [(name, tree, quality.review_prompt(job["task"]))
-                  for (name, tree, _), job in zip(rows, pending)]
+        checks = []
+        for job, token in zip(pending, ids):
+            name = job["name"]
+            tree = folder/"review"/token
+            git("-c", "core.hooksPath=/dev/null", "worktree", "add", "-q", "--detach", str(tree), state["head"])
+            git("-C", str(tree), "apply", "--index", str(ROOT/".codex"/token/"patch"))
+            checks.append((name, tree, quality.review_prompt(job["task"], staged=True)))
         retry = []
         for job, token in zip(pending, batch(folder, checks, review=True)):
             name = job["name"]
@@ -143,8 +148,10 @@ def main():
     if not SESSION or not SESSION.isprintable() or "|" in str(folder) or not str(folder).isprintable():
         raise ValueError("need a Codex session and safe FCC worker directory")
     os.environ["FCC_SESSION_ID"] = SESSION
+    os.environ["CODEX_THREAD_ID"] = SESSION
     repo = git("rev-parse", "--path-format=absolute", "--git-common-dir")
     if args.action == "start":
+        os.environ["FCC_MISSION_ID"] = args.id
         folder.mkdir(parents=True, mode=0o700)
         state = dict(status="running", wave=0, head=git("rev-parse", "HEAD"), repo=repo, session=SESSION,
                      jobs={j["name"]: dict(status="queued") for wave in waves for j in wave})
@@ -172,8 +179,19 @@ def main():
         if state["status"] != "ready" or state["repo"] != repo or state["session"] != SESSION:
             raise ValueError("mission is not ready in this repository and session")
         ids = [item["id"] for item in state["jobs"].values()]
-        report = subprocess.check_output([BIN/"fcc-worker", "gather", "--codex", *ids], text=True)
+        state["status"] = "publishing"
+        save(folder, state)
+        log = folder/"publication.log"
+        with log.open("w") as out:
+            result = subprocess.run([BIN/"fcc-worker", "gather", "--codex", *ids],
+                                    env={**os.environ, "FCC_PUBLISH_MISSION": args.id},
+                                    stdout=out, stderr=subprocess.STDOUT)
+        report = log.read_text(errors="replace")
         print(report, end="")
+        if result.returncode:
+            state["status"] = "recovery"
+            save(folder, state)
+            raise ValueError(f"inspect publication progress before retrying: {log}")
         state.update(status="published", pr=report.split("pull request: ")[-1].strip())
         save(folder, state)
 

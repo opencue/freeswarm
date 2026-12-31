@@ -61,6 +61,18 @@ for target in "${targets[@]}"; do
   if (( codex )); then
     [[ $target =~ $ID && -f $ROOT/$target/job ]] || die "give a collected Codex job id: $target"
     [[ -s $ROOT/$target/ready ]] || die "incomplete collection: $target"
+    if [[ -f $ROOT/$target/mission ]]; then
+      mission=$(cat "$ROOT/$target/mission")
+      [[ $mission =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,47}$ && $mission == "${FCC_PUBLISH_MISSION:-}" ]] ||
+        die "use mission publish for mission snapshots"
+      python3 -I - "$W/.missions/$mission/state.json" "${targets[@]}" <<'PY' || die "unapproved mission snapshots"
+import json, sys
+with open(sys.argv[1]) as stream:
+    state = json.load(stream)
+if state["status"] != "publishing" or [job["id"] for job in state["jobs"].values()] != sys.argv[2:]:
+    sys.exit(1)
+PY
+    fi
     [[ -n $scope && $(get "$target" session) == "$scope" ]] || die "another session: $target"
     [[ $(get "$target" common) == "$(git rev-parse --path-format=absolute --git-common-dir)" &&
        $(get "$target" repo) == "$repo" ]] || die "another repository: $target"
