@@ -42,6 +42,7 @@ class Classify(unittest.TestCase):
 
     def test_quota_waits_for_reset_on_same_account(self):
         result = one(quota_exhausted=True, quota_reset_at=NOW + 600)
+        self.assertEqual(result["steps"][0], "confirm_previous_run_exited")
         self.assertEqual((result["action"], result["retry_after_seconds"]), ("wait", 600))
         self.assertIn("confirm_quota_restored_on_same_account", result["steps"])
         far = one(quota_exhausted=True, quota_reset_at=NOW + 10**7)

@@ -232,8 +232,10 @@ def reconcile(state):
     for job in jobs:
         hits = found[job["name"]]
         # A job that waits is judged only when the ids it waits for are known: a problem stays for good.
-        if not job["id"] and hits and all(ids[name] for name in job["after"]):
-            job["id"], told = hits[0]
+        if hits and all(ids[name] for name in job["after"]):
+            if not job["id"]:
+                job["id"] = hits[0][0]
+            told = dict(hits).get(job["id"], {})
             expected = {"name": job["name"], "tree": state["repo"], "base": state["commit"], "access": "write", "model": job["model"]}
             wrong = [key for key, value in expected.items() if told.get(key) != value]
             if set(told.get("after", "").split()) != {ids[name] for name in job["after"]}:
@@ -356,7 +358,8 @@ def report(state, word):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+                                     allow_abbrev=False)
     parser.add_argument("manifest", nargs="?", metavar="MANIFEST")
     parser.add_argument("--save-plan", type=int, choices=range(1, 17), metavar="SLOTS",
                         help="save a redacted preview for 1-16 available cloud slots, never submit")

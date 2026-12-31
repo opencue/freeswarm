@@ -115,7 +115,7 @@ def assess(worker, now, stale_after=300, max_failures=3, backoff_base=30, backof
     # 2**20 already exceeds any allowed cap; keeps huge counts cheap.
     delay = min(backoff_cap, backoff_base * 2 ** min(failures, 20))
     action, steps = "checkpoint_resume", []
-    if set(issues) & {"stale_heartbeat", "cloud_disconnected", "lost"}:
+    if status == "running" or set(issues) & {"stale_heartbeat", "cloud_disconnected", "lost"}:
         steps.append("confirm_previous_run_exited")  # never two runs of one job
     if quota:
         action = "wait"

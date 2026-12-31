@@ -89,6 +89,7 @@ class Coordinator(unittest.TestCase):
         return {job["name"]: job["state"] for job in out["jobs"]}
 
     def test_preview_starts_and_writes_nothing(self):
+        self.manifest("--sub", code=2)
         out = self.manifest()
         self.assertEqual([[job["name"] for job in wave] for wave in out["waves"]], [["api"], ["docs"]])
         self.assertEqual(self.calls(), [])
@@ -249,6 +250,15 @@ class Coordinator(unittest.TestCase):
             self.assertEqual((out["jobs"][0]["id"], out["jobs"][0].get("problem")), (None, None), part)
         (job / "job").write_text(whole)
         self.assertEqual(self.run_cli("--monitor", "night", code=3)["jobs"][0]["id"], job.name)
+
+    def test_dependency_appended_after_adoption_is_checked(self):
+        self.manifest("--submit")
+        self.finish()
+        receipt = next((self.root / ".cloud").glob("*api*")) / "job"
+        with receipt.open("a") as out:
+            out.write("after=unapproved\n")
+        result = self.run_cli("--monitor", "night", code=1)
+        self.assertIn("after", result["jobs"][1]["problem"])
 
     def test_second_receipt_after_adoption_needs_a_person(self):
         self.manifest("--submit")
