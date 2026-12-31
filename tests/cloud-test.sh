@@ -24,7 +24,7 @@ cleanup() {
   rm -rf -- "$tmp"
 }
 trap cleanup EXIT
-export FCC_GALLERY=off; unset FCC_GALLERY_DIR FCC_HOME
+export FCC_GALLERY=off; unset FCC_GALLERY_DIR FCC_HOME CODEX_HOME
 export PATH="$tmp:$(getconf PATH)" HOME=$tmp FCC_WORKER_DIR="$tmp/jobs" FCC_BIN_DIR="$bin" FCC_SESSION_ID=test FAKE=$tmp
 export GIT_CONFIG_GLOBAL="$tmp/gitconfig" FCC_CLAUDE_BIN="$tmp/claude" FCC_CLOUD_ANY_REMOTE=1 FCC_CLOUD_TEST_POLL=.2 FCC_CLOUD_TEST_GONE=1
 # Three machines, of which one clone may have two: the last place is kept for another repository.
@@ -57,6 +57,7 @@ cat > "$tmp/claude" <<'STUB'
 [ ! -e "$FAKE/refuse" ] || { echo "Error: not signed in"; exit 1; }
 [ ! -e "$FAKE/theme" ] || { echo "Choose the text style"; sleep 15; exit 1; }
 [ ! -e "$FAKE/trust" ] || { echo "trust this folder"; sleep 15; exit 1; }
+[ ! -e "$FAKE/upload" ] || { printf 'Upload\033[1Cthis\033[1Crepository\033[1Cto\033[1CAnthropic?\n'; sleep 15; exit 1; }
 [ ! -e "$FAKE/full" ] || exit 75
 [ ! -e "$FAKE/no-receipt" ] || exit 0
 printf '%s %s %s %s %s %s\n' "$1" "$2" "$3" "$(basename "$(git branch --show-current)")" "$5" "$6" >> "$FAKE/briefs"; echo "${CLAUDE_CONFIG_DIR:-none}" > "$FAKE/profile"
@@ -73,6 +74,14 @@ if "$bin/codex-free-swarm" doctor > "$tmp/doctor"; then fail 'doctor accepted mi
 grep -q onboarding "$tmp/doctor" && [[ ! -e $tmp/briefs && ! -e $HOME/.claude.json ]] || fail 'doctor side effects'
 printf '{"hasCompletedOnboarding":true,"oauthAccount":{"accountUuid":"private-id"},"projects":{"%s":{"hasTrustDialogAccepted":true}}}' "$repo" > "$HOME/.claude.json"
 "$bin/codex-free-swarm" doctor > "$tmp/doctor" || fail 'local preflight'
+if python3 -I -c 'import tomllib' 2>/dev/null; then
+  mkdir "$tmp/codex"
+  printf '[shell_environment_policy.set]\nPATH = "%s"\n' "$bin" > "$tmp/codex/config.toml"
+  CODEX_HOME=$tmp/codex "$bin/codex-free-swarm" doctor > "$tmp/doctor" || fail 'doctor rejected worker PATH'
+  printf '[shell_environment_policy.set]\nPATH = "/missing"\nTOKEN = "private-token"\n' > "$tmp/codex/config.toml"
+  CODEX_HOME=$tmp/codex "$bin/codex-free-swarm" doctor > "$tmp/doctor" 2>&1 || fail 'a Codex setting stopped cloud jobs'
+  grep -Fq "$bin" "$tmp/doctor" && grep -q 'fcc-worker.*PATH' "$tmp/doctor" && ! grep -q private-token "$tmp/doctor" || fail 'doctor worker hint'
+fi
 for foreign in 'https://notgithub.com/org/repo' 'https://example.org?@github.com/org/repo' 'https://example.org#@github.com/org/repo'; do
   git remote set-url origin "$foreign"
   if FCC_CLOUD_ANY_REMOTE= "$bin/codex-free-swarm" doctor > "$tmp/doctor"; then fail 'false github origin'; fi
@@ -390,6 +399,11 @@ touch "$tmp/full"; run --detach true; rm "$tmp/full"
 [[ $rc == 75 && ! -s $tmp/out ]] && nothing || fail "detached rejection left a job: $rc $(cat "$tmp/err")"
 touch "$tmp/refuse"; run --detach true; rm "$tmp/refuse"
 [[ $rc == 96 && ! -s $tmp/out ]] && nothing && grep -q 'not signed in' "$tmp/err" || fail "detached login refusal: $rc $(cat "$tmp/err")"
+mkdir "$tmp/work-account"; touch "$tmp/upload"; starts=$(wc -l < "$tmp/briefs")
+CLAUDE_CONFIG_DIR=$tmp/work-account run --detach true; rm "$tmp/upload"
+[[ $rc == 96 && ! -s $tmp/out && $(wc -l < "$tmp/briefs") == "$starts" ]] && nothing &&
+  grep -q 'work-account.*cannot start this repository from GitHub.*Connect GitHub.*https://claude.ai/code.*try again.*upload.*declined' "$tmp/err" &&
+  ! grep -Fq "$tmp/work-account" "$tmp/err" || fail "upload question: $rc $(cat "$tmp/err")"
 touch "$tmp/no-receipt"; run --detach true; rm "$tmp/no-receipt"
 [[ $rc == 96 && ! -s $tmp/out && -z $(tests) ]] && nothing || fail "a session that never confirms left something: $rc $(cat "$tmp/err")"
 rc=0; "$worker" test --detach 'sleep 30' 2> "$tmp/broken" | head -c0 || rc=${PIPESTATUS[0]}
