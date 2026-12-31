@@ -141,12 +141,15 @@ def grown(key, ids):
 
 def someone_may_ask():
     return (any(p.get("replies") and time.time() - (p.get("at") or 0) < YOUNG for p in pages().values())
-            or any(time.time() - at < YOUNG for at, _ in link_files()))
+            or any(0 <= time.time() - at < YOUNG for at, _ in link_files()))
 
 
 # ---- "before and after" links -------------------------------------------------------------
 def link_files():
-    """(time, path) of the notes of the links that windows of this computer made."""
+    """(time, path) of the notes of the links that windows of this computer made. Only for the workers' own folder: the notes
+    are one per computer, so a listener with another FCC_WORKER_DIR (a test) would take messages away from the real one."""
+    if os.path.realpath(G.workers_root()) != os.path.realpath(os.path.expanduser("~/.fcc/workers")):
+        return []
     state = os.environ.get("XDG_STATE_HOME") or ""
     base = os.path.join(state if os.path.isabs(state) else os.path.expanduser("~/.local/state"), "claude-pages", "done")
     found = []
@@ -313,7 +316,7 @@ def new_change(item, session):
     said, page = item["message"], item["show"]
     marked = item.get("marked")
     return {"kind": "change", "ref": change_ref(said["id"]), "id": said["id"], "session": session, "title": str(page.get("title") or ""),
-            "url": page["url"], "text": tidy(said["body"]),
+            "url": web_address(page["url"], 300), "text": tidy(said["body"]),
             "marked": [m for m in marked if isinstance(m, dict)] if isinstance(marked, list) else [], "state": "taking", "at": time.time()}
 
 
@@ -347,7 +350,7 @@ def place(m):
     side = {"before": "before", "after": "after"}.get(str(m.get("side")), "?")
     device = {"mobile": "phone", "desktop": "computer"}.get(str(m.get("device")), "?")
     picture = web_address(m.get("picture"), 500)
-    return (f"- \"{G.clean(m.get('label'), 100).replace(chr(34), chr(39))}\" ({G.clean(m.get('path'), 150)}), {side}, {device}, {part}"
+    return (f"- \"{G.clean(m.get('label'), 100).replace(chr(34), chr(39))}\" (\"{G.clean(m.get('path'), 150).replace(chr(34), chr(39))}\"), {side}, {device}, {part}"
             + (f", picture: {picture}" if picture else ""))
 
 
@@ -452,6 +455,17 @@ def waiting(known):
             and isinstance(a.get("id"), str) and ASK.fullmatch(a["id"]) and a.get("state") == "waiting"]
 
 
+INBOX = {"misses": 0, "next": 0.0, "last": ""}   # its own pause: a Haszno that refuses the messages must not slow the asks
+
+
+def inbox_failed(error):
+    INBOX["misses"] += 1
+    INBOX["next"] = time.monotonic() + min(max(SLOWEST, pause()), pause() * 2 ** min(INBOX["misses"], 10))
+    if str(error) != INBOX["last"]:
+        INBOX["last"] = str(error)
+        note_down(INBOX["last"] or type(error).__name__)
+
+
 def look():
     """One round. Raises when Haszno or cue could not be asked."""
     aside, known, trouble, new = [], pages(), None, []
@@ -465,11 +479,11 @@ def look():
                if reachable(known[a["key"]]) and not os.path.exists(path_of(ref_of(a["key"], a["id"])))]
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         trouble = error
-    changes = []
+    changes, turn, refused = [], time.monotonic() >= INBOX["next"], None
     try:
-        changes = [(i, s) for i, s in inbox(links()) if not os.path.exists(path_of(change_ref(i["message"]["id"])))]
+        changes = [(i, s) for i, s in (inbox(links()) if turn else []) if not os.path.exists(path_of(change_ref(i["message"]["id"])))]
     except (ValueError, OSError, subprocess.SubprocessError) as error:
-        trouble = error
+        refused = error
     windows = open_windows() if aside or new or changes else set()
     for item, sessions in changes:
         try:
@@ -479,8 +493,11 @@ def look():
                 if not os.path.exists(path_of(j["ref"])) and take_change(j):
                     deliver(j, windows)
         except (ValueError, OSError, subprocess.SubprocessError) as error:
-            trouble = error
+            refused = error
     for j in aside + new:
+        change = j.get("kind") == "change"
+        if change and j["state"] == "taking" and not turn:
+            continue
         try:
             if "ref" not in j:
                 if known[j["key"]]["session"] not in windows:
@@ -488,11 +505,18 @@ def look():
                 j = new_ask(j, known[j["key"]])
                 ours = j and take(j)
             else:
-                ours = j["state"] == "taken" or (take_change(j, again=True) if j.get("kind") == "change" else settle(j))
+                ours = j["state"] == "taken" or (take_change(j, again=True) if change else settle(j))
             if ours:
                 deliver(j, windows)
         except (ValueError, OSError, subprocess.SubprocessError) as error:   # the others still get theirs
-            trouble = error
+            if change:
+                refused = error
+            else:
+                trouble = error
+    if refused:
+        inbox_failed(refused)
+    elif turn:
+        INBOX.update(misses=0, last="")
     if trouble:
         raise trouble
 

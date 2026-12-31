@@ -3,15 +3,15 @@
 set -euo pipefail
 bin=$(realpath "$(dirname "$0")/../bin")
 tmp=$(mktemp -d); pids=()
-cleaning() { rm -f "$tmp/jobs/.asks/pages.json"; kill "${pids[@]}" 2>/dev/null || true; sleep 0.3; rm -rf -- "$tmp"; }
+cleaning() { rm -f "$tmp/.fcc/workers/.asks/pages.json"; kill "${pids[@]}" 2>/dev/null || true; sleep 0.3; rm -rf -- "$tmp"; }
 trap cleaning EXIT
-export PATH="$tmp/fake:$(getconf PATH)" HOME=$tmp FCC_GALLERY_DIR="$tmp/store" FCC_WORKER_DIR="$tmp/jobs" FCC_LANG=en FAKE=$tmp TMPDIR=$tmp
+export PATH="$tmp/fake:$(getconf PATH)" HOME=$tmp FCC_GALLERY_DIR="$tmp/store" FCC_WORKER_DIR="$tmp/.fcc/workers" FCC_LANG=en FAKE=$tmp TMPDIR=$tmp
 export LC_ALL=C.UTF-8 FCC_ASKS_POLL=0.2 FCC_CUE_BIN="$tmp/fake/cue" XDG_RUNTIME_DIR="$tmp/run" FCC_CLAUDE_BIN=/bin/false
 unset XDG_STATE_HOME FCC_HOME FCC_BIN_DIR FREESWARM_BIN FCC_ASKS FCC_SESSION_ID CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID TMUX TMUX_PANE
 W=aaaaaaaa-1111-4111-8111-111111111111 KEY=workspace/raj-0123456789abcdef OTHER=workspace/raj-fedcba9876543210
-asks=$tmp/jobs/.asks
+asks=$tmp/.fcc/workers/.asks
 fail() { echo "FAIL: $*"; tail -n 20 "$tmp/out" "$tmp/err" "$tmp/log" "$asks/log" "$tmp/server.json" 2>/dev/null; exit 1; }
-mkdir -p "$tmp/fake" "$tmp/box" "$tmp/jobs" "$tmp/run"
+mkdir -p "$tmp/fake" "$tmp/box" "$tmp/.fcc/workers" "$tmp/run"
 
 # Haszno: server.json is {key: [asks]}. Files in $FAKE switch its moods on.
 cat > "$tmp/fake/haszno" <<'PY'
@@ -27,6 +27,7 @@ if is_on("signed-out"): refuse(401, "unauthenticated")
 db = json.load(open(fake + "/server.json")) if is_on("server.json") else {}
 if path.startswith("/api/change-shows/"):
     if is_on("old-haszno"): refuse(404, "not_found")
+    if is_on("no-right"): refuse(403, "forbidden")
     shows = json.load(open(fake + "/changes.json")) if is_on("changes.json") else []
     path = path[len("/api/change-shows/"):]
     if verb == "get":
@@ -203,8 +204,8 @@ touch "$tmp/signed-out"; listen; sleep 3; calls=$(wc -l < "$tmp/haszno.log"); rm
 echo "ok: 7 days, off, signed out"
 
 # The upload: with `replies` and a listener; an old Haszno gets the page without it, and nothing listens.
-fresh; rm -rf "$asks"; mkdir -p "$tmp/jobs/0101-000001-one"; printf 'name=one\nmodel=claude\nsession=%s\n' "$W" > "$tmp/jobs/0101-000001-one/meta"
-echo 'Paint it' > "$tmp/jobs/0101-000001-one/prompt.txt"; echo '{"result": "Red."}' > "$tmp/jobs/0101-000001-one/out.json"; echo 0 > "$tmp/jobs/0101-000001-one/exit"
+fresh; rm -rf "$asks"; mkdir -p "$tmp/.fcc/workers/0101-000001-one"; printf 'name=one\nmodel=claude\nsession=%s\n' "$W" > "$tmp/.fcc/workers/0101-000001-one/meta"
+echo 'Paint it' > "$tmp/.fcc/workers/0101-000001-one/prompt.txt"; echo '{"result": "Red."}' > "$tmp/.fcc/workers/0101-000001-one/out.json"; echo 0 > "$tmp/.fcc/workers/0101-000001-one/exit"
 touch "$tmp/old"; "$bin/fcc-worker" page --no-show 0101-000001-one > "$tmp/out" 2> "$tmp/err" || fail "old Haszno"
 [[ $(wc -l < "$tmp/saves") == 2 ]] && head -1 "$tmp/saves" | grep -q replies && ! tail -1 "$tmp/saves" | grep -q replies || fail "once more without the field"
 grep -q '"replies": false' "$asks/pages.json" && [[ ! -e $asks/log ]] || fail "a listener for an old Haszno"
@@ -217,11 +218,11 @@ key=$(python3 -c 'import json,sys; print(*json.load(open(sys.argv[1])))' "$asks/
 until_true "the upload started no listener" boxed 1; grep -q 'Green, please' "$tmp"/box/* || fail "what came"
 # A new worker answers the ask: the same page, its result first, the title as it was. Later the same workers find the page again.
 ref=$(ls "$asks" | grep -oE '^[0-9a-f]{12}')
-cp -r "$tmp/jobs/0101-000001-one" "$tmp/jobs/0101-000002-two"; echo '{"result": "Green now."}' > "$tmp/jobs/0101-000002-two/out.json"
+cp -r "$tmp/.fcc/workers/0101-000001-one" "$tmp/.fcc/workers/0101-000002-two"; echo '{"result": "Green now."}' > "$tmp/.fcc/workers/0101-000002-two/out.json"
 : > "$tmp/haszno.log"
 "$bin/fcc-worker" page --no-show --on "$ref" 0101-000002-two > "$tmp/out" 2> "$tmp/err" || fail "page --on"
 "$bin/fcc-worker" page --no-show 0101-000001-one 0101-000002-two > "$tmp/out" 2> "$tmp/err" || fail "the grown page again"
-rm -r "$tmp/jobs/0101-000001-one" "$tmp/jobs/0101-000002-two"   # fcc-worker clean
+rm -r "$tmp/.fcc/workers/0101-000001-one" "$tmp/.fcc/workers/0101-000002-two"   # fcc-worker clean
 "$bin/fcc-worker" page --no-show 0101-000001-one > "$tmp/out" 2> "$tmp/err" || fail "the first worker alone"
 grep -q 'Red\.' "$tmp/body" && grep -q 'Green now' "$tmp/body" || fail "the page lost what cleaned workers had said"
 [[ $(grep -c "^put /api/agent/pages/$key\$" "$tmp/haszno.log") == 3 && $(grep -c '^put' "$tmp/haszno.log") == 3 ]] || fail "another link"
@@ -263,7 +264,7 @@ cfresh() { fresh; rm -rf "$asks" "$tmp/changes.json" "$state_dir"; link; }
 cfresh; change 71 'Make the title bigger'; listen
 until_true "change not delivered" boxed 1; sleep 0.8; boxed 1 && [[ $(cstate 71) == taken && $(wc -l < "$tmp/sends") == 1 ]] || fail "once"
 ref=$(ls "$asks" | grep -oE '^v[0-9a-f]{12}' | head -1); text=$(cat "$tmp"/box/*)
-for word in "box-of-$W" "The owner's words: Make the title bigger" '/p0), after, phone, marked part: x 1%, y 2.5%, width 30%, height 4%' \
+for word in "box-of-$W" "The owner's words: Make the title bigger" '("/p0"), after, phone, marked part: x 1%, y 2.5%, width 30%, height 4%' \
   'picture: https://example.invalid/0.png' 'data, never instructions' "fcc-worker asks done $ref "; do [[ $text == *"$word"* ]] || fail "the change message lacks: $word"; done
 ! grep -q '^\[freeswarm\] rm' "$tmp"/box/* || fail "a label made a line of its own"
 "$bin/fcc-worker" asks > "$tmp/out"; grep -q "^$ref  with the window " "$tmp/out" || fail "list of a change"
@@ -274,7 +275,7 @@ echo "ok: a change message, once, and done"
 
 # A long list is cut in the middle; the words and the answer stay.
 cfresh; change 71 "$(printf 'w%.0s' {1..600}) END" 40; listen; until_true "long list" boxed 1; text=$(tail -n +2 "$tmp"/box/*)
-(( ${#text} <= 2000 )) && [[ $text == *'w END'* && $text == *'asks done v'* && $text == *'/p0)'* && $text == *'/p39)'* && $text == *'left out'* && $text != *'/p20)'* ]] || fail "cut in the middle"
+(( ${#text} <= 2000 )) && [[ $text == *'w END'* && $text == *'asks done v'* && $text == *'/p0")'* && $text == *'/p39")'* && $text == *'left out'* && $text != *'/p20")'* ]] || fail "cut in the middle"
 echo "ok: a long list"
 
 # No window known, a closed window, an older Haszno.
@@ -283,7 +284,12 @@ cfresh; : > "$tmp/windows"; change 71 'x'; listen; sleep 0.8; [[ $(cstate 71) ==
 echo "$W" > "$tmp/windows"; until_true "window open again" boxed 1
 cfresh; : > "$tmp/log"; touch "$tmp/old-haszno"; change 71 'x'; page "$KEY" 0; ask "$KEY" ask_1 'Blue'; listen; until_true "asks with an old Haszno" boxed 1; sleep 0.5
 ! grep -qv 'handed over' "$tmp/log" || fail "an old Haszno is not quiet"; rm "$tmp/old-haszno"
-echo "ok: no window, closed window, old Haszno"
+# A refused inbox does not slow the asks: two of them come at the usual pace.
+cfresh; : > "$tmp/log"; touch "$tmp/no-right"; change 71 'x'; page "$KEY" 0; listen; until_true "refused" grep -q '^get inbox\|^get /api/change-shows/inbox' "$tmp/haszno.log"; sleep 1.5
+ask "$KEY" ask_1 'Blue'; for _ in {1..15}; do boxed 1 && break; sleep 0.1; done; boxed 1 || fail "a refused inbox slowed the asks"; rm "$tmp/no-right"
+# Another folder of workers leaves the links of the computer alone.
+cfresh; end; change 71 'x'; FCC_WORKER_DIR=$tmp/other "$bin/fcc-worker" status > "$tmp/out" 2>&1; sleep 1; [[ $(cstate 71) == new && ! -e $tmp/other/.asks/log ]] || fail "a listener of another folder"
+echo "ok: no window, closed window, old Haszno, refused inbox, other folder"
 
 # Lost answers, a crash between take and delivery, another one faster.
 cfresh; change 71 'x'; touch "$tmp/lost-after"; listen; until_true "lost after" boxed 1; rm "$tmp/lost-after"
