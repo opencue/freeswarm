@@ -10,6 +10,7 @@ on:
       - 'tests/*.py'
       - 'tests/*gather.sh'
       - 'tests/cloud-kind.sh'
+      - 'tests/load-cloud.sh'
       - 'tests/codex-batch.sh'
 
 permissions:
@@ -36,6 +37,7 @@ jobs:
       - name: Exercise local provider fixtures without a Claude account
         run: |
           bash tests/cloud-kind.sh
+          bash tests/load-cloud.sh
           bash tests/codex-batch.sh
 
   missions:

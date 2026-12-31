@@ -29,6 +29,8 @@
 #                                # --lean: free-only retries, no paid takeover, wait and return one line per task
 #                                # server[:MODEL]: paid Claude on the project's own machine, through DIR's scripts/server-worker.sh:
 #                                #   only committed code goes there; its patch is fetched, never applied. No -F off, no --lean
+#                                # claude: when this computer is overloaded (CPU load or memory) the row starts as `cloud`, with a note,
+#                                # if `any` could send it there; never with a -c check it would lose. FCC_LOAD_CLOUD=0 turns this off.
 #                                # any: cloud when all is committed and on GitHub and Claude trusts the folder; else claude here while memory allows, else (and only
 #                                #   for committed code) server
 #                                # cloud[:MODEL]: paid Claude in a cloud session (claude.ai/code) with a machine of its own, where its
@@ -47,7 +49,7 @@
 #                                # the same for a test that ran elsewhere; on/off for this computer, FCC_RED=0 for one run
 #   fcc-worker shots URL DIR      # full-page DIR/mobile.png (375px) and DIR/desktop.png (1280px) of a file:// or
 #                                # http(s):// page, at most 6000px tall (own headless google-chrome)
-#   fcc-worker swarm -f FILE --plan  # with a cloud, server or any row in FILE: only checks everything and prints the plan (what starts,
+#   fcc-worker swarm -f FILE --plan  # with a cloud, server, any or claude row in FILE: only checks everything and prints the plan (what starts,
 #                                #   what waits, who owns which files). `AFTER: name[, name]` in the task of a cloud write row: it starts
 #                                #   when those cloud write rows are done, from their changes
 #   fcc-worker gather ID|NAME|WORD ... [-b BRANCH] [-t TITLE] [--no-pr]
@@ -2844,6 +2846,7 @@ server_result() {  # ID
 
 # KIND any: memory here for one more Claude? $1 = how many this swarm already starts (they do not show in the numbers yet).
 room_here() {
+  ! host_busy || return 1  # an overloaded CPU is no room either
   if adaptive_ram; then
     [[ -z $(FCC_RAM_PATH=${2:-$PWD} FCC_RAM_KIND=claude ram_guard check "$1") ]]
     return
@@ -2853,6 +2856,26 @@ room_here() {
   (( 10#$min )) || return 0
   free=$(awk '/^MemAvailable:/ {print int($2 / 1024)}' "${FCC_PROC_MEMINFO:-/proc/meminfo}" 2>/dev/null) || free=""
   [[ -z $free ]] || (( free - $1 * 1024 >= 10#$min ))
+}
+
+# Why this computer is overloaded for one more Claude worker; fails when it is not.
+load_cause() {  # LOCAL_ROWS DIR
+  if host_busy; then t "CPU-terhelés" "CPU load"
+  elif ! room_here "$1" "$2"; then t "memória" "memory"
+  else return 1; fi
+}
+
+# The cloud gets committed code only, and only from a folder that it and Claude accept.
+cloud_takes() {  # DIR
+  [[ -z $(git -C "$1" status --porcelain --untracked-files=normal 2>/dev/null) ]] &&
+    (cd -- "$1" && bash "$HELPERS/fcc-cloud" check && bash "$HELPERS/fcc-cloud" doctor) < /dev/null > /dev/null 2>&1
+}
+
+# A task that needs more than the cloud has stays here: AFTER: is judged differently there, and a site that is not yet
+# on the cloud's list could hold the row back.
+movable_task() {  # TASK
+  [[ $1 != *AFTER:* ]] || return 1
+  [[ ${FCC_CLOUD_SITES:-} == off || ( $1 != *SITES:* && $1 != *http?(s)://* ) ]] || "$HELPERS/fcc-sites" check <<< "$1" > /dev/null 2>&1
 }
 
 # The start of a worker's task, without the rule blocks (swarm_rules, design_rules) before it.
@@ -3930,6 +3953,8 @@ cmd_swarm() {
   (( ! codex_only || ! plan )) || die "--codex conflicts with --plan"
   # The planner refuses rows of paid Claude, so with one in the file --plan means: show what would start.
   if (( plan )) && [[ -f $file ]] && grep -qE '^[[:space:]]*(any|server|cloud)(:[^|]*)?[[:space:]]*\|' -- "$file"; then plan=0 dry=1; fi
+  # A claude row may go to the cloud too, when this computer is overloaded.
+  if (( plan )) && [[ ${FCC_LOAD_CLOUD:-1} != 0 && -f $file ]] && grep -qE '^[[:space:]]*claude[[:space:]]*\|' -- "$file"; then plan=0 dry=1; fi
   if (( plan )); then
     [[ $lean == 0 && -z $takeover ]] || die "--plan conflicts with --lean and -F"
     lean=1  # same validation, wait and compact results; only planner rows may use accounts
@@ -3950,6 +3975,8 @@ cmd_swarm() {
   local kinds=() names=() dirs=() access=() tasks=() line kind name d acc task n=0
   local inlines=() checks=() dir_ids=() linenos=() row_check engine dir_id design_model=claude here=0 reasons=() reason inline why
   local -A doctored=()   # folders the cloud's doctor has passed, so that each is asked once
+  local -A moved=()      # claude rows that go to the cloud because this computer is overloaded
+  local asked cause
   while IFS= read -r line || [ -n "$line" ]; do
     if (( plan )); then n=${line%%$'\t'*}; line=${line#*$'\t'}
     else n=$((n + 1)); fi
@@ -3988,7 +4015,7 @@ cmd_swarm() {
     [ -n "$acc" ] || acc=read
     [[ ! $acc =~ [[:cntrl:]] ]] || die "line $n: invalid control character in ACCESS"
     if (( lean )); then lean_access "$acc" || die "line $n: invalid lean tool list"; fi
-    row_check=""
+    row_check="" asked=$kind
     if (( lean )); then
       if [[ $acc == write ]] || can_edit "$acc"; then row_check=$check; fi
     elif [[ $acc != read ]]; then row_check=$check
@@ -3996,7 +4023,7 @@ cmd_swarm() {
     if [[ $kind == any ]]; then
       # The cloud first: it costs no memory here. It and the server only get committed code: with uncommitted
       # changes or new files the row waits for memory here instead. A folder Claude does not trust yet stays here too.
-      if [[ -z $(git -C "$d" status --porcelain --untracked-files=normal 2>/dev/null) ]] && (cd -- "$d" && bash "$HELPERS/fcc-cloud" check && bash "$HELPERS/fcc-cloud" doctor) < /dev/null > /dev/null 2>&1; then kind=cloud doctored[$d]=1
+      if cloud_takes "$d"; then kind=cloud doctored[$d]=1
       elif room_here "$here" "$d" || [[ -n $(git -C "$d" status --porcelain 2>/dev/null) ]] || ! server_script "$d" > /dev/null; then kind=claude
       else kind=server; fi
       [[ $kind != claude ]] || here=$((here + 1))
@@ -4035,6 +4062,16 @@ cmd_swarm() {
     if [[ $kind == cloud:*opus* ]] && (( edits )) && [[ ${FCC_OPUS_REASON:-1} != 0 ]]; then
       reason=$(opus_reason "$inline" "$task")
       [[ $reason == *[[:alnum:]]* && $reason != '<'* ]] || die "line $n: $(t "cloud:opus csak indoklással ír kódot: írd a feladatba, hogy 'MODEL: opus, because <ok>'. Opus kell biztonsághoz, pénzhez, adatmigrációhoz, párhuzamossághoz, több részt érintő tervezési döntéshez vagy olyan hibához, amin a Sonnet elakadt; különben cloud:sonnet" "cloud:opus writes code only with a reason: add 'MODEL: opus, because <reason>' to the task. Use opus for security, money, data migrations, concurrency, a design decision across several parts, or a bug Sonnet failed on; else cloud:sonnet")"
+    fi
+    # Same subscription in the cloud. Not with a -c check, which would be lost there.
+    if [[ $asked == claude && ${FCC_LOAD_CLOUD:-1} != 0 ]]; then
+      if [[ -z $row_check ]] && cause=$(load_cause "$here" "$d") && movable_task "$task" && cloud_takes "$d"; then
+        kind=cloud moved[${#kinds[@]}]=1
+        local shown said
+        shown=$(printf '%s' "$name" | LC_ALL=C tr -d '\000-\037\177')
+        if (( dry )); then said=$(t "a felhőbe menne" "would go to the cloud"); else said=$(t "a felhőben indul" "goes to the cloud"); fi
+        printf '%s\n' "$(t "megjegyzés: $shown: a gép túlterhelt ($cause), ezért $said" "note: $shown: this computer is overloaded ($cause), so it $said")" >&2
+      else here=$((here + 1)); fi
     fi
     if [[ $kind == auto ]]; then
       kind=$(planner_kind "$acc" "$task" "$edits")
@@ -4286,6 +4323,7 @@ ${tasks[$i]}"
       local model=${FCC_SERVER_MODEL:-sonnet} launcher="" hint="scripts/server-worker.sh status"
       [[ ${kinds[$i]} != cloud* ]] || { model=${FCC_CLOUD_MODEL:-sonnet}; launcher=$HELPERS/fcc-cloud; hint=https://claude.ai/code; }
       [[ ${kinds[$i]} != *:* ]] || model=${kinds[$i]#*:}
+      [[ -z ${moved[$i]:-} ]] || model=${FCC_CLAUDE_MODEL:-sonnet}  # what the row would run with here
       after=""
       deps=${follows[$i]:-}
       for d in ${deps//,/ }; do
@@ -4298,6 +4336,7 @@ ${tasks[$i]}"
       started_id[$i]=$id
       [[ -z ${owns_record[$i]:-} ]] || printf '%s\n' "${owns_record[$i]}" > "$ROOT/.server/.$id.owns"
       [[ -z ${reasons[$i]} ]] || ( flock 8; printf 'reason=%s\n' "${reasons[$i]}" >> "$ROOT/.server/$id" ) 8>> "$ROOT/.server/.write"
+      [[ -z ${moved[$i]:-} ]] || ( flock 8; printf 'moved=load\n' >> "$ROOT/.server/$id" ) 8>> "$ROOT/.server/.write"
       printf '%-12s %-20s %s\n' "${kinds[$i]}" "${names[$i]}" "$id"
       ids+=("$id"); labels+=("${kinds[$i]} ${names[$i]}")
       continue
