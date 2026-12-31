@@ -1132,10 +1132,14 @@ watch_jobs() {  # what the running tests use, and whether the kernel had to kill
   if [[ -n $killed ]] && (( kills > killed )); then for id in "${!jobs[@]}"; do hit[$id]=1; done; fi
   killed=$kills
   (( ${#jobs[@]} )) || return 0
-  while read -r pid rss high; do
+  while read -r pid rss high children; do
     for id in "${!jobs[@]}"; do
       [[ ${jobs[$id]} == "$pid" ]] || continue
-      now[$id]=$rss looks[$id]=$((${looks[$id]:-0} + 1))
+      now[$id]=$rss
+      # Clone/setup and a lone wrapper are not observations of the command.
+      if (( children )) && [[ -s $base/$id/ready ]]; then
+        looks[$id]=$((${looks[$id]:-0} + 1))
+      fi
       (( high <= ${top[$id]:-0} )) || top[$id]=$high
     done
   # The highest use of each process is what the kernel has kept: a peak between two looks is in it.
@@ -1146,9 +1150,9 @@ watch_jobs() {  # what the running tests use, and whether the kernel had to kill
       for (p in up) {
         q = p; d = 0
         while (!(q in root) && (q in up) && d++ < 500) q = up[q]
-        if (q in root) { a[q] += rss[p]; b[q] += high[p] }
+        if (q in root) { a[q] += rss[p]; b[q] += high[p]; if (p != q && rss[p]) child[q]++ }
       }
-      for (q in root) if (b[q]) printf "%d %d %d\n", q, a[q] / 1024 + 1, b[q] / 1024 + 1
+      for (q in root) if (b[q]) printf "%d %d %d %d\n", q, a[q] / 1024 + 1, b[q] / 1024 + 1, child[q]
     }')
 }
 learn() {  # TEST 0|1: it is over, and passed (0)
@@ -1171,12 +1175,12 @@ admit() {  # TEST → 0: it may start now. `note` says why, in numbers alone: it
   done
   (( known && sure )) || { why=reserve; (( want >= reserve )) || want=$reserve; }
   for other in "${!jobs[@]}"; do   # what those that run will still take
-    n=$(need "$other"); [[ -n $n ]] || n=$((reserve / 2))   # not measured: it may still be small and grow
+    n=$(need "$other"); [[ -n $n ]] || n=$reserve
     (( n <= ${now[$other]:-0} )) || want=$((want + n - ${now[$other]:-0}))
   done
   if (( ! ${#jobs[@]} )); then why=alone
   elif (( ${#hit[@]} )); then why=held-oom
-  elif [[ -z $free ]]; then why=held-unknown
+  elif [[ -z $free || $sure == 0 ]]; then why=held-unknown
   elif (( psi >= 5 )); then why=held-pressure
   elif (( ${#jobs[@]} >= width )); then why=held-cpu
   elif (( free <= want )); then why=held-memory; fi

@@ -9,7 +9,7 @@ fail() { echo "FAIL: $*"; exit 1; }
 sed -n '/^# MEMORY:/,/^# END OF MEMORY$/p' "$bin" > "$tmp/memory"
 sed -n '/^# END OF MEMORY$/,/^SCRIPT$/p' "$bin" | sed '$d' > "$tmp/loop"
 grep -q '^admit()' "$tmp/memory" && grep -q '^while :; do$' "$tmp/loop" || fail "the script of the machine has no such part"
-home=$tmp/home per=5; mkdir "$home"
+base=$tmp/jobs home=$tmp/home per=5; mkdir "$home"
 declare -A jobs
 # shellcheck disable=SC1091
 . "$tmp/memory"
@@ -34,12 +34,12 @@ says() {  # 0|1 REASON WHAT
 
 # Nothing is known: the old rule, more than 4500 MiB free.
 fresh; key[new]=n; free_mb 100; says 0 alone "the first test always runs"
-# Beside an unmeasured one that is still small (2 MiB), half a reserve is kept for its growth: 4500 + 2248.
+# Beside an unmeasured one that is still small (2 MiB), reserve its full remaining growth: 4500 + 4498.
 running a 100 x; free_mb 4501; says 1 held-memory "an unmeasured one will still grow"
-free_mb 6748; says 1 held-memory "exactly the reserve and that growth"
-free_mb 6749; says 0 reserve "more than the reserve and that growth"
-[[ $note == "headroom_mb=6749 need_mb=6748 psi=0 slots=5 reason=reserve" ]] || fail "note: $note"
-process 100 1 3000 3000; free_mb 4500; says 1 held-memory "exactly the reserve"
+free_mb 8998; says 1 held-memory "exactly the reserve and that growth"
+free_mb 8999; says 0 reserve "more than the reserve and that growth"
+[[ $note == "headroom_mb=8999 need_mb=8998 psi=0 slots=5 reason=reserve" ]] || fail "note: $note"
+process 100 1 4500 4500; free_mb 4500; says 1 held-memory "exactly the reserve"
 free_mb 4501; says 0 reserve "a big one has grown already"
 rm "$proc/meminfo"; says 1 held-unknown "no meminfo"
 echo "MemAvailable: lots" > "$proc/meminfo"; says 1 held-unknown "a broken meminfo"
@@ -58,6 +58,8 @@ fresh; key[new]=n; running a 100 x; peak[n]=10 peak[x]=10
 free_mb 2046; says 1 held-memory "exactly two floors"
 free_mb 2047; says 0 measured "more than two floors"; [[ $note == *" need_mb=2046 "* ]] || fail "floor: $note"
 
+fresh; running a 100 x; mkdir -p "$base/a"; echo yes > "$base/a/ready"
+watch_jobs; watch_jobs; watch_jobs; learn a 0; [[ -z ${peak[x]:-} ]] || fail "learned from a wrapper alone"
 # Learned from the whole tree of processes, by the highest use of each.
 fresh; running a 100 x 10; process 101 100 200 900; process 102 101 50 50; process 300 1 7000 7000
 watch_jobs; watch_jobs; watch_jobs
@@ -69,7 +71,7 @@ process 101 100 10 10; watch_jobs; watch_jobs; watch_jobs; learn a 0; [[ ${peak[
 process 101 100 6000 6000; watch_jobs; learn a 1; [[ ${peak[x]} == 6061 ]] || fail "a big failed run was not kept: ${peak[x]}"
 
 # cgroup v2: each group above limits too, files read once count as free, `max` is no limit.
-fresh; key[new]=n; running a 100 x; group=/s/t; mkdir -p "$cgroups$group"
+fresh; key[new]=n; running a 100 x 3000; group=/s/t; mkdir -p "$cgroups$group"
 echo max > "$cgroups/s/t/memory.max"; echo 5 > "$cgroups/s/t/memory.current"; echo "max 100000" > "$cgroups/s/t/cpu.max"
 says 0 reserve "no limit"; [[ $note == "headroom_mb=16000 "*" slots=5 "* ]] || fail "unlimited: $note"
 echo $((8 * G)) > "$cgroups/s/memory.max"; echo $((6 * G)) > "$cgroups/s/memory.current"
@@ -83,10 +85,10 @@ echo 0 > "$cgroups/s/t/memory.max"; says 1 held-memory "a limit of nothing"
 # A limit whose use cannot be read: never below the reserve.
 rm -r "$cgroups/s/"*; rm -f "$cgroups"/s/t/*; mkdir -p "$cgroups/s/t"; peak[n]=100 peak[x]=100; free_mb 3000
 says 0 measured "both small"
-echo $((8 * G)) > "$cgroups/s/memory.max"; says 1 held-memory "use unknown"
-echo garbage > "$cgroups/s/memory.max"; says 1 held-memory "limit unknown"
-: > "$cgroups/s/memory.max"; says 1 held-memory "an empty limit"
-rm "$cgroups/s/memory.max"; mkdir "$cgroups/s/memory.max"; says 1 held-memory "a limit that cannot be read"
+echo $((8 * G)) > "$cgroups/s/memory.max"; says 1 held-unknown "use unknown"
+echo garbage > "$cgroups/s/memory.max"; says 1 held-unknown "limit unknown"
+: > "$cgroups/s/memory.max"; says 1 held-unknown "an empty limit"
+rm "$cgroups/s/memory.max"; mkdir "$cgroups/s/memory.max"; says 1 held-unknown "a limit that cannot be read"
 rmdir "$cgroups/s/memory.max"; says 0 measured "no limit file at all"
 
 # Processors: only ever fewer tests than the cap.
@@ -98,14 +100,16 @@ echo "400000 100000" > "$cgroups/cpu.max"; says 0 reserve "four processors"
 echo "6400000 100000" > "$cgroups/cpu.max"; says 0 reserve "many processors"; [[ $note == *" slots=5 "* ]] || fail "the cap was raised: $note"
 echo "100000 0" > "$cgroups/cpu.max"; says 0 reserve "a broken cpu.max"
 fresh; processors=4; running a 100 x; running b 200 y; running c 300 z
+says 1 held-memory "four unknown tests would need 18 GB"
+peak[x]=100 peak[y]=100 peak[z]=100
 says 0 reserve "fourth slot on a 16 GB machine with no cgroup files"
 running d 400 w; says 1 held-cpu "no fifth test on four processors"
 
 # Each limit by itself: plenty of memory for the processors, plenty of processors for the reserve.
 fresh; processors=4; free_mb 64000; for n in 1 2 3; do running "j$n" "${n}00" x; done
 says 0 reserve "three on four processors"; running j4 400 x; says 1 held-cpu "processors alone"
-fresh; processors=64; per=9; running a 100 x; running b 200 y; free_mb 8996; says 1 held-memory "reserve alone"
-free_mb 8997; says 0 reserve "reserve met"
+fresh; processors=64; per=9; running a 100 x; running b 200 y; free_mb 13496; says 1 held-memory "reserve alone"
+free_mb 13497; says 0 reserve "reserve met"
 
 # Pressure, of the machine or the group.
 fresh; key[new]=n; running a 100 x
@@ -140,6 +144,7 @@ prepare() {
   mkdir "$work" && printf '#!/usr/bin/env bash\nid=%q sha=%q cmd=%q secs=%q every=%q\n' "$id" "$RANDOM" $'echo secret\nid=1 sha=2' 9 30 > "$work/run.sh"
   cat >> "$work/run.sh" <<'JOB'
 [[ $id =~ 00000([1-4]) ]]; n=${BASH_REMATCH[1]}
+echo yes > ready
 echo "$n $5" >> ../../starts; echo + >> ../../steps
 if [ "$n" = 1 ]; then sleep 3; else sleep 7; fi
 echo - >> ../../steps; mkdir -p ../../over; touch "../../over/$n"
