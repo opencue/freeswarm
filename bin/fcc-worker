@@ -3937,6 +3937,11 @@ cmd_swarm() {
     gather_top=$(git rev-parse --show-toplevel) || die "collection needs a repository"
     gather_common=$(git rev-parse --path-format=absolute --git-common-dir)
     gather_head=$(git rev-parse --verify HEAD)
+    if [[ -n ${FCC_MISSION_ID:-} && -n ${FCC_MISSION_HEAD:-} ]]; then
+      [[ $FCC_MISSION_HEAD =~ ^[a-f0-9]{40}([a-f0-9]{24})?$ ]] &&
+        git merge-base --is-ancestor "$gather_head" "$FCC_MISSION_HEAD" || die "unrelated draft"
+      gather_head=$FCC_MISSION_HEAD
+    fi
     gather_url=$(git remote get-url origin) || die "collection needs origin"
     gather_base=$(git symbolic-ref HEAD) || die "collection needs a base branch"
     gather_base=${gather_base#refs/heads/}

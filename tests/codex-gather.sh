@@ -146,7 +146,12 @@ cat > "$tmp/fcc-codex" <<'STUB'
 set -eu
 prompt=$(cat)
 name=${PWD##*/}
-if [[ $* == *"-s read-only"* ]]; then
+if [[ $PWD == */discussion/* ]]; then
+  [[ $* == *"-s read-only"* ]]
+  git ls-files >/dev/null
+  echo '{"type":"item.completed","item":{"type":"command_execution","command":"git ls-files","status":"completed","exit_code":0}}'
+  result="contract-$name"
+elif [[ $* == *"-s read-only"* ]]; then
   python3 - <<'PY'
 import json, subprocess
 cmd = "git diff --cached --no-ext-diff --no-textconv"
@@ -161,6 +166,9 @@ PY
 else
   [[ $* == *"-s workspace-write"* ]]
   if [[ $name == web ]]; then [[ $prompt == *contract-v2* ]]; fi
+  if [[ $name == more ]]; then [[ -f api.txt && -f web.txt ]]; fi
+  if [[ $name == left ]]; then [[ $prompt == *contract-right* ]]; fi
+  if [[ $name == right ]]; then [[ $prompt == *contract-left* ]]; fi
   if [[ $PWD == */retry/* ]]; then [[ $prompt == *'missing contract'* ]]; fi
   result=contract-v2
   echo "$PWD" > "$name.txt"
@@ -228,8 +236,8 @@ if mission publish release; then exit 1; fi
 [[ $(grep -cx create "$tmp/argv") == 2 ]]
 mission status release | grep -q '/pull/42'
 echo '{"jobs":[{"name":"more","task":"append changes","files":["more.txt"]}]}' > "$tmp/more"
-mission start follow "$tmp/more"
-mission publish follow --onto release
+mission start follow "$tmp/more" --follow release
+mission publish follow
 new=$(git --git-dir="$tmp/o/r.git" rev-parse "refs/heads/$topic")
 [[ $(git rev-parse "$new^") == "$(git rev-parse "$topic")" && $(git show "$new:more.txt") == */work/more ]]
 [[ $(grep -cx create "$tmp/argv") == 2 ]]
@@ -280,3 +288,7 @@ for failure in push moved draft gh; do
 done
 [[ $(grep -cx create "$tmp/argv") == 4 ]]
 echo 'ok: push and PR failure retain receipts and block duplicate publication'
+echo '{"jobs":[{"name":"left","files":["left.txt"],"task":"left side"},{"name":"right","files":["right.txt"],"task":"right side"}]}' > "$tmp/pair"
+mission start pair "$tmp/pair" --discuss
+mission status pair | grep -q '2 done'
+echo 'ok: parallel roles exchange bounded contract notes'

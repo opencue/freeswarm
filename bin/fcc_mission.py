@@ -149,7 +149,7 @@ def run_wave(folder, state, wave, notes, repair):
                 prompt += quality.repair_prompt(job["task"], findings[name])
             rows.append((name, tree, prompt))
         save(folder, state)
-        if git("rev-parse", "HEAD") != state["head"] or leader_base() != state["base"]:
+        if git("rev-parse", "HEAD") != state.get("leader", state["head"]) or leader_base() != state["base"]:
             raise ValueError("leader moved")
         ids = batch(folder, rows)
         for job, token in zip(pending, ids):
@@ -319,6 +319,7 @@ def main():
             sub.add_argument("--repair", action="store_true")
             sub.add_argument("--max-repairs", type=int, choices=(1, 2, 3))
             sub.add_argument("--discuss", action="store_true")
+            sub.add_argument("--follow", help="work from this published draft and keep its PR")
         if action == "publish":
             sub.add_argument("--onto", help="previous published mission ID")
     args = parser.parse_args()
@@ -404,6 +405,11 @@ def main():
     os.environ["FCC_SESSION_ID"] = SESSION
     os.environ["CODEX_THREAD_ID"] = SESSION
     origin = origin_key()
+    def prior(name, current):
+        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,47}", name):
+            raise ValueError("invalid previous mission")
+        previous = json.loads((folder.parent/name/"state.json").read_text())
+        return previous, living.verify(previous, current)
     if args.action in ("enqueue", "start", "resume"):
         identity = dict(head=git("rev-parse", "HEAD"), base=leader_base(), repo=repo,
                         origin=origin, session=SESSION, manifest=digest)
@@ -422,6 +428,15 @@ def main():
         if args.action in ("start", "resume"):
             os.environ["FCC_MISSION_ID"] = args.id
             os.environ["FCC_MISSION_ORIGIN"] = origin
+            os.environ.pop("FCC_MISSION_HEAD", None)
+            if args.action == "resume":
+                state = json.loads((folder/"state.json").read_text())
+            follow = args.follow if args.action == "start" else state.get("follow")
+            if follow:
+                _, (_, tip, _) = prior(follow, identity)
+                git("merge-base", "--is-ancestor", identity["head"], tip)
+                identity.update(leader=identity["head"], head=tip, follow=follow)
+                os.environ["FCC_MISSION_HEAD"] = tip
             if args.action == "start":
                 state = dict(**identity, status="running", wave=0, limit=int(limit),
                              repair=bool(args.repair or args.max_repairs), max_repairs=args.max_repairs or 1,
@@ -429,7 +444,6 @@ def main():
                              jobs={j["name"]: dict(status="queued", role=classify(j["files"][0]))
                                    for wave in waves for j in wave})
             else:
-                state = json.loads((folder/"state.json").read_text())
                 if state["status"] != "paused" or any(state.get(k) != v for k,v in identity.items()):
                     raise ValueError("need paused mission with unchanged manifest, session and repository")
                 waves = plan(manifest["jobs"], state["limit"])
@@ -465,11 +479,14 @@ def main():
             save(folder, state)
             raise ValueError("partial publication: inspect publication.log and gathered records")
         extra, parent = [], ""
+        if state.get("follow"):
+            if args.onto and args.onto != state["follow"]:
+                raise ValueError("draft binding changed")
+            args.onto = state["follow"]
         if args.onto:
-            if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,47}", args.onto):
-                raise ValueError("invalid previous mission")
-            previous = json.loads((folder.parent/args.onto/"state.json").read_text())
-            target, parent, link = living.verify(previous, state)
+            previous, (target, parent, link) = prior(args.onto, state)
+            if state.get("follow") and state["head"] != parent:
+                raise ValueError("draft moved since start")
             extra = ["--no-pr"]
         state["status"] = "publishing"
         save(folder, state)
