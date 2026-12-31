@@ -96,11 +96,23 @@ echo "ok: rows start sessions"
 grep -q "^$a .*running.*\[cloud\] Big Look" "$tmp/out" || fail "status: $(cat "$tmp/out")"
 [[ $("$worker" result "$a") == *"running in the cloud"* ]] || fail "result while running"
 printf 'cloud | third | %s | read | q\n' "$repo" > "$tmp/one"
-q=$("$worker" swarm -f "$tmp/one" | grep -oE '[0-9]{4}-[0-9]{6}-third-[0-9a-f]{4}') || fail "a third job must wait"
+q=$("$bin/codex-free-swarm" --cloud "$tmp/one" | grep -oE '[0-9]{4}-[0-9]{6}-third-[0-9a-f]{4}') || fail "a third job must wait"
 sleep 3; "$worker" _server_refresh; "$worker" status > "$tmp/out"
 grep -q "^$q .*queued .*third (0 before it)" "$tmp/out" && [[ $(ls "$FCC_WORKER_DIR/.cloud"/*/start.log | wc -l) == 2 ]] || fail "queue: $(cat "$tmp/out")"
 [[ -z $(git ls-remote origin "refs/heads/fcc-cloud/$q-start") ]] || fail "a waiting job has a start branch already"
 echo '{"session_id":"test"}' | FCC_LANG=hu NO_COLOR=1 COLUMNS=140 "$bin/claude-fcc-hud" > "$tmp/out"
+# The Codex pane is scoped to a launch, unlike Claude's whole-session HUD.
+wave=$(sed -n 's/^hud_wave=//p' "$FCC_WORKER_DIR/.server/$a")
+next=$(sed -n 's/^hud_wave=//p' "$FCC_WORKER_DIR/.server/$q")
+[[ -n $wave && -n $next && $wave != "$next" ]] || fail "missing cloud wave"
+frame() { FCC_HUD_FOCUS="$q" FCC_LANG=en COLUMNS=140 "$bin/claude-fcc-hud" --frame "$1" <<< "{\"session_id\":\"$2\"}"; }
+frame "$wave" test | python3 -c 'import json,sys; d=json.load(sys.stdin); assert sorted(d["ids"]) == sorted(sys.argv[1:]) and d["running"] == 2, d' "$a" "$b"
+frame "$wave+$next" test | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+assert len(d["ids"]) == 3 and not d["finished"] and d["card"]["queued"], d
+assert "waiting for the cloud" in " ".join(d["lines"]), d'
+frame "$wave" other | python3 -c 'import json,sys; assert not json.load(sys.stdin)["ids"]'
 grep -q 'Opus · ☁️' "$tmp/out" && grep -q 'dolgozik a felhőben' "$tmp/out" && grep -q '2 Claude · 1 sorban vár' "$tmp/out" && grep -q 'sorban vár a felhőre' "$tmp/out" || fail "hud: $(cat "$tmp/out")"
 echo "ok: status, limit and HUD"
 

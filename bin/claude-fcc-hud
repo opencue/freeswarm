@@ -1795,7 +1795,7 @@ def waits_for(job):
     return clean(", ".join(names), 80)
 
 
-def server_rows():
+def server_rows(batches=None):
     """Jobs on the project's own machine: their last known state, from the records fcc-worker keeps in .server."""
     folder, now, stale = ROOT / ".server", time.time(), False
     try:
@@ -1804,6 +1804,8 @@ def server_rows():
         return
     for record in records:
         info = meta(record)
+        if batches is not None and info.get("hud_wave") not in batches:
+            continue
         # A window shows its own jobs only. One that no window started is in `fcc-worker top`; its state is still asked for here.
         if info.get("session") != session and not os.environ.get("FCC_HUD_ALL"):
             stale |= not info.get("session") and info.get("state") in ("queued", "running", "checking")
@@ -1836,8 +1838,13 @@ def server_rows():
             far = unusual(record.name, info, now - since)
             if far:
                 note["mark"] = (far, "33")
+        # Remote jobs have no local PID, task log or local retry/priority controls.
+        pane = {"worker": record, "batch": info.get("hud_wave"), "started": since - took,
+                "provider": "cloud" if cloud else "server", "route": model, "part": "check" if state == "checking" else "",
+                "queued": state == "queued", "priority": False, "controls": False, "read_only": False,
+                "file": "", "task": "", "answer": "", "blocked": False, "retry": False} if batches is not None else {}
         yield (clean(info.get("name", "") or record.name), model, "claude", [act], part, 0.0, now - since if is_open else took, "", "", "", "", "", "",
-               {**note, "id": record.name, "done": None if is_open else "0" if state == "done" else clean(state, 12), "claude": "", "short": "", "stuck": False,
+               {**pane, **note, "id": record.name, "done": None if is_open else "0" if state == "done" else clean(state, 12), "claude": "", "short": "", "stuck": False,
                 "server": True, "waits": state == "queued", "cloud": cloud, "ago": 0 if is_open else now - since,
                 "tokens": cloud_tokens(record.name) if cloud and not is_open else ""})
     # The question takes seconds: asked in the background, at most once a minute for all sessions together.
@@ -1906,7 +1913,9 @@ def main_health():
 
 
 incident = main_health()
-if not wave:
+if wave:
+    rows += server_rows(waves)
+else:
     if incident:
         print(incident)
     rows += server_rows()
@@ -2062,7 +2071,7 @@ if wave:
     percent = 100 * finished // total
     elapsed = max(r[-1]["started"] + r[6] for r in rows) - min(r[-1]["started"] for r in rows)
     bar = "█" * (percent // 10) + "░" * (10 - percent // 10)
-    usage = [hud_usage(r[-1]["worker"]) for r in rows]
+    usage = [None if r[-1].get("server") else hud_usage(r[-1]["worker"]) for r in rows]
     measured = [pair for pair in usage if pair is not None]
     stats = ""
     if measured:
@@ -2107,7 +2116,7 @@ if wave:
         summary = summary.replace(f"{percent}%", f"{bar} {percent}%", 1)
     lines = [paint(fit(summary, width), "1;31" if broken else "1;33" if stuck or held else "1;32" if ended == total else "1;35")]
     card = {}
-    rss = worker_rss([r[-1]["worker"] for r in running if not r[-1]["queued"]]
+    rss = worker_rss([r[-1]["worker"] for r in running if not r[-1]["queued"] and not r[-1].get("server")]
                      if width >= 76 and os.getenv("FCC_HUD_COMPACT") != "1" else [])
     rss = {name: f"{mib}MiB" for name, mib in rss.items() if mib}
     rss_w = max(map(len, rss.values()), default=0)
@@ -2135,6 +2144,8 @@ if wave:
                 status, style = L("▲ VISSZATARTVA", "▲ HELD BACK"), "1;33"
             elif code is not None:
                 status, style = L("✗ HIBA ", "✗ FAILED ") + clean(code, 8), "1;31"
+            elif details["queued"]:
+                status, style = L("◷ SORBAN ÁLL", "◷ QUEUED"), "1;33"
             elif details["stuck"]:
                 status, style = L("▲ ELAKADT", "▲ STALLED"), "1;33"
             else:
@@ -2197,6 +2208,8 @@ if wave:
         counts["cloud"] = sum(1 for source in (server_rows(), test_rows()) for row in source
                               if row[-1]["cloud"] and not row[-1]["waits"] and row[-1]["done"] is None)
     for row in running:
+        if row[-1].get("cloud") and os.getenv("FCC_HUD_SAMPLE_CLOUD"):
+            continue  # included in the session-wide sample above
         provider = "queued" if row[-1]["queued"] else row[-1]["provider"]
         counts[provider] = counts.get(provider, 0) + 1
     print(json.dumps({"lines": lines, "counts": counts, "card": card, "ids": [r[-1]["worker"].name for r in rows],
