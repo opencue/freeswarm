@@ -132,6 +132,13 @@ printf 'VERDICT: CLEAN or BLOCKED\nVERDICT: CLEAN\\nVERDICT: maybe\n' > "$tmp/ve
 printf 'nothing\nVERDICT: CLEAN\n' > "$tmp/verdicts"; loop "$id"; [[ $rc == 0 ]] || fail "a verdict at the second try ($rc)"
 echo "ok: limit, and a review without a verdict"
 
+# A job of nobody belongs to the window of its loop from the start, without any fix; one with an owner keeps it.
+new; record=$tmp/jobs/.server/$id; sed -i 's/^session=.*/session=/' "$record"; echo 'VERDICT: CLEAN' > "$tmp/verdicts"
+FCC_SESSION_ID=looper loop "$id"; [[ $rc == 0 && $(briefs) == 1 && $(grep '^session=' "$record") == session=looper ]] || fail "loop on a job of nobody ($rc): $(cat "$record")"
+grep -qx state=done "$record" || fail "the loop changed the state"
+echo 'VERDICT: CLEAN' > "$tmp/verdicts"; FCC_SESSION_ID=other loop "$id"; [[ $rc == 0 && $(grep '^session=' "$record") == session=looper ]] || fail "a loop took the job from its window ($rc)"
+echo "ok: a loop takes a job of nobody"
+
 new; printf '75\n75\n96\n0\n' > "$tmp/codes"; echo 'VERDICT: CLEAN' > "$tmp/verdicts"; loop "$id" -c t; [[ $rc == 0 && $(briefs) == 1 ]] || fail "75, then 96, then green ($rc)"
 printf '75\n%.0s' {1..50} > "$tmp/codes"; rc=0; FCC_LOOP_WAIT=2 "$worker" loop "$id" -c t > "$tmp/out" 2>&1 || rc=$?; [[ $rc == 75 && $(briefs) == 1 ]] || fail "75 ($rc)"
 printf '96\n96\n' > "$tmp/codes"; loop "$id" -c t; [[ $rc == 96 && $(briefs) == 1 && $(wc -l < "$tmp/codes") == 0 ]] || fail "96 ($rc)"
