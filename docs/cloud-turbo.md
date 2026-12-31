@@ -22,7 +22,10 @@ codex-free-swarm turbo matrix ~/my-fcc-matrix.json --final --run -d "$PWD" -j 4
 ```
 
 For agent jobs, use `coordinator MANIFEST` to preview a private mode-600
-manifest. `--submit` spends Claude quota; use `coordinator --monitor ID`
+manifest. Add `--save-plan 4` to save a redacted four-slot schedule in
+`$FCC_WORKER_DIR/.plans` without submitting it. The manifest selects the
+cloud provider and permitted model for each job. Slot counts are for planning,
+not resource reservations. `--submit` spends Claude quota; use `coordinator --monitor ID`
 to reconcile a submission rather than starting it again. The checkpoint
 does not authorize a merge. Remote jobs do not replace the local monitor.
 

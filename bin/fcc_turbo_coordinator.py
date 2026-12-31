@@ -2,6 +2,7 @@
 """Run a private manifest of approved jobs in the Claude cloud, once, and hand the result to a person.
 
   fcc_turbo_coordinator.py MANIFEST             check it and show the plan; no network, nothing starts
+  fcc_turbo_coordinator.py MANIFEST --save-plan 4   save a private cloud-only schedule with four available slots
   fcc_turbo_coordinator.py MANIFEST --submit    start its jobs (paid Claude) through codex-free-swarm --cloud
   fcc_turbo_coordinator.py --monitor ID [--wait]   what became of them, at any later time
 
@@ -332,10 +333,14 @@ def report(state, word):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("manifest", nargs="?", metavar="MANIFEST")
+    parser.add_argument("--save-plan", type=int, choices=range(1, 17), metavar="SLOTS",
+                        help="save a redacted preview for 1-16 available cloud slots, never submit")
     parser.add_argument("--submit", action="store_true", help="start the jobs; without it only the plan is shown")
     parser.add_argument("--monitor", metavar="ID", help="look at a dispatched pipeline")
     parser.add_argument("--wait", action="store_true", help=f"with --monitor: look every {POLL} s until it is over or needs a person")
     args = parser.parse_args(argv)
+    if args.save_plan and (args.submit or args.monitor):
+        parser.error("--save-plan is preview only")
     if bool(args.manifest) == bool(args.monitor) or args.submit and args.monitor or args.wait and not args.monitor:
         parser.error("give MANIFEST [--submit] or --monitor ID [--wait]")
     os.umask(0o077)
@@ -356,7 +361,20 @@ def main(argv=None):
             code, word = verdict(state)
             report(state, "submitted" if code == 3 else word)
             return 0 if code == 3 else code
-        waves = plan(data["jobs"], 16)
+        waves = plan(data["jobs"], args.save_plan or 16)
+        if args.save_plan:
+            # Only the approved cloud provider and per-job models from load(). Never persist
+            # free-form text, repository paths or file names in the scheduling checkpoint.
+            folder = ROOT / ".plans" / f"{digest}-{args.save_plan}"
+            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+            schedule = {"digest": digest, "provider": "cloud", "slots": args.save_plan,
+                        "tests": "fcc-worker test", "waves": [
+                            [{"id": hashlib.sha256(f"{digest}:{job['name']}".encode()).hexdigest(),
+                              "model": job["model"]} for job in wave] for wave in waves]}
+            with locked(folder, wait=True):
+                save(folder, schedule)
+            print(json.dumps(schedule))
+            return 0
         print(json.dumps({"pipeline": data["id"], "status": "preview, nothing was started", "provider": data["provider"],
                           "repo": data["repo"], "commit": data["commit"], "digest": digest,
                           "dispatched_before": (folder_of(data["id"]) / "state.json").exists(),

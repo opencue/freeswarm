@@ -94,6 +94,25 @@ class Coordinator(unittest.TestCase):
         self.assertEqual(self.calls(), [])
         self.assertFalse(self.root.exists())
 
+    def test_cloud_schedule_is_private_stable_and_never_submits(self):
+        self.data["jobs"][0].pop("after")
+        one = self.manifest("--save-plan", "1")
+        path = self.root / ".plans" / (one["digest"] + "-1") / "state.json"
+        self.assertEqual(json.loads(path.read_text()), one)
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.manifest("--save-plan", "1"), one)
+        self.assertNotIn("api", path.read_text())
+        self.assertNotIn("Build it", path.read_text())
+        self.assertNotIn(str(self.repo), path.read_text())
+        self.assertEqual([len(w) for w in one["waves"]], [1, 1])
+        two = self.manifest("--save-plan", "2")
+        self.assertEqual(two["waves"], [one["waves"][0] + one["waves"][1]])
+        self.manifest("--save-plan", "0", code=2)
+        self.manifest("--save-plan", "1", "--submit", code=2)
+        self.data["provider"] = "local"
+        self.manifest("--save-plan", "1", code=2)
+        self.assertEqual(self.calls(), [])
+
     def test_whole_way_through_the_real_dispatcher(self):
         out = self.manifest("--submit")
         self.assertEqual(out["status"], "submitted")
