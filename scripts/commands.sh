@@ -2,6 +2,9 @@
 # Shared install and uninstall logic, sourced by install.sh with errexit and pipefail enabled.
 # Keep the lock in the calling shell through service and config changes.
 COMMANDS=(fcc fcc-worker fcc-bughunter fcc-diag fcc-accounts fcc-learn fcc-split fcc-flow fcc_graph.py fcc_quality.py fcc_board.py
+          fcc_mission.py fcc_control.py fcc_notes.py fcc_waves.py
+          fcc_capacity.py fcc_conflicts.py fcc_lessons.py fcc_visual.py
+          fcc_living.py fcc_team.py fcc_queue.py
           claude-fcc-hud fcc-serverstate fcc-cloud fcc-sites fcc-gather fcc-loop fcc-ship fcc-check fcc-apart fcc-red fcc-cue fcc-statusline codex-free-swarm fcc-gallery fcc-swarm-page)
 CODEX_SKILL=$HOME/.agents/skills/free-swarm
 

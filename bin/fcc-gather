@@ -19,12 +19,14 @@ here=$(dirname "$(readlink -f "$0")")
 W=${FCC_WORKER_DIR:-${FCC_HOME:-$HOME/.fcc}/workers}
 ROOT=$W/.cloud
 ID='^[0-9]{4}-[0-9]{6}-[a-z0-9][a-z0-9-]{0,30}-[0-9a-f]{4}$'
-usage='usage: fcc-worker gather ID|NAME|WORD ... [-b BRANCH] [-t TITLE] [--no-pr] [--partial]'
+usage='usage: fcc-worker gather [--codex ID ... | ID|NAME|WORD ...] [-b BRANCH] [-t TITLE] [--no-pr] [--partial]'
+codex=0
 die() { echo "fcc-gather: $1" >&2; exit "${2:-2}"; }
 get() { sed -n "s/^$2=//p" "$ROOT/$1/job" 2>/dev/null | tail -n 1; }
 targets=() branch="" title="" pr=1 partial=0 list=0 record=""
 while (( $# )); do
   case $1 in
+    --codex) codex=1 ;;
     -b) [[ $# -ge 2 && -n $2 ]] || die "$usage"; branch=$2; shift ;;
     -t) [[ $# -ge 2 && -n $2 ]] || die "$usage"; title=$2; shift ;;
     --no-pr) pr=0 ;;
@@ -37,11 +39,29 @@ while (( $# )); do
   shift
 done
 (( ${#targets[@]} )) || die "$usage"
+if (( codex )); then
+  [[ -z $record && $partial == 0 ]] || die "$usage"
+  exec {cleanup_fd}>>"$W/.cleanup.lock" && flock -sn "$cleanup_fd" || die "cleanup in progress" 75
+  ROOT=$W/.codex
+  if [[ -n ${FCC_PUBLISH_MISSION:-} ]]; then ROOT=$W/.codex-missions; fi
+  git_vars=$(git rev-parse --local-env-vars) || die "cannot isolate Git environment"
+  while IFS= read -r var; do unset "$var"; done <<< "$git_vars"
+  ID='^[0-9]{4}-[0-9]{6}-[[:alnum:]_.-]{1,48}-[0-9]+$'
+fi
 top=$(git rev-parse --show-toplevel 2>/dev/null) || die "run it in a clone or worktree of the repository"
 # A git alias or hook sets GIT_DIR and the like: every git below would work there instead of where it is told to.
 for var in $(git rev-parse --local-env-vars); do [[ $var == GIT_CONFIG_* ]] || unset "$var"; done
 cd "$top" && [[ $(git rev-parse --show-toplevel 2>/dev/null) == "$top" ]] || die "run it in a clone or worktree of the repository"
 url=$(git remote get-url origin 2>/dev/null) || die "no origin in $PWD"
+if (( codex )); then
+  # Recovery commands are stored on disk. Never embed credentials in them.
+  [[ $url =~ ^(https://|ssh://git@|git@|/)[a-zA-Z0-9._:/-]+$ ]] || die "use a credential-free HTTPS, Git SSH or absolute origin"
+  pinned=$(printf '%s\n%s\n' "$url" "$url" | sha256sum | cut -d' ' -f1)
+  rewrite='^url\..*\.(pushinsteadof|insteadof)$'
+  rc=0; git config --get-regexp "$rewrite" >/dev/null || rc=$?
+  (( rc == 1 )) || die "Codex publication requires an origin without Git URL rewrite rules"
+  [[ $pinned == "$(origin_key)" ]] || die "origin changed during collection"
+fi
 repo=$(repo_of "$url")
 mkdir -p "$ROOT" && exec 9>> "$ROOT/.gather.lock" || die "no lock in $ROOT" 1
 flock -w 120 9 || die "another gather is still at work, try again" 75  # two at once take no job twice
@@ -50,7 +70,52 @@ flock -w 120 9 || die "another gather is still at work, try again" 75  # two at 
 scope=${FCC_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-${CODEX_THREAD_ID:-}}}
 declare -A seen=() whole=()
 ids=()
+declare -A approved=()
+declare -A owner=()
 for target in "${targets[@]}"; do
+  if (( codex )); then
+    [[ $target =~ $ID && -f $ROOT/$target/job ]] || die "give a collected Codex job id: $target"
+    [[ ! -L $ROOT/$target && -f $W/$target/collection ]] || die "missing worker provenance"
+    receipt=$(snapshot_key "$ROOT/$target") || die "cannot inspect snapshot"
+    [[ $(cat "$W/$target/collection") == "$receipt"$'\n'"origin=$pinned" ]] || die "snapshot or origin changed: $target"
+    claims=$(sed -n 's/^owns=//p' "$ROOT/$target/job") || die "cannot load ownership"
+    [[ -n $claims ]] || die "snapshot has no ownership: $target"
+    while IFS= read -r path; do
+      [[ -z ${owner[$path]:-} || ${owner[$path]} == "$target" ]] || die "overlapping ownership: $path"
+      owner[$path]=$target
+    done <<< "$claims"
+    [[ -s $ROOT/$target/ready ]] || die "incomplete collection: $target"
+    mission=$(cat "$ROOT/$target/mission") || die "missing snapshot binding"
+    if [[ $mission != :manual ]]; then
+      [[ $mission =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,47}$ && $mission == "${FCC_PUBLISH_MISSION:-}" ]] ||
+        die "use mission publish for mission snapshots"
+      approved[$target]=$(python3 -I - "$W/.missions/$mission/state.json" "$target" "$(get "$target" base)" "$(get "$target" head)" "${targets[@]}" <<'PY'
+import json, sys
+with open(sys.argv[1]) as stream:
+    state = json.load(stream)
+jobs = {job["id"]: job["checksum"] for job in state["jobs"].values()}
+if (state["status"] != "publishing" or list(jobs) != sys.argv[5:]
+        or state["base"] != sys.argv[3] or state["head"] != sys.argv[4]):
+    sys.exit(1)
+print(jobs[sys.argv[2]])
+PY
+      ) || die "unapproved mission snapshots"
+      [[ ${approved[$target]} =~ ^[0-9a-f]{64}$ ]] || die "missing mission checksum"
+    elif [[ -n ${FCC_PUBLISH_MISSION:-} ]]; then
+      die "missing mission binding"
+    else
+      read -r digest _ < "$ROOT/$target/checksum" && [[ $digest =~ ^[0-9a-f]{64}$ ]] ||
+        die "missing snapshot checksum: $target"
+      approved[$target]=$digest
+    fi
+    [[ -n $scope && $(get "$target" session) == "$scope" ]] || die "another session: $target"
+    [[ $(get "$target" common) == "$(git rev-parse --path-format=absolute --git-common-dir)" &&
+       $(get "$target" repo) == "$repo" ]] || die "another repository: $target"
+    [[ ! -e $ROOT/$target/gathered ]] || die "already gathered: $target"
+    [[ -n ${seen[$target]:-} ]] || ids+=("$target")
+    seen[$target]=1
+    continue
+  fi
   if [[ $target =~ $ID && -f $ROOT/$target/job ]]; then
     whole[$target]=1; match=("$target")
   else
@@ -71,6 +136,8 @@ for target in "${targets[@]}"; do
   fi
   for id in "${match[@]}"; do [[ -n ${seen[$id]:-} ]] || ids+=("$id"); seen[$id]=1; done
 done
+# Codex IDs stay in the order the coordinator supplied across batches.
+if (( ! codex )); then
 # In the order they were started.
 mapfile -t ids < <(for id in "${ids[@]}"; do printf '%s %s\n' "$(sed -n 's/^started=//p' "$ROOT/$id/job" | head -n 1)" "$id"; done | sort -k1,1n -k2 | cut -d' ' -f2)
 # One that was started from the changes of others comes after them, also when the clock says nothing, or when one between is not taken.
@@ -84,6 +151,7 @@ place() {  # ID
   [[ -z ${seen[$1]:-} ]] || ids+=("$1")
 }
 for id in "${sorted[@]}"; do place "$id"; done
+fi
 (( ! list )) || { printf '%s\n' "${ids[@]}"; exit 0; }
 
 declare -A nothing=()   # those without a change of their own: nobody misses them
@@ -96,7 +164,7 @@ leave() {  # ID WHY [clash|none]: its patch does not apply | it has nothing to b
 for id in "${ids[@]}"; do
   state=$(cat "$ROOT/$id/state" 2>/dev/null)
   if [[ -n $(get "$id" kind) ]]; then leave "$id" "a test, it changes nothing" none
-  elif other=$(repo_of "$(get "$id" url)"); [[ ${other,,} != "${repo,,}" ]]; then leave "$id" "another repository"
+  elif (( ! codex )) && [[ $(repo_of "$(get "$id" url)" | tr '[:upper:]' '[:lower:]') != "${repo,,}" ]]; then leave "$id" "another repository"
   elif [[ -z $state ]]; then
     busy=1; if [[ -e $ROOT/$id/queued ]]; then leave "$id" "still queued"; else leave "$id" "still running"; fi
   elif [[ $state != done ]]; then leave "$id" "$(clean <<< "$state")"
@@ -113,6 +181,7 @@ fi
 (( ${#take[@]} )) || die "nothing to take" 1
 
 word=${targets[0]}; [[ ! $word =~ $ID ]] || word=$(get "$word" name)
+if (( codex )) && [[ -z $branch ]]; then branch=swarm/${ids[0]//./-}; fi
 [[ -n $branch ]] || branch=swarm/$word-$(date +%m%d-%H%M)
 [[ $(git check-ref-format --branch "$branch" 2>/dev/null) == "$branch" ]] || die "not a branch name: $branch"
 free() {  # on origin
@@ -122,8 +191,26 @@ free() {  # on origin
 }
 ! git show-ref --verify -q "refs/heads/$branch" || die "the branch exists here: $branch"
 free
-def=$(git ls-remote --symref origin HEAD | sed -n 's#^ref: refs/heads/\(.*\)\tHEAD$#\1#p')
-[[ -n $def ]] && git fetch -q --no-tags --recurse-submodules=no origin "refs/heads/$def" 9>&- && base=$(git rev-parse FETCH_HEAD) || die "the default branch of origin could not be fetched" 1
+if (( codex )); then
+  def=$(get "${ids[0]}" base)
+  [[ -z ${FCC_PUBLISH_MISSION:-} || $def == "${FCC_MISSION_BASE:-}" ]] || die "mission base changed"
+  git check-ref-format "refs/heads/$def" || die "invalid base"
+  for id in "${ids[@]}"; do
+    [[ $(get "$id" base) == "$def" ]] || die "mixed base branches"
+    [[ $(get "$id" head) == "$(get "${ids[0]}" head)" ]] || die "mixed starting commits"
+  done
+else
+  def=$(git ls-remote --symref origin HEAD | sed -n 's#^ref: refs/heads/\(.*\)\tHEAD$#\1#p')
+fi
+if (( codex )); then
+  # FETCH_HEAD belongs to the checkout, not to this publication.
+  advertised=$(git ls-remote --refs --exit-code "$url" "refs/heads/$def") || die "cannot resolve origin/$def"
+  base=${advertised%%$'\t'*}
+  [[ $base =~ ^[a-f0-9]{40}([a-f0-9]{24})?$ && $advertised == "$base"$'\t'"refs/heads/$def" ]] || die "unexpected origin ref"
+  git fetch -q --no-tags --no-write-fetch-head --recurse-submodules=no "$url" "$base" 9>&- || die "cannot fetch origin/$def" 1
+else
+  [[ -n $def ]] && git fetch -q --no-tags --recurse-submodules=no origin "refs/heads/$def" 9>&- && base=$(git rev-parse FETCH_HEAD) || die "the default branch of origin could not be fetched" 1
+fi
 
 # Objects that only origin has cannot be fetched from the temporary repository.
 ! git config --get-regexp '^remote\..*\.promisor$' > /dev/null || die "this is a partial clone (--filter): run it in a full clone"
@@ -134,13 +221,42 @@ trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
 tmp=$(mktemp -d) && tmp=$(cd "$tmp" && pwd -P) || die "no temporary folder" 1
 isolate "$tmp/git" || die "no temporary repository" 1
 tip=$base
+remote_base=$base
+if (( codex && ! pr )) && [[ -n ${FCC_PUBLISH_MISSION:-} && -n ${FCC_APPEND_TIP:-} ]]; then
+  [[ $FCC_APPEND_TIP =~ ^[a-f0-9]{40}([a-f0-9]{24})?$ ]] || die "invalid prior tip"
+  own merge-base --is-ancestor "$(get "${ids[0]}" head)" "$FCC_APPEND_TIP" || die "unrelated draft"
+  tip=$FCC_APPEND_TIP
+  [[ ${FCC_DRAFT_BASE:-} =~ ^[a-f0-9]{40}([a-f0-9]{24})?$ ]] &&
+    own merge-base --is-ancestor "$FCC_DRAFT_BASE" "$base" &&
+    own merge-base --is-ancestor "$FCC_DRAFT_BASE" "$tip" ||
+    die "draft inherited a base no longer on origin"
+  fork=$(own merge-base --all "$base" "$tip") || die "draft diverged from origin"
+  [[ $fork != *$'\n'* ]] || die "ambiguous draft base"
+  own diff --quiet --no-ext-diff --no-textconv --no-renames "$fork" "$base" -- "${!owner[@]}" ||
+    die "publication base changed an owned path since the draft diverged"
+  base=$tip
+fi
 own read-tree "$tip" || die "the default branch could not be read" 1
+if (( codex )); then
+  start=$(get "${ids[0]}" head)
+  for tree in "$remote_base" "$tip"; do
+    own ls-tree -rz --name-only "$tree" |
+      python3 -I "$here/fcc_conflicts.py" "${!owner[@]}" || die "cannot approve tracked paths"
+    [[ $tip != "$remote_base" ]] || break
+  done
+  if [[ $start != "$base" ]]; then
+    own diff --quiet --no-ext-diff --no-textconv --no-renames "$start" "$base" -- "${!owner[@]}" ||
+      die "publication base changed an owned path; collect again on the current base"
+  fi
+fi
 
 # Fetch every patch first: the files that several jobs changed are named before any is applied.
 declare -A who=() several=()
 got=()
 for id in "${take[@]}"; do
-  if ! bash "$here/fcc-cloud" fetch "$id" > "$tmp/fetch" 2>&1 < /dev/null 9>&-; then
+  if (( codex )) && ! own merge-base --is-ancestor "$(get "$id" head)" "$base"; then
+    die "the starting commit of $id is not on origin/$def"
+  elif (( ! codex )) && ! bash "$here/fcc-cloud" fetch "$id" > "$tmp/fetch" 2>&1 < /dev/null 9>&-; then
     leave "$id" "could not be fetched: $(tail -n 1 "$tmp/fetch" | clean)"
   elif [[ ! -s $ROOT/$id/patch ]]; then leave "$id" "changed nothing" none
   else
@@ -164,7 +280,13 @@ taken=() lines=()
 undo() { own read-tree --reset "$tip" || die "the temporary index could not be reset" 1; }
 for id in "${got[@]}"; do
   name=$(get "$id" name | clean) report=$(clean < "$ROOT/$id/answer.md")
-  if ! own apply --3way --cached --whitespace=nowarn "$ROOT/$id/patch" > "$tmp/apply" 2>&1; then
+  patch=$ROOT/$id/patch
+  if [[ -n ${approved[$id]:-} ]]; then
+    cp -- "$patch" "$tmp/selected.patch" || die "cannot read snapshot: $id"
+    patch=$tmp/selected.patch
+    [[ $(sha256sum < "$patch") == "${approved[$id]}  -" ]] || die "snapshot patch changed: $id"
+  fi
+  if ! own apply --3way --cached --whitespace=nowarn "$patch" > "$tmp/apply" 2>&1; then
     files=$(git apply --numstat -z "$ROOT/$id/patch" 2>/dev/null | tr '\n\0' ' \n' | cut -f3- | paste -sd' ' | clean | tr '`' "'")
     undo; leave "$id" "the patch does not apply: \`$files\`" clash; continue
   fi
@@ -179,6 +301,7 @@ for id in "${got[@]}"; do
   lines+=("\`$name\` (\`$id\`): \`$(tr '`' "'" <<< "${report:-no report}")\`")
   echo "taken: $name ($id)"
 done
+if (( codex && ${#left[@]} )); then die "incomplete Codex batch; no branch created" 1; fi
 (( ${#taken[@]} )) || [[ -n $record && ${#clash[@]} != 0 ]] || die "nothing to take" 1
 
 # A job that was started from the changes of another one may need them: say so when they are neither here nor gathered before.
@@ -203,6 +326,9 @@ branch_here() {
   own update-ref refs/heads/gathered "$tip" &&
     git -c gc.auto=0 -c maintenance.auto=false fetch -q --no-tags --recurse-submodules=no --no-write-fetch-head "$tmp/git" refs/heads/gathered 9>&- &&
     git update-ref "refs/heads/$branch" "$tip" "" || die "the branch $branch could not be made" 1
+  if (( codex )) && [[ -n ${FCC_PUBLISH_MISSION:-} ]]; then
+    printf 'assembled commit: %s\n' "$tip"
+  fi
 }
 mark() { local id; for id in "${taken[@]}"; do printf 'branch=%s\nlink=%s\nnext=%s\n' "$branch" "$1" "${2:-}" > "$ROOT/$id/gathered"; done; }  # LINK [COMMAND]
 rc=0; (( ! ${#left[@]} )) || rc=1
@@ -225,16 +351,49 @@ body=$ROOT/${taken[0]}/pr-body.md
 if (( $(wc -c < "$tmp/body") > 60000 )); then { head -c 60000 "$tmp/body" | iconv -c -f UTF-8 -t UTF-8 | sed '$d'; printf '\n(cut: too long)\n'; } > "$body"
 else cp -- "$tmp/body" "$body"; fi
 create=(gh --repo "$repo" pr create --head "$branch" --base "$def" --title "$title" --body-file "$body")
+(( ! codex )) || create+=(--draft)
 free   # again: it may have appeared meanwhile
 again=$(printf '%q ' "${create[@]}")
+lease=()
+destination=origin
+source_ref=refs/heads/$branch
 push="git push --no-follow-tags --recurse-submodules=no origin $(printf '%q' "$branch")"
+if (( codex )); then
+  lease=("--force-with-lease=refs/heads/$branch:")
+  source_ref=$tip
+  destination=$url
+  push=$(printf '%q ' git push --no-follow-tags --recurse-submodules=no "${lease[@]}" "$destination" "$source_ref:refs/heads/$branch")
+  expected=$tip$'\t'refs/heads/$branch
+  guard=$(printf '(git config --get-regexp %q >/dev/null; test $? = 1)' "$rewrite")
+  push="$guard && $push"
+  inspect=(gh --repo "$repo" pr view "$branch" --json state,isDraft,isCrossRepository,baseRefName,headRefName,headRefOid,url
+           --jq '[.state,.isDraft,.isCrossRepository,.baseRefName,.headRefName,.headRefOid,.url] | @tsv')
+  draft=$(printf 'OPEN\ttrue\tfalse\t%s\t%s\t%s\t' "$def" "$branch" "$tip")
+  again=$(printf '%s && link=$(%s) && test "$(%s)" = %q"$link" && echo "$link"' "$guard" "$again" "$(printf '%q ' "${inspect[@]}")" "$draft")
+  again=$(printf 'test "$(git ls-remote --refs %q %q)" = %q && %s' "$destination" "refs/heads/$branch" "$expected" "$again")
+  [[ $pinned == "$(origin_key)" ]] || die "destination changed before push"
+  [[ $(tail -1 "$W/${ids[0]}/collection") == "origin=$(origin_key)" ]] || die "origin changed before push"
+fi
 branch_here; mark "" "$push && $again"
+if (( codex )); then
+  config_rc=0; git config --get-regexp "$rewrite" >/dev/null || config_rc=$?
+  (( config_rc == 1 )) || die "Git rewrite rules changed before publication"
+fi
 # From the user's own folder: a pre-push hook is then theirs, not one a job has changed.
-git push -q --no-follow-tags --recurse-submodules=no origin "refs/heads/$branch:refs/heads/$branch" 9>&- ||
+git push -q --no-follow-tags --recurse-submodules=no "${lease[@]}" "$destination" "$source_ref:refs/heads/$branch" 9>&- ||
   die "the push failed. The branch $branch stays here; go on with: $push && $again" 1
 mark "" "$again"
+if (( codex )); then
+  [[ $(git ls-remote --refs "$destination" "refs/heads/$branch") == "$expected" ]] ||
+    die "publication head changed; inspect remote before continuing. Verified head required to go on with: $again" 1
+fi
 link=$("${create[@]}" 9>&-) || die "the branch $branch is pushed, but no pull request was opened; go on with: $again" 1
 link=$(grep -Eo 'https://[^[:space:]]+' <<< "$link" | tail -n 1)
+if (( codex )); then
+  mark "" "Inspect draft before proceeding: $link"
+  [[ -n $link && $("${inspect[@]}") == "$draft$link" ]] ||
+    die "draft created but head not verified: $link" 1
+fi
 mark "$link"
 echo "branch: $branch"
 echo "pull request: $link"
