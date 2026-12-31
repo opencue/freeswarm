@@ -128,6 +128,12 @@ with tempfile.TemporaryDirectory() as tmp:
         assert seen["orphaned"] == ["orphan"] and seen["stalled"] == ["quiet"]
         assert seen["failure_loops"][0]["reason"] == "timeout" and seen["failure_loops"][0]["failures"] == 3
         assert fi.health()["stalled"] == []
+        assert not fi.checkpoint("bad0")["resume_safe"]
+        (workers / ".checks").mkdir(exist_ok=True)
+        policy = workers / ".checks/bad0.policy"
+        policy.write_text("kind=lean\n")
+        assert not fi.checkpoint("bad0")["resume_safe"]
+        policy.write_text("allow=Read,Grep\n")
         assert fi.checkpoint("bad0")["resume_safe"] is True
         assert fi.checkpoint("orphan")["resume_safe"] is False
         assert fi.checkpoint("quiet")["resume_safe"] is False

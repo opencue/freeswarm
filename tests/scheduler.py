@@ -118,6 +118,37 @@ class Scheduler(unittest.TestCase):
         self.assertTrue(calls["--lean"].startswith("free |"))
         self.assertEqual(sorted(j["state"] for j in self.snap()["queue"]), ["done", "launched"])
 
+    def test_pin_directory_and_refuse_corrupt_next(self):
+        link = self.tmp/"work"
+        link.symlink_to(self.repo)
+        path = self.manifest()
+        path.write_text(path.read_text().replace(str(self.repo), str(link)))
+        self.cli("submit", path)
+        link.unlink()
+        link.symlink_to(self.tmp)
+        self.drain()
+        self.assertEqual(self.calls()[0][1].split("|")[2].strip(), str(self.repo.resolve()))
+
+    def test_refuse_corrupt_next(self):
+        self.add()
+        path = self.tmp/"fcc/pilot/state.json"
+        state = json.loads(path.read_text())
+        for bad in (1, "../outside", True):
+            path.write_text(json.dumps(dict(state, next=bad)))
+            self.cli("submit", self.manifest(), code=2)
+        self.assertFalse((path.parent/"outside").exists())
+        path.write_text(json.dumps(state))
+
+    def test_failure_retention(self):
+        self.add()
+        path = self.tmp/"fcc/pilot/state.json"
+        state = json.loads(path.read_text())
+        state["jobs"][0]["head"] = "stale"
+        state["jobs"].extend(dict(state["jobs"][0], id=str(n), state="done") for n in range(2, 102))
+        state["next"] = 102
+        path.write_text(json.dumps(state))
+        self.drain(code=1)
+
     def test_binds_brief_and_revision(self):
         brief = self.tmp/"brief"
         brief.write_text("reviewed words\n")
