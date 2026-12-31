@@ -10,14 +10,14 @@ import { capture, main, parseCli, parseOrigin, startGate } from '../bin/fcc_turb
 const ORIGIN = 'http://127.0.0.1:3000'
 const GEOMETRY = { height: 9000, overflowPx: 4, brokenImages: 1, smallControls: 2, clippedControls: 0 }
 
-function fakeChromium({ status = 200, finalUrl } = {}) {
+function fakeChromium({ status = 200, finalUrl, closeFails } = {}) {
   const log = { contexts: [], clips: [], closed: 0 }
   return {
     log,
     launch: async options => {
       log.launch = options
       return {
-        close: async () => { log.closed++ },
+        close: async () => { log.closed++; if (closeFails) throw new Error('browser close broke') },
         newContext: async settings => {
           log.contexts.push(settings)
           let current
@@ -126,6 +126,35 @@ test('the gate forwards only the allowed origin', async t => {
     const socket = net.connect(Number(proxy.port), proxy.hostname, () => socket.write(`CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\n\r\n`))
     socket.once('data', data => { resolve(String(data).split(' ')[1]); socket.destroy() }).on('error', reject)
   })
-  assert.equal(await connect(`127.0.0.1:${port}`), '200')
+  assert.equal(await connect(`127.0.0.1:${port}`), '403')
   assert.equal(await connect('example.com:443'), '403')
+
+  const secure = await startGate(new URL(`https://127.0.0.1:${port}`))
+  t.after(() => secure.close())
+  const tunnel = target => new Promise((resolve, reject) => {
+    const socket = net.connect(Number(new URL(secure.url).port), '127.0.0.1',
+      () => socket.write(`CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\n\r\n`))
+    socket.once('data', data => { resolve(String(data).split(' ')[1]); socket.destroy() }).on('error', reject)
+  })
+  assert.equal(await tunnel(`127.0.0.1:${port}`), '200')
+  assert.equal(await tunnel('127.0.0.1:1'), '403')
+})
+
+test('the proxy is closed even when closing the browser fails', async t => {
+  const out = await folder(t)
+  const chromium = fakeChromium({ closeFails: true })
+  await assert.rejects(capture(parseCli(['--origin', ORIGIN, '--out', out]), chromium), /browser close broke/)
+  const proxy = new URL(chromium.log.launch.proxy.server)
+  await assert.rejects(new Promise((resolve, reject) => {
+    const socket = net.connect(Number(proxy.port), proxy.hostname, () => { socket.destroy(); resolve() })
+    socket.on('error', reject)
+  }), { code: 'ECONNREFUSED' })
+})
+
+test('a temporary file that is not ours is left alone', async t => {
+  const out = await folder(t)
+  const foreign = `geometry-after.json.${process.pid}.tmp`
+  await writeFile(path.join(out, foreign), 'keep')
+  await assert.rejects(capture(parseCli(['--origin', ORIGIN, '--out', out]), fakeChromium()), { code: 'EEXIST' })
+  assert.equal(await readFile(path.join(out, foreign), 'utf8'), 'keep')
 })

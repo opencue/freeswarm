@@ -3,7 +3,7 @@
 // Recordings stay on local disk. Nothing here uploads or publishes them.
 import { randomBytes } from 'node:crypto'
 import { constants, rmSync } from 'node:fs'
-import { chmod, copyFile, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, copyFile, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, rmdir, stat, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -52,7 +52,7 @@ export function checkFlow(flow) {
   const text = (v, max) => typeof v === 'string' && v.length <= max
   steps.forEach((step, i) => {
     const bad = why => { throw new Error(`step ${i + 1}: ${why}`) }
-    if (!step || !Object.hasOwn(FIELDS, step.action)) bad('unknown action')
+    if (!step || typeof step.action !== 'string' || !Object.hasOwn(FIELDS, step.action)) bad('unknown action')
     if (Object.keys(step).some(k => k !== 'action' && !FIELDS[step.action].includes(k))) bad('unknown field')
     const wheel = step.action === 'scroll' && step.selector === undefined
     if (wheel) {
@@ -66,6 +66,22 @@ export function checkFlow(flow) {
     if (step.action === 'drag' && (!text(step.to, 500) || !step.to)) bad('to required')
   })
   return steps
+}
+
+// Counting and copying must not interleave between runs that share a folder. A leftover lock is
+// never broken automatically: two waiters could both break it and exceed the limit.
+async function withLock(out, wait, work) {
+  const lock = path.join(out, '.lock')
+  const until = Date.now() + wait
+  for (;;) {
+    try { await mkdir(lock); break } catch (error) {
+      if (error.code !== 'EEXIST') throw error
+      if (Date.now() >= until) return false
+      await new Promise(resolve => setTimeout(resolve, 25))
+    }
+  }
+  try { await work() } finally { await rmdir(lock) }
+  return true
 }
 
 function limit(value, fallback, min, max, label) {
@@ -82,16 +98,26 @@ async function runStep(page, step, timeout) {
   if (step.action === 'scroll') return target.scrollIntoViewIfNeeded({ timeout })
   if (step.action === 'drag') return target.dragTo(page.locator(step.to), { timeout })
   if (step.action === 'expect') return target.waitFor({ state: 'visible', timeout })
-  if ((await target.getAttribute('type', { timeout }))?.toLowerCase() === 'password')
+  // fill() follows a label to its control, so resolve that control first, then check and fill the same element.
+  const found = await target.elementHandle({ timeout })
+  const field = (await found.evaluateHandle(node =>
+    node.matches('input, textarea') || node.isContentEditable ? node : node.closest('label')?.control ?? null)).asElement()
+  if (!field) throw new Error('fill needs an input, textarea or editable element')
+  if (await field.evaluate(el => el.type === 'password'))
     throw new Error('refusing to fill a password field')
-  return target.fill(step.value, { timeout })
+  return field.fill(step.value, { timeout })
 }
 
+// Explicit even when default: URL.host omits it, and a portless bypass rule matches every port.
+const portOf = url => url.port || (url.protocol === 'https:' ? '443' : '80')
+const socketScheme = origin => origin.protocol === 'https:' ? 'wss:' : 'ws:'
+
 function launchOptions(origin) {
+  const address = `${origin.hostname}:${portOf(origin)}`
   return {
     headless: true,
     // Route handlers do not see redirect targets, so also send every other origin to a dead proxy.
-    proxy: { server: 'http://127.0.0.1:1', bypass: `<-loopback>,${origin.host}` },
+    proxy: { server: 'http://127.0.0.1:1', bypass: `<-loopback>,${origin.protocol}//${address},${socketScheme(origin)}//${address}` },
     args: ['--force-webrtc-ip-handling-policy=disable_non_proxied_udp'],
   }
 }
@@ -122,7 +148,13 @@ export async function capture(options, chromium) {
     try {
       const context = await browser.newContext({ viewport, acceptDownloads: false,
         serviceWorkers: 'block', recordVideo: { dir: temp, size: viewport } })
-      const same = url => { try { return new URL(url).host === origin.host } catch { return false } }
+      const same = url => {
+        try {
+          const { protocol, hostname, port } = new URL(url)
+          return protocol === socketScheme(origin) && hostname === origin.hostname
+            && portOf({ protocol: origin.protocol, port }) === portOf(origin)
+        } catch { return false }
+      }
       await context.route('**/*', route => {
         const url = new URL(route.request().url())
         return url.origin === origin.origin ? route.continue() : route.abort('blockedbyclient')
@@ -167,22 +199,25 @@ export async function capture(options, chromium) {
     const files = [], dropped = []
     if (failure || options.keep) {
       const stamp = `${new Date().toISOString().replace(/\D/g, '').slice(0, 14)}-${randomBytes(4).toString('hex')}`
-      let held = (await readdir(out)).filter(f => f.endsWith('.webm')).length
-      let index = 0
-      for (const entry of (await readdir(temp)).filter(f => f.endsWith('.webm')).sort()) {
-        const source = path.join(temp, entry)
-        const { size } = await stat(source)
-        if (!size) dropped.push('empty recording')
-        else if (size > maxBytes) dropped.push('over --max-bytes')
-        else if (held >= maxFiles) dropped.push('over --max-files')
-        else {
-          const target = path.join(out, `${name}-${stamp}-${++index}.webm`)
-          await chmod(source, 0o600)
-          await copyFile(source, target, constants.COPYFILE_EXCL)  // never overwrites
-          files.push(target)
-          held++
+      const locked = await withLock(out, options.lockWait ?? 10000, async () => {
+        let held = (await readdir(out)).filter(f => f.endsWith('.webm')).length
+        let index = 0
+        for (const entry of (await readdir(temp)).filter(f => f.endsWith('.webm')).sort()) {
+          const source = path.join(temp, entry)
+          const { size } = await stat(source)
+          if (!size) dropped.push('empty recording')
+          else if (size > maxBytes) dropped.push('over --max-bytes')
+          else if (held >= maxFiles) dropped.push('over --max-files')
+          else {
+            const target = path.join(out, `${name}-${stamp}-${++index}.webm`)
+            await chmod(source, 0o600)
+            await copyFile(source, target, constants.COPYFILE_EXCL)  // never overwrites
+            files.push(target)
+            held++
+          }
         }
-      }
+      })
+      if (!locked) dropped.push(`output locked; if no other run is active, remove ${path.join(out, '.lock')}`)
     }
     return { ok: !failure, failure, files, dropped }
   } finally {

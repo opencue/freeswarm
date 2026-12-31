@@ -1,6 +1,6 @@
 // node --test tests/turbo_video.mjs  (fake browser: no Playwright or Chromium needed)
 import assert from 'node:assert/strict'
-import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
@@ -16,7 +16,13 @@ const flow = { steps: [
   { action: 'expect', selector: '#saved' },
 ] }
 
-function fake({ fail, hang, type, leave, videos = 1, bytes = 'webm' } = {}) {
+// A stand-in DOM element: a field, or (with label) an element inside a label for that field.
+function element(type, label) {
+  const field = { type, matches: () => true }
+  return label ? { matches: () => false, closest: () => ({ control: field }) } : field
+}
+
+function fake({ fail, hang, type = 'text', label, leave, videos = 1, bytes = 'webm' } = {}) {
   const seen = { calls: [], closed: [] }
   const act = async (...call) => {
     seen.calls.push(call)
@@ -30,8 +36,13 @@ function fake({ fail, hang, type, leave, videos = 1, bytes = 'webm' } = {}) {
     mouse: { wheel: (x, y) => act('wheel', x, y) },
     locator: selector => ({ selector,
       click: () => act('click', selector).then(() => { if (leave) at = leave }),
-      fill: value => act('fill', selector, value),
-      getAttribute: async () => type ?? null,
+      fill: () => assert.fail('filled through the locator, which may follow a label elsewhere'),
+      elementHandle: async () => ({ evaluateHandle: async resolve => {
+        const field = resolve(element(type, label))
+        return { asElement: () => field && {
+          evaluate: async check => check(field),
+          fill: value => act('fill', selector, value) } }
+      } }),
       scrollIntoViewIfNeeded: () => act('scroll', selector),
       dragTo: to => act('drag', selector, to.selector),
       waitFor: () => act('expect', selector) }),
@@ -98,12 +109,33 @@ test('size, count and time limits', async t => {
   assert.equal(slow.left.length, 1)
 })
 
+test('runs sharing a folder cannot exceed --max-files together', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'turbo-video-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const out = path.join(root, 'out')
+  const one = () => capture({ url: URL_, flow, out, maxFiles: 2 }, fake({ fail: 'click' }).chromium)
+  const results = await Promise.all(Array.from({ length: 6 }, one))
+  assert.equal(results.flatMap(r => r.files).length, 2)
+  assert.equal((await readdir(out)).filter(f => f.endsWith('.webm')).length, 2)
+  assert.ok(!(await readdir(out)).includes('.lock'))
+})
+
+test('a leftover lock keeps nothing and is not removed', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'turbo-video-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await mkdir(path.join(root, '.lock'))
+  const result = await capture({ url: URL_, flow, out: root, lockWait: 30 }, fake({ fail: 'click' }).chromium)
+  assert.deepEqual(result.files, [])
+  assert.match(result.dropped[0], /^output locked/)
+  assert.deepEqual(await readdir(root), ['.lock'])
+})
+
 test('fresh context, and only the approved origin is reachable', async t => {
   const { seen } = await run(t)
   assert.equal(seen.context.storageState, undefined)
   assert.equal(seen.context.serviceWorkers, 'block')
   assert.equal(seen.context.acceptDownloads, false)
-  assert.equal(seen.launch.proxy.bypass, '<-loopback>,127.0.0.1:4173')
+  assert.equal(seen.launch.proxy.bypass, '<-loopback>,http://127.0.0.1:4173,ws://127.0.0.1:4173')
   const request = url => {
     let did
     seen.route({ request: () => ({ url: () => url }), continue: () => { did = 'go' }, abort: () => { did = 'no' } })
@@ -118,13 +150,36 @@ test('fresh context, and only the approved origin is reachable', async t => {
     return did
   }
   assert.equal(socket('ws://127.0.0.1:4173/live'), 'go')
-  assert.equal(socket('wss://example.com/'), 'no')
+  for (const url of ['wss://example.com/', 'wss://127.0.0.1:4173/live', 'ws://127.0.0.1/live', 'nonsense'])
+    assert.equal(socket(url), 'no', url)
+})
+
+test('a default port stays pinned to that port and scheme', async t => {
+  for (const [url, port, allowed, denied] of [
+    ['http://localhost/', 80, 'ws://localhost/x', ['wss://localhost/x', 'ws://localhost:3000/x']],
+    ['https://localhost/', 443, 'wss://localhost:443/x', ['ws://localhost/x', 'wss://localhost:8443/x']],
+  ]) {
+    const { seen } = await run(t, {}, { url })
+    const [scheme, live] = [url.split('//')[0], allowed.split('//')[0]]
+    assert.equal(seen.launch.proxy.bypass, `<-loopback>,${scheme}//localhost:${port},${live}//localhost:${port}`)
+    const socket = target => {
+      let did
+      seen.socket({ url: () => target, connectToServer: () => { did = 'go' }, close: () => { did = 'no' } })
+      return did
+    }
+    assert.equal(socket(allowed), 'go')
+    for (const target of denied) assert.equal(socket(target), 'no', target)
+  }
 })
 
 test('password fields and leaving the origin fail the flow', async t => {
   const secret = await run(t, { type: 'password' })
   assert.equal(secret.result.failure.action, 'fill')
   assert.ok(!secret.seen.calls.some(c => c[0] === 'fill'))
+  const labelled = await run(t, { type: 'password', label: true })
+  assert.equal(labelled.result.failure.error, 'refusing to fill a password field')
+  assert.ok(!labelled.seen.calls.some(c => c[0] === 'fill'))
+  assert.equal((await run(t, { label: true })).result.ok, true)
   const away = await run(t, { leave: 'https://example.com/' })
   assert.equal(away.result.failure.error, 'page left the approved origin')
 })
@@ -136,6 +191,7 @@ test('bad input is refused before a browser starts', async () => {
   for (const url of ['http://localhost:3000', 'http://app.localhost/x', 'http://[::1]:8080'])
     checkUrl(url)
   for (const bad of [null, {}, { steps: [] }, { steps: [{ action: 'eval' }] },
+    { steps: [{ action: ['click'], selector: 'a' }] }, { steps: [{ action: { toString: () => 'click' }, selector: 'a' }] },
     { steps: [{ action: 'click' }] }, { steps: [{ action: 'scroll' }] },
     { steps: [{ action: 'click', selector: 'a', force: true }] }])
     assert.throws(() => checkFlow(bad))

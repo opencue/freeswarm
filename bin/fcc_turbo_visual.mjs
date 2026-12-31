@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Screenshot synthetic loopback fixtures and measure layout geometry for a critic.
-import { mkdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, open, realpath, rename, rm } from 'node:fs/promises'
 import { realpathSync } from 'node:fs'
 import http from 'node:http'
 import net from 'node:net'
@@ -99,7 +99,8 @@ export async function startGate(origin) {
   })
   server.on('connect', (request, client, head) => {
     client.on('error', () => client.destroy())
-    if (request.url.toLowerCase() !== `${origin.hostname}:${port}`) return client.end('HTTP/1.1 403 Forbidden\r\n\r\n')
+    // Only https needs a tunnel; on an http preview it would bypass the request checks above.
+    if (origin.protocol !== 'https:' || request.url.toLowerCase() !== `${origin.hostname}:${port}`) return client.end('HTTP/1.1 403 Forbidden\r\n\r\n')
     const upstream = net.connect({ host, port }, () => {
       client.write('HTTP/1.1 200 Connection Established\r\n\r\n')
       upstream.write(head)
@@ -155,10 +156,14 @@ export async function measure() {
 
 async function writeAtomic(file, data) {
   const temporary = `${file}.${process.pid}.tmp`
+  const handle = await open(temporary, 'wx') // fails on a file we do not own, which stays
   try {
-    await writeFile(temporary, data, { flag: 'wx' })
+    try { await handle.writeFile(data) } finally { await handle.close() }
     await rename(temporary, file)
-  } finally { await rm(temporary, { force: true }) }
+  } catch (error) {
+    await rm(temporary, { force: true })
+    throw error
+  }
 }
 
 async function deadline(promise, ms) {
@@ -220,8 +225,7 @@ export async function capture({ origin, states, phase, out, widths, themes }, ch
       }
     }
   } finally {
-    await browser?.close()
-    await gate.close()
+    try { await browser?.close() } finally { await gate.close() }
   }
   await writeAtomic(manifest, JSON.stringify({ pages }, null, 2) + '\n')
   return { manifest, pages }
