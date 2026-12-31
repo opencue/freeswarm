@@ -86,6 +86,12 @@ for path in mem_wait claim_slot; do
   source <(sed -n '/^ram_guard() {/,/^}/p' "$worker")
 done
 
+# A hung tmux cannot hold the queue.
+printf '#!/bin/sh\nexec /bin/sleep 30\n' > "$tmp/tmux"; chmod +x "$tmp/tmux"
+SECONDS=0 rc=0; PATH="$tmp:$PATH" bounded_tmux list-clients || rc=$?
+[[ $rc == 124 ]] && (( SECONDS < 10 )) || fail "tmux call was not bounded: $rc after $SECONDS s"
+rm "$tmp/tmux"
+
 # A takeover ends a free worker's pause at once.
 new adaptive; at 25 'touch "$ROOT/job/ctl.takeover"'; run claim_slot
 [[ $rc == 0 && $NOW == 1025 && ! -e $ROOT/job/active ]] || fail "takeover gave $rc at $((NOW - 1000))"

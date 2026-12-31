@@ -2511,6 +2511,12 @@ mem_wait() {
   done
 }
 
+# tmux under a time limit: a hung tmux server must not hold the queue or the reservation lock.
+# A shell function standing in for tmux (tests) cannot run under timeout and runs as it is.
+bounded_tmux() {
+  if declare -F tmux >/dev/null; then tmux "$@"; else timeout 2 tmux "$@"; fi
+}
+
 # Called under the reservation lock. Give a less represented session one
 # polling window, not a permanent reservation for a blocked or pinned job.
 yield_slot() {
@@ -2530,7 +2536,7 @@ yield_slot() {
     local focus pane
     if adaptive_ram && [[ -n ${TMUX:-} ]]; then
       pane=$(meta_get "$w" pane)
-      focus=$(timeout 2 tmux list-clients -F '#{client_activity} #{pane_id}' 2>/dev/null |
+      focus=$(bounded_tmux list-clients -F '#{client_activity} #{pane_id}' 2>/dev/null |
         awk '$1 > last {last=$1; pane=$2; next} $1 == last && $2 != pane {pane=""} END {print pane}') || focus=""
       if [[ $focus =~ ^%[0-9]+$ && $pane =~ ^%[0-9]+$ && $pane != "$focus" ]]; then
         for d in "${waiting[@]}"; do
@@ -2689,9 +2695,9 @@ tmux_update() {
   local n=0 w
   for w in "$ROOT"/*/; do is_running "${w%/}" && n=$((n + 1)); done
   if [ "$n" -gt 0 ]; then
-    timeout 2 tmux set -g @fcc_workers "FCC ◯ $n $(t fut running)" 2>/dev/null || true
+    bounded_tmux set -g @fcc_workers "FCC ◯ $n $(t fut running)" 2>/dev/null || true
   else
-    timeout 2 tmux set -gu @fcc_workers 2>/dev/null || true
+    bounded_tmux set -gu @fcc_workers 2>/dev/null || true
   fi
 }
 
