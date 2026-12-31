@@ -156,6 +156,8 @@ def load(name):
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
             raise ValueError("the manifest must be a regular file")
+        if info.st_nlink != 1:
+            raise ValueError("use a manifest without hard links")
         if info.st_uid != os.geteuid():
             raise ValueError("the manifest must be a file of yours")
         if info.st_mode & 0o022:

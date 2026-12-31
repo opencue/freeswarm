@@ -179,6 +179,13 @@ class Coordinator(unittest.TestCase):
         self.data["id"] = "other"
         self.manifest("--submit", code=2)
 
+    def test_ownership_change_is_reported(self):
+        out = self.manifest("--submit")
+        task = self.root / ".cloud" / out["jobs"][0]["id"] / "task"
+        task.write_text(task.read_text().replace("OWNS:", "OWNS: ./extra,"))
+        self.finish()
+        self.assertIn("ownership", self.run_cli("--monitor", "night", code=1)["jobs"][0]["problem"])
+
     def test_receipt_of_another_commit_is_reported(self):
         (self.mock / "moved").touch()
         out = self.manifest("--submit", code=1)
@@ -313,6 +320,7 @@ class Coordinator(unittest.TestCase):
         self.manifest()
         del self.env["GIT_DIR"]
         (self.repo / "new").touch()
+        self.manifest("--submit", code=2)
         self.git("add", "new")
         self.manifest(code=2)
 

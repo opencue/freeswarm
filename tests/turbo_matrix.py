@@ -262,7 +262,9 @@ class Cli(unittest.TestCase):
         inside.write_text(json.dumps({"tests": [entry("a")]}))
         link = self.tmp / "link.json"
         link.symlink_to(inside)
-        for self.manifest in (inside, link):
+        hard = self.tmp / "hard.json"
+        hard.hardlink_to(inside)
+        for self.manifest in (inside, link, hard):
             done = subprocess.run(self.command("--final", "--run"), capture_output=True, text=True, env=self.environment())
             self.assertEqual((done.returncode, done.stdout), (2, ""))
             self.assertIn("git working tree", done.stderr)

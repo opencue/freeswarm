@@ -108,6 +108,7 @@ with tempfile.TemporaryDirectory() as tmp:
     key = "ghp_" + "a1B2" * 9
     bad = {"k.py": f"x = '{key}'\n", "pem.txt": "-----BEGIN RSA PRIVATE " + "KEY-----\n",
            "url.md": "https://me:" + "hunter22@example.com\n", "conf.yml": "db_password: " + "hunter2hunter2\n",
+           "header.md": "Authorization: Bearer " + "ordinary-header-value\n",
            "lit.py": "SECRET_" + "KEY = 'correct horse battery'\n"}
     named = (".env", "sub/.env.local", "server.pem", ".ssh/config", "credentials.json", "sub/.docker/config.json")
     for name, text in bad.items():

@@ -45,7 +45,7 @@ SECRET_TEXT = re.compile(
     r"|eyJ[\w-]{10,512}\.eyJ[\w-]{4}|://[^/\s:@()\[\]]{0,64}:[^/\s@$<{]{1,256}@")
 _WORD = r"(?i:token|secret|password|passwd|api[_-]?key|authorization)[\w.-]{0,64}[\"']?[ \t]{0,16}[:=][ \t]{0,16}"
 SECRET_QUOTED = re.compile(_WORD + r"[\"'][^\"'\s$<{][^\"'\n]{7,}")
-SECRET_PLAIN = re.compile(_WORD + r"[^\s\"'$<{#\[(][^\s]{7,}")  # only where values stand without quotes
+SECRET_PLAIN = re.compile(_WORD + r"(?:(?i:bearer|basic)[ \t]+)?[^\s\"'$<{#\[(][^\s]{7,}")  # only where values stand without quotes
 # Comments and docstrings of source files (group 1), where values stand without quotes too. Short strings are
 # matched only to be skipped, so their # or // starts no comment; a longer one just makes the check stricter.
 _DOUBLE, _SINGLE = r'"(?:\\.|[^"\\\n]){0,300}"', r"'(?:\\.|[^'\\\n]){0,300}'"

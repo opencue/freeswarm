@@ -135,7 +135,7 @@ def load(path):
 
 def at_commit(data):
     need(git(data["repo"], "rev-parse", "HEAD^{commit}") == data["commit"], "the checkout is not at the commit of the manifest")
-    need(not git(data["repo"], "status", "--porcelain", "--untracked-files=no"), "the checkout has uncommitted changes")
+    need(not git(data["repo"], "status", "--porcelain", "--untracked-files=normal"), "the checkout has uncommitted changes")
 
 
 def folder_of(name):
@@ -224,9 +224,11 @@ def reconcile(state):
         if not match or match[1] not in found:
             continue
         with contextlib.suppress(OSError, UnicodeError):  # gone, or not whole yet
-            if mark(state, match[1]) in (folder / "task").read_text().splitlines():
+            lines = (folder / "task").read_text().splitlines()
+            if mark(state, match[1]) in lines:
                 told = receipt(folder.name)
                 if told is not None:
+                    told["ownership"] = [line for line in lines if re.match(r"^\s*OWNS:", line, re.I)]
                     found[match[1]].append((folder.name, told))
     ids = {job["name"]: job["id"] or next((name for name, _ in found[job["name"]]), None) for job in jobs}
     for job in jobs:
@@ -237,6 +239,7 @@ def reconcile(state):
                 job["id"] = hits[0][0]
             told = dict(hits).get(job["id"], {})
             expected = {"name": job["name"], "tree": state["repo"], "base": state["commit"], "access": "write", "model": job["model"]}
+            expected["ownership"] = ["OWNS: " + ", ".join("./" + name for name in job["files"])]
             wrong = [key for key, value in expected.items() if told.get(key) != value]
             if set(told.get("after", "").split()) != {ids[name] for name in job["after"]}:
                 wrong.append("after")
