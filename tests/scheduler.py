@@ -125,6 +125,12 @@ class Scheduler(unittest.TestCase):
 
     def test_require_exact_cloud_consent(self):
         self.cli("submit", self.manifest(kind="cloud"), "--c", code=2)
+        (self.repo/"src").mkdir()
+        (self.repo/"src/sub").mkdir()
+        (self.repo/"link").symlink_to(self.tmp)
+        for owner in ("src/", "./src", "src/.", "src/sub", "src//new.py", "link/out.py", ".git/config"):
+            manifest = self.manifest(kind="cloud", access="write", text="OWNS: " + owner)
+            self.cli("submit", manifest, "--cloud", code=2)
 
     def test_previous_interrupted_submission(self):
         folder = self.tmp/"fcc/pilot/jobs/1"
