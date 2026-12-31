@@ -33,7 +33,13 @@ ROOT=${FCC_WORKER_DIR:-${FCC_HOME:-$HOME/.fcc}/workers}/.cloud
 CLAUDE=${FCC_CLAUDE_BIN:-$HOME/.local/bin/claude}
 ID='^[0-9]{4}-[0-9]{6}-[a-z0-9][a-z0-9-]{0,30}-[0-9a-f]{4}$'
 die() { echo "fcc-cloud: $1" >&2; exit "${NO_RESULT:-${2:-2}}"; }
-get() { sed -n "s/^$2=//p" "$ROOT/$1/job" 2>/dev/null | tail -n 1; }
+# Without a program of its own: this runs several times for each job there ever was, for every window.
+get() {  # ID KEY → its last value
+  local line out="" found=""
+  [[ -r $ROOT/$1/job ]] || return 0
+  while IFS= read -r line || [[ -n $line ]]; do [[ $line != "$2="* ]] || { out=${line#*=} found=1; }; done < "$ROOT/$1/job"
+  [[ -z $found ]] || printf '%s\n' "$out"
+}
 # Does the caller of a test still wait? By number and start, for the number may belong to another program by now.
 since() { awk '{ print $22 }' "/proc/$1/stat" 2>/dev/null; }
 alive() { [[ $(get "$1" kind) == host ]] || { kill -0 "$(get "$1" caller)" 2>/dev/null && [[ $(since "$(get "$1" caller)") == "$(get "$1" since)" ]]; }; }
@@ -116,8 +122,29 @@ export GIT_TERMINAL_PROMPT=0
 umask 077   # an address of a repository can hold a token
 
 # Bring the job's branch here, when it has one. 96: GitHub, or the clone the job was started from, did not answer.
+# One question to GitHub for all open jobs of a round, not one or two for each. It only saves work: a job whose branch is not as
+# this computer knows it is asked about by itself, as before.
+declare -A HEADS=()
+look_around() {  # ID...
+  local id url out sha ref
+  HEADS=()
+  while IFS= read -r url; do
+    [[ -n $url ]] && out=$(timeout 30 git ls-remote "$url" 'refs/heads/fcc-cloud/*' 2>/dev/null) || continue
+    HEADS[$url]=asked
+    while read -r sha ref; do [[ -z $ref ]] || HEADS["$url ${ref#refs/heads/fcc-cloud/}"]=$sha; done <<< "$out"
+  done < <(for id in "$@"; do get "$id" url; done | sort -u)
+}
+unchanged() {  # ID → 0: the last look around says that there is nothing new. Whether a test is lost is never told from it.
+  local url sha
+  url=$(get "$1" url)
+  [[ -n $url && -n ${HEADS[$url]:-} && $(get "$1" kind) != test ]] || return 1
+  sha=${HEADS["$url $1"]:-}
+  [[ -z $sha || $sha == "$(git --git-dir="$(get "$1" store)" rev-parse -q --verify "refs/fcc-cloud/$1" 2>/dev/null)" ]]
+}
 pull() {  # ID
-  local head store; store=$(get "$1" store)
+  local head store
+  ! unchanged "$1" || return 0
+  store=$(get "$1" store)
   head=$(timeout 30 git ls-remote "$(get "$1" url)" "refs/heads/fcc-cloud/$1" 2>/dev/null) || return 96
   # A test with a session had its branch. Now that it is gone, no result can come.
   [[ -n $head || $(get "$1" kind) != test || -z $(get "$1" session) ]] || echo lost > "$ROOT/$1/state"
@@ -408,27 +435,34 @@ refresh() {  # ID → state; 96: no answer
 
 # 96 only when no open job could be asked: one unreachable repository does not hide the others.
 cmd_status() {
-  local d id state out="" asked=0 answered=0 rc open names
+  local d id state out="" asked=0 answered=0 rc open names now
+  now=$(date +%s)
+  # shellcheck disable=SC2046  # ids hold no spaces
+  look_around $(open_jobs)
   for d in "$ROOT"/*/; do
-    id=$(basename "$d"); [[ $id =~ $ID && -f $d/job ]] || continue
+    d=${d%/} id=${d##*/}; [[ $id =~ $ID && -f $d/job ]] || continue
     [[ $(get "$id" kind) != host ]] || continue
     rc=0 open=1; [[ ! -s $d/state ]] && { [[ $(get "$id" kind) != test ]] || detached "$id"; } || open=0   # GitHub is asked about the open jobs only
     asked=$((asked + open))
-    state=$(refresh "$id") || rc=$?
+    if (( open )) || [[ ! -s $d/state ]]; then state=$(refresh "$id") || rc=$?; else state=$(< "$d/state"); fi
     (( rc )) || answered=$((answered + open))
     names=""; [[ $state != queued ]] || names=$(waits_for "$id")
-    out+=$(printf '%s\t%s\t%s\tcloud\t%s%s' "$id" "$state" "$(($(date +%s) - $(get "$id" started)))" "$(get "$id" name)" "${names:+$'\t'after $names}")$'\n'
+    out+=$(printf '%s\t%s\t%s\tcloud\t%s%s' "$id" "$state" "$((now - $(get "$id" started)))" "$(get "$id" name)" "${names:+$'\t'after $names}")$'\n'
   done
   wake
   (( ! asked || answered )) || return 96
   printf '%s' "$out"
 }
 
+open_jobs() {  # those GitHub is asked about
+  local d
+  for d in "$ROOT"/*/; do d=${d%/}; [[ ! -f $d/job || -s $d/state || -e $d/queued ]] || echo "${d##*/}"; done
+}
 running_jobs() {  # [test]
   local d n=0
   for d in "$ROOT"/*/; do
     d=${d%/}
-    [[ -f $d/job && ! -s $d/state && ! -e $d/queued && $(get "$(basename "$d")" kind) == "${1:-}" ]] || continue
+    [[ -f $d/job && ! -s $d/state && ! -e $d/queued && $(get "${d##*/}" kind) == "${1:-}" ]] || continue
     [[ ${1:-} != test ]] || active "${d##*/}" || continue   # nobody waits for it any more
     n=$((n + 1))
   done
@@ -438,7 +472,7 @@ next_job() {  # the one that has waited longest, those that only read (reviews) 
   # What has waited two hours goes with them, so that it is not passed for ever. A test does not wait here, and one that waits for others (AFTER:) is passed over.
   local d id since other=""
   for d in "$ROOT"/*/; do
-    id=$(basename "$d")
+    d=${d%/} id=${d##*/}
     [[ ! -e $d/queued || -s $d/state || ! -f $d/job || -n $(get "$id" kind) ]] || waiting "$id" || {
       since=$(get "$id" queued_at); since=${since:-$(get "$id" started)}
       [[ $(get "$id" access) != read ]] && (( $(date +%s) - ${since:-0} < 7200 )) || { echo "$id"; return 0; }
@@ -631,8 +665,20 @@ wake() {
   # The loop serves every window, so it goes by the kept number, not by that of one command.
   setsid -f env -u FCC_CLOUD_MAX bash "$0" _pump > /dev/null 2>&1 < /dev/null || true
 }
+start_some() {  # → 0 something was started or refused, 75 there is no place now, 76 one has to come again later. Three at a time: a start is mostly waiting.
+  local id n rc=75 one
+  local -a pids=()
+  for n in 1 2 3; do
+    id=$(next_job) && [[ -n $id ]] && take "$id" || break
+    ( one=0; launch "$id" || one=$?; [[ $one == 0 || $one == 75 ]] || echo failed > "$ROOT/$id/state"; exit "$one" ) 8>&- &
+    pids+=($!)
+  done
+  (( ! ${#pids[@]} )) || rc=0
+  for n in "${pids[@]}"; do one=0; wait "$n" || one=$?; [[ $one != 75 ]] || rc=76; done
+  return "$rc"
+}
 cmd__pump() {
-  local id d rc made now moved; made=$(stat -Lc '%i %Y' "$0")
+  local id d rc made now moved looked=-999; made=$(stat -Lc '%i %Y' "$0")
   case $0 in /*) cd / ;; esac   # the caller's folder may be gone long before the line is empty
   # Not the name `.pump`: a loop from before this version may hold that for hours, with its old limit.
   exec 8>> "$ROOT/.pump2"; flock -n 8 || return 0
@@ -640,16 +686,22 @@ cmd__pump() {
     # After an update the new version goes on with the line.
     now=$(stat -Lc '%i %Y' "$0" 2>/dev/null) || now=$made   # just being replaced: look again next time
     [[ $now == "$made" ]] || { exec 8>&-; exec bash "$0" _pump; }
-    for d in "$ROOT"/*/; do [[ ! -f $d/job || -s $d/state || -e $d/queued ]] || refresh "$(basename "$d")" > /dev/null 8>&-; done
-    moved=0; for d in $(waiting_jobs); do ! settle "$d" 8>&- || moved=1; done
-    [[ -n $id ]] || (( ! moved )) || continue
+    # A free place is filled first. The running ones are looked at when none is free, and every half a minute.
     rc=75
-    if [[ -n $id ]] && take "$id"; then rc=0; ( launch "$id" ) 8>&- || rc=$?; fi
-    case $rc in
-      0) ;;
-      75) sleep "${FCC_CLOUD_PUMP:-30}" 8>&-; [[ -z $id ]] || refresh "$id" > /dev/null 8>&- ;;
-      *) echo failed > "$ROOT/$id/state" ;;
-    esac
+    if [[ -n $id ]]; then rc=0; start_some || rc=$?; fi
+    (( rc || SECONDS - looked >= ${FCC_CLOUD_PUMP:-30} )) || continue
+    # shellcheck disable=SC2046  # ids hold no spaces
+    look_around $(open_jobs) 8>&-
+    for d in $(open_jobs); do refresh "$d" > /dev/null 8>&-; done
+    looked=$SECONDS
+    moved=0; for d in $(waiting_jobs); do ! settle "$d" 8>&- || moved=1; done
+    HEADS=()   # what it says is old after the sleep
+    (( rc )) || continue
+    [[ -n $id ]] || (( ! moved )) || continue
+    # A place that has just become free is not left empty for half a minute.
+    if [[ -n $id && $rc == 75 ]] && now=$(job_limit "$id") && (( $(running_jobs) < ${now%% *} )); then continue; fi
+    sleep "${FCC_CLOUD_PUMP:-30}" 8>&-
+    [[ -z $id ]] || refresh "$id" > /dev/null 8>&-
   done
   # A job that came after the last look could not start a loop of its own while this one held the lock.
   exec 8>&-; wake
@@ -1123,12 +1175,12 @@ look() {
   local d id h now
   now=$(date +%s) open=0 tests=0 mine=0
   for d in "$ROOT"/*-test-*/; do
-    id=$(basename "$d"); [[ $id =~ $ID && $(get "$id" kind) == test ]] && active "$id" || continue
+    d=${d%/} id=${d##*/}; [[ $id =~ $ID && $(get "$id" kind) == test ]] && active "$id" || continue
     h=$(get "$id" host); [[ -z $h ]] || load[$h]=$(( ${load[$h]:-0} + 1 ))
     [[ -s $d/state ]] || tests=$((tests + 1))
   done
   for d in "$ROOT"/*-host-*/; do
-    id=$(basename "$d"); [[ $id =~ $ID && $(get "$id" kind) == host ]] || continue
+    d=${d%/} id=${d##*/}; [[ $id =~ $ID && $(get "$id" kind) == host ]] || continue
     if (( now - $(get "$id" started) >= $(door "$(get "$id" life)") )) || { [[ -z $(get "$id" session) ]] && ! arriving "$id"; } ||
       (( ! ${load[$id]:-0} && now - $(stat -c %Y "$d/last" 2>/dev/null || get "$id" started) >= $(door "$(get "$id" idle)") )); then echo lost > "$d/state"; fi
     [[ -s $d/state ]] || machines+=("$id")
@@ -1143,7 +1195,7 @@ share() { (( limit < 2 )) || [[ ${FCC_CLOUD_MACHINES_ALL:-} == 1 ]] && echo "$li
 sweep_tests() {
   local d id
   for d in "$ROOT"/*/; do
-    id=$(basename "$d"); [[ $id =~ $ID ]] || continue
+    d=${d%/} id=${d##*/}; [[ $id =~ $ID ]] || continue
     case $(get "$id" kind) in
       test)
         if detached "$id"; then
