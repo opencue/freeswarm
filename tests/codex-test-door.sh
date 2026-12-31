@@ -44,7 +44,9 @@ echo .env >> .gitignore
 echo password > .env
 echo forced > ignored-but-tracked
 echo ignored-but-tracked > .git-ignore-extra
-git config core.excludesFile "$PWD/.git-ignore-extra"
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.excludesFile GIT_CONFIG_VALUE_0="$PWD/.git-ignore-extra"
+echo by-environment >> .git-ignore-extra
+echo private > by-environment
 git add -f ignored-but-tracked
 echo staged > tracked
 git add tracked
@@ -74,6 +76,7 @@ git ls-remote origin 'refs/heads/fcc-cloud/door-*' | grep -q "^$3" || exit 92
 [[ $(git rev-parse "$3^") == "$(cat "$HOME/pushed")" && $(git log -1 --format=%s "$3") == *"[skip ci]" ]] || exit 97
 ! git cat-file -e "$3:.env" 2>/dev/null || exit 99
 [[ $(git show "$3:ignored-but-tracked") == forced ]] || exit 98
+if git cat-file -e "$3:by-environment" 2>/dev/null; then exit 90; fi
 if git cat-file -e "$3:ignored" 2>/dev/null; then exit 94; fi
 echo "$6" >> "$HOME/calls"
 case "$6" in
