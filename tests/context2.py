@@ -131,7 +131,9 @@ with tempfile.TemporaryDirectory() as tmp:
              "n4.js": f"// {value}\n", "n5.ts": f"/*\n{value}\n*/\n", "n6.go": f"x := 1 // {value}\n",
              "n7.rs": f"fn f<'a>(x: &'a str) {{}} // {value}\n", "n8.py": f"'''\n{value}\n"}
     plain = {"p1.py": "# The token is read from the request.\ntoken = parse_the_header(request)\n",
-             "p2.js": "/* Parse. */\nconst token = parseTheHeader(request) // then check it\n"}
+             "p2.js": "/* Parse. */\nconst token = parseTheHeader(request) // then check it\n",
+             "p3.py": "x = '#'; token = parse_the_header(request)\n",
+             "p4.js": "const u = 'http://x', g = 'src/*.js'; const token = parseTheHeader(u)\n"}
     for name, text in {**noted, **plain}.items():
         put(name, text)
     commit()
