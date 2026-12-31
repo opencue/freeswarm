@@ -27,3 +27,29 @@ for bad in '../matrix' '--cloud' 'unknown'; do
   "$tmp/swarm" turbo "$bad" >/dev/null 2>&1 || rc=$?
   [[ $rc == 2 ]]
 done
+
+# Simulate the launcher with and without a session URL. Never submit to Claude.
+export FCC_WORKER_DIR="$tmp/workers" FCC_CLOUD_WATCH_LIMIT=0
+source <(sed '/^case ${1:-} in/,$d' installed/fcc-cloud)
+id=1231-000000-limited-abcd
+dir=$ROOT/$id
+mkdir -p "$dir"
+printf 'tree=%s\nconfig=\n' "$tmp" > "$dir/job"
+printf 'test\n' > "$dir/brief"
+title() { echo fixture; }
+drop_start() { :; }
+CLAUDE=$tmp/claude
+printf '#!/bin/sh\necho "Too many tasks at once"\nexit 1\n' > "$CLAUDE"
+chmod +x "$CLAUDE"
+rc=0; launch "$id" || rc=$?
+[[ $rc == 75 && -e $dir/queued && $(job_limit "$id") == '0 '* ]]
+rm "$dir/queued"
+printf '#!/bin/sh\necho "https://claude.ai/code/session_Test1"\necho "Too many tasks at once"\n' > "$CLAUDE"
+launch "$id"
+[[ ! -e $dir/queued && $(get "$id" session) == session_Test1 && -s $dir/task-limit ]]
+printf 'config=%s\n' "$tmp/other" >> "$dir/job"
+[[ $(job_limit "$id") != '0 '* ]]
+printf '#!/bin/sh\necho "permission denied"\nexit 1\n' > "$CLAUDE"
+rc=0; launch "$id" || rc=$?
+[[ $rc == 1 && ! -e $dir/queued ]]
+echo "ok: capacity wait is scoped, a known session is never relaunched"
