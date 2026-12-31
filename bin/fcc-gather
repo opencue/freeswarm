@@ -164,7 +164,7 @@ fi
 (( ${#take[@]} )) || die "nothing to take" 1
 
 word=${targets[0]}; [[ ! $word =~ $ID ]] || word=$(get "$word" name)
-if (( codex )) && [[ -z $branch ]]; then branch=swarm/${ids[0]}; fi
+if (( codex )) && [[ -z $branch ]]; then branch=swarm/${ids[0]//./-}; fi
 [[ -n $branch ]] || branch=swarm/$word-$(date +%m%d-%H%M)
 [[ $(git check-ref-format --branch "$branch" 2>/dev/null) == "$branch" ]] || die "not a branch name: $branch"
 free() {  # on origin

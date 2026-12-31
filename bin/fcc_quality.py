@@ -109,7 +109,8 @@ def verified_note(answer):
 
 
 def review_prompt(task, *, staged=False):
-    instructions = ("Read the staged diff using git diff --cached --no-ext-diff --no-textconv. "
+    instructions = ("Run exactly this command once, without pipes: git diff --cached --no-ext-diff --no-textconv\n"
+                    "Inspect the complete output. If it fails or is incomplete, report BLOCKED. "
                     "Do not edit, run project code, delegate or disclose secrets. " if staged else
                     "Do not edit, execute commands, delegate or disclose secrets. ")
     return (

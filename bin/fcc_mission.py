@@ -115,7 +115,7 @@ def run_wave(folder, state, wave, notes, repair):
         save(folder, state)
         if not repair:
             return
-        checks = []
+        checks, expected = [], {}
         with tempfile.TemporaryDirectory(dir=folder) as temp:
             for job, token in zip(pending, ids):
                 name = job["name"]
@@ -126,12 +126,16 @@ def run_wave(folder, state, wave, notes, repair):
                 git("clone", "--shared", "--no-checkout", "--template=", "-q", state["repo"], str(tree))
                 git("-C", str(tree), "-c", "core.hooksPath=/dev/null", "checkout", "-q", "--detach", state["head"])
                 subprocess.run(["git", "-C", tree, "apply", "--index", "--whitespace=nowarn", "-"], input=patch, check=True)
+                diff = subprocess.check_output(["git", "-C", tree, "diff", "--cached", "--no-ext-diff", "--no-textconv"])
+                if not diff or b"Binary files " in diff:
+                    raise ValueError("review requires a nonempty text diff")
+                expected[name] = hashlib.sha256(diff).digest()
                 checks.append((name, tree, quality.review_prompt(job["task"] + handoff(job, notes), staged=True)))
             reviews = batch(folder, checks, review=True)
         retry = []
         for job, token in zip(pending, reviews):
             name = job["name"]
-            feedback = read_note(ROOT/token, verdict=True).strip()
+            feedback = read_note(ROOT/token, verdict=True, expected=expected[name]).strip()
             verdict = quality.verdict(feedback)
             if verdict == "pass":
                 state["jobs"][name]["status"] = "done"

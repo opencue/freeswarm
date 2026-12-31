@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Unit tests for bin/fcc_notes.py: read_note and handoff."""
 import json
+import hashlib
 import os
 import sys
 import tempfile
@@ -79,6 +80,12 @@ class ReadNoteTests(unittest.TestCase):
         folder.mkdir()
         write_out(folder, [json.dumps({"type": "result", "result": "x"*600+" BLOCKED"})])
         self.assertEqual(fcc_notes.read_note(folder), "")
+
+    def test_pass_requires_inspection(self):
+        folder = self.tmp / "unverified"
+        folder.mkdir()
+        write_out(folder, ['{"type":"result","result":"PASS"}'])
+        self.assertEqual(fcc_notes.read_note(folder, verdict=True, expected=hashlib.sha256(b"diff").digest()), "")
 
     def test_partial_verdict_is_not_a_record(self):
         folder = self.tmp / "partial"

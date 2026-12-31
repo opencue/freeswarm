@@ -134,7 +134,14 @@ set -eu
 prompt=$(cat)
 name=${PWD##*/}
 if [[ $* == *"-s read-only"* ]]; then
-  echo '{"type":"item.completed","item":{"type":"command_execution","command":"git diff --cached"}}'
+  python3 - <<'PY'
+import json, subprocess
+cmd = "git diff --cached --no-ext-diff --no-textconv"
+diff = subprocess.check_output(cmd.split(), text=True)
+assert "diff --git" in diff
+print(json.dumps(dict(type="item.completed", item=dict(type="command_execution", command=cmd,
+    status="completed", exit_code=0, aggregated_output=diff))))
+PY
   result=PASS
   if [[ -f api.txt ]] && grep -q '/work/api' api.txt; then result='REPAIR: api.txt:1 missing contract'; fi
   if [[ -f "$HOME/block" ]]; then result=BLOCKED; fi

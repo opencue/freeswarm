@@ -3,6 +3,8 @@
 import json
 import os
 import re
+import shlex
+import hashlib
 import sys
 from pathlib import Path
 
@@ -15,7 +17,29 @@ import fcc_quality as quality
 _TAIL = 64 * 1024
 
 
-def read_note(folder, *, verdict=False):
+def inspected(folder, expected):
+    """Require the complete staged diff, not just a command named git or a PASS."""
+    with (Path(folder)/"out.json").open("rb") as stream:
+        for line in stream:
+            event = json.loads(line)
+            if not isinstance(event, dict) or event.get("type") != "item.completed":
+                continue
+            item = event.get("item")
+            if not isinstance(item, dict) or item.get("type") != "command_execution":
+                continue
+            output = item.get("aggregated_output")
+            if not isinstance(output, str) or item.get("exit_code") != 0 or item.get("status") != "completed":
+                continue
+            args = shlex.split(str(item.get("command", "")))
+            if len(args) == 3 and args[1] in ("-c", "-lc"):
+                args = shlex.split(args[2])
+            if args == ["git", "diff", "--cached", "--no-ext-diff", "--no-textconv"]:
+                if hashlib.sha256(output.encode()).digest() == expected:
+                    return True
+    return False
+
+
+def read_note(folder, *, verdict=False, expected=None):
     """Return the final result note from folder/out.json, or '' on failure.
 
     Fail closed to '' for missing/unreadable files, oversize payloads,
@@ -23,6 +47,8 @@ def read_note(folder, *, verdict=False):
     """
     try:
         folder = Path(folder)
+        if verdict and (not expected or not inspected(folder, expected)):
+            return ""
         with (folder / "out.json").open("rb") as stream:
             offset = max(0, os.fstat(stream.fileno()).st_size - _TAIL - 1)
             stream.seek(offset)
@@ -40,7 +66,7 @@ def read_note(folder, *, verdict=False):
         return ""
     if verdict:
         return result if quality.verdict(result) != "blocked" else ""
-    if re.search(r"\b(?:BLOCKED|REPAIR|NEEDS_REVIEW)\b", result, re.I):
+    if re.search(r"\b(?:BLOCKED|REPAIR|NEEDS_REVIEW)\b", result):
         return ""
     return quality.clean_note(result)
 
