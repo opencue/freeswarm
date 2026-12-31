@@ -18,7 +18,7 @@ working tree, which nobody else can write to (chmod go-w). Do not pass on one th
 repository, an issue or a pull request.
 
 Every argument after --changed is a path, also one like --run: give all options before it.
---run needs a commit in ROOT. A result counts only for that commit (the test door makes its own commits),
+--run needs a commit in ROOT. A result counts only for that commit (temporary test-door commits are not proof),
 and nothing passes when HEAD has moved by the end.
 
 The result is JSON on stdout. Nothing is tried again.
@@ -144,9 +144,12 @@ def parse(text):
 
 def load(name):
     """Read a manifest that is not content of a git working tree, also not through a link."""
-    path = Path(name).resolve(strict=True)
-    if any(os.path.lexists(folder / ".git") for folder in path.parents):
+    path = Path(name).absolute()
+    resolved = path.resolve(strict=True)
+    if any(os.path.lexists(folder / ".git") for folder in (*path.parents, *resolved.parents)):
         raise ValueError("refusing a manifest inside a git working tree: keep it outside, as a file of your own")
+    if resolved != path:
+        raise ValueError("use the direct, canonical path to your manifest")
     # Judged on the open file, so it cannot be exchanged in between; NONBLOCK: a pipe must not hang the check.
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
@@ -286,7 +289,7 @@ def run(tests, chosen, root, jobs, logs, stopped=lambda: False, poll=.2, head=No
     return {name: results[name] for name in chosen}
 
 
-def verdict(results, one_commit=True):
+def verdict(results):
     """Return the exit code: 0 only when everything passed, and on the same commit."""
     seen = {result["status"] for result in results.values()}
     if "interrupted" in seen:
@@ -297,7 +300,7 @@ def verdict(results, one_commit=True):
         return 96
     if "no-place" in seen:
         return 75
-    if seen != {"passed"} or one_commit and len({result["commit"] for result in results.values()}) != 1:
+    if seen != {"passed"} or len({result["commit"] for result in results.values()}) != 1:
         return 96
     return 0
 
@@ -366,10 +369,8 @@ def main(args=None):
         for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             signal.signal(number, lambda got, frame: stop.append(got))
         logs = Path(tempfile.mkdtemp(prefix="fcc-turbo-matrix-"))
-        # The test door makes a temporary commit for each test, so there they always differ, also from HEAD.
-        door = bool(os.environ.get("FCC_TEST_DOOR"))
-        results = run(tests, chosen, root, options.jobs, logs, lambda: bool(stop), head=None if door else head)
-        code = 130 if stop else verdict(results, not door)
+        results = run(tests, chosen, root, options.jobs, logs, lambda: bool(stop), head=head)
+        code = 130 if stop else verdict(results)
         if code == 0:
             try:
                 moved = head_of(root) != head

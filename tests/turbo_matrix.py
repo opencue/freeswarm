@@ -234,7 +234,8 @@ class Cli(unittest.TestCase):
     def test_results_of_different_commits_do_not_pass_together(self):
         self.answers(b=[0, "[fcc-cloud] ba9876543210 exit=0 (1 s in the cloud)", 0])
         self.assertEqual(self.go([entry("a"), entry("b")], "--final", "--run")[0], 96)
-        self.assertEqual(self.go([entry("a"), entry("b")], "--final", "--run", env={"FCC_TEST_DOOR": "x"})[0], 0)
+        self.assertEqual(self.go([entry("a"), entry("b")], "--final", "--run", env={"FCC_TEST_DOOR": "x"})[0], 96)
+        self.assertEqual(self.go([entry("b")], "--final", "--run", env={"FCC_TEST_DOOR": "x"})[0], 96)
 
     def test_stop_reaches_the_dispatcher(self):
         self.answers(a=[0, None, 50])
@@ -251,6 +252,11 @@ class Cli(unittest.TestCase):
         self.assertEqual(len(self.calls("term")), 1)
 
     def test_manifest_from_a_git_tree_is_refused(self):
+        self.write([entry("a")])
+        alias = self.tmp / "alias"
+        alias.symlink_to(self.manifest)
+        with self.assertRaises(ValueError):
+            matrix.load(alias)
         inside = self.root / "deep" / "matrix.json"
         inside.parent.mkdir()
         inside.write_text(json.dumps({"tests": [entry("a")]}))
