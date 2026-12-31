@@ -563,7 +563,8 @@ fcc-worker pictures cloud ID          # what a job added or changed, straight fr
 `pictures publish` uploads through the signed-in `haszno` command (`@haszno/cli`), to a page that only the owner of that
 account can open; again: a new version of the same page.
 
-Every picture is deleted from this computer after 7 days; what is in Haszno Artifacts stays there. The store stays under 1 GB:
+A picture older than 7 days is deleted from this computer when the next one comes; what is in Haszno Artifacts stays there
+(uploading the same job again after that makes a version without the deleted pictures). The store stays under 1 GB:
 when room is short, the oldest go first. `fcc-worker pictures serve` still runs a local page by hand and prints its address.
 `echo hu > ~/.fcc/gallery/lang` sets the language. Needs ImageMagick.
 

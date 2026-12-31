@@ -81,7 +81,7 @@ many=(); for i in $(seq 61); do cp "$tmp/pics/home.png" "$tmp/pics/n$i.png"; man
 [ "$(ls "$tmp/many/items"/*.json | wc -l)" = 60 ] || fail "the limit of one call"
 pic more.png yellow
 ! FCC_GALLERY_MAX_BYTES=10 "$gallery" add "$tmp/pics/more.png" 2>/dev/null || fail "a full store took more"
-status 'owner  4 new, 0 seen' "an unseen picture went for space"
+status 'owner  4 new, 0 seen' "a picture went for one that never fits"
 [ "$(wc -l < "$tmp/store/full" 2>/dev/null)" = 0 ] && [ -s "$tmp/store/full" ] || fail "no mark of the picture left out"
 touch -d '2 hours ago' "$tmp/store/items/orphan.png"; rm "$tmp/store/.pruned"
 echo "ok: symlinks, formats and limits"

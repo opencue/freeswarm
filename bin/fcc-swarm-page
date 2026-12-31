@@ -422,7 +422,8 @@ def main():
         G.say(why)
         if args.title_only:
             return 1
-        tell(session, L("A raj kész, de az eredményoldala nem került fel a Hasznóba: ", "The swarm is over, but its page was not uploaded to Haszno: ") + why)
+        tell(session, (L("A munkás kész, de az eredményoldala nem került fel a Hasznóba: ", "The worker is done, but its page was not uploaded to Haszno: ") if len(ids) == 1 else
+                       L("A raj kész, de az eredményoldala nem került fel a Hasznóba: ", "The swarm is over, but its page was not uploaded to Haszno: ")) + why)
         return 1
     print(url)
     opened = not args.no_show and show(url)
