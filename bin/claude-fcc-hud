@@ -1779,12 +1779,30 @@ def test_rows():
                {"done": None, "claude": "", "short": "", "stuck": False, "server": True, "waits": waiting, "cloud": True, "ago": 0, "tokens": ""})
 
 
+def main_health():
+    """Local status only. Never count incidents as workers or shift their click targets."""
+    state = Path(os.getenv("XDG_STATE_HOME") or Path.home() / ".local/state")
+    for path in (state / "gitguardex/main-health").glob("*.json"):
+        with contextlib.suppress(OSError, ValueError, TypeError, KeyError):
+            if not re.fullmatch(r"[a-f0-9]{40}", path.stem) or path.stat().st_size > 4096:
+                continue
+            data = json.loads(path.read_text())
+            if data["base"] != path.stem or not 0 <= time.time() - data["updatedAt"] / 1000 < 7200:
+                continue
+            if data["status"] in ("AUTO_FIXING", "MAIN_BLOCKED", "RECHECK"):
+                return " · ".join([data["status"], path.stem[:8], clean(data["kind"], 24), clean(data["owner"], 36)])
+    return ""
+
+
+incident = main_health()
 if not wave:
+    if incident:
+        print(incident)
     rows += server_rows()
     rows += test_rows()
 if not rows:
     if wave:
-        print(json.dumps({"lines": ["FCC swarm · starting…"], "ids": [], "finished": True}))
+        print(json.dumps({"lines": [incident or "FCC swarm · starting…"], "ids": [], "finished": True}))
     sys.exit(0)
 
 columns = os.environ.get("COLUMNS", "")
@@ -2048,6 +2066,8 @@ if wave:
         else:
             shown = color_counts(fit(current, space).ljust(space))
         lines.append(f"{mark} {job}  {meter}{paint(engine, '36')}  {shown}  {clock}")
+    if incident:
+        lines.append(paint(fit_cells(incident, width), "33"))
     if answer_hint:
         lines.append(paint(fit_cells(answer_hint, width), "33"))
     counts = {}
