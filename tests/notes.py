@@ -112,7 +112,9 @@ class ReadNoteTests(unittest.TestCase):
                     command=fcc_notes.quality.REVIEW_DIFF, aggregated_output="full")
         proof = dict(type="item.completed", item=item)
         passed = dict(type="result", result="PASS")
+        reasoning = dict(type="item.completed", item=dict(type="reasoning"))
         for events, want in [([proof, passed], "PASS"),
+                             ([reasoning, proof, reasoning, passed], "PASS"),
                              ([proof, dict(type="result", result="BLOCKED"), passed], ""),
                              ([proof, dict(type="turn.started"), passed], ""),
                              ([proof, dict(type="item.completed", item=dict(item, command="true")), passed], "")]:

@@ -190,6 +190,10 @@ JSON
 mission() { "$bin/codex-free-swarm" mission "$@"; }
 mission direct "one goal" api/index.ts src/menu.tsx > "$tmp/direct.json"
 mission check "$tmp/direct.json"
+mission direct "edit existing" one.txt > "$tmp/tracked.json"
+mission check "$tmp/tracked.json"
+mission direct "case collision" ONE.txt > "$tmp/case.json"
+if mission check "$tmp/case.json"; then exit 1; fi
 mission enqueue low "$tmp/mission.json" --priority 1
 mission enqueue high "$tmp/mission.json" --priority 9
 [[ $(mission queue) == $'9 high\n1 low' ]]
