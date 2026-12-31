@@ -287,6 +287,31 @@ class Scheduler(unittest.TestCase):
         supervisor("1", "t")
         self.assertEqual(job["state"], "stale")
 
+    def test_mode_change_revokes_pending_claim(self):
+        self.add()
+        path = self.tmp/"fcc/pilot/state.json"
+        state = json.loads(path.read_text())
+        state["jobs"][0].update(state="launching", token="t", pid=os.getpid(), born="123")
+        path.write_text(json.dumps(state))
+        self.cli("mode", "eco")
+        self.cli("_exec", "1", "t", code=1)
+        self.assertEqual(self.states("queued"), ["1"])
+        self.assertFalse(self.calls())
+
+    def test_ambiguous_worker_reserves_slot_until_resolved(self):
+        self.cli("mode", "eco")
+        self.add()
+        self.add()
+        path = self.tmp/"fcc/pilot/state.json"
+        state = json.loads(path.read_text())
+        state["jobs"][0].update(state="ambiguous", need=1000)
+        path.write_text(json.dumps(state))
+        self.drain(code=1)
+        self.assertFalse(self.calls())
+        self.cli("resolve", "1", "failed")
+        self.drain()
+        self.assertEqual(len(self.calls()), 1)
+
     def test_pin_directory(self):
         link = self.tmp/"work"
         link.symlink_to(self.repo)
