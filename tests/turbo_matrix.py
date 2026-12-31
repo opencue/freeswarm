@@ -138,11 +138,14 @@ class Cli(unittest.TestCase):
         self.manifest = self.tmp / "matrix.json"
         self.answers()
 
-    def git(self, *args):
+    def git_environment(self):
         env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
         env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+        return env
+
+    def git(self, *args):
         return subprocess.run(["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@localhost", *args],
-                              env=env, capture_output=True, text=True, check=True).stdout.strip()
+                              env=self.git_environment(), capture_output=True, text=True, check=True).stdout.strip()
 
     def commit(self):
         self.git("commit", "-q", "--allow-empty", "-m", "x")
@@ -155,7 +158,10 @@ class Cli(unittest.TestCase):
         return [sys.executable, str(self.tmp / "fcc_turbo_matrix.py"), str(self.manifest), "-d", str(self.root), *args]
 
     def environment(self, **more):
-        env = {key: value for key, value in os.environ.items() if key != "FCC_TEST_DOOR"}
+        # The fake worker also commits to the throwaway repo. Keep it independent
+        # of the cloud host's signing helper, just like the setup commit.
+        env = self.git_environment()
+        env.pop("FCC_TEST_DOOR", None)
         return {**env, "TMPDIR": str(self.tmp / "logs"), **more}
 
     def go(self, entries, *args, stdin=b"", env=None):
