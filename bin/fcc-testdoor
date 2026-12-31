@@ -18,7 +18,8 @@ LIMIT = 65536
 GITHUB = re.compile(r'(?:(?:https?|ssh|git)://(?:[\w.-]+@)?github\.com(?::[0-9]+)?/|ssh://git@ssh\.github\.com:443/|git@github\.com:)[\w-]+/[\w.-]+/?', re.ASCII)
 SECRET = re.compile(rb'(?:\.env.*|.*\.(?:env|pem|key|p12|pfx|jks|keystore)|id_(?:rsa|dsa|ecdsa|ed25519).*|\.?credentials.*|service[-_]?account.*\.json|\.npmrc|\.netrc|\.pgpass|\.pypirc|\.git-credentials|secrets?\.(?:json|ya?ml|toml|txt|ini))', re.I | re.S)
 KEYS = ('-----BEGIN [A-Z ]*PRIVATE KEY|(AKIA|ASIA)[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{40}|sk-ant-[A-Za-z0-9_-]{20}'
-        '|sk_live_[A-Za-z0-9]{16}|xox[abpr]-[A-Za-z0-9-]{20}|AIza[A-Za-z0-9_-]{35}')
+        '|sk_live_[A-Za-z0-9]{16}|xox[abpr]-[A-Za-z0-9-]{20}|AIza[A-Za-z0-9_-]{35}'
+        '|nvapi-[A-Za-z0-9_-]{20}|sk-or-v1-[0-9a-f]{20}|sk-proj-[A-Za-z0-9_-]{20}|csk-[a-z0-9]{20}')
 PUSH = ['push', '-q', '--no-verify', '--no-follow-tags', '--no-recurse-submodules']
 RECORDS = Path(os.getenv('FCC_WORKER_DIR', '/nonexistent')) / '.testdoor'
 stopping = preparing = False
@@ -208,8 +209,9 @@ def snapshot(index):
             raise ValueError('refusing possible secret ' + os.fsdecode(path))
     keys = git('diff-tree', '-r', '-z', '--no-renames', '--text', '--no-textconv', '--no-ext-diff', '--name-only', '--diff-filter=d', '-G', KEYS,
                parent, tree)
-    if keys:
-        raise ValueError('refusing a possible key or password in ' + os.fsdecode(keys.split(b'\0')[0]))
+    for path in filter(None, keys.split(b'\0')):   # -G finds lines that were taken out too: only a file that still holds one counts
+        if re.search(os.fsencode(KEYS), git('cat-file', 'blob', tree + b':' + path)):
+            raise ValueError('refusing a possible key or password in ' + os.fsdecode(path))
     sha = git('-c', 'user.name=fcc-worker', '-c', 'user.email=fcc@localhost',
               'commit-tree', tree, '-p', parent, '-m', 'Temporary cloud test [skip ci]').decode()
     for new in sorted((p for p in fresh.rglob('*') if p.is_file()), key=lambda p: p.suffix == '.idx'):  # a pack before its index
@@ -230,6 +232,8 @@ def cloud(secs, command):
                                        timeout=10).decode().splitlines()
         if len(urls) != 1 or not (GITHUB.fullmatch(urls[0]) or os.getenv('FCC_CLOUD_ANY_REMOTE')):
             raise ValueError('cloud tests need a GitHub origin')
+        if re.match('https?://[^/]*@', urls[0]):
+            raise ValueError('the address of origin holds a name or token: take it out, git asks its credential helper')
         name = re.split('[/:]', urls[0].rstrip('/').lower())[-2:]
         repos.add((name[0], name[-1].removesuffix('.git')))
     if len(repos) != 1:
@@ -346,6 +350,9 @@ def serve():
         signal.signal(sig, stop)
     fcntl.flock(door, fcntl.LOCK_EX)
     os.environ['FCC_RED'] = '0'
+    for name in subprocess.check_output(['git', 'rev-parse', '--local-env-vars'], timeout=10).decode().split():
+        if not name.startswith('GIT_CONFIG'):   # settings stay: an ignore rule may come from there
+            os.environ.pop(name, None)   # the caller's repository is not that of the worker
     for key, value in [('core.hooksPath', '/dev/null'), ('core.fsmonitor', 'false')]:
         n = int(os.getenv('GIT_CONFIG_COUNT', '0'))
         os.environ.update({f'GIT_CONFIG_KEY_{n}': key, f'GIT_CONFIG_VALUE_{n}': value,
@@ -365,6 +372,7 @@ def serve():
                 pass
             finally:
                 preparing = False
+                busy.touch()
                 busy.replace(done)
         for name in os.listdir(door):
             if ended() or not re.fullmatch(r'[0-9a-f]{32}\.req', name):

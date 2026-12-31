@@ -20,6 +20,7 @@ git init -q "$tmp/main"
 cd "$tmp/main"
 git remote add origin "$tmp/origin"
 echo original > tracked
+echo "csk-$(printf 'b%.0s' {1..40})" > cleaned
 echo 'locked filter=probe' > .gitattributes
 echo cipher > locked
 echo public > .env
@@ -43,11 +44,14 @@ echo .env >> .gitignore
 echo password > .env
 echo forced > ignored-but-tracked
 echo ignored-but-tracked > .git-ignore-extra
-git config core.excludesFile "$PWD/.git-ignore-extra"
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.excludesFile GIT_CONFIG_VALUE_0="$PWD/.git-ignore-extra"
+echo by-environment >> .git-ignore-extra
+echo private > by-environment
 git add -f ignored-but-tracked
 echo staged > tracked
 git add tracked
 echo changed > tracked
+echo 'no key any more' > cleaned
 echo new > 'new file'
 echo private > ignored
 git config filter.probe.clean 'echo "$PWD: $(ps -o args= $PPID)" >> "$HOME/filter"; cat'
@@ -72,6 +76,7 @@ git ls-remote origin 'refs/heads/fcc-cloud/door-*' | grep -q "^$3" || exit 92
 [[ $(git rev-parse "$3^") == "$(cat "$HOME/pushed")" && $(git log -1 --format=%s "$3") == *"[skip ci]" ]] || exit 97
 ! git cat-file -e "$3:.env" 2>/dev/null || exit 99
 [[ $(git show "$3:ignored-but-tracked") == forced ]] || exit 98
+if git cat-file -e "$3:by-environment" 2>/dev/null; then exit 90; fi
 if git cat-file -e "$3:ignored" 2>/dev/null; then exit 94; fi
 echo "$6" >> "$HOME/calls"
 case "$6" in
@@ -97,9 +102,19 @@ check() {
 case $(cat "$HOME/mode") in
   none) [[ -z ${FCC_TEST_DOOR+x} && $prompt != *'fcc-worker test'* ]] ;;
   stop) check 0 stop ;;
+  hang)
+    ln -s "csk-$(printf 'c%.0s' {1..40})" pointer
+    check 96 0 2>&1 | grep -F pointer > /dev/null
+    rm pointer
+    # A caller that is gone ends its test, and the next one gets its turn.
+    timeout -s KILL 2 fcc-worker test -t 15 hang || :
+    for _ in {1..150}; do [[ ! -e $HOME/hang-ended ]] || break; sleep .1; done
+    [[ -e $HOME/hang-ended ]] || { echo "an abandoned test goes on" >&2; exit 1; }
+    check 0 0 ;;
   part) check 0 0 ;;
   refused) check 96 0 ;;
-  token) check 96 0 2> "$HOME/said"; grep -q 'git ls-remote failed' "$HOME/said"; ! grep -q sometoken "$HOME/said" ;;
+  token) check 96 0 2> "$HOME/said"; grep -q 'origin holds a name or token' "$HOME/said"
+         if grep -q sometoken "$HOME/said"; then exit 1; fi ;;
   write)
     [[ $prompt == *'fcc-worker test "COMMAND"'* && $* == *"--add-dir $FCC_TEST_DOOR"* ]]
     [[ $(stat -c %a "$FCC_TEST_DOOR") == 700 ]]
@@ -119,11 +134,11 @@ case $(cat "$HOME/mode") in
     done
     printf -- 'a\0b\n-----BEGIN RSA PRIVATE KEY-----\n' > notes.md   # binary for git
     check 96 0 2>&1 | grep -F notes.md > /dev/null
+    for key in nvapi- sk-or-v1- csk-; do
+      echo "$key$(printf 'a%.0s' {1..40})" > notes.md
+      check 96 0 2>&1 | grep -F notes.md > /dev/null
+    done
     rm notes.md
-    # A caller that is gone ends its test, and the next one gets its turn.
-    timeout -s KILL 2 fcc-worker test -t 15 hang || :
-    for _ in {1..150}; do [[ ! -e $HOME/hang-ended ]] || break; sleep .1; done
-    [[ -e $HOME/hang-ended ]] || { echo "an abandoned test goes on" >&2; exit 1; }
     for flag in -s --day --detach; do check 96 "$flag"; done
     check 96 -d / 0
     rc=0; (cd / && fcc-worker test 0) || rc=$?
@@ -155,11 +170,13 @@ attempt() {
   fi
   [[ -z $(git --git-dir="$tmp/origin" for-each-ref refs/heads/fcc-cloud/door-\*) ]] || fail "branch left behind"
 }
-attempt write claude Write write
-[[ $(wc -l < "$tmp/calls") == 11 && ! -e LOCAL && ! -e $tmp/filter ]] || fail "unsafe command or filter: $(wc -l < "$tmp/calls") calls, $(cat "$tmp/filter" 2>/dev/null)"
+GIT_DIR=$tmp/main/.git attempt write claude Write write   # a caller's repository is not the worker's
+[[ $(wc -l < "$tmp/calls") == 10 && ! -e LOCAL && ! -e $tmp/filter ]] || fail "unsafe command or filter: $(wc -l < "$tmp/calls") calls, $(cat "$tmp/filter" 2>/dev/null)"
 [[ $(git rev-parse HEAD) == "$head" && $(<tracked) == changed && $(<"new file") == new && $(<ignored) == private ]] || fail "worktree changed"
 cmp "$index" "$tmp/index"
 echo "ok: snapshot, exit codes, binary output, concurrent calls, secrets and stall credit"
+attempt hang claude Write hang
+echo "ok: a test ends with its caller"
 attempt free fcc Write none
 attempt read claude Read none
 add=$tmp attempt added claude Write none
