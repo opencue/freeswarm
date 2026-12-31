@@ -18,7 +18,7 @@ G=1073741824
 
 fresh() {  # a machine with 16 GB free, no cgroup v2, nothing running
   rm -rf "$proc" "$cgroups"; mkdir -p "$proc/pressure" "$cgroups"; group= killed="" per=5
-  jobs=() key=() peak=() now=() top=() looks=() hit=()
+  processors=8 jobs=() key=() peak=() now=() top=() looks=() hit=()
   free_mb 16000
 }
 free_mb() { echo "MemAvailable: $(($1 * 1024)) kB" > "$proc/meminfo"; }
@@ -80,9 +80,14 @@ echo garbage > "$cgroups/s/memory.max"; says 1 held-memory "limit unknown"
 # Processors: only ever fewer tests than the cap.
 fresh; key[new]=n; running a 100 x
 echo "50000 100000" > "$cgroups/cpu.max"; says 1 held-cpu "half a processor"
-echo "100000 100000" > "$cgroups/cpu.max"; says 0 reserve "one processor"
+echo "100000 100000" > "$cgroups/cpu.max"; says 1 held-cpu "one processor already busy"
+echo "400000 100000" > "$cgroups/cpu.max"; says 0 reserve "four processors"
+[[ $note == *" slots=4 "* ]] || fail "processor quota: $note"
 echo "6400000 100000" > "$cgroups/cpu.max"; says 0 reserve "many processors"; [[ $note == *" slots=5 "* ]] || fail "the cap was raised: $note"
 echo "100000 0" > "$cgroups/cpu.max"; says 0 reserve "a broken cpu.max"
+fresh; processors=4; running a 100 x; running b 200 y; running c 300 z
+says 0 reserve "fourth slot on a 16 GB machine with no cgroup files"
+running d 400 w; says 1 held-cpu "no fifth test on four processors"
 
 # Pressure, of the machine or the group.
 printf 'some avg10=90.00 avg60=0.00\nfull avg10=4.99 avg60=9.00 avg300=0.00 total=1\n' > "$proc/pressure/memory"; says 0 reserve "little pressure"
@@ -103,7 +108,7 @@ home=$tmp/home own=x sent= count=0 last=0 start=0 beat=0
 mkdir -p "$base" "$tmp/proc"; echo "MemAvailable: $((3000 * 1024)) kB" > "$tmp/proc/meminfo"
 declare -A seen jobs
 . "$tmp/memory"
-proc=$tmp/proc cgroups=$tmp/none
+proc=$tmp/proc cgroups=$tmp/none processors=4
 git() {   # ls-remote: the machine, and the tests that are asked for
   [[ ! -e $tmp/over/4 ]] || return 0
   printf 'aa\trefs/heads/fcc-cloud/%s\n' "$host"

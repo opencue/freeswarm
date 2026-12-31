@@ -1035,6 +1035,7 @@ prepare() (
 # MEMORY: whether one more test fits beside those that run. The caps stay as they are; all this can do is to say no, or to let a
 # test in below the usual reserve when what it and all others need has been seen on this machine before.
 proc=/proc cgroups=/sys/fs/cgroup reserve=4500   # MiB, for a command nobody has measured
+processors=$(nproc 2>/dev/null)  # includes CPU affinity even where cpu.max is hidden
 declare -A key peak now top looks hit   # key: test → hash of its command; peak: that hash → MiB; the others: test → MiB, or a count
 note="" killed="" free="" sure=1 psi=0 width=$per
 num() { [[ ${1:-} =~ ^[0-9]{1,18}$ ]]; }
@@ -1050,6 +1051,7 @@ stalled() {  # FILE: the share of the last 10 s in which everything waited for m
 measure() {  # → free (MiB, empty: unknown), sure (0: a limit whose use cannot be read), psi, width (tests the processors carry)
   local at=$group dir max used cache left quota period
   sure=1 psi=0 width=$per
+  if num "$processors" && (( 10#$processors > 0 && 10#$processors < width )); then width=$((10#$processors)); fi
   free=$(awk '/^MemAvailable:/ {print $2}' "$proc/meminfo" 2>/dev/null)
   if num "$free"; then free=$((10#$free / 1024)); else free=; fi
   stalled "$proc/pressure/memory"
@@ -1066,8 +1068,8 @@ measure() {  # → free (MiB, empty: unknown), sure (0: a limit whose use cannot
     elif [[ -n $max && $max != max ]]; then sure=0; fi
     stalled "$dir/memory.pressure"
     read -r quota period <<< "$(cat "$dir/cpu.max" 2>/dev/null)"
-    if num "$quota" && num "$period" && (( 10#$period > 0 )); then   # half a processor for each
-      left=$((2 * 10#$quota / 10#$period)); (( left >= 1 )) || left=1
+    if num "$quota" && num "$period" && (( 10#$period > 0 )); then
+      left=$((10#$quota / 10#$period)); (( left >= 1 )) || left=1
       (( left >= width )) || width=$left
     fi
     [[ -n $at ]] || break
