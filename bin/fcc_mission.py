@@ -14,6 +14,11 @@ import tempfile
 BIN = Path(__file__).resolve().parent
 sys.path.insert(0, str(BIN))
 import fcc_quality as quality
+import fcc_board as board
+from fcc_capacity import choose
+from fcc_conflicts import predict
+from fcc_lessons import recommend
+from fcc_visual import visual
 from fcc_control import render
 from fcc_notes import handoff, read_note
 from fcc_waves import plan
@@ -111,7 +116,8 @@ def run_wave(folder, state, wave, notes, repair):
             notes[name] = read_note(ROOT/token)
             if not notes[name]:
                 raise ValueError("missing, unsafe or blocked writer result: "+name)
-            state["jobs"][name].update(id=token, checksum=checksum, status="reviewing" if repair else "done")
+            state["jobs"][name].update(id=token, checksum=checksum, status="reviewing" if repair else "done",
+                                       note_hash=hashlib.sha256(notes[name].encode()).hexdigest())
         save(folder, state)
         if not repair:
             return
@@ -155,24 +161,117 @@ def run_wave(folder, state, wave, notes, repair):
         save(folder, state)
 
 
+def active():
+    return [p for p in board.latest(ROOT, 256) if board.status(p) in ("queued", "running")]
+
+
+def capacity():
+    return choose(16, board.capacity(), len(active()), os.environ)
+
+
+def preflight(jobs, repo):
+    busy = []
+    for path in active():
+        meta = board.read(path/"meta").splitlines()
+        tree = next((s[4:] for s in meta if s.startswith("dir=")), None)
+        if tree and Path(tree).is_dir() and git("-C", tree, "rev-parse", "--path-format=absolute", "--git-common-dir") == repo:
+            busy.extend(s[5:] for s in meta if s.startswith("owns="))
+    base = "refs/remotes/origin/"+leader_base()
+    changed = set()
+    for args in (["diff", "--no-renames", "--name-only", "-z", "HEAD", base],
+                 ["diff", "--no-renames", "--name-only", "-z", "HEAD"],
+                 ["ls-files", "--others", "--exclude-standard", "-z"]):
+        changed.update(os.fsdecode(subprocess.check_output(["git", *args])).split("\0")[:-1])
+    hits = predict(jobs, changed, busy)
+    if hits:
+        raise ValueError("conflicts: "+json.dumps(hits[:20]))
+
+
+def execute(folder, state, waves, step):
+    notes = {}
+    for wave in waves[:state["wave"]]:
+        for job in wave:
+            item = state["jobs"][job["name"]]
+            token = item["id"]
+            if item["status"] != "done" or not re.fullmatch(ID, token):
+                raise ValueError("unsafe checkpoint")
+            patch = (SNAPSHOTS/token/"patch").read_bytes()
+            note = read_note(ROOT/token)
+            if (not note or hashlib.sha256(patch).hexdigest() != item["checksum"]
+                    or hashlib.sha256(note.encode()).hexdigest() != item["note_hash"]):
+                raise ValueError("checkpoint evidence changed")
+            notes[job["name"]] = note
+    try:
+        for i in range(state["wave"], len(waves)):
+            state.update(status="running", wave=i+1)
+            run_wave(folder, state, waves[i], notes, state["repair"])
+            if step and i+1 < len(waves):
+                state["status"] = "paused"
+                return
+        state["status"] = "ready"
+    except BaseException:
+        state["status"] = "blocked"
+        for item in state["jobs"].values():
+            if item["status"] not in ("queued", "done"):
+                item["status"] = "blocked"
+        raise
+    finally:
+        save(folder, state)
+        print(render(state))
+
+
 def main():
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="action", required=True)
-    for action in ("plan", "start", "status", "publish"):
+    commands.add_parser("capacity")
+    commands.add_parser("lessons")
+    commands.add_parser("visual").add_argument("url")
+    for action in ("plan", "check", "start", "resume", "status", "publish"):
         sub = commands.add_parser(action)
-        if action != "plan":
+        if action not in ("plan", "check"):
             sub.add_argument("id")
-        if action in ("plan", "start"):
+        if action in ("plan", "check", "start", "resume"):
             sub.add_argument("file", type=Path)
-            sub.add_argument("--jobs", type=int, default=4)
+        if action in ("plan", "start"):
+            sub.add_argument("--jobs", default="4")
+        if action in ("start", "resume"):
+            sub.add_argument("--step", action="store_true")
         if action == "start":
             sub.add_argument("--repair", action="store_true")
     args = parser.parse_args()
-    if args.action in ("plan", "start"):
+    if args.action == "capacity":
+        print(json.dumps(capacity()))
+        return
+    if args.action == "visual":
+        visual(args.url)
+        return
+    if args.action not in ("plan", "status"):
+        for key in git("rev-parse", "--local-env-vars").splitlines():
+            os.environ.pop(key, None)
+        repo = git("rev-parse", "--path-format=absolute", "--git-common-dir")
+    if args.action == "lessons":
+        states = []
+        for folder in board.latest(ROOT/".missions", 100):
+            try:
+                entry = json.loads(board.read(folder/"state.json", 65536))
+            except ValueError:
+                continue
+            if isinstance(entry, dict) and entry.get("repo") == repo:
+                states.append(entry)
+        print(json.dumps(recommend(states)))
+        return
+    if hasattr(args, "file"):
         manifest = json.loads(args.file.read_text())
         if not isinstance(manifest, dict) or set(manifest) != {"jobs"}:
             raise ValueError("expected jobs manifest")
-        waves = plan(manifest["jobs"], args.jobs)
+        digest = hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
+        limit = getattr(args, "jobs", "4")
+        if limit == "auto":
+            decision = capacity()
+            limit = decision["slots"]
+            if not limit:
+                raise ValueError("no slots: "+decision["reason"])
+        waves = plan(manifest["jobs"], int(limit))
         if not waves:
             raise ValueError("empty mission")
         for job in manifest["jobs"]:
@@ -180,9 +279,11 @@ def main():
                 raise ValueError("unknown job field")
             if any(not re.search(r"[./]", path) or path.endswith(".") for path in job["files"]):
                 raise ValueError("OWNS paths need an extension or directory and no trailing dot")
-        for i, wave in enumerate(waves, 1):
-            print("wave", i, *(job["name"] for job in wave), flush=True)
-        if args.action == "plan":
+        if args.action != "plan":
+            preflight(manifest["jobs"], repo)
+        if args.action in ("plan", "check"):
+            for i, wave in enumerate(waves, 1):
+                print("wave", i, *(j["name"] for j in wave), flush=True)
             return
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,47}", args.id):
         raise ValueError("invalid mission ID")
@@ -194,35 +295,25 @@ def main():
         raise ValueError("need a Codex session and safe FCC worker directory")
     os.environ["FCC_SESSION_ID"] = SESSION
     os.environ["CODEX_THREAD_ID"] = SESSION
-    # Git hooks can export an index and worktree overriding even git -C.
-    for key in git("rev-parse", "--local-env-vars").splitlines():
-        os.environ.pop(key, None)
-    repo = git("rev-parse", "--path-format=absolute", "--git-common-dir")
     origin = origin_key()
     if args.action == "start":
-        os.environ["FCC_MISSION_ID"] = args.id
-        os.environ["FCC_MISSION_ORIGIN"] = origin
-        state = dict(status="running", wave=0, head=git("rev-parse", "HEAD"), base=leader_base(), repo=repo, origin=origin, session=SESSION,
-                     jobs={j["name"]: dict(status="queued") for wave in waves for j in wave})
         folder.mkdir(parents=True, mode=0o700)
-        notes = {}
-        try:
-            for i, wave in enumerate(waves, 1):
-                state["wave"] = i
-                run_wave(folder, state, wave, notes, args.repair)
-            state["status"] = "ready"
-        except BaseException:
-            state["status"] = "blocked"
-            for item in state["jobs"].values():
-                if item["status"] not in ("queued", "done"):
-                    item["status"] = "blocked"
-            raise
-        finally:
-            save(folder, state)
-            print(render(state))
-        return
     with (folder/"lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if args.action in ("start", "resume"):
+            os.environ["FCC_MISSION_ID"] = args.id
+            os.environ["FCC_MISSION_ORIGIN"] = origin
+            identity = dict(head=git("rev-parse", "HEAD"), base=leader_base(), repo=repo,
+                            origin=origin, session=SESSION, manifest=digest)
+            if args.action == "start":
+                state = dict(**identity, status="running", wave=0, limit=int(limit), repair=args.repair,
+                             jobs={j["name"]: dict(status="queued") for wave in waves for j in wave})
+            else:
+                state = json.loads((folder/"state.json").read_text())
+                if state["status"] != "paused" or any(state.get(k) != v for k,v in identity.items()):
+                    raise ValueError("need paused mission with unchanged manifest, session and repository")
+                waves = plan(manifest["jobs"], state["limit"])
+            return execute(folder, state, waves, args.step)
         state = json.loads((folder/"state.json").read_text())
         if state["origin"] != origin:
             raise ValueError("mission origin changed")

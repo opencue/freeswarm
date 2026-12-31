@@ -162,7 +162,18 @@ cat > "$tmp/mission.json" <<'JSON'
 JSON
 mission() { "$bin/codex-free-swarm" mission "$@"; }
 mission plan "$tmp/mission.json" | grep -q '^wave 1 api$'
-GIT_INDEX_FILE="$tmp/not-the-writer-index" GIT_WORK_TREE="$tmp/leader" mission start release "$tmp/mission.json" --repair
+mission check "$tmp/mission.json"
+touch api.txt
+if mission check "$tmp/mission.json"; then exit 1; fi
+rm api.txt
+GIT_INDEX_FILE="$tmp/not-the-writer-index" GIT_WORK_TREE="$tmp/leader" mission start release "$tmp/mission.json" --repair --step --jobs auto
+mission status release | grep -q paused
+[[ ! -e $FCC_WORKER_DIR/.missions/release/work/web ]]
+sed 's/use contract/other task/' "$tmp/mission.json" > "$tmp/changed.json"
+if mission resume release "$tmp/changed.json"; then exit 1; fi
+if FCC_SESSION_ID=other mission resume release "$tmp/mission.json"; then exit 1; fi
+mission resume release "$tmp/mission.json"
+if mission resume release "$tmp/mission.json"; then exit 1; fi
 [[ ! -e $tmp/not-the-writer-index ]]
 mission status release > "$tmp/status"
 grep -q 'ready' "$tmp/status"
