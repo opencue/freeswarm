@@ -264,6 +264,12 @@ def preflight(jobs, repo):
     base = "refs/remotes/origin/"+leader_base()
     top = git("rev-parse", "--show-toplevel")
     changed = set()
+    paths = [path for job in jobs for path in job["files"]]
+    ignored = subprocess.run(["git", "check-ignore", "--stdin", "-z"], cwd=top,
+                             input=os.fsencode("\0".join(paths)+"\0"), stdout=subprocess.PIPE)
+    if ignored.returncode not in (0, 1):
+        raise ValueError("could not check ignored ownership")
+    changed.update(os.fsdecode(ignored.stdout).split("\0")[:-1])
     for args in (["diff", "--no-renames", "--name-only", "-z", "HEAD", base],
                  ["diff", "--no-renames", "--name-only", "-z", "HEAD"],
                  ["diff", "--cached", "--no-renames", "--name-only", "-z", "HEAD"],
@@ -314,6 +320,10 @@ def execute(folder, state, waves, step):
 
 
 def main():
+    # Keep one absolute store when dispatch changes cwd to a different project.
+    os.environ["FCC_WORKER_DIR"] = str(ROOT)
+    if os.environ.get("FCC_HOME"):
+        os.environ["FCC_HOME"] = str(Path(os.environ["FCC_HOME"]).resolve())
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("capacity")

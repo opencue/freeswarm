@@ -197,6 +197,11 @@ touch api.txt
 mkdir -p nested
 if (cd nested && mission check "$tmp/mission.json"); then exit 1; fi
 rm api.txt
+echo 'api.txt' >> .git/info/exclude
+touch api.txt
+if mission check "$tmp/mission.json"; then exit 1; fi
+rm api.txt
+sed -i '$d' .git/info/exclude
 GIT_INDEX_FILE="$tmp/not-the-writer-index" GIT_WORK_TREE="$tmp/leader" mission start release "$tmp/mission.json" --repair --step --jobs auto
 mission status release | grep -q paused
 [[ ! -e $FCC_WORKER_DIR/.missions/release/work/web ]]
@@ -332,7 +337,7 @@ unset GIT_INDEX_FILE
 git push -q origin "$advanced:refs/heads/topic"
 rm "$tmp/fail-gh"
 echo "$topic" > "$tmp/draft-branch"
-replacement=$(git commit-tree "$(git rev-parse HEAD^{tree})" -m replacement)
+replacement=$(git --git-dir="$tmp/o/r.git" commit-tree "$(git rev-parse HEAD^{tree})" -m replacement)
 git --git-dir="$tmp/o/r.git" update-ref refs/heads/topic "$replacement" "$advanced"
 if mission publish pair --onto independent; then exit 1; fi
 grep -q 'draft inherited a base no longer on origin' "$FCC_WORKER_DIR/.missions/pair/publication.log"
