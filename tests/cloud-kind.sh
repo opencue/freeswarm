@@ -123,6 +123,10 @@ echo "ok: status, limit and HUD"
 answer "$a" done
 for _ in $(seq 20); do "$worker" _server_refresh; seen "^$q .*running" && break; sleep .5; done
 seen "^$q .*running" || fail "the waiting job did not start when a place was free"
+frame "$wave+$next" test | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+assert d["counts"] == {"cloud": 2} and not d["card"]["queued"] and not d["finished"], d'
 answer "$q" done
 echo "ok: the third waits and starts by itself"
 answer "$b" half file two
@@ -131,6 +135,11 @@ out=$("$worker" result "$a")
 [[ $("$worker" result "$b") == *"running in the cloud"* ]] || fail "a push without the last commit is not an answer"
 convert -size 8x8 xc:red "$tmp/look-390.png"; SHOT="$tmp/look-390.png" answer "$b" done file two
 out=$("$worker" result "$b")
+"$worker" _server_refresh
+frame "$wave+$next" test | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+assert len(d["ids"]) == 3 and d["finished"] and d["success"] and not d["counts"], d'
 patch=$(sed -n 's/^patch:  //p' <<< "$out"); [[ -s $patch ]] || fail "patch: $out"
 git apply --3way "$patch" && [[ $(cat file) == two ]] || fail "the patch does not apply"
 [[ $(git status --porcelain) == "M  file" ]] || fail "state after the patch"

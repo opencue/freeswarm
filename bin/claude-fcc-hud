@@ -777,7 +777,7 @@ def open_question(folder):
     return (at if number(at) else got[2], text) if text else None
 
 
-def notes(folder):
+def worker_notes(folder):
     return {"ask": open_question(folder), "mark": last_mark(folder)}
 
 
@@ -1691,7 +1691,7 @@ for worker, info, done, _ in found_workers:
     label = part_label(part, bool(allow) and not re.search(r"\b(Edit|Write)\b", allow))
     # With one row per worker the model moves to the header, and the row keeps the account.
     short = L("Claude átvette", "Claude took over") if why else info.get("account") or "Claude"
-    note = notes(worker) if not done and not (worker / "exit").exists() else {}
+    note = worker_notes(worker) if not done and not (worker / "exit").exists() else {}
     rows.append((shown_name(info.get("name") or worker.name, info.get("dir", "")), model, phase, act, label, quiet,
                  (done[1] if done else time.time()) - started, diag_label(info), think, text, model_raw, sent, info.get("endpoint", "local"),
                  {**note, "id": worker.name,
@@ -1833,7 +1833,7 @@ def server_rows(batches=None):
         started = meta(ROOT / ".cloud" / record.name / "job").get("started", "") if cloud and not is_open else ""
         took = max(0, since - int(started)) if re.fullmatch(r"[0-9]{1,12}", started) else 0
         model = "Claude " + clean(info.get("model", "") or "sonnet", 20).capitalize() + (" · ☁️" if cloud else L(" · szerver", " · server"))
-        note = notes(ROOT / ".cloud" / record.name) if cloud and is_open else {}
+        note = worker_notes(ROOT / ".cloud" / record.name) if cloud and is_open else {}
         if cloud and state == "running" and not note.get("ask") and not note.get("mark"):
             far = unusual(record.name, info, now - since)
             if far:
