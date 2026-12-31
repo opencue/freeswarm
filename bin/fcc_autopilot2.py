@@ -113,8 +113,10 @@ def _claims(snapshot, jobs):
         if not isinstance(paths, list) or not all(isinstance(p, str) and p for p in paths):
             raise ValueError(f"claims {key} must be a list of paths")
         # Such a claim would silently match nothing.
-        if any(p.startswith(("/", "~")) or ".." in p.split("/") or "*" in p or "?" in p for p in paths):
-            raise ValueError(f"claims {key} must be exact paths relative to the repository")
+        # "." alone claims the whole repository.
+        if any(p.startswith("~") or any(c in p for c in "*?\\")
+               or p != "." and any(part in ("", ".", "..") for part in p.split("/")) for p in paths):
+            raise ValueError(f"claims {key} must be exact canonical paths relative to the repository")
     hits = [dict(job=job, file=file, reason=reason)
             for job, file, reason in predict(jobs, snapshot["changed"], snapshot["busy"])]
     return hits, "files are changed or claimed by another writer" if hits else ""

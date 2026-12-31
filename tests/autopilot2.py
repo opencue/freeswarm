@@ -137,7 +137,10 @@ class Autopilot(unittest.TestCase):
             with self.subTest(capacity), self.assertRaises(ValueError):
                 compose(SPEC, capacity)
         for claims in ([], {}, dict(changed=[]), dict(changed="a", busy=[]), dict(changed=[], busy=["/repo/api"]),
-                       dict(changed=[], busy=["api/*"]), dict(changed=[], busy=["x/../api"])):
+                       dict(changed=[], busy=["api/*"]), dict(changed=[], busy=["x/../api"]),
+                       dict(changed=[], busy=["./api"]), dict(changed=["api//menu.py"], busy=[]),
+                       dict(changed=[], busy=["api/./menu.py"]), dict(changed=[], busy=["api/"]),
+                       dict(changed=[], busy=["api/."]), dict(changed=["api\\menu.py"], busy=[])):
             with self.subTest(claims), self.assertRaises(ValueError):
                 compose(SPEC, None, claims)
 

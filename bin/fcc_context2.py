@@ -21,7 +21,7 @@ import subprocess
 import sys
 import time
 
-SCHEMA = 1  # raise it whenever a summary or a rule about secrets changes: old entries then no longer match
+SCHEMA = 2  # raise it whenever a summary or a rule about secrets changes: old entries then no longer match
 MAX_PATHS = 256
 MAX_FILE = 1 << 20
 MAX_ENTRIES = 2048
@@ -46,6 +46,16 @@ SECRET_TEXT = re.compile(
 _WORD = r"(?i:token|secret|password|passwd|api[_-]?key|authorization)[\w.-]{0,64}[\"']?[ \t]{0,16}[:=][ \t]{0,16}"
 SECRET_QUOTED = re.compile(_WORD + r"[\"'][^\"'\s$<{][^\"'\n]{7,}")
 SECRET_PLAIN = re.compile(_WORD + r"[^\s\"'$<{#\[(][^\s]{7,}")  # only where values stand without quotes
+# Comments and docstrings of source files (group 1), where values stand without quotes too. Short strings are
+# matched only to be skipped, so their # or // starts no comment; a longer one just makes the check stricter.
+_DOUBLE, _SINGLE = r'"(?:\\.|[^"\\\n]){0,300}"', r"'(?:\\.|[^'\\\n]){0,300}'"
+_SLASHES = r"(//[^\n]*|/\*(?s:.*?)(?:\*/|\Z))"
+_C_COMMENTS = re.compile(f"{_DOUBLE}|{_SINGLE}|{_SLASHES}")
+COMMENTS = {
+    "python": re.compile(
+        r"""((\"\"\"|''')(?s:.*?)(?:\2|\Z)|#[^\n]*)|""" + f"{_DOUBLE}|{_SINGLE}"),
+    "javascript": _C_COMMENTS, "go": _C_COMMENTS,
+    "rust": re.compile(f"'\\\\?\"'|{_DOUBLE}|{_SLASHES}")}  # ' also starts a lifetime; '"' is no string
 
 SUFFIXES = {
     ".py": "python", ".js": "javascript", ".jsx": "javascript", ".mjs": "javascript", ".cjs": "javascript",
@@ -191,7 +201,9 @@ def _summarize(kind, data):
     except UnicodeDecodeError:
         raise Rejected("not-text") from None
     if (SECRET_TEXT.search(text) or SECRET_QUOTED.search(text)
-            or kind in ("text", "shell", "markdown") and SECRET_PLAIN.search(text)):
+            or kind in ("text", "shell", "markdown") and SECRET_PLAIN.search(text)
+            or kind in COMMENTS and any(
+                SECRET_PLAIN.search(found[1]) for found in COMMENTS[kind].finditer(text) if found[1])):
         raise Rejected("secret-content")
     lines = text.split("\n")
     if not lines[-1]:
