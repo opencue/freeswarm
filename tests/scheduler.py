@@ -14,6 +14,11 @@ BIN = Path(__file__).resolve().parent.parent/"bin"
 STUB = """#!/usr/bin/env python3
 import json, os, sys, time
 row = open(sys.argv[2]).read()
+if sys.argv[1] == "--cloud":
+    print(row.split("|")[0].strip(), row.split("|")[1].strip(), "1231-170047-pilot-scheduler-33db")
+    print("x" * 80000)
+    if "DOUBLE" in os.environ:
+        print("cloud t1 1231-170047-second-77ef")
 with open(os.environ["LOG"], "a") as out:
     out.write(json.dumps([sys.argv[1], row, os.environ["FCC_SESSION_ID"]]) + "\\n")
 while os.path.exists(os.environ["LOG"] + ".hold"):
@@ -178,8 +183,23 @@ class Scheduler(unittest.TestCase):
         self.cli("pause")
         self.assertEqual(self.states("launched"), ["1"])
         self.assertTrue((path.parent/"jobs/1/log").exists())
+        self.assertEqual(self.cli("receipt", "1").strip(), "1231-170047-pilot-scheduler-33db")
         self.assertIn("already pending", self.cli("submit", manifest, "--cloud"))
         self.cli("resolve", "1", "done")
+
+    def test_lost_queue_and_ambiguous_receipt(self):
+        manifest = self.manifest(kind="cloud")
+        self.cli("submit", manifest, "--cloud")
+        self.drain(DOUBLE="yes")
+        self.cli("receipt", "1", code=2)
+        path = self.tmp/"fcc/pilot/state.json"
+        saved = path.read_text()
+        try:
+            path.unlink()
+            self.cli("submit", manifest, "--cloud", code=2)
+            self.assertFalse(path.exists())
+        finally:
+            path.write_text(saved)
 
     def test_pin_directory(self):
         link = self.tmp/"work"
