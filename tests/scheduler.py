@@ -322,6 +322,25 @@ class Scheduler(unittest.TestCase):
         self.assertFalse(self.calls())
         self.drain()
 
+    def test_lost_approval_does_not_block_other_jobs(self):
+        manifest = self.manifest(kind="cloud")
+        self.cli("submit", manifest, "--cloud")
+        self.drain()
+        (self.tmp/"fcc/pilot/jobs/1/approved").unlink()
+        self.assertIn("already pending", self.cli("submit", manifest, "--cloud"))
+        self.assertEqual(self.add(), "2")
+
+    def test_supervisor_probe_timeout_not_progress(self):
+        self.add()
+        git = self.tmp/"git"
+        git.write_text("#!/bin/sh\nif grep -qa _exec /proc/$PPID/cmdline; then\n"
+                       "  if [ -e \"$LOG.retry\" ]; then exit 1; fi\n"
+                       "  touch \"$LOG.retry\"; exec sleep 6\nfi\nexec " + shutil.which("git") + " \"$@\"\n")
+        git.chmod(0o755)
+        self.drain(code=75, PATH=str(self.tmp)+":"+self.env["PATH"])
+        self.assertEqual(self.states("queued"), ["1"])
+        self.assertFalse(self.calls())
+
     def test_pin_directory(self):
         link = self.tmp/"work"
         link.symlink_to(self.repo)
