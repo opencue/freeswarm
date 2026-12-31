@@ -141,7 +141,7 @@ def learned():
         values = {word(k): number(v) for k, v in row.items() if k not in ("engine", "kind") and number(v) is not None}
         values.pop("?", None)
         try:
-            values.update(peak_mib=whole(insights.estimate(kind, engine, **options)),
+            values.update(estimate_mib=whole(insights.estimate(kind, engine, **options)),
                           score=number(insights.score(kind, engine, **options)))
         except Exception:
             pass
@@ -164,6 +164,7 @@ def machine():
 class Mission:
     def __init__(self):
         self.lock, self.control_lock = threading.Lock(), threading.Lock()
+        self.pending_control = None
         self.events, self.samples = deque(maxlen=50), deque(maxlen=360)
         self.seen, self.cached, self.at = None, None, 0.0
         self.learned, self.next_report = None, 0.0
@@ -239,6 +240,8 @@ class Mission:
         if not scheduler or not script.is_file():
             return 503, "scheduler unavailable"
         with self.control_lock:
+            if self.pending_control is not None and self.pending_control.poll() is None:
+                return 409, "previous request is still in progress"
             if action == "priority":
                 try:
                     known = any(r["id"] == body["id"] and r["state"] == "queued" for r in scheduled()["queue"])
@@ -252,6 +255,7 @@ class Mission:
                 # Not killed on timeout: a write cut in half is worse than a late one. Never retried.
                 code = child.wait(timeout=10)
             except subprocess.TimeoutExpired:
+                self.pending_control = child
                 status, message = 504, "no answer yet, outcome unknown: check the state before trying again"
             except OSError:
                 status, message = 502, "scheduler could not be started"

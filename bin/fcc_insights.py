@@ -116,6 +116,7 @@ def digest(*parts):
 
 def git(folder, *args):
     result = subprocess.run(["git", "-C", str(folder), "-c", "core.fsmonitor=false", *args],
+                            env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
                             capture_output=True, timeout=60)
     if result.returncode:
         raise ValueError("not a git repository with a commit")
@@ -144,8 +145,8 @@ def repo_state(folder):
     head = git(top, "rev-parse", "--verify", "HEAD").decode().strip()
     seen = hashlib.sha256(head.encode())
     seen.update(git(top, "ls-files", "--stage", "-z"))
-    seen.update(git(top, "diff", "HEAD", "--binary", "--no-ext-diff", "--no-textconv"))
-    for name in git(top, "ls-files", "--others", "--exclude-standard", "-z").split(b"\0"):
+    seen.update(git(top, "diff", "--raw", "--no-ext-diff", "--no-textconv", "-z"))
+    for name in git(top, "ls-files", "--modified", "--others", "--exclude-standard", "-z").split(b"\0"):
         if name:
             seen.update(name + b"\0" + file_hash(top / os.fsdecode(name)).encode())
     return top, digest(os.path.realpath(top / common)), seen.hexdigest()
@@ -288,11 +289,18 @@ def local_row(folder):
 
 
 def cloud_row(path):
-    meta = pairs(read(path, 65536))
-    if Path(meta.get("script", "")).name != "fcc-cloud":
-        return None
-    code = {"done": 0, "failed": 1}.get(meta.get("state"))
-    return ({"id": path.name, "kind": "task", "engine": "cloud", "code": code, "at": mtime(path),
+    if path.is_dir():
+        if not read(path / "job", 65536):
+            return None
+        state = (read(path / "state", 32) or b"").decode(errors="replace").strip()
+        at = mtime(path / "state")
+    else:
+        meta = pairs(read(path, 65536))
+        if Path(meta.get("script", "")).name != "fcc-cloud":
+            return None
+        state, at = meta.get("state"), mtime(path)
+    code = {"done": 0, "failed": 1, "stopped": 130}.get(state)
+    return ({"id": path.name, "kind": "task", "engine": "cloud", "code": code, "at": at,
              "duration_s": None, "peak_mib": None, "tokens": None, "accepted": None, "rework": False},
             digest("cloud", path.name))
 
@@ -300,7 +308,7 @@ def cloud_row(path):
 def scan():
     """Ledger key -> row for every worker and cloud job on disk."""
     root, found = workers_root(), {}
-    for base, make in ((root, local_row), (root / ".server", cloud_row)):
+    for base, make in ((root, local_row), (root / ".server", cloud_row), (root / ".cloud", cloud_row)):
         try:
             paths = sorted(base.iterdir())
         except OSError:
@@ -447,11 +455,13 @@ def health(now=None, stall=STALL_S):
     for folder in sorted(local_jobs(), key=lambda p: meta_of(p).get("started", "")):
         meta, code, running = meta_of(folder), exit_code(folder), alive(folder)
         if code is None:
+            if (folder / "queued").exists() and not (folder / "active").exists():
+                continue
             started = meta.get("started", "")
             age = now - int(started) if re.fullmatch("[0-9]{1,12}", started) else None
             if running is False or (running is None and age is not None and age > 60):
                 orphaned.append(folder.name)
-            elif running and not ((folder / "queued").exists() and not (folder / "active").exists()):
+            elif running:
                 times = [mtime(folder / n) for n in ("meta", "out.json", "stderr.log", "attempts.log", "check.log")]
                 if now - max((t for t in times if t), default=now) > stall:
                     stalled.append(folder.name)

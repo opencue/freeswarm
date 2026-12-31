@@ -61,7 +61,8 @@ no active session boost), or emergency (0/1). Use `pause` to hold both routes.
 These are launch limits, not a budget for remote sessions. **Only** a cloud
 row submitted with explicit `--cloud` can spend subscription quota; cloud writes
 require an OWNS brief. Modes never convert a free job to a paid one. A cloud
-launch is not a completed job: check the returned FCC job separately.
+launch is not a completed job: use `fcc pilot receipt ID` to get its FCC ID
+and check that job separately with `fcc-worker result`.
 
 The scheduler checks HEAD and private copies of manifest and brief, not
 uncommitted source edits. Use isolated worktrees. It skips duplicates while

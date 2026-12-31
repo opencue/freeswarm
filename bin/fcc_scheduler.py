@@ -204,8 +204,8 @@ def digest(folder):
 def submit(manifest, cloud=False, priority=0, label="task"):
     if not session():
         raise Refused("set FCC_SESSION_ID or run inside Codex or Claude Code")
-    if not re.fullmatch(r"[a-z0-9_-]{1,32}", label):
-        raise Refused("kind label: 1-32 of a-z 0-9 _ -")
+    if not re.fullmatch(r"[a-z][a-z0-9-]{0,31}", label):
+        raise Refused("kind label: a lowercase letter followed by up to 31 lowercase letters, digits or hyphens")
     data = read_file(manifest)
     facts = parse(data, cloud)
     repo = git(facts["dir"], "rev-parse", "--show-toplevel")
@@ -217,10 +217,16 @@ def submit(manifest, cloud=False, priority=0, label="task"):
         for job in state["jobs"]:
             if job["key"] == key and job["state"] in PENDING:
                 return job["id"], False
-        ident = str(state["next"])
-        state["next"] += 1
-        folder = private(base()/"pilot"/"jobs")/ident
-        folder.mkdir(mode=0o700, exist_ok=False)
+        root = private(base()/"pilot"/"jobs")
+        while True:
+            ident = str(state["next"])
+            state["next"] += 1
+            folder = root/ident
+            try:
+                folder.mkdir(mode=0o700, exist_ok=False)
+                break
+            except FileExistsError:
+                continue  # Preserve incomplete submissions without reusing their IDs.
         lines = facts["lines"]
         fields = lines[facts["row"]].split("|", 4)
         fields[2] = " " + facts["dir"] + " "
@@ -328,7 +334,12 @@ def gate(free, load1):
 def stale(job):
     """Why the reviewed job may no longer start, or ''."""
     try:
-        if digest(base()/"pilot"/"jobs"/job["id"]) != job["sha"]:
+        folder = base()/"pilot"/"jobs"/job["id"]
+        if (folder.is_symlink() or folder.parent.is_symlink() or os.path.lexists(folder/"attempted")
+                or digest(folder) != job["sha"] or job["engine"] not in ("free", "cloud")):
+            return "reviewed bytes changed"
+        facts = parse(read_file(folder/"manifest"), job["engine"] == "cloud")
+        if facts["dir"] != job["dir"]:
             return "reviewed bytes changed"
         if (os.path.realpath(job["dir"]) != job["dir"] or
                 git(job["dir"], "rev-parse", "--show-toplevel") != job["repo"] or
@@ -416,9 +427,12 @@ def dispatch():
             job.update(state="launching", token=secrets.token_hex(16), started=now, need=needs[ident])
             state["served"][job["session"]] = now + len(children) / 1000
             store(state)  # The claim is on disk before anything can start.
-            log = os.open(base()/"pilot"/"jobs"/ident/"log", os.O_WRONLY | os.O_CREAT | os.O_APPEND
-                          | os.O_NOFOLLOW, 0o600)
+            log = None
             try:
+                log = os.open(base()/"pilot"/"jobs"/ident/"log", os.O_WRONLY | os.O_CREAT | os.O_APPEND
+                              | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+                if not stat.S_ISREG(os.fstat(log).st_mode):
+                    raise OSError("unsafe job log")
                 child = subprocess.Popen(
                     [sys.executable, "-I", str(HERE/"fcc_scheduler.py"), "_exec", ident, job["token"]],
                     stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
@@ -427,7 +441,8 @@ def dispatch():
                 why[ident] = "supervisor unavailable"
                 continue
             finally:
-                os.close(log)
+                if log is not None:
+                    os.close(log)
             job.update(pid=child.pid, born=born(child.pid))
             children.append(child)
     return children, why
@@ -457,6 +472,8 @@ def execute(ident, token):
     if not stale(job):
         launcher = os.environ.get("FCC_PILOT_LAUNCHER") or str(HERE/"codex-free-swarm")
         try:
+            # Independent of the mutable queue: restoring an old state must not replay a launch.
+            (folder/"attempted").touch(mode=0o600, exist_ok=False)
             code = subprocess.run([launcher, "--cloud" if job["engine"] == "cloud" else "--lean",
                                    str(folder/"manifest")], cwd=job["dir"], env=env).returncode
         except OSError:
@@ -531,7 +548,8 @@ def main(argv=None):
                "balanced 3/3, turbo 6/6, cloud-first 1/6 with cloud first, night 2/2 without the\n"
                "active-session boost, emergency 0/1 (no new local jobs)")
     sub = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
-    add = sub.add_parser("submit", help="queue one reviewed one-row manifest")
+    add = sub.add_parser("submit", help="queue one reviewed one-row manifest", allow_abbrev=False)
+    sub.add_parser("receipt", help="show a submitted cloud worker ID without dumping its log").add_argument("id")
     add.add_argument("manifest")
     add.add_argument("--cloud", action="store_true", help="explicit consent to run this paid cloud row")
     add.add_argument("--priority", type=int, default=0)
@@ -558,6 +576,15 @@ def main(argv=None):
         if args.command == "submit":
             ident, new = submit(args.manifest, args.cloud, args.priority, args.kind)
             print(ident if new else f"{ident} (identical work is already pending)")
+        elif args.command == "receipt":
+            job = next((j for j in load()["jobs"] if j["id"] == args.id and j["engine"] == "cloud"), None)
+            if not job:
+                raise Refused("unknown cloud submission")
+            log = read_file(base()/"pilot"/"jobs"/job["id"]/"log")
+            ids = re.findall(rb"(?m)^cloud(?::[a-z]+)?\s+\S+\s+(\d{4}-\d{6}-[\w.-]+)[ \t]*$", log)
+            if len(ids) != 1:
+                raise Refused("no unique receipt yet; check fcc-worker status before retrying")
+            print(ids[0].decode("ascii"))
         elif args.command == "preview":
             preview()
         elif args.command == "run":
