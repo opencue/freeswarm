@@ -211,7 +211,7 @@ def snapshot(index):
                parent, tree)
     if keys:   # -G finds lines that were taken out too: only a file that still holds one counts
         found = subprocess.run(['git', '-C', top, 'grep', '-l', '-z', '-a', '-E', '-e', KEYS, tree], env=env, stdout=subprocess.PIPE, timeout=120)
-        if found.returncode > 1:
+        if found.returncode not in (0, 1):
             raise ValueError('the search for keys failed')
         held = {path.partition(b':')[2] for path in found.stdout.split(b'\0')}.intersection(keys.split(b'\0')) - {b''}
         if held:
@@ -354,6 +354,8 @@ def serve():
         signal.signal(sig, stop)
     fcntl.flock(door, fcntl.LOCK_EX)
     os.environ['FCC_RED'] = '0'
+    for name in subprocess.check_output(['git', 'rev-parse', '--local-env-vars'], timeout=10).decode().split():
+        os.environ.pop(name, None)   # the caller's repository is not that of the worker
     for key, value in [('core.hooksPath', '/dev/null'), ('core.fsmonitor', 'false')]:
         n = int(os.getenv('GIT_CONFIG_COUNT', '0'))
         os.environ.update({f'GIT_CONFIG_KEY_{n}': key, f'GIT_CONFIG_VALUE_{n}': value,
