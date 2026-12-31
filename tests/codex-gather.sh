@@ -37,7 +37,10 @@ if [[ $1 == pr && $2 == view ]]; then
   exit
 fi
 if [[ $4 == view ]]; then
-  git --git-dir="$HOME/o/r.git" rev-parse "refs/heads/$(awk '/^--head$/{getline; head=$0} END{print head}' "$HOME/argv")"
+  tip=$(git --git-dir="$HOME/o/r.git" rev-parse "refs/heads/$5")
+  base=topic
+  if [[ -f $HOME/retarget ]]; then base=other; fi
+  printf 'OPEN\ttrue\tfalse\t%s\t%s\t%s\thttps://github.com/o/r/pull/42\n' "$base" "$5" "$tip"
   exit
 fi
 if [[ -f $HOME/move-draft ]]; then
@@ -307,7 +310,7 @@ if "$bin/fcc-worker" gather --codex "$bad"; then exit 1; fi
 [[ $(grep -cx create "$tmp/argv") == 2 ]]
 echo 'ok: mission dependencies, repair, handoff, dashboard and one draft PR'
 echo '{"jobs":[{"name":"fix","task":"write fix","files":["fix.txt"]}]}' > "$tmp/single"
-for failure in push moved draft gh; do
+for failure in push moved draft retarget gh; do
   mission start "$failure" "$tmp/single"
   "$bin/fcc-worker" clean --days 0
   if [[ $failure == push ]]; then
@@ -320,14 +323,17 @@ for failure in push moved draft gh; do
   elif [[ $failure == draft ]]; then
     rm "$tmp/o/r.git/hooks/post-receive"
     touch "$tmp/move-draft"
-  else
+  elif [[ $failure == retarget ]]; then
     rm "$tmp/move-draft"
+    touch "$tmp/retarget"
+  else
+    rm "$tmp/retarget"
     touch "$tmp/fail-gh"
   fi
   if mission publish "$failure"; then exit 1; fi
   mission status "$failure" > "$tmp/status"
   grep -q 'Mission: recovery' "$tmp/status"
-  if [[ $failure == draft ]]; then
+  if [[ $failure == draft || $failure == retarget ]]; then
     grep -q 'draft created but head not verified' "$FCC_WORKER_DIR/.missions/$failure/publication.log"
   else
     grep -q 'go on with:' "$FCC_WORKER_DIR/.missions/$failure/publication.log"
@@ -337,7 +343,7 @@ for failure in push moved draft gh; do
   [[ -s $FCC_WORKER_DIR/.codex-missions/$token/gathered ]]
   if mission publish "$failure"; then exit 1; fi
 done
-[[ $(grep -cx create "$tmp/argv") == 4 ]]
+[[ $(grep -cx create "$tmp/argv") == 5 ]]
 echo 'ok: push and PR failure retain receipts and block duplicate publication'
 echo '{"jobs":[{"name":"left","files":["left.txt"],"task":"left side"},{"name":"right","files":["right.txt"],"task":"right side"}]}' > "$tmp/pair"
 mission start pair "$tmp/pair" --discuss

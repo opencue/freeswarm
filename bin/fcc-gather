@@ -359,7 +359,10 @@ if (( codex )); then
   expected=$tip$'\t'refs/heads/$branch
   guard=$(printf '(git config --get-regexp %q >/dev/null; test $? = 1)' "$rewrite")
   push="$guard && $push"
-  again=$(printf '%s && %s && test "$(gh --repo %q pr view %q --json headRefOid --jq .headRefOid)" = %q' "$guard" "$again" "$repo" "$branch" "$tip")
+  inspect=(gh --repo "$repo" pr view "$branch" --json state,isDraft,isCrossRepository,baseRefName,headRefName,headRefOid,url
+           --jq '[.state,.isDraft,.isCrossRepository,.baseRefName,.headRefName,.headRefOid,.url] | @tsv')
+  draft=$(printf 'OPEN\ttrue\tfalse\t%s\t%s\t%s\t' "$def" "$branch" "$tip")
+  again=$(printf '%s && link=$(%s) && test "$(%s)" = %q"$link" && echo "$link"' "$guard" "$again" "$(printf '%q ' "${inspect[@]}")" "$draft")
   again=$(printf 'test "$(git ls-remote --refs %q %q)" = %q && %s' "$destination" "refs/heads/$branch" "$expected" "$again")
   [[ $pinned == "$(origin_key)" ]] || die "destination changed before push"
   [[ $(tail -1 "$W/${ids[0]}/collection") == "origin=$(origin_key)" ]] || die "origin changed before push"
@@ -381,7 +384,7 @@ link=$("${create[@]}" 9>&-) || die "the branch $branch is pushed, but no pull re
 link=$(grep -Eo 'https://[^[:space:]]+' <<< "$link" | tail -n 1)
 if (( codex )); then
   mark "" "Inspect draft before proceeding: $link"
-  [[ -n $link && $(gh --repo "$repo" pr view "$link" --json headRefOid --jq .headRefOid) == "$tip" ]] ||
+  [[ -n $link && $("${inspect[@]}") == "$draft$link" ]] ||
     die "draft created but head not verified: $link" 1
 fi
 mark "$link"
