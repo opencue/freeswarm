@@ -131,6 +131,7 @@ def worker(ident, state):
     root = G.workers_root()
     remote = G.record(os.path.join(root, ".server", ident))
     meta = remote or G.record(os.path.join(root, ident, "meta"))
+    owner = "" if remote else G.record(os.path.join(root, ".checks", ident + ".owner")).get("owner")   # the window that adopted it
     task = read(root, ".cloud", ident, "task") if remote else read(root, ident, "prompt.txt")
     answer = read(root, ".cloud", ident, "answer.md") if remote else ""
     if not answer.strip():
@@ -146,7 +147,7 @@ def worker(ident, state):
     answer = re.sub(r"(?m)^RESULT:\s*", "", re.sub(r"(?m)^TASK:.*\n", "", answer))
     answer = re.sub(r"\n\s*\n\s*\n+", "\n\n", answer)
     return {"id": ident, "state": state, "name": G.clean(black_out(meta.get("name") or ident), 80), "model": G.clean(meta.get("model") or "", 40),
-            "session": meta.get("session") or "", "task": asked(task), "answer": tidy(black_out(answer[:TEXT_READ]), ANSWER_MAX)}
+            "session": owner or meta.get("session") or "", "task": asked(task), "answer": tidy(black_out(answer[:TEXT_READ]), ANSWER_MAX)}
 
 
 def shorten(workers):

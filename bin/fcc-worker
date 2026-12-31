@@ -29,6 +29,8 @@
 #                                # --lean: free-only retries, no paid takeover, wait and return one line per task
 #                                # server[:MODEL]: paid Claude on the project's own machine, through DIR's scripts/server-worker.sh:
 #                                #   only committed code goes there; its patch is fetched, never applied. No -F off, no --lean
+#                                # claude: when this computer is overloaded (CPU load or memory) a row that only reads starts as `cloud`, with a note,
+#                                # if `any` could send it there and it names no local file or server. FCC_LOAD_CLOUD=0 turns this off.
 #                                # any: cloud when all is committed and on GitHub and Claude trusts the folder; else claude here while memory allows, else (and only
 #                                #   for committed code) server
 #                                # cloud[:MODEL]: paid Claude in a cloud session (claude.ai/code) with a machine of its own, where its
@@ -47,7 +49,7 @@
 #                                # the same for a test that ran elsewhere; on/off for this computer, FCC_RED=0 for one run
 #   fcc-worker shots URL DIR      # full-page DIR/mobile.png (375px) and DIR/desktop.png (1280px) of a file:// or
 #                                # http(s):// page, at most 6000px tall (own headless google-chrome)
-#   fcc-worker swarm -f FILE --plan  # with a cloud, server or any row in FILE: only checks everything and prints the plan (what starts,
+#   fcc-worker swarm -f FILE --plan  # with a cloud, server, any or claude row in FILE: only checks everything and prints the plan (what starts,
 #                                #   what waits, who owns which files). `AFTER: name[, name]` in the task of a cloud write row: it starts
 #                                #   when those cloud write rows are done, from their changes
 #   fcc-worker gather ID|NAME|WORD ... [-b BRANCH] [-t TITLE] [--no-pr]
@@ -71,16 +73,19 @@
 #   fcc-worker diag [--auto]     # health/load/model probes; --auto routes best healthy model first
 #   fcc-worker accounts [--json] # authmux accounts with the usage they have left
 #   fcc-worker status            # all workers: running / done / failed
-#   fcc-worker result ID         # final result text of one worker
+#   fcc-worker result ID|NAME    # final result text of one worker (NAME: the newest of this window that is called so)
 #   fcc-worker log ID            # raw stderr/stdout of one worker
 #   fcc-worker help              # short cheatsheet (also -h, --help, no arguments)
 #   fcc-worker top               # live view of every worker (all sessions); keys: s stop,
 #                                # t takeover, r retry (keeps free-only policy), m msg, ? help, q quit
 #   fcc-worker stop ID|all       # stop worker(s) — no Claude takeover
 #   fcc-worker takeover ID|all   # hand running free worker(s) to Claude now
-#   fcc-worker adopt ID|NAME [--force]  # this window becomes the owner of a cloud or server job that nobody owns or whose window is
-#                                # closed; --force: also of one whose window is open or unknown. Workers of this machine stay where they are
+#   fcc-worker adopt ID|NAME [--force]  # this window becomes the owner of a cloud or server job, or of a running or queued worker of this
+#                                # machine, that nobody owns or whose window is closed; --force: also of one whose window is open or
+#                                # unknown. Never of a worker whose launcher still waits for it (swarm -w, a batch, a mission, a flow)
 #   fcc-worker adopt [--here]    # all such jobs of this repository that are not over; without --here they are only listed
+#   fcc-worker main              # the fault main of this repository has now, and which window repairs it (exit 1: no fault)
+#   fcc-worker main take|drop    # this window becomes the repairer, or gives it back; --force: take it from an open or unknown window
 #   fcc-worker msg TARGET "text"  # send a message to a running worker, here or in the cloud. TARGET: an id, the name of a
 #                                # running worker of this session, or `all` running workers of this machine
 #   fcc-worker msg --swarm WORD "text"  # to every running worker that is called WORD or WORD-…
@@ -92,6 +97,9 @@
 #   fcc-worker answer TARGET "text"  # like msg, for one worker that has an open question
 #   fcc-worker retry ID [-m M]   # re-run a finished worker's task (optionally on model M / claude)
 #   fcc-worker clean [--days N]  # delete finished workers older than N days (default 1)
+#   fcc-worker tidy [--all]      # what became of this repository's cloud jobs that are over: merged, useful, stale, empty or unknown.
+#                                # Changes nothing; --all: names also the merged and the empty ones, which are else only counted
+#   fcc-worker tidy --apply      # removes the merged and the empty ones older than a day, of this window, a closed one or nobody
 #
 # -a  allowed tools: "read" (default: Read,Glob,Grep), "write" (Read,Glob,Grep,Edit,Write,Bash)
 #     or an explicit comma list.
@@ -114,6 +122,8 @@
 #   FCC_BIG_TASK       a cloud task that writes and is longer than this many characters gets a hint to split it (default 6000)
 #   FCC_OPUS_REASON    0: a cloud:opus row that writes needs no `MODEL: opus, because <reason>` in its task
 #   FCC_CLOUD_MODEL    the model of `cloud` rows that name none (default sonnet); FCC_CLOUD_MAX: how many run at a time (default 15, or `cloud-max N|auto`; the variable only decides whether a new row starts at once)
+#   FCC_CLOUD_STUCK    seconds without a sign of life after which a cloud job is marked `no progress` (default 1200, 0 = never);
+#                      FCC_CLOUD_RESTART=0: one that only reads is then not started again (else once, five minutes later)
 #   FCC_MAX_ACTIVE   free attempts across providers and sessions in one FCC_WORKER_DIR (default 6);
 #                    the rest wait as `queued`. Claude workers do not count.
 #   FCC_CLAUDE_MAX_USE  an account this % used (5-hour or weekly window) counts as out of usage (default 90)
@@ -684,6 +694,7 @@ def workers():
             if entry.name.startswith(".") or os.path.exists(entry.path + "/exit") or not entry.is_dir():
                 continue
             meta = read(entry.path + "/meta")
+            meta["session"] = read(root + "/.checks/" + entry.name + ".owner").get("owner") or meta.get("session", [""])  # adopted
             if "owns" in meta and alive(entry.path, meta):
                 queued = os.path.exists(entry.path + "/queued") and not os.path.exists(entry.path + "/active")
                 yield entry.name, meta, meta, queued
@@ -1071,6 +1082,12 @@ PY
   fi
   (set -C; umask 077; launch_policy "$w" > "$ROOT/.checks/$id.policy") ||
     die "could not record launch policy"
+  # Who waits for it: `adopt` leaves it to that process. Kept where the worker does not write; not for swarms the worker starts.
+  if [[ ${FCC_LAUNCHER:-} =~ ^[1-9][0-9]{0,8}$ ]]; then
+    (set -C; umask 077; printf 'launcher=%s %s\n' "$FCC_LAUNCHER" "$(process_start "$FCC_LAUNCHER")" > "$ROOT/.checks/$id.launcher") ||
+      die "could not record the launcher"
+  fi
+  unset FCC_LAUNCHER
   if [[ -n ${FCC_EXPECT_INPUTS:-} ]]; then
     # Check what actually got copied, not just the preflight paths.
     [[ $(grep '^input_sha=' "$ROOT/.checks/$id.policy") == "$FCC_EXPECT_INPUTS" ]] ||
@@ -2225,6 +2242,11 @@ meta_get() {
     dir|dir_id|adddir|allow|engine|kind|takeover|endpoint|timeout|role|pinned|check|name|session|account)
       # Use the supervisor's values even between two policy checks.
       if [[ -f $policy && ! -L $policy ]]; then file=$policy; fi ;;
+    owner)
+      # `session` is who started it and stays; this is whose it is now. Only `adopt` writes the mark, beside the launch record:
+      # a line owner= in the meta, where the worker can write, counts for nothing.
+      file=${policy%.policy}.owner
+      [[ -f $file && ! -L $file && ! -L $ROOT/.checks ]] || { meta_get "$1" session; return; } ;;
   esac
   sed -n "s/^$2=//p" "$file" 2>/dev/null | tail -1
 }
@@ -2909,6 +2931,7 @@ server_result() {  # ID
 
 # KIND any: memory here for one more Claude? $1 = how many this swarm already starts (they do not show in the numbers yet).
 room_here() {
+  ! host_busy || return 1  # an overloaded CPU is no room either
   if adaptive_ram; then
     [[ -z $(FCC_RAM_PATH=${2:-$PWD} FCC_RAM_KIND=claude ram_guard check "$1") ]]
     return
@@ -2920,9 +2943,38 @@ room_here() {
   [[ -z $free ]] || (( free - $1 * 1024 >= 10#$min ))
 }
 
+# Why this computer is overloaded for one more Claude worker; fails when it is not.
+load_cause() {  # LOCAL_ROWS DIR
+  if host_busy; then t "CPU-terhelés" "CPU load"
+  elif ! room_here "$1" "$2"; then t "memória" "memory"
+  else return 1; fi
+}
+
+# The cloud gets committed code only, and only from a folder that it and Claude accept.
+cloud_takes() {  # DIR
+  [[ -z $(git -C "$1" status --porcelain --untracked-files=normal 2>/dev/null) ]] &&
+    (cd -- "$1" && bash "$HELPERS/fcc-cloud" check && bash "$HELPERS/fcc-cloud" doctor) < /dev/null > /dev/null 2>&1
+}
+
+# A task that needs more than the cloud has stays here: AFTER: is judged differently there, and a site that is not yet
+# on the cloud's list could hold the row back. Files outside the commit and servers of this computer do not exist there.
+movable_task() {  # TASK
+  local here='(^|[^[:alnum:]_/.:~-])(~|\.{1,2})?/[[:alnum:]_.]|localhost|127\.0\.0\.1'
+  [[ $1 != *AFTER:* && ! $1 =~ $here ]] || return 1
+  [[ ${FCC_CLOUD_SITES:-} == off || ( $1 != *SITES:* && $1 != *http?(s)://* ) ]] || "$HELPERS/fcc-sites" check <<< "$1" > /dev/null 2>&1
+}
+
 # The start of a worker's task, without the rule blocks (swarm_rules, design_rules) before it.
 task_head() {
   awk '/^\[[a-z ]+ rules\]$/ { rules = 1 } /^$/ && !task { rules = 0; next } rules { next } { task = 1; print }' "$1" 2>/dev/null | head -c 70 | tr '\n' ' '
+}
+
+cloud_still() {  # ID; sets STILL: the minutes a running cloud job has given no sign of life, once that is too long. Builtins only
+  local line; STILL=""
+  while IFS= read -r line; do
+    [[ ! $line =~ ^stuck=([1-9][0-9]{0,8})$ ]] || STILL=$((BASH_REMATCH[1] / 60))
+  done 2>/dev/null < "$ROOT/.cloud/$1/beat"
+  (( ${STILL:-0} > 0 ))
 }
 
 cmd_status() {
@@ -2991,6 +3043,7 @@ cmd_status() {
       server_silent "${f##*/}" 300 && why+=" (no answer from the $(server_place "${f##*/}") for $(( SILENT / 60 )) min)"
       [[ ! -f $ROOT/.cloud/${f##*/}/question || $(server_place "${f##*/}") != cloud ]] ||
         ! msg_tool question "$ROOT/.cloud/${f##*/}" >/dev/null 2>&1 || why+=" ❓"
+      [[ $st != running || $why == *❓ ]] || ! cloud_still "${f##*/}" || why+=" $(t "⚠ $STILL perce nem halad" "⚠ no progress for $STILL min")"
     fi
     if [[ $st == lost && $(server_place "${f##*/}") == cloud ]] && bash "$HELPERS/fcc-cloud" partial "${f##*/}" 2>/dev/null; then
       why=" ($(t "részmunka van az ágon" "partial work is on the branch"): git fetch origin fcc-cloud/${f##*/})"
@@ -3001,10 +3054,21 @@ cmd_status() {
   [ $any = 1 ] || echo "no workers"
 }
 
+own_named() {  # NAME → the newest worker of this window that is called so
+  local w scope best=""
+  scope=$(session_id) || return 2
+  [[ -n $scope ]] || return 1
+  for w in "$ROOT"/*-"$1"-*/; do   # the name is a part of the id: only few records are read
+    w=${w%/}
+    [[ $(meta_get "$w" name) != "$1" || $(meta_get "$w" owner) != "$scope" ]] || best=$w
+  done
+  [[ -n $best ]] && printf '%s\n' "$best"
+}
+
 cmd_result() {
   [[ ${1:-} != */* && ${1:-} != . && ${1:-} != .. ]] || die "invalid worker id"
   if is_server_job "${1:-}"; then server_result "$1"; return; fi
-  local w="$ROOT/${1:?ID}"; [ -d "$w" ] || die "no worker $1"
+  local w="$ROOT/${1:?ID}"; [ -d "$w" ] || w=$(own_named "$1") || die "no worker $1"
   if [[ ! -s $w/out.json && ! -f $w/critic.txt ]]; then
     if [[ -f $w/exit ]]; then
       printf '%s (no model output, exit %s)\n' "$(state_of "$w")" "$(cat "$w/exit")"
@@ -3149,7 +3213,7 @@ running_rows() {
   for w in "$ROOT"/*/; do
     w=${w%/}
     is_running "$w" || continue
-    printf 'local\x1f%s\x1f%s\x1f%s\n' "${w##*/}" "$(meta_get "$w" session)" "$(meta_get "$w" name)"
+    printf 'local\x1f%s\x1f%s\x1f%s\n' "${w##*/}" "$(meta_get "$w" owner)" "$(meta_get "$w" name)"
   done
   for f in "$ROOT"/.server/*; do
     id=${f##*/}
@@ -3368,9 +3432,65 @@ cmd_takeover() {
   [ $n -gt 0 ] || die "no running free worker matches '${1:-}'"
 }
 
-adoptable() { case $(server_get "$1" state) in queued|running|checking|lost) return 0 ;; *) return 1 ;; esac; }  # by its record; _own decides
-# The calling window becomes the owner of jobs in the cloud or on the server. Not of workers of this machine: their session also stands
-# in the launch record that valid_policy compares, and the queue counts by it while they run.
+cmd_main() {  # [take [--force] | drop]; the rules are in the HUD, which shows the same
+  local scope
+  case "$*" in ""|take|"take --force"|drop) ;; *) die "usage: fcc-worker main [take [--force] | drop]" ;; esac
+  scope=$(session_id) || return 2
+  [[ -z $* || -n $scope ]] || die "$(t "nincs munkamenet: csak egy Claude- vagy Codex-ablak javíthatja a maint" "no session: only a window of Claude or Codex can take on main")"
+  (( $# )) || set -- show
+  FCC_SESSION_ID=$scope FCC_WORKER_DIR=$ROOT FCC_LANG=$(ui_lang) "$HELPERS/claude-fcc-hud" --main "$@"
+}
+
+# When a process started, in clock ticks since boot: with its number it names one process, for numbers are used again.
+process_start() {
+  local stat rest
+  stat=$(cat "/proc/$1/stat" 2>/dev/null) || return 0
+  read -r -a rest <<< "${stat##*) }"
+  printf '%s' "${rest[19]:-}"
+}
+
+# Is the launcher that waits for this worker still there? A batch is known by its wave too, for workers of an older fcc-worker.
+waited_for() {  # ID
+  local file=$ROOT/.checks/$1.launcher pid="" start="" wave
+  if [[ -f $file && ! -L $file ]]; then read -r pid start < <(sed -n 's/^launcher=//p' "$file")
+  else wave=$(meta_get "$ROOT/$1" hud_wave); [[ ! $wave =~ ^[1-9][0-9]*-[0-9]+$ ]] || pid=${wave%-*}; fi
+  [[ $pid =~ ^[1-9][0-9]{0,8}$ ]] && kill -0 "$pid" 2>/dev/null && [[ -z $start || $start == "$(process_start "$pid")" ]]
+}
+
+# `own` of fcc-cloud for a worker of this machine: the same WHEN and the same exit codes, and 8: its launcher still waits for it, which
+# --force does not change either. The mark is a file of its own that is moved into place: the running worker appends to its meta
+# all the time, and valid_policy compares `session` there. The worker itself is not touched.
+own_local() {  # ID WHEN (closed|open|look|force)
+  local w=$ROOT/$1 dir=$ROOT/.checks
+  (
+    [[ ! -L $dir && ! -L $w && -f $dir/$1.policy && ! -L $dir/$1.policy ]] && exec 8>> "$dir/.adopt" && flock -w 10 8 || exit 7
+    me=$(session_id) was=$(meta_get "$w" owner) rc=0
+    beat() { printf '%s/.windows/%s' "$ROOT" "$(printf %s "$1" | sha256sum | cut -c1-32)"; }   # touched by the HUD of that window
+    if [[ -z $me ]]; then rc=2
+    elif ! is_running "$w"; then rc=6
+    elif [[ $was == "$me" ]]; then rc=3
+    else
+      if [[ -n $was && $2 != force ]]; then
+        if ! seen=$(stat -c %Y "$(beat "$was")" 2>/dev/null); then rc=5
+        elif (( $(date +%s) - seen < 600 )); then rc=4; fi
+      fi
+      # Of those that are only looked through, the ones of open windows are not worth a word.
+      [[ $rc != 0 && ( $2 == look || $2 == open ) ]] || ! waited_for "$1" || rc=8
+    fi
+    [[ $rc == 0 && $2 != look ]] || exit "$rc"
+    (umask 077; printf 'owner=%s\n' "$me" > "$dir/.adopt.new") && mv -fT -- "$dir/.adopt.new" "$dir/$1.owner" || exit 1
+    touch -c "$(beat "$me")" 2>/dev/null   # as in fcc-cloud: a window that takes work is open
+    exit 0
+  )
+}
+
+adoptable() {  # by its record; _own and own_local decide
+  if ! is_server_job "$1"; then is_running "$ROOT/$1"; return; fi
+  case $(server_get "$1" state) in queued|running|checking|lost) return 0 ;; *) return 1 ;; esac
+}
+# The calling window becomes the owner of jobs in the cloud or on the server, or of workers of this machine that run or are queued. For
+# those the owner is a mark of its own: `session` stays who started them, for valid_policy compares it and the queue counts by it.
+# So the owner is what the HUD, msg, questions, result and OWNS warnings go by; fair turns in the queue and collections go by `session`.
 cmd_adopt() {  # [ID|NAME [--force] | --here]
   local usage="usage: fcc-worker adopt [ID|NAME [--force] | --here]" target="" here=0 force=0 scope f id n=0 rc common store dir ids=() live=()
   while (( $# )); do
@@ -3379,15 +3499,19 @@ cmd_adopt() {  # [ID|NAME [--force] | --here]
   if [[ -n $target ]]; then (( ! here )); else (( ! force )); fi || die "$usage"
   scope=$(session_id) || return 2
   [[ -n $scope ]] || die "$(t "nincs munkamenet: csak egy Claude- vagy Codex-ablak vehet át munkát" "no session: only a window of Claude or Codex can take over jobs")"
+  local waits; waits=$(t "az indítója még fut és vár rá, ezért annál marad" "its launcher is still running and waits for it, so it stays there")
   one() {  # ID WHEN → what became of it
-    local rc=0 label; label=$(server_get "$1" name); label="$1 (${label//[^[:alnum:] ._-]/})"
-    bash "$HELPERS/fcc-cloud" _own "$1" "$2" || rc=$?
+    local rc=0 label
+    if is_server_job "$1"; then label=$(server_get "$1" name); bash "$HELPERS/fcc-cloud" _own "$1" "$2" || rc=$?
+    else label=$(meta_get "$ROOT/$1" name); own_local "$1" "$2" || rc=$?; fi
+    label="$1 (${label//[^[:alnum:] ._-]/})"
     case $rc in
       0) if [[ $2 == look ]]; then echo "$(t "átvehető" "can be taken") → $label"; else echo "$(t "átvéve" "taken") → $label"; fi ;;
       3) [[ $2 == open || $2 == look ]] || echo "$(t "már ezé az ablaké" "already of this window"): $label" ;;
       4) echo "fcc-worker: $label: $(t "egy nyitott ablaké; --force így is átveszi" "it belongs to a window that is open; --force takes it all the same")" >&2 ;;
       5) echo "fcc-worker: $label: $(t "olyan ablaké, amelyről nem tudni, nyitva van-e; --force így is átveszi" "it belongs to a window that may still be open, nobody can tell; --force takes it all the same")" >&2 ;;
-      6) ;;
+      6) [[ $2 == open || $2 == look ]] || echo "fcc-worker: $label: $(t "már nem fut" "not running any more")" >&2 ;;
+      8) echo "fcc-worker: $label: $waits" >&2 ;;
       *) echo "fcc-worker: $label: $(t "nem sikerült átvenni" "could not be taken")" >&2 ;;
     esac
     return "$rc"
@@ -3398,6 +3522,10 @@ cmd_adopt() {  # [ID|NAME [--force] | --here]
       for f in "$ROOT"/.server/*; do
         id=${f##*/}; is_server_job "$id" && [[ $(server_get "$id" name) == "$target" ]] && ids+=("$id") || true
       done
+      for f in "$ROOT"/*/; do
+        f=${f%/} id=${f##*/}
+        is_running "$f" && [[ $id == "$target" || $(meta_get "$f" name) == "$target" ]] && ids+=("$id") || true
+      done
     fi
     # A name that was used before: the job that is not over is meant.
     if (( ${#ids[@]} > 1 )); then
@@ -3405,13 +3533,23 @@ cmd_adopt() {  # [ID|NAME [--force] | --here]
       (( ${#live[@]} == 0 )) || ids=("${live[@]}")
     fi
     target=${target//[^[:alnum:] ._-]/}
-    (( ${#ids[@]} )) || die "$(t "nincs ilyen felhős vagy szerveres munka" "no cloud or server job has this name or id"): '$target'"
+    (( ${#ids[@]} )) || die "$(t "nincs ilyen felhős vagy szerveres munka, sem ilyen futó worker" "no cloud or server job and no running worker has this name or id"): '$target'"
     (( ${#ids[@]} == 1 )) || die "'$target': $(t "több munka neve, add meg az azonosítót" "several jobs have this name, give the id"):$(printf '\n  %s' "${ids[@]}")"
     rc=0; one "${ids[0]}" "$( (( force )) && echo force || echo closed)" || rc=$?
-    case $rc in 0|3) return 0 ;; 4|5) return 2 ;; *) return 1 ;; esac
+    case $rc in 0|3) return 0 ;; 4|5|8) return 2 ;; *) return 1 ;; esac
   fi
   common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || die "$(t "ez a mappa nem git-tároló" "this folder is no git repository")"
   local failed=0
+  consider() {  # ID
+    # Those of open and unknown windows are not meant: no word about each.
+    rc=0; one "$1" "$( (( here )) && echo open || echo look)" 2>/dev/null || rc=$?
+    case $rc in
+      0) n=$((n + 1)) ;;
+      3|4|5|6|7) ;;
+      8) echo "fcc-worker: $1: $waits" >&2 ;;
+      *) failed=1; echo "fcc-worker: $1: $(t "nem sikerült átvenni" "could not be taken")" >&2 ;;
+    esac
+  }
   for f in "$ROOT"/.server/*; do
     id=${f##*/}; is_server_job "$id" && adoptable "$id" || continue   # most records are over: no launcher is started for them
     # The worktree of a cloud job may be gone; its launcher noted the repository.
@@ -3419,9 +3557,13 @@ cmd_adopt() {  # [ID|NAME [--force] | --here]
     dir=$(server_get "$id" dir)
     [[ -n $store || -z $dir ]] || store=$(git -C "$dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || continue
     [[ $store == "$common" ]] || continue
-    # Those of open and unknown windows are not meant: no word about each.
-    rc=0; one "$id" "$( (( here )) && echo open || echo look)" 2>/dev/null || rc=$?
-    case $rc in 0) n=$((n + 1)) ;; 3|4|5|6|7) ;; *) failed=1; echo "fcc-worker: $id: $(t "nem sikerült átvenni" "could not be taken")" >&2 ;; esac
+    consider "$id"
+  done
+  for f in "$ROOT"/*/; do
+    f=${f%/}; is_running "$f" || continue
+    dir=$(meta_get "$f" dir)
+    [[ -n $dir ]] && store=$(git -C "$dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || continue
+    [[ $store != "$common" ]] || consider "${f##*/}"
   done
   if (( ! n && ! failed )); then echo "$(t "nincs átvehető munka ebben a tárolóban" "no job of this repository can be taken")"
   elif (( n && ! here )); then echo "$(t "átvétel" "take them"): fcc-worker adopt --here"; fi
@@ -3432,7 +3574,7 @@ hud_control() {
   local action=$1 id=$2 w="$ROOT/$2" scope other
   scope=$(session_id) || return 2
   [[ $id =~ ^[a-zA-Z0-9_.-]+$ && $id != .* && -d $w && ! -L $w &&
-     -n $scope && $(meta_get "$w" session) == "$scope" &&
+     -n $scope && $(meta_get "$w" owner) == "$scope" &&
      ${FCC_HUD_WAVE:-} =~ ^[0-9]+-[0-9]+$ && $(meta_get "$w" hud_wave) == "$FCC_HUD_WAVE" &&
      $(meta_get "$w" kind) =~ ^(lean|planned|planned-design)$ ]] &&
     valid_policy "$w" || die "not a verified worker in this session"
@@ -3572,7 +3714,7 @@ PY
       rm -rf -- "$w"
       [[ -L $ROOT/.codex ]] || rm -rf -- "$ROOT/.codex/${w##*/}"
       [[ -L $ROOT/.codex-missions ]] || rm -rf -- "$ROOT/.codex-missions/${w##*/}"
-      [[ -L $ROOT/.checks ]] || rm -f -- "$ROOT/.checks/${w##*/}" "$ROOT/.checks/${w##*/}.policy"{,.selection}
+      [[ -L $ROOT/.checks ]] || rm -f -- "$ROOT/.checks/${w##*/}" "$ROOT/.checks/${w##*/}."{policy,policy.selection,owner,launcher}
       n=$((n + 1))
     fi
   done
@@ -3586,6 +3728,8 @@ PY
   done
   echo "removed $n finished worker(s) older than $days day(s)"
 }
+
+cmd_tidy() { FCC_LANG=$(ui_lang) exec bash "$HELPERS/fcc-tidy" "$@"; }
 
 cmd_brief() {
   local name=${1:-task}
@@ -3649,6 +3793,7 @@ cmd_help() {  # short cheatsheet; the long version is the comment at the top of 
   help_row 'usage-cloud' "$(t "a mai felhős feladatok tokenjei modellenként" "tokens of today's cloud jobs, by model")"
   help_row 'takeover <id|all>' "$(t "futó ingyenes workert most átad Claude-nak" "hand a running free worker to Claude now")"
   help_row 'adopt [<id|name>|--here]' "$(t "gazdátlan vagy bezárt ablakhoz tartozó munkák átvétele ebbe az ablakba" "take over jobs of nobody or of a closed window")"
+  help_row 'main [take|drop]' "$(t "a main hibája: melyik ablak javítja; take: ez, drop: visszaadás" "a broken main: which window repairs it; take: this one, drop: give it back")"
   help_row 'stop <id|all>' "$(t "leállítás, Claude-átvétel nélkül" "stop without takeover")"
   help_row 'retry <id> [-m claude|MODEL]' "$(t "egy befejezett worker feladatának újrafuttatása" "re-run a finished worker's task")"
   help_row 'accounts' "$(t "authmux-fiókok és a megmaradt keretük" "authmux accounts and the usage they have left")"
@@ -3657,6 +3802,7 @@ cmd_help() {  # short cheatsheet; the long version is the comment at the top of 
   help_row 'asks [done ID "…"|off|on]' "$(t "amit a tulajdonos egy Haszno-oldalra írt: hol tart, kész, ki-be" "what the owner wrote on a Haszno page: where it is, done, off, on")"
   help_row 'diag [--auto]' "$(t "modellek állapota; --auto újrarangsorol (indításkor 15 percenként magától is)" "model health; --auto re-ranks routing (also runs every 15 min on launch)")"
   help_row 'clean [--days N]' "$(t "régi, befejezett workerek törlése" "delete old finished workers")"
+  help_row 'tidy [--all|--apply]' "$(t "mi lett a régi felhős munkákkal; --apply törli a beolvasztottakat és az üreseket" "what became of old cloud jobs; --apply removes the merged and the empty ones")"
   help_row 'brief [NAME]' "$(t "brief-váz egy swarm-feladathoz" "brief skeleton for a swarm task")"
 }
 
@@ -3983,6 +4129,8 @@ cmd_swarm() {
   (( ! codex_only || ! plan )) || die "--codex conflicts with --plan"
   # The planner refuses rows of paid Claude, so with one in the file --plan means: show what would start.
   if (( plan )) && [[ -f $file ]] && grep -qE '^[[:space:]]*(any|server|cloud)(:[^|]*)?[[:space:]]*\|' -- "$file"; then plan=0 dry=1; fi
+  # A claude row may go to the cloud too, when this computer is overloaded.
+  if (( plan )) && [[ ${FCC_LOAD_CLOUD:-1} != 0 && -f $file ]] && grep -qE '^[[:space:]]*claude[[:space:]]*\|' -- "$file"; then plan=0 dry=1; fi
   if (( plan )); then
     [[ $lean == 0 && -z $takeover ]] || die "--plan conflicts with --lean and -F"
     lean=1  # same validation, wait and compact results; only planner rows may use accounts
@@ -4003,6 +4151,8 @@ cmd_swarm() {
   local kinds=() names=() dirs=() access=() tasks=() line kind name d acc task n=0
   local inlines=() checks=() dir_ids=() linenos=() row_check engine dir_id design_model=claude here=0 reasons=() reason inline why
   local -A doctored=()   # folders the cloud's doctor has passed, so that each is asked once
+  local -A moved=()      # claude rows that go to the cloud because this computer is overloaded
+  local asked cause
   while IFS= read -r line || [ -n "$line" ]; do
     if (( plan )); then n=${line%%$'\t'*}; line=${line#*$'\t'}
     else n=$((n + 1)); fi
@@ -4041,7 +4191,7 @@ cmd_swarm() {
     [ -n "$acc" ] || acc=read
     [[ ! $acc =~ [[:cntrl:]] ]] || die "line $n: invalid control character in ACCESS"
     if (( lean )); then lean_access "$acc" || die "line $n: invalid lean tool list"; fi
-    row_check=""
+    row_check="" asked=$kind
     if (( lean )); then
       if [[ $acc == write ]] || can_edit "$acc"; then row_check=$check; fi
     elif [[ $acc != read ]]; then row_check=$check
@@ -4049,7 +4199,7 @@ cmd_swarm() {
     if [[ $kind == any ]]; then
       # The cloud first: it costs no memory here. It and the server only get committed code: with uncommitted
       # changes or new files the row waits for memory here instead. A folder Claude does not trust yet stays here too.
-      if [[ -z $(git -C "$d" status --porcelain --untracked-files=normal 2>/dev/null) ]] && (cd -- "$d" && bash "$HELPERS/fcc-cloud" check && bash "$HELPERS/fcc-cloud" doctor) < /dev/null > /dev/null 2>&1; then kind=cloud doctored[$d]=1
+      if cloud_takes "$d"; then kind=cloud doctored[$d]=1
       elif room_here "$here" "$d" || [[ -n $(git -C "$d" status --porcelain 2>/dev/null) ]] || ! server_script "$d" > /dev/null; then kind=claude
       else kind=server; fi
       [[ $kind != claude ]] || here=$((here + 1))
@@ -4088,6 +4238,16 @@ cmd_swarm() {
     if [[ $kind == cloud:*opus* ]] && (( edits )) && [[ ${FCC_OPUS_REASON:-1} != 0 ]]; then
       reason=$(opus_reason "$inline" "$task")
       [[ $reason == *[[:alnum:]]* && $reason != '<'* ]] || die "line $n: $(t "cloud:opus csak indoklással ír kódot: írd a feladatba, hogy 'MODEL: opus, because <ok>'. Opus kell biztonsághoz, pénzhez, adatmigrációhoz, párhuzamossághoz, több részt érintő tervezési döntéshez vagy olyan hibához, amin a Sonnet elakadt; különben cloud:sonnet" "cloud:opus writes code only with a reason: add 'MODEL: opus, because <reason>' to the task. Use opus for security, money, data migrations, concurrency, a design decision across several parts, or a bug Sonnet failed on; else cloud:sonnet")"
+    fi
+    # Same subscription in the cloud. Only rows that read: what a writer changes there would stay a patch that nobody applies.
+    if [[ $asked == claude && ${FCC_LOAD_CLOUD:-1} != 0 ]]; then
+      if (( ! edits )) && [[ -z $row_check ]] && cause=$(load_cause "$here" "$d") && movable_task "$task" && cloud_takes "$d"; then
+        kind=cloud moved[${#kinds[@]}]=1
+        local shown said
+        shown=$(printf '%s' "$name" | LC_ALL=C tr -d '\000-\037\177')
+        if (( dry )); then said=$(t "a felhőbe menne" "would go to the cloud"); else said=$(t "a felhőben indul" "goes to the cloud"); fi
+        printf '%s\n' "$(t "megjegyzés: $shown: a gép túlterhelt ($cause), ezért $said" "note: $shown: this computer is overloaded ($cause), so it $said")" >&2
+      else here=$((here + 1)); fi
     fi
     if [[ $kind == auto ]]; then
       kind=$(planner_kind "$acc" "$task" "$edits")
@@ -4339,6 +4499,7 @@ ${tasks[$i]}"
       local model=${FCC_SERVER_MODEL:-sonnet} launcher="" hint="scripts/server-worker.sh status"
       [[ ${kinds[$i]} != cloud* ]] || { model=${FCC_CLOUD_MODEL:-sonnet}; launcher=$HELPERS/fcc-cloud; hint=https://claude.ai/code; }
       [[ ${kinds[$i]} != *:* ]] || model=${kinds[$i]#*:}
+      [[ -z ${moved[$i]:-} ]] || model=${FCC_CLAUDE_MODEL:-sonnet}  # what the row would run with here
       after=""
       deps=${follows[$i]:-}
       for d in ${deps//,/ }; do
@@ -4351,6 +4512,7 @@ ${tasks[$i]}"
       started_id[$i]=$id
       [[ -z ${owns_record[$i]:-} ]] || printf '%s\n' "${owns_record[$i]}" > "$ROOT/.server/.$id.owns"
       [[ -z ${reasons[$i]} ]] || ( flock 8; printf 'reason=%s\n' "${reasons[$i]}" >> "$ROOT/.server/$id" ) 8>> "$ROOT/.server/.write"
+      [[ -z ${moved[$i]:-} ]] || ( flock 8; printf 'moved=load\n' >> "$ROOT/.server/$id" ) 8>> "$ROOT/.server/.write"
       printf '%-12s %-20s %s\n' "${kinds[$i]}" "${names[$i]}" "$id"
       ids+=("$id"); labels+=("${kinds[$i]} ${names[$i]}")
       continue
@@ -4367,7 +4529,7 @@ ${tasks[$i]}"
       esac
     elif (( lean )); then extra+=(-k lean); fi
     [[ -z ${checks[$i]} ]] || extra+=(-c "${checks[$i]}")
-    id=$(FCC_OWNS=${owns_record[$i]:-} FCC_EXPECT_DIR_ID="${dir_ids[$i]}" "$0" run -F "$row_policy" "${extra[@]}" -n "${names[$i]}" -d "${dirs[$i]}" -a "${access[$i]}" -t "$timeout" -P - <<< "${tasks[$i]}" 6>&-) ||
+    id=$(FCC_LAUNCHER=$( (( ! wait_flag )) || echo $$) FCC_OWNS=${owns_record[$i]:-} FCC_EXPECT_DIR_ID="${dir_ids[$i]}" "$0" run -F "$row_policy" "${extra[@]}" -n "${names[$i]}" -d "${dirs[$i]}" -a "${access[$i]}" -t "$timeout" -P - <<< "${tasks[$i]}" 6>&-) ||
       { failed=1
         if (( lean )); then ids+=(""); labels+=("${names[$i]}")
         else echo "${kinds[$i]} ${names[$i]} FAILED-TO-START" >&2; fi
@@ -4469,6 +4631,7 @@ case "${1:-}" in
   stop) shift; cmd_stop "$@" ;;
   takeover) shift; cmd_takeover "$@" ;;
   adopt) shift; cmd_adopt "$@" ;;
+  main) shift; cmd_main "$@" ;;
   msg) shift; cmd_msg "$@" ;;
   gather) shift; exec bash "$HELPERS/fcc-gather" "$@" ;;
   fix) shift; exec bash "$HELPERS/fcc-cloud" fix "$@" ;;
@@ -4490,6 +4653,7 @@ case "${1:-}" in
     printf '%s' "$3" | bash "$HELPERS/fcc-cue" send "$2"; exit "${PIPESTATUS[1]}" ;;
   retry) shift; cmd_retry "$@" ;;
   clean) shift; cmd_clean "$@" ;;
+  tidy) shift; cmd_tidy "$@" ;;
   top) cmd_top ;;
   hud) shift; cmd_hud "$@" ;;
   swarm) shift; cmd_swarm "$@" ;;

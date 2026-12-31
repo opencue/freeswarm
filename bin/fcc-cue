@@ -215,7 +215,7 @@ def send(target, sender):
 
 
 def record(job):
-    """Folder, session and name of a job. The session is the one fcc-worker noted at the start. That in D/job of a cloud
+    """Folder, session and name of a job. The session is the one fcc-worker noted at the start, or the one that adopted it. That in D/job of a cloud
     job is something else: the session at claude.ai in which the job runs."""
     folder, name = os.path.join(ROOT, job), "meta"
     remote = read(os.path.join(ROOT, ".server", job)) if REMOTE.fullmatch(job) else None
@@ -228,6 +228,9 @@ def record(job):
     else:
         raise Stop(2, "unknown job: " + job)
     info = dict(x.partition("=")[::2] for x in text.split("\n"))
+    if remote is None and not os.path.islink(os.path.join(ROOT, ".checks")):   # a window that adopted it hears its questions
+        mark = (read(os.path.join(ROOT, ".checks", job + ".owner")) or "").partition("\n")[0]
+        info["session"] = mark.removeprefix("owner=") or info.get("session", "")
     return folder, info.get("session", ""), clean(info.get("name", ""))[:100]
 
 

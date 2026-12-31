@@ -5,7 +5,7 @@ COMMANDS=(fcc fcc-worker fcc-testdoor fcc-bughunter fcc-diag fcc-accounts fcc-le
           fcc_mission.py fcc_control.py fcc_notes.py fcc_waves.py
           fcc_capacity.py fcc_conflicts.py fcc_lessons.py fcc_visual.py
           fcc_living.py fcc_team.py fcc_queue.py fcc_ram.py fcc_gx.py fcc_resources.py
-          claude-fcc-hud fcc-serverstate fcc-cloud fcc-sites fcc-gather fcc-loop fcc-ship fcc-check fcc-apart fcc-red fcc-cue fcc-statusline codex-free-swarm fcc-gallery fcc-swarm-page fcc-asks)
+          claude-fcc-hud fcc-serverstate fcc-cloud fcc-sites fcc-gather fcc-tidy fcc-loop fcc-ship fcc-check fcc-apart fcc-red fcc-cue fcc-statusline codex-free-swarm fcc-gallery fcc-swarm-page fcc-asks)
 CODEX_SKILL=$HOME/.agents/skills/free-swarm
 
 lock_commands() {

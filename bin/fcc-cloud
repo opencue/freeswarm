@@ -27,6 +27,8 @@
 #   FCC_CLOUD_TESTS  tests that run at a time (default 25), beside those jobs; FCC_CLOUD_TESTS_DAY  that start in a day (default 1000,
 #                    or what `test --day N` has kept); FCC_CLOUD_TEST_MODEL their model (default haiku)
 #   FCC_CLOUD_MACHINES_ALL=1  test machines: one clone may also open the last free one, which is otherwise left to others
+#   FCC_CLOUD_STUCK  seconds without a sign of life after which a running job is marked as stuck (default 1200, 0 = never);
+#                    FCC_CLOUD_RESTART=0  a stuck job that only reads is not started again (else once, five minutes after the mark)
 #   FCC_CLAUDE_BIN   the claude program (default ~/.local/bin/claude, never a wrapper that rebuilds its login)
 set -uo pipefail
 ROOT=${FCC_WORKER_DIR:-${FCC_HOME:-$HOME/.fcc}/workers}/.cloud
@@ -146,6 +148,32 @@ look_around() {  # ID...
     HEADS[$url]=asked
     while read -r sha ref; do [[ -z $ref ]] || HEADS["$url ${ref#refs/heads/fcc-cloud/}"]=$sha; done <<< "$out"
   done < <(for id in "$@"; do get "$id" url; done | sort -u)
+  for id in "$@"; do note_life "$id"; done
+}
+# When did the session of a running job last give a sign: a beat (steps_script) or a commit? Noted in ID/beat by the clock of this
+# computer: `still`, the seconds without one, and `stuck`, the same once they are too many, for the HUD and `status`; else 0. A
+# session that has never beaten is never stuck. Time in which GitHub did not answer is left out, for no beat could arrive then.
+note_life() {  # ID, after look_around
+  local id=$1 dir=$ROOT/$1 now url session beat head line limit=${FCC_CLOUD_STUCK:-1200} looked=0 still=0 stuck=0 was="" is
+  look_up "$id" lean; [[ $REPLY == 1 ]] || return 0
+  look_up "$id" kind; [[ -z $REPLY ]] || return 0
+  look_up "$id" url; url=$REPLY; look_up "$id" session; session=$REPLY
+  printf -v now '%(%s)T' -1
+  while IFS= read -r line; do
+    case $line in is=*) was=${line#*=} ;; looked=*) looked=${line#*=} ;; still=*) still=${line#*=} ;; esac
+  done 2> /dev/null < "$dir/beat"
+  [[ $looked =~ ^[0-9]{1,12}$ && $still =~ ^[0-9]{1,12}$ ]] || looked=0 still=0
+  [[ $limit =~ ^[0-9]{1,9}$ ]] || limit=1200
+  if [[ -z $url || -z ${HEADS[$url]:-} ]]; then is=$was now=0   # no answer: the time from here to the next one does not count either
+  else
+    beat=${HEADS["$url $id-beat"]:-} head=${HEADS["$url $id"]:-} is="$session $beat $head"
+    if [[ $is != "$was" || -z $session || -z $beat || -e $dir/question ]]; then still=0   # it may wait for its answer in silence
+    elif (( looked && now > looked )); then still=$((still + now - looked)); fi
+  fi
+  (( ! 10#$limit || still < 10#$limit )) || stuck=$still
+  { printf 'is=%s\nlooked=%s\nstill=%s\nstuck=%s\n' "$is" "$now" "$still" "$stuck" > "$dir/.beat.$$" && mv -f "$dir/.beat.$$" "$dir/beat"; } 2> /dev/null || return 0
+  (( now && stuck >= 10#$limit + 300 )) && may_restart "$id" || return 0
+  setsid -f bash "$0" _restart "$id" > /dev/null 2>&1 < /dev/null || true   # its message takes up to a minute
 }
 unchanged() {  # ID → 0: the last look around says that there is nothing new. Whether a job is lost is never told from it.
   local url sha
@@ -406,6 +434,49 @@ next_round() (  # ID TIP → queued | failed | nothing (another caller has done 
   requeue "$1" "$2" && : > "$dir/more-$2" && touch "$dir/queued" && echo queued
 ) 9>> "$ROOT/$1/.more"
 
+# A stuck job that only reads is started again, once in its life: what it does has no effect that could happen twice. Not the reviews
+# of fcc-loop and fcc-ship, which watch their job and start another by themselves.
+may_restart() {  # ID
+  [[ ${FCC_CLOUD_RESTART:-1} != 0 && ! -e $ROOT/$1/restarted && $(get "$1" access) == read && -z $(get "$1" kind) && $(get "$1" lean) == 1 &&
+    -z $(get "$1" helper) && $(get "$1" restart) != off ]]
+}
+# The old session may wake up later. So the new one starts from a commit of its own, which is on the job's branch before it begins: a
+# push of the old one is refused by GitHub as no fast-forward, and one that was forced is known by the missing commit (of_old).
+cmd__restart() {  # ID
+  known "$1"
+  local id=$1 dir=$ROOT/$1 was tip old new n as store url state
+  [[ $(refresh "$id") == running ]] && may_restart "$id" || return 0
+  was=$(get "$id" session) store=$(get "$id" store) url=$(get "$id" url)
+  [[ -n $was ]] && ( set -C; : > "$dir/restarted" ) 2> /dev/null || return 0   # of several callers one goes on
+  # Not delivered: it may still be at work, so there is no second one beside it.
+  account_of "$id" > "$dir/restart.log" && say "$was" "Stop now: start nothing more, push nothing more." "$dir/restart.log" || return 0
+  export GIT_AUTHOR_NAME=fcc-cloud GIT_AUTHOR_EMAIL=fcc-cloud@localhost GIT_COMMITTER_NAME=fcc-cloud GIT_COMMITTER_EMAIL=fcc-cloud@localhost
+  for n in 1 2 3 4 5; do
+    (( n == 1 )) || sleep "${FCC_CLOUD_PUMP:-30}"
+    state=$(refresh "$id") || continue
+    [[ $state == running && $(get "$id" session) == "$was" ]] || return 0   # it has answered, or somebody stopped it
+    old=$(git --git-dir="$store" rev-parse -q --verify "refs/fcc-cloud/$id") || old=""
+    tip=${old:-$(get "$id" base)}
+    new=$({ echo "FCC-CLOUD $id restart"; echo; echo "The session before yours made no progress any more and was told to stop. What it found is not known."
+        git --git-dir="$store" log -1 --topo-order --no-show-signature --format=%b --grep="^FCC-CLOUD $id more\$" "$(get "$id" base)..$tip" | grep -avE '^USAGE ' || true
+      } | git --git-dir="$store" commit-tree -p "$tip" "$tip^{tree}") || return 0
+    # Only while the branch is as it was looked at: an answer that has come meanwhile stays.
+    timeout 60 git --git-dir="$store" push -q --no-verify --force-with-lease="refs/heads/fcc-cloud/$id:$old" "$url" "$new:refs/heads/fcc-cloud/$id" 2>> "$dir/restart.log" || continue
+    (
+      flock 9
+      [[ ! -s $dir/state && ! -e $dir/queued && $(get "$id" session) == "$was" ]] || exit 0
+      git --git-dir="$store" update-ref "refs/fcc-cloud/$id" "$new" && requeue "$id" "$new" && echo "again=$new" >> "$dir/job" && touch "$dir/queued"
+    ) 9>> "$dir/.more"
+    wake
+    return 0
+  done
+}
+# Is this commit the work of the session before the restart? By first parents, for a merge would hold both.
+of_old() {  # ID COMMIT
+  local again; again=$(get "$1" again)
+  [[ -n $again && -n $2 ]] && ! git --git-dir="$(get "$1" store)" rev-list --first-parent "$2" "^$(get "$1" base)" 2> /dev/null | grep -xF "$again" > /dev/null
+}
+
 to_page() {  # ID: its pictures go to the picture store, each once; in the background and without the locks of this process
   [[ $(get "$1" kind) == test ]] || ! git --git-dir="$(get "$1" store)" rev-parse -q --verify "refs/fcc-cloud/$1" > /dev/null 2>&1 ||
     setsid -f "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/fcc-gallery" cloud "$1" > /dev/null 2>&1 < /dev/null 7>&- 8>&- 9>&-
@@ -430,6 +501,7 @@ refresh() {  # ID → state; 96: no answer
   told=$(git --git-dir="$(get "$id" store)" log -1 --no-show-signature --format='%H %s' "refs/fcc-cloud/$id" 2>/dev/null) tip=${told%% *}
   state=$(sed -nE "s/^[0-9a-f]+ FCC-CLOUD $id (done|failed|more)\$/\1/p" <<< "$told")
   [[ -z $tip || $tip != "$(get "$id" fixed)" ]] || state=""   # the answer from before a fix
+  [[ -z $state ]] || ! of_old "$id" "$tip" || state=""
   if [[ -n $state && -z $(get "$id" kind) ]]; then count_usage "$id" "$tip"; fi
   if [[ $state == more ]]; then
     state=""
@@ -441,7 +513,10 @@ refresh() {  # ID → state; 96: no answer
   if [[ -z $state ]] && (( $(date +%s) - $(get "$id" started) > $(get "$id" time) + 900 )); then state=lost; fi
   if [[ -n $state ]]; then
     ! detached "$id" || seen_result "$id"
-    echo "$state" | tee "$dir/state"; question "$id"; to_page "$id"; return 0
+    echo "$state" | tee "$dir/state"; question "$id"; to_page "$id"
+    # Its beat is no longer needed. In the background: whoever asks for the state does not wait for GitHub once more.
+    ( ! grep -qsE '^is=[^ ]* [0-9a-f]' "$dir/beat" || drop_branch "$id" "fcc-cloud/$id-beat" ) > /dev/null 2>&1 < /dev/null 7>&- 8>&- 9>&- &
+    return 0
   fi
   question "$id"
   echo running; return "$rc"
@@ -557,7 +632,8 @@ job_settings() {
   "TaskUpdate", "ToolSearch", "ListMcpResourcesTool", "ReadMcpResourceTool", "ReadMcpResourceDirTool"]},
   "claudeMdExcludes": ["**/CLAUDE.md", "**/CLAUDE.local.md", "**/AGENTS.md", "**/.claude/rules/**"],
   "includeGitInstructions": false, "env": {"BASH_MAX_OUTPUT_LENGTH": "12000"},
-  "hooks": {"PostToolUse": [{"hooks": [{"type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/steps.sh\"", "timeout": 10}]}]}}
+  "hooks": {"PostToolUse": [{"hooks": [{"type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/steps.sh\"", "timeout": 10}]}],
+    "PostToolUseFailure": [{"hooks": [{"type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/steps.sh\" failed", "timeout": 10}]}]}}
 JSON
 }
 
@@ -566,11 +642,28 @@ steps_script() {  # ID
   printf '#!/usr/bin/env bash\nid=%q max=%q\n' "$1" "$max"
   cat <<'SCRIPT'
 # A hook after each tool call: at the limit it asks the worker to hand over, and every 5 calls again. It never fails a call.
-cat > /dev/null 2>&1   # what the hook is told is not used
-(( max > 0 )) 2>/dev/null || exit 0
 count=${TMPDIR:-/tmp}/fcc-cloud-steps-$id
-printf . >> "$count" 2>/dev/null   # a byte for each call: calls that end together do not lose one
-n=$(stat -c %s "$count" 2>/dev/null) || exit 0
+rested() { (( $(date +%s) - $(stat -c %Y "$count.beat" 2>/dev/null || echo 0) >= 300 )); }
+# A sign of life for the computer that waits: a commit without files on a branch of its own. What it has sent is kept in .sent, for
+# when the branch is gone or another session's, this one's job is over or was given to that one, and it stays silent.
+beat() {  # STEP
+  local ref=refs/heads/fcc-cloud/$id-beat there new
+  cd -- "${CLAUDE_PROJECT_DIR:?}" && exec 9>> "$count.lock" && flock -n 9 && rested && touch "$count.beat" || return
+  there=$(timeout 30 git ls-remote origin "$ref") || return
+  there=${there%%[[:space:]]*}
+  if [[ -z $there ]]; then [[ ! -e $count.arrived ]] || return
+  elif [[ -s $count.sent ]]; then grep -qxF "$there" "$count.sent" || return; fi
+  new=$(GIT_AUTHOR_NAME=fcc-cloud GIT_AUTHOR_EMAIL=fcc-cloud@localhost GIT_COMMITTER_NAME=fcc-cloud GIT_COMMITTER_EMAIL=fcc-cloud@localhost \
+    git commit-tree $([[ -z $there || ! -s $count.sent ]] || echo "-p $there") -m "beat $1" "$(git hash-object -w -t tree /dev/null)") || return
+  echo "$new" >> "$count.sent"
+  timeout 30 git push -q --no-verify --force-with-lease="$ref:$there" origin "$new:$ref" && touch "$count.arrived"
+}
+if [[ ${1:-} == beat ]]; then export GIT_TERMINAL_PROMPT=0; beat "$2"; exit 0; fi
+cat > /dev/null 2>&1   # what the hook is told is not used
+[[ ${1:-} == failed ]] || printf . >> "$count" 2>/dev/null   # a byte for each call: calls that end together do not lose one
+n=$(stat -c %s "$count" 2>/dev/null)
+! rested || setsid -f bash "$0" beat "${n:-0}" > /dev/null 2>&1 < /dev/null
+[[ ${1:-} != failed && -n $n ]] && (( max > 0 )) 2>/dev/null || exit 0
 (( n >= max && (n - max) % 5 == 0 )) || exit 0
 printf '{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"STEP LIMIT: %d tool calls are used. Unless you are done within a few more calls, finish now: commit what you have in job/, then end as the brief says, but with FCC-CLOUD %s more as the first line and a handover as the body (what is done, what is left, where things are), the USAGE line last, and push. Another session goes on from there."}}\n' "$n" "$id"
 exit 0
@@ -599,16 +692,25 @@ publish_start() {  # ID
     git --git-dir="$store" update-ref "refs/remotes/origin/$name" "$sha" &&
     flock -o -w 120 "$ROOT/.trees" git --git-dir="$store" -c core.hooksPath=/dev/null worktree add -q -b "$name" "$store/$name" "$sha"
 }
-drop_start() {  # ID; 1: the branch is still on GitHub, or nobody could say
-  local store url name=fcc-cloud/$1-start left
+drop_branch() {  # ID BRANCH; 1: it is still on GitHub, or nobody could say
+  local url left; url=$(get "$1" url)
+  timeout 30 git --git-dir="$(get "$1" store)" push -q --no-verify "$url" ":refs/heads/$2" 2>/dev/null ||
+    { left=$(timeout 30 git ls-remote "$url" "refs/heads/$2" 2>/dev/null) && [[ -z $left ]]; }
+}
+drop_start() {  # ID; 1: the branch, or that of its beat, is still on GitHub, or nobody could say
+  local store name=fcc-cloud/$1-start rc=0
   [[ -n $(get "$1" start) ]] || return 0
-  store=$(get "$1" store) url=$(get "$1" url)
+  store=$(get "$1" store)
   flock -o -w 120 "$ROOT/.trees" git --git-dir="$store" worktree remove --force "$store/$name" 2>/dev/null
   git --git-dir="$store" update-ref -d "refs/heads/$name" 2>/dev/null
   git --git-dir="$store" update-ref -d "refs/remotes/origin/$name" 2>/dev/null
-  timeout 30 git --git-dir="$store" push -q --no-verify "$url" ":refs/heads/$name" 2>/dev/null ||
-    { left=$(timeout 30 git ls-remote "$url" "refs/heads/$name" 2>/dev/null) && [[ -z $left ]]; }
+  # Without a session there never was a beat: a start that is tried again does not ask for it.
+  ! grep -q '^session=.' "$ROOT/$1/job" || drop_branch "$1" "fcc-cloud/$1-beat" || rc=1
+  drop_branch "$1" "$name" || rc=1
+  return "$rc"
 }
+
+cmd__drop_start() { known "$1"; drop_start "$1"; }   # for fcc-tidy: a job that is over needs it no more, and a fix makes it anew
 
 # Start the session of a job that has a place. `claude --cloud` wants a terminal: script gives it one. The brief goes
 # through a file, not through the command line of a shell.
@@ -893,6 +995,7 @@ cmd_swarm() {
     "$(git rev-parse --path-format=absolute --git-common-dir)" "$PWD" "$sha" "$access" "${model:-sonnet}" "$(profile)" \
     "${secs:-1800}" "$(date +%s)" "$lean" "$((10#$steps))" "$rounds" "${FCC_CLOUD_HELPER:-}" > "$dir/job.new"
   [[ -z $after ]] || printf 'after=%s\n' "$after" >> "$dir/job.new"
+  [[ ${FCC_CLOUD_RESTART:-1} != 0 ]] || echo restart=off >> "$dir/job.new"
   touch "$dir/queued"; mv "$dir/job.new" "$dir/job"   # only whole jobs are seen by the loop
   # With a free place it starts at once, so that a refusal (not signed in, no access) is seen here.
   if take "$id"; then
@@ -1554,6 +1657,9 @@ cmd_result() {
   esac
   [[ -z $(get "$1" fixed) || $(git --git-dir="$store" rev-parse -q --verify "refs/fcc-cloud/$1") != "$(get "$1" fixed)" ]] ||
     echo "(no answer to the findings came back; this is the one from before them)"
+  local tip; tip=$(git --git-dir="$store" rev-parse -q --verify "refs/fcc-cloud/$1")
+  [[ -z $tip || $(get "$1" again) != "$tip" ]] || { echo "(no answer came back)"; [[ -n $(get "$1" session) || ! -f $ROOT/$1/start.log ]] || why_not "$1"; return 0; }   # only the commit of its restart
+  ! of_old "$1" "$tip" || echo "(this is from its first session, which was given up; the one started after it has not answered)"
   [[ -z $(get "$1" took) || $(git --git-dir="$store" rev-parse -q --verify "refs/fcc-cloud/$1") != "$(get "$1" base)" ]] ||
     { echo "(no answer came back)"; [[ -n $(get "$1" session) || ! -f $ROOT/$1/start.log ]] || why_not "$1"; return 0; }   # only what it started from
   git --git-dir="$store" log -1 --no-show-signature --format=%b "refs/fcc-cloud/$1" 2>/dev/null | LC_ALL=C tr -d '\000-\010\013-\037\177'
@@ -1730,10 +1836,11 @@ forget() {  # ID: what a job left on this computer
   fi
   # An ordinary fetch may have brought it; its branch is gone now.
   git --git-dir="$store" update-ref -d "refs/remotes/origin/fcc-cloud/$1" 2>/dev/null
+  git --git-dir="$store" update-ref -d "refs/remotes/origin/fcc-cloud/$1-beat" 2>/dev/null
   rm -rf -- "${ROOT:?}/$1"
 }
 
-cmd_clean() {
+cmd_clean() {  # ID [COMMIT|none]
   known "$1"
   local store ref=refs/fcc-cloud/$1 sha left job d id
   if [[ $(get "$1" kind) == host && ${FCC_CLOUD_OWN:-} != "$1" ]]; then
@@ -1747,6 +1854,8 @@ cmd_clean() {
   # The clone it was started from is gone: an empty one is enough to delete the branch.
   [[ -d $store ]] || { store=$ROOT/$1/store; git init -q --bare "$store" && sed -i "s|^store=.*|store=$store|" "$ROOT/$1/job"; }
   pull "$1" || die "$1 stays: GitHub did not answer, so its branch could not be deleted" 96
+  # fcc-tidy names the commit it has judged, or none: only that may go.
+  [[ -z ${2:-} || $(git --git-dir="$store" rev-parse -q --verify "$ref" || echo none) == "$2" ]] || die "$1 stays: its branch has changed meanwhile" 1
   job=$(get "$1" job)
   if sha=$(git --git-dir="$store" rev-parse -q --verify "$ref" 2>/dev/null) &&
      # The branch of a test grew from the commit it noted before it sent it. Any other of that name belongs to another computer.
@@ -1762,11 +1871,11 @@ cmd_clean() {
 }
 
 case ${1:-} in
-  swarm|test|max|result|blocked|fetch|fix|msg|stop|clean|usage|_pump|_state|_own|_source) c=$1; shift; "cmd_$c" "$@" ;;
+  swarm|test|max|result|blocked|fetch|fix|msg|stop|clean|usage|_pump|_state|_own|_source|_drop_start|_restart) c=$1; shift; "cmd_$c" "$@" ;;
   check) cmd_check ;;
   doctor) cmd_doctor ;;
   status) cmd_status ;;
   partial) known "${2:-}"; partial "$2" ;;
   waiting) known "${2:-}"; waits_for "$2" ;;   # the names it waits for
-  *) sed -n '2,28p' "$0"; exit 2 ;;
+  *) sed -n '2,31p' "$0"; exit 2 ;;
 esac; exit   # read at once: the file may be replaced while a test runs

@@ -6,9 +6,17 @@ on:
       - bin/claude-fcc-hud
       - bin/fcc-cloud
       - bin/fcc-worker
+      - bin/fcc-cue
+      - bin/fcc-flow
       - tests/main-health.sh
       - tests/hud-owners.sh
       - tests/adopt.sh
+      - bin/fcc-tidy
+      - bin/fcc-apart
+      - tests/tidy.sh
+      - tests/main-owner.sh
+      - tests/adopt-local.sh
+      - tests/cloud-stuck.sh
       - .github/workflows/main-health.yml
 permissions:
   contents: read
@@ -23,3 +31,7 @@ jobs:
       - run: bash tests/main-health.sh
       - run: bash tests/hud-owners.sh
       - run: bash tests/adopt.sh
+      - run: bash tests/tidy.sh
+      - run: bash tests/main-owner.sh
+      - run: bash tests/adopt-local.sh
+      - run: bash tests/cloud-stuck.sh
