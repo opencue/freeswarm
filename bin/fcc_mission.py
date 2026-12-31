@@ -15,6 +15,7 @@ BIN = Path(__file__).resolve().parent
 sys.path.insert(0, str(BIN))
 import fcc_quality as quality
 import fcc_board as board
+import fcc_living as living
 from fcc_capacity import choose
 from fcc_conflicts import predict
 from fcc_lessons import recommend
@@ -247,6 +248,8 @@ def main():
             sub.add_argument("--step", action="store_true")
         if action == "start":
             sub.add_argument("--repair", action="store_true")
+        if action == "publish":
+            sub.add_argument("--onto", help="previous published mission ID")
     args = parser.parse_args()
     if args.action == "capacity":
         print(json.dumps(capacity()))
@@ -345,19 +348,47 @@ def main():
             state["status"] = "recovery"
             save(folder, state)
             raise ValueError("partial publication: inspect publication.log and gathered records")
+        extra, parent = [], ""
+        if args.onto:
+            if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,47}", args.onto):
+                raise ValueError("invalid previous mission")
+            previous = json.loads((folder.parent/args.onto/"state.json").read_text())
+            target, parent, link = living.verify(previous, state)
+            extra = ["--no-pr"]
         state["status"] = "publishing"
         save(folder, state)
         log = folder/"publication.log"
         try:
             with log.open("a") as out:
                 start = out.tell()
-                result = subprocess.run([BIN/"fcc-worker", "gather", "--codex", *ids],
-                                        env={**os.environ, "FCC_PUBLISH_MISSION": args.id, "FCC_MISSION_BASE": state["base"]},
+                result = subprocess.run([BIN/"fcc-worker", "gather", "--codex", *ids, *extra],
+                                        env={**os.environ, "FCC_PUBLISH_MISSION": args.id, "FCC_MISSION_BASE": state["base"],
+                                             "FCC_APPEND_TIP": parent},
                                         stdout=out, stderr=subprocess.STDOUT, pass_fds=(lock.fileno(),))
             with log.open("rb") as stream:
                 stream.seek(start)
                 report = stream.read().decode(errors="replace")
             print(report, end="")
+            if not result.returncode:
+                tip = git("rev-parse", "--verify", "refs/heads/"+branch)
+                if parent:
+                    living.verify(previous, state)
+                    destination = git("remote", "get-url", "origin")
+                    digest = hashlib.sha256(((destination+"\n")*2).encode()).hexdigest()
+                    if digest != origin or origin_key() != origin or subprocess.run(
+                            ["git", "config", "--get-regexp", r"^url\..*\.(pushinsteadof|insteadof)$"],
+                            stdout=subprocess.DEVNULL).returncode != 1:
+                        raise ValueError("draft destination changed")
+                    git("merge-base", "--is-ancestor", parent, tip)
+                    ref = "refs/heads/"+target
+                    subprocess.run(["git", "push", "--no-follow-tags", "--recurse-submodules=no",
+                                    "--force-with-lease="+ref+":"+parent, destination, tip+":"+ref],
+                                   check=True, pass_fds=(lock.fileno(),))
+                    living.verify(previous, state, tip)
+                    state.update(status="published", pr=link, branch=target, tip=tip, previous=args.onto)
+                    save(folder, state)
+                    print("pull request:", link)
+                    return
         except BaseException:
             state["status"] = "recovery" if consumed() else "ready"
             save(folder, state)
@@ -372,7 +403,7 @@ def main():
             state["status"] = "recovery"
             save(folder, state)
             raise ValueError("missing PR receipt; inspect publication.log")
-        state.update(status="published", pr=links[0])
+        state.update(status="published", pr=links[0], branch=branch, tip=tip)
         save(folder, state)
 
 

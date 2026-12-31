@@ -29,6 +29,12 @@ cat > "$tmp/gh" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$@" >> "$HOME/argv"
 [[ ! -f $HOME/fail-gh ]] || exit 1
+if [[ $1 == pr && $2 == view ]]; then
+  branch=$(awk '/^--head$/{getline; head=$0} END{print head}' "$HOME/argv")
+  tip=$(git --git-dir="$HOME/o/r.git" rev-parse "refs/heads/$branch")
+  printf '{"state":"OPEN","isDraft":true,"isCrossRepository":false,"url":"%s","baseRefName":"topic","headRefName":"%s","headRefOid":"%s"}\n' "$3" "$branch" "$tip"
+  exit
+fi
 if [[ $4 == view ]]; then
   git --git-dir="$HOME/o/r.git" rev-parse "refs/heads/$(awk '/^--head$/{getline; head=$0} END{print head}' "$HOME/argv")"
   exit
@@ -212,6 +218,12 @@ topic=$(sed -n 's/^branch: //p' "$tmp/pub")
 if mission publish release; then exit 1; fi
 [[ $(grep -cx create "$tmp/argv") == 2 ]]
 mission status release | grep -q '/pull/42'
+echo '{"jobs":[{"name":"more","task":"append changes","files":["more.txt"]}]}' > "$tmp/more"
+mission start follow "$tmp/more"
+mission publish follow --onto release
+new=$(git --git-dir="$tmp/o/r.git" rev-parse "refs/heads/$topic")
+[[ $(git rev-parse "$new^") == "$(git rev-parse "$topic")" && $(git show "$new:more.txt") == */work/more ]]
+[[ $(grep -cx create "$tmp/argv") == 2 ]]
 touch "$tmp/block"
 if mission start blocked "$tmp/mission.json" --repair; then exit 1; fi
 mission status blocked > "$tmp/status"
