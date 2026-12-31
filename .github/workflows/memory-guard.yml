@@ -2,6 +2,13 @@ name: Memory guard
 on:
   pull_request:
     paths:
+      - bin/fcc
+      - bin/fcc_scheduler.py
+      - bin/fcc_insights.py
+      - bin/fcc_console.py
+      - tests/scheduler.py
+      - tests/insights.py
+      - tests/console.py
       - bin/fcc-worker
       - bin/fcc_ram.py
       - bin/fcc_gx.py
@@ -21,6 +28,19 @@ on:
 permissions:
   contents: read
 jobs:
+  pilot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          export FCC_HOME="$(mktemp -d)"
+          for tool in pilot insights console; do bin/fcc "$tool" --help; done
+          python3 tests/scheduler.py
+          python3 tests/insights.py
+          python3 tests/console.py
   guard:
     runs-on: ubuntu-latest
     timeout-minutes: 8
