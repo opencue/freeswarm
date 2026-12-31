@@ -143,7 +143,7 @@ In Claude Code, ask for **free swarm** or use the same batch command below.
 planner enabled. It never switches to Claude or paid workers. For a change
 spread across writers, start in the leader checkout on the intended base
 (or a GitGuardex lane with a recorded base). Give every writer a separate
-clean Git worktree at the leader's HEAD and list exact files in its brief:
+clean Git worktree without submodules at the leader's HEAD and list exact files in its brief:
 
 ```text
 codex | menu | /work/menu | write | @/briefs/menu

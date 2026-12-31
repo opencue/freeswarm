@@ -29,6 +29,9 @@ own() {
 }
 check_codex_index() {
   local flags
+  # Never recurse into another repository with its own executable drivers.
+  git -C "$1" ls-files --stage | awk '$1 == "160000" { found=1 } END { exit found }' ||
+    die "Codex collection requires a worktree without submodules: $1"
   flags=$(git -C "$1" ls-files -v | cut -c1 | sort -u) || die "cannot inspect index"
   [[ $flags != *[S[:lower:]]* ]] || die "sparse or assume-unchanged worktree: $1"
   git -C "$1" diff --cached --ignore-submodules=none --quiet --no-ext-diff "$gather_head" -- || die "unexpected staged changes: $1"

@@ -69,6 +69,10 @@ git -C "$tmp/one" update-index --no-skip-worktree one.txt
 git -C "$tmp/one" update-index --assume-unchanged one.txt
 if "$bin/codex-free-swarm" --codex --collect "$tmp/tasks"; then exit 1; fi
 git -C "$tmp/one" update-index --no-assume-unchanged one.txt
+git -C "$tmp/one" update-index --add --cacheinfo "160000,$(git rev-parse HEAD),nested"
+if "$bin/codex-free-swarm" --codex --collect "$tmp/tasks" 2>"$tmp/error"; then exit 1; fi
+grep -q 'without submodules' "$tmp/error"
+git -C "$tmp/one" update-index --force-remove nested
 echo 'one.txt filter=custom' > .git/info/attributes
 git config filter.custom.clean 'touch "$HOME/filter-ran"; cat'
 if "$bin/codex-free-swarm" --codex --collect "$tmp/tasks"; then exit 1; fi
