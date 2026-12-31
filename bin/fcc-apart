@@ -126,8 +126,7 @@ snapshot_codex() {
     "$name" "$gather_session" "$gather_base" "$gather_head" "$(repo_of "$gather_url")" "$gather_common" > "$tmp/record/job"
   echo done > "$tmp/record/state"
   sha256sum < "$tmp/record/patch" > "$tmp/record/checksum"
-  if [[ -n ${FCC_MISSION_ID:-} ]]; then
-    printf '%s\n' "$FCC_MISSION_ID" > "$tmp/record/mission"
-  fi
+  # Require an explicit binding even for manual collection. Missing is never manual.
+  printf '%s\n' "${FCC_MISSION_ID:-:manual}" > "$tmp/record/mission"
   printf 'Codex FCC: %s file(s)\n' "${#changed[@]}" > "$tmp/record/answer.md"
 }

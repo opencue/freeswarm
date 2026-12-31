@@ -113,7 +113,7 @@ def run_wave(folder, state, wave, notes, repair):
                 git("clone", "--shared", "--no-checkout", "--template=", "-q", state["repo"], str(tree))
                 git("-C", str(tree), "-c", "core.hooksPath=/dev/null", "checkout", "-q", "--detach", state["head"])
                 subprocess.run(["git", "-C", tree, "apply", "--index", "-"], input=patch, check=True)
-                checks.append((name, tree, quality.review_prompt(job["task"], staged=True)))
+                checks.append((name, tree, quality.review_prompt(job["task"] + handoff(job, notes), staged=True)))
             reviews = batch(folder, checks, review=True)
         retry = []
         for job, token in zip(pending, reviews):
@@ -199,9 +199,13 @@ def main():
     with (folder/"lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         state = json.loads((folder/"state.json").read_text())
-        if state["status"] != "ready" or state["repo"] != repo or state["session"] != SESSION:
+        if state["status"] not in ("ready", "publishing") or state["repo"] != repo or state["session"] != SESSION:
             raise ValueError("mission is not ready in this repository and session")
         ids = [item["id"] for item in state["jobs"].values()]
+        if any((ROOT/".codex"/token/"gathered").exists() for token in ids):
+            state["status"] = "recovery"
+            save(folder, state)
+            raise ValueError("partial publication: inspect publication.log and gathered records")
         state["status"] = "publishing"
         save(folder, state)
         log = folder/"publication.log"
@@ -209,7 +213,7 @@ def main():
             with log.open("w") as out:
                 result = subprocess.run([BIN/"fcc-worker", "gather", "--codex", *ids],
                                         env={**os.environ, "FCC_PUBLISH_MISSION": args.id},
-                                        stdout=out, stderr=subprocess.STDOUT)
+                                        stdout=out, stderr=subprocess.STDOUT, pass_fds=(lock.fileno(),))
             report = log.read_text(errors="replace")
             print(report, end="")
         except BaseException:

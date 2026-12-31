@@ -3299,7 +3299,22 @@ cmd_clean() {
     w=${w%/}
     [ -f "$w/exit" ] || continue
     if [ -n "$(find "$w/exit" -mtime +"$((days - 1))" -print 2>/dev/null)" ] || [ "$days" = 0 ]; then
-      if [[ -f $ROOT/.codex/${w##*/}/mission && ! -f $ROOT/.codex/${w##*/}/gathered ]]; then continue; fi
+      if [[ -f $ROOT/.codex/${w##*/}/mission && ! -f $ROOT/.codex/${w##*/}/gathered ]]; then
+        local binding
+        binding=$(cat "$ROOT/.codex/${w##*/}/mission") || continue
+        if [[ $binding =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,47}$ ]]; then
+          # Only superseded or terminal jobs can be dropped safely.
+          python3 -I - "$ROOT/.missions/$binding/state.json" "${w##*/}" <<'PY' || continue
+import json, sys
+with open(sys.argv[1]) as stream:
+    state = json.load(stream)
+if state["status"] not in ("blocked", "published") and (
+    state["status"] == "running" or any(j.get("id") == sys.argv[2] for j in state["jobs"].values())
+):
+    sys.exit(1)
+PY
+        fi
+      fi
       rm -rf -- "$w"
       [[ -L $ROOT/.codex ]] || rm -rf -- "$ROOT/.codex/${w##*/}"
       [[ -L $ROOT/.checks ]] || rm -f -- "$ROOT/.checks/${w##*/}" "$ROOT/.checks/${w##*/}.policy"{,.selection}

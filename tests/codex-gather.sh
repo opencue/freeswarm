@@ -115,7 +115,7 @@ done
 if FCC_SESSION_ID=other "$bin/fcc-worker" gather --codex "${ids[@]}" --no-pr; then exit 1; fi
 patch=$FCC_WORKER_DIR/.codex/${ids[0]}/patch
 mv "$patch" "$tmp/saved"
-echo invalid > "$patch"
+sed 's/changed/altered/g' "$tmp/saved" > "$patch"
 if "$bin/fcc-worker" gather --codex "${ids[1]}" "${ids[0]}" --no-pr -b swarm/incomplete; then exit 1; fi
 if git show-ref --verify --quiet refs/heads/swarm/incomplete; then exit 1; fi
 mv "$tmp/saved" "$patch"
@@ -184,5 +184,8 @@ if mission publish blocked; then exit 1; fi
 bad=$(sed -n 's/^  api: blocked id=\([^ ]*\).*/\1/p' "$tmp/status")
 [[ -n $bad ]]
 if "$bin/fcc-worker" gather --codex "$bad"; then exit 1; fi
+mv "$FCC_WORKER_DIR/.codex/$bad/mission" "$tmp/binding"
+if "$bin/fcc-worker" gather --codex "$bad"; then exit 1; fi
+mv "$tmp/binding" "$FCC_WORKER_DIR/.codex/$bad/mission"
 [[ $(grep -cx create "$tmp/argv") == 2 ]]
 echo 'ok: mission dependencies, repair, handoff, dashboard and one draft PR'
