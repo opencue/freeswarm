@@ -94,6 +94,13 @@ done
 mkdir "$tmp/nogit"; ln -s "$(command -v python3)" "$(command -v env)" "$tmp/nogit/"
 hud=$(PATH=$tmp/nogit window "$tmp/repo") || fail "HUD failed without git"
 [[ -z $hud ]] || fail "incident without git: $hud"
+# Good again at a later commit: the older fault is over. A fault after that counts.
+git -C "$tmp/repo" -c commit.gpgsign=false commit -q --allow-empty -m later; later=$(git -C "$tmp/repo" rev-parse HEAD)
+record "$wt_sha" MAIN_BLOCKED tests repair 60; record "$later" READY gate Haszno 0
+[[ -z $(window "$tmp/repo") ]] || fail "an old fault is shown though main is good again"
+record "$later" READY gate Haszno 90
+[[ $(window "$tmp/repo") == *"main is broken"* ]] || fail "a fault after a good main is hidden"
+rm "$health/$later.json"
 record "$wt_sha" RECHECK tests repair 0
 [[ -z $(window "$tmp/repo") ]] || fail "a running check is on a window"
 printf 'broken' > "$health/$wt_sha.json"
@@ -114,6 +121,7 @@ printf '{"session_id":"*"}' | FCC_WORKER_DIR=$tmp/hb2 "$bin/claude-fcc-hud"
 printf '{"session_id":"top"}' | FCC_WORKER_DIR=$tmp/hb2 FCC_HUD_ALL=1 "$bin/claude-fcc-hud" >/dev/null
 printf '{"session_id":"frame"}' | FCC_WORKER_DIR=$tmp/hb2 "$bin/claude-fcc-hud" --frame 1-1 >/dev/null
 FCC_SESSION_ID=report FCC_WORKER_DIR=$tmp/hb2 "$bin/claude-fcc-hud" --report stats >/dev/null
+printf '{"session_id":"codex"}' | FCC_WORKER_DIR=$tmp/hb2 "$bin/claude-fcc-hud"   # as `fcc-worker hud` calls it
 [[ ! -e $tmp/hb2/.windows ]] || fail "heartbeat for what is no window"
 : > "$tmp/blocked"
 printf '{"session_id":"win"}' | FCC_WORKER_DIR=$tmp/blocked "$bin/claude-fcc-hud" || fail "a heartbeat error broke the status line"

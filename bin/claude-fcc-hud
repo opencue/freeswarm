@@ -567,8 +567,9 @@ def heartbeat(session):
                     path.unlink()
 
 
-# Only the status line itself: not the view of all sessions, and no argument mode.
-if not sys.argv[1:] and session != "*" and not os.environ.get("FCC_HUD_ALL"):
+# Only the status line itself, which names its folder: not the view of all sessions, no argument mode, and not `fcc-worker hud`,
+# whose session (Codex, a terminal) would look closed ten minutes later.
+if not sys.argv[1:] and session != "*" and not os.environ.get("FCC_HUD_ALL") and (status.get("workspace") or status.get("cwd")):
     heartbeat(session)
 
 
@@ -1952,8 +1953,8 @@ def main_health():
             data = json.loads(path.read_text())
             if data["base"] != path.stem or not 0 <= time.time() - data["updatedAt"] / 1000 < 7200:
                 continue
-            # A recheck is no fault: windows are not told.
-            if data["status"] in ("AUTO_FIXING", "MAIN_BLOCKED", "RECHECK") and (every or data["status"] != "RECHECK"):
+            # A recheck is no fault: windows are not told. A main that is good again ends the faults before it.
+            if data["status"] in ("AUTO_FIXING", "MAIN_BLOCKED", "RECHECK" if every else "READY"):
                 found.append((data["updatedAt"], path.stem, data["status"], clean(data["kind"], 24), clean(data["owner"], 36)))
     for _, base, phase, kind, owner in sorted(found, reverse=True):
         if every:
@@ -1963,6 +1964,8 @@ def main_health():
                 continue
         except (OSError, ValueError, subprocess.SubprocessError):
             break  # git is missing or stuck: asking again for the next record would only stall the line
+        if phase == "READY":
+            break
         head = (L("🔧 a main javítása folyik", "🔧 main is being repaired") if phase == "AUTO_FIXING"
                 else L("⚠ a main hibás", "⚠ main is broken"))
         kind = {"tests": L("tesztek", "tests"), "typecheck": L("típusellenőrzés", "typecheck")}.get(kind, kind)
