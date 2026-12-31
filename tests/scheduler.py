@@ -118,14 +118,42 @@ class Scheduler(unittest.TestCase):
         self.assertTrue(calls["--lean"].startswith("free |"))
         self.assertEqual(sorted(j["state"] for j in self.snap()["queue"]), ["done", "launched"])
 
-    def test_pin_directory_and_refuse_corrupt_next(self):
+    def test_require_exact_cloud_consent(self):
+        self.cli("submit", self.manifest(kind="cloud"), "--c", code=2)
+
+    def test_previous_interrupted_submission(self):
+        folder = self.tmp/"fcc/pilot/jobs/1"
+        folder.mkdir(parents=True)
+        self.assertEqual(self.add(), "2")
+        self.assertFalse((folder/"manifest").exists())
+
+    def test_corrupt_route_and_replay(self):
+        self.add()
+        path = self.tmp/"fcc/pilot/state.json"
+        saved = path.read_text()
+        try:
+            state = json.loads(saved)
+            state["jobs"][0]["engine"] = "cloud"
+            path.write_text(json.dumps(state))
+            self.drain(code=1)
+            self.assertFalse(self.calls())
+        finally:
+            path.write_text(saved)
+        self.drain()
+        path.write_text(saved)
+        self.drain(code=1)
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_pin_directory(self):
         link = self.tmp/"work"
         link.symlink_to(self.repo)
         path = self.manifest()
         path.write_text(path.read_text().replace(str(self.repo), str(link)))
         self.cli("submit", path)
         link.unlink()
-        link.symlink_to(self.tmp)
+        other = self.tmp/"same-head"
+        self.git("clone", "-q", str(self.repo), str(other))
+        link.symlink_to(other)
         self.drain()
         self.assertEqual(self.calls()[0][1].split("|")[2].strip(), str(self.repo.resolve()))
 

@@ -21,7 +21,7 @@ if __name__ == "__main__":
     sys.exit(1 if sys.argv[1:] == ["mode", "night"] else 0)
 '''
 INSIGHTS = '''def report():
-    return [dict(engine="free", kind="simple", jobs=3, note="PRIVATE"), dict(engine="PRIVATE", kind="x")]
+    return [dict(engine="free", kind="simple", jobs=3, peak_mib=400, note="PRIVATE"), dict(engine="PRIVATE", kind="x")]
 def estimate(kind, engine): return 512
 def score(kind, engine): return 0.5
 '''
@@ -93,7 +93,7 @@ def check(stubs, tmp):
             assert control({"action": "pause"}) == 503
             return
         assert [r["id"] for r in data["scheduler"]["queue"]] == ["job-1"]
-        assert data["insights"] == [dict(engine="free", kind="simple", values=dict(jobs=3, peak_mib=512, score=0.5))]
+        assert data["insights"] == [dict(engine="free", kind="simple", values=dict(jobs=3, peak_mib=400, estimate_mib=512, score=0.5))]
         waits = {j["where"]: (j["state"], j["wait"]) for j in data["jobs"]}
         assert waits["cloud"] == ("queued", "waiting for another job") and data["cloud"] == {"queued": 1}
         assert "local" not in waits  # no live process: not shown as open
