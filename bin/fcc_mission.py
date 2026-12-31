@@ -114,6 +114,14 @@ def checkout(tree, state):
         # includes nested .gitattributes and previously tracked files.
         subprocess.run([*cmd, "worktree", "add", "-q", "--detach", "--no-checkout", tree, state["head"]], check=True)
         cmd += ["-C", tree]
+        # Literal driver names can look like check-attr sentinel values.
+        config = subprocess.run([*cmd, "config", "--name-only", "--get-regexp",
+                                 r"^filter\.(unset|unspecified)\."], stdout=subprocess.DEVNULL)
+        if config.returncode != 1:
+            raise ValueError("ambiguous draft filter configuration")
+        for driver in ("unset", "unspecified"):
+            for operation in ("process", "smudge", "clean"):
+                cmd.extend(["-c", f"filter.{driver}.{operation}="])
         subprocess.run([*cmd, "read-tree", state["head"]], check=True)
         files = subprocess.check_output([*cmd, "ls-files", "-z"])
         attrs = subprocess.check_output([*cmd, "check-attr", "--cached", "-z", "--stdin", "filter"], input=files)
@@ -408,6 +416,8 @@ def main():
             decision = capacity()
             limit = decision["slots"]
             if not limit:
+                if "FCC_QUEUED_IDENTITY" in os.environ:
+                    raise SystemExit(75)
                 raise ValueError("no slots: "+decision["reason"])
         waves = plan(manifest["jobs"], int(limit))
         if not waves:
@@ -528,7 +538,9 @@ def main():
             if state.get("follow") and state["head"] != parent:
                 raise ValueError("draft moved since start")
             extra = ["--no-pr"]
-        state["status"] = "publishing"
+        if state["status"] == "publishing" and state.get("onto") != args.onto:
+            raise ValueError("interrupted publication must retain its chosen destination")
+        state.update(status="publishing", onto=args.onto)
         save(folder, state)
         log = folder/"publication.log"
         try:

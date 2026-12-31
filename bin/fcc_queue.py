@@ -50,6 +50,8 @@ def drain(folder, launcher, capacity):
                                          "--jobs", "auto", "--repair"], cwd=row["cwd"],
                                         env=dict(os.environ, FCC_QUEUED_IDENTITY=json.dumps(row["identity"])),
                                         pass_fds=(lock.fileno(),))
+            if result.returncode == 75:
+                raise SystemExit(75)
             if result.returncode:
                 raise ValueError("queue stopped; inspect mission before removing "+row["name"])
             path.unlink()

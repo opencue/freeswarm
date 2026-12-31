@@ -31,6 +31,7 @@ printf '%s\n' "$@" >> "$HOME/argv"
 [[ ! -f $HOME/fail-gh ]] || exit 1
 if [[ $1 == pr && $2 == view ]]; then
   branch=$(awk '/^--head$/{getline; head=$0} END{print head}' "$HOME/argv")
+  if [[ -f $HOME/draft-branch ]]; then branch=$(cat "$HOME/draft-branch"); fi
   tip=$(git --git-dir="$HOME/o/r.git" rev-parse "refs/heads/$branch")
   printf '{"state":"OPEN","isDraft":true,"isCrossRepository":false,"url":"%s","baseRefName":"topic","headRefName":"%s","headRefOid":"%s"}\n' "$3" "$branch" "$tip"
   exit
@@ -242,6 +243,12 @@ if mission start filtered "$tmp/more" --follow release; then exit 1; fi
 [[ ! -e $tmp/unexpected-smudge ]]
 rm .git/info/attributes
 git config --unset filter.preview.smudge
+echo 'api.txt filter=unspecified' > .git/info/attributes
+git config filter.unspecified.smudge 'touch "$HOME/unexpected-smudge"; cat'
+if mission start ambiguous "$tmp/more" --follow release; then exit 1; fi
+[[ ! -e $tmp/unexpected-smudge ]]
+rm .git/info/attributes
+git config --unset filter.unspecified.smudge
 mission start follow "$tmp/more" --follow release
 mission publish follow
 new=$(git --git-dir="$tmp/o/r.git" rev-parse "refs/heads/$topic")
@@ -318,6 +325,10 @@ git update-index --add --cacheinfo 100644 "$blob" left.txt
 advanced=$(git commit-tree "$(git write-tree)" -p HEAD -m advance)
 unset GIT_INDEX_FILE
 git push -q origin "$advanced:refs/heads/topic"
+rm "$tmp/fail-gh"
+echo "$topic" > "$tmp/draft-branch"
+if mission publish pair --onto independent; then exit 1; fi
+grep -q 'changed an owned path since the draft diverged' "$FCC_WORKER_DIR/.missions/pair/publication.log"
 if mission publish pair; then exit 1; fi
 grep -q 'changed an owned path' "$FCC_WORKER_DIR/.missions/pair/publication.log"
 echo 'ok: publication rechecks owned files on the actual remote base'
