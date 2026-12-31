@@ -143,10 +143,14 @@ def snapshot(index):
         return git('rev-list', '--boundary', head, '--not', *there).split(b'\n'), tips.difference(there)
 
     commits, missing = beyond()
-    # No commit of GitHub's known here: others have pushed since the last fetch. Only objects are fetched, no ref moves.
-    if missing and commits != [b''] and not any(line.startswith(b'-') for line in commits):
-        subprocess.run(['git', 'fetch', '-q', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules', '--no-auto-gc',
-                        '--refmap=', 'origin', *missing], timeout=300, check=True)
+    if missing and commits != [b'']:   # others have pushed since the last fetch; only objects are fetched, no ref moves
+        known = any(line.startswith(b'-') for line in commits)
+        try:
+            subprocess.run(['git', 'fetch', '-q', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules', '--no-auto-gc',
+                            '--refmap=', 'origin', *missing], timeout=60 if known else 300, check=True)
+        except subprocess.SubprocessError:
+            if not known:
+                raise
         commits, _ = beyond()
     parent = head
     if any(line and not line.startswith(b'-') for line in commits):
@@ -204,11 +208,6 @@ def snapshot(index):
 
 def cloud(secs, command):
     global preparing
-    # What runs out here, and the state of all workers, must not lie where this worker writes and its snapshot looks.
-    here = Path.cwd().resolve()
-    for path in (Path(os.environ['FCC_BIN_DIR']), Path(os.environ['FCC_BIN_DIR'], 'fcc-cloud'), folder):
-        if path.resolve().is_relative_to(here):
-            raise ValueError(f'no tests from here: {path} lies in the folder of this worker')
     repos = set()
     for option in ([], ['--push']):
         urls = subprocess.check_output(['git', 'remote', 'get-url', *option, '--all', 'origin'],
@@ -270,6 +269,8 @@ def remove(record):
     ref = record.name
     try:
         where, ref, sha, _, url = record.read_text().split('\n')
+        if ref != 'refs/heads/fcc-cloud/door-' + record.name:
+            raise ValueError('not a record of this program')
         if not os.path.isdir(where):   # the clone is gone; a deletion needs none of its objects
             where = str(RECORDS.parent / '.testdoor.git')
             subprocess.run(['git', 'init', '-q', '--bare', where], timeout=10, check=True)
@@ -284,16 +285,22 @@ def remove(record):
         print('fcc-testdoor: branch left for the next worker to delete:', ref, exc, file=sys.stderr)
 
 
-def leftovers():
-    for record in RECORDS.glob('*'):
-        if ended():
-            return
-        try:
-            os.kill(int(record.read_text().split('\n')[3]), 0)
-        except ProcessLookupError:
-            remove(record)
-        except (OSError, ValueError, IndexError):
-            pass
+def overlap():
+    """What runs out here, and the state of all workers, must not lie where this worker writes and its snapshot looks."""
+    here = Path.cwd().resolve()
+    for path in (Path(os.environ['FCC_BIN_DIR']), Path(os.environ['FCC_BIN_DIR'], 'fcc-cloud'), folder, RECORDS):
+        if path.resolve().is_relative_to(here):
+            return f'no tests from here: {path} lies in the folder of this worker'
+
+
+def abandoned(record):
+    try:
+        os.kill(int(record.read_text().split('\n')[3]), 0)
+    except ProcessLookupError:
+        return True
+    except (OSError, ValueError, IndexError):
+        pass
+    return False
 
 
 def serve():
@@ -305,11 +312,14 @@ def serve():
         n = int(os.getenv('GIT_CONFIG_COUNT', '0'))
         os.environ.update({f'GIT_CONFIG_KEY_{n}': key, f'GIT_CONFIG_VALUE_{n}': value,
                            'GIT_CONFIG_COUNT': str(n + 1)})
-    leftovers()
+    refusal = overlap()
+    old = [] if refusal else [record for record in RECORDS.glob('*') if abandoned(record)]
     busy = Path(str(folder) + '.busy')
     done = Path(str(folder) + '.done')
     count = 0
     while not ended():
+        if old:   # one at a time: a test does not wait for all of them
+            remove(old.pop())
         for name in os.listdir(door):
             if ended() or not re.fullmatch(r'[0-9a-f]{32}\.req', name):
                 continue
@@ -322,6 +332,8 @@ def serve():
                 secs, command = validate(data)
                 if age > 5:
                     raise ValueError('nobody waited for this test any more')
+                if refusal:
+                    raise ValueError(refusal)
                 if count >= 20:
                     raise ValueError('20 tests per attempt')
                 count += 1
