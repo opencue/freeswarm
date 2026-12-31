@@ -51,6 +51,9 @@ if ! mkdir -m 700 -- "$claim" 2>/dev/null; then
   die "cannot create claim directory $claim"
 fi
 
+# Roll back only our own incomplete staging. From the first launch attempt on,
+# delivery is uncertain even on failure, so never remove that claim.
+trap 'rm -rf -- "$claim/source"; rmdir -- "$claim"' EXIT
 mkdir "$claim/source"
 for file; do
   mkdir -p "$claim/source/$(dirname "$file")"
@@ -58,6 +61,7 @@ for file; do
 done
 
 prompt="Propose the smallest fix to the shared $kind failure. Inspect only the reported source locations and necessary references. OWNS: $*. Do not edit outside those paths. If no path is provided or the cause cannot be established, report blocked. Do not edit tests, use a shell, run checks, commit, push or delegate. Return changed files and evidence."
+trap - EXIT
 id=$("$worker" run -F off -k lean -d "$claim/source" -n main-health -a Read,Glob,Grep,Edit "$prompt") ||
   die "fcc-worker run failed for $dir"
 
