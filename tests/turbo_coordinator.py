@@ -165,7 +165,8 @@ class Coordinator(unittest.TestCase):
         real.write_text(text)
         self.manifest("--submit", code=2)
         self.assertEqual(self.run_cli("--monitor", "night", code=1)["status"], "ambiguous")
-        subprocess.run(["bash", real, "--cloud", self.root / ".pipelines/night/tasks"], env=self.env, check=True, capture_output=True)
+        subprocess.run(["bash", real, "--cloud", self.root / ".pipelines/night/tasks"],
+                       env={**self.env, "FCC_CLOUD_APPROVED_SHA": self.data["commit"]}, check=True, capture_output=True)
         self.assertEqual(self.run_cli("--monitor", "night", code=3)["status"], "running")
 
     def test_refusal_before_the_checkpoint_costs_no_id(self):
