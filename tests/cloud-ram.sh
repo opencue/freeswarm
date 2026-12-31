@@ -90,6 +90,7 @@ says 0 reserve "fourth slot on a 16 GB machine with no cgroup files"
 running d 400 w; says 1 held-cpu "no fifth test on four processors"
 
 # Pressure, of the machine or the group.
+fresh; key[new]=n; running a 100 x
 printf 'some avg10=90.00 avg60=0.00\nfull avg10=4.99 avg60=9.00 avg300=0.00 total=1\n' > "$proc/pressure/memory"; says 0 reserve "little pressure"
 echo 'full avg10=5.00 avg60=0.00 avg300=0.00 total=1' > "$cgroups/memory.pressure"; says 1 held-pressure "the group waits for memory"
 
