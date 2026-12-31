@@ -211,7 +211,7 @@ def git(folder, *args):
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     try:
         result = subprocess.run(["git", "-C", folder, *args], capture_output=True, text=True,
-                                env=env, stdin=subprocess.DEVNULL, timeout=2)
+                                env=env, errors="surrogateescape", stdin=subprocess.DEVNULL, timeout=2)
     except subprocess.TimeoutExpired:
         raise ProbeTimeout("repository check timed out") from None
     if result.returncode:
@@ -310,10 +310,18 @@ def submit(manifest, cloud=False, priority=0, label="task"):
     key = canonical_key(engine, facts, head)
     with locked() as state:
         for job in state["jobs"]:
-            if job["state"] in PENDING:
-                approval = base()/"pilot"/"jobs"/job["id"]/"approved"
-                if read_file(approval) != job["key"].encode():
-                    raise Refused("pending key does not match approval")
+            if job["state"] not in PENDING:
+                continue
+            folder = base()/"pilot"/"jobs"/job["id"]
+            if not os.path.lexists(folder/"attempted"):
+                try:
+                    approved = read_file(folder/"approved")
+                except Refused:
+                    # The affected job cannot launch without its own approval.
+                    approved = None
+                if approved is not None and approved != job["key"].encode():
+                    if key.encode() == approved or key == job["key"]:
+                        raise Refused("pending key does not match approval")
             if job["key"] == key and job["state"] in PENDING:
                 return job["id"], False
         root = private(base()/"pilot"/"jobs")
@@ -502,15 +510,17 @@ def plan(state, now, free, load1):
         job = min(waiting, key=order)
         waiting.remove(job)
         ident, engine = job["id"], job["engine"]
-        reason = "paused" if state["paused"] else (
-            "repository check timed out" if job["dir"] in timed_out else stale(job))
-        if reason == "repository check timed out":
-            timed_out.add(job["dir"])
-        need = need_mb(job["kind"], observed) if engine == "free" and not reason else 0
+        reason = "paused" if state["paused"] else ""
         if not reason and slots[engine] <= 0:
             reason = "mode " + mode if not MODES[mode][engine == "cloud"] else "slots full"
             if any(j["engine"] == engine and j["state"] == "ambiguous" for j in running):
                 reason = "unresolved launch"
+        if not reason:
+            reason = "repository check timed out" if (
+                job["dir"] in timed_out or job.get("retry_at", 0) > now) else stale(job)
+        if reason == "repository check timed out":
+            timed_out.add(job["dir"])
+        need = need_mb(job["kind"], observed) if engine == "free" and not reason else 0
         if not reason and engine == "free":
             reason = blocked
             if not reason and (room is None or need > room):
@@ -622,7 +632,8 @@ def execute(ident, token):
         launcher = os.environ.get("FCC_PILOT_LAUNCHER") or str(HERE/"codex-free-swarm")
         reason = stale(job)
         if reason == "repository check timed out":
-            job.update(state="queued", token="", pid=0, born="", started=0, need=0)
+            job.update(state="queued", token="", pid=0, born="", started=0, need=0,
+                       retry_at=time.time() + 5)
             return 75
         if reason:
             job["state"] = "ambiguous" if reason == "prior launch uncertain" else "stale"
@@ -688,14 +699,17 @@ def drain(wait, interval):
         if not busy and queued and (started or ("slots full" in why.values() and "supervisor unavailable" not in why.values())):
             # Capacity may have changed between the locked plan and this snapshot.
             continue
-        if started or busy:
+        if any(j["state"] == "running" for j in jobs):
             last = time.monotonic()
         never = queued and not busy and all(
             why.get(j["id"]) in ("paused", "unresolved launch") or str(why.get(j["id"])).startswith("mode ") for j in queued)
         if never or (not busy and time.monotonic() - last >= wait):
             print(f"waiting: {len(queued)} queued ({', '.join(sorted(set(why.values()))) or 'blocked'})")
             return 1 if bad else 75
-        time.sleep(interval if busy else min(interval, max(0, wait - (time.monotonic() - last))))
+        if busy:
+            time.sleep(min(interval, 0.25 if queued or any(j["state"] == "launching" for j in jobs) else 2))
+        else:
+            time.sleep(min(interval, max(0, wait - (time.monotonic() - last))))
 
 
 def resolve(ident, outcome):
