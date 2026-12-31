@@ -167,8 +167,9 @@ echo "ok: stop cancels the test and deletes the branch"
 git add -A -- ':!mod'
 git -c user.name=test -c user.email=t@t commit -qm 'beside it, not on GitHub'
 echo 'tracked filter=probe' > .gitattributes
+rm -f "$tmp/filter"   # git itself has just run it here
 attempt filter claude Write refused
-[[ ! -e $tmp/filter ]] || fail "a filter ran"
+[[ ! -e $tmp/filter ]] || fail "a filter ran: $(cat "$tmp/filter")"
 git checkout -q "$pushed" -- .gitattributes
 : > .gitattributes
 echo plain > locked
