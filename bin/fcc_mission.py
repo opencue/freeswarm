@@ -174,14 +174,20 @@ def preflight(jobs, repo):
     for path in active():
         meta = board.read(path/"meta").splitlines()
         tree = next((s[4:] for s in meta if s.startswith("dir=")), None)
-        if tree and Path(tree).is_dir() and git("-C", tree, "rev-parse", "--path-format=absolute", "--git-common-dir") == repo:
+        if not tree or not Path(tree).is_dir():
+            continue
+        common = subprocess.run(["git", "-C", tree, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                                capture_output=True, text=True)
+        if not common.returncode and common.stdout.strip() == repo:
             busy.extend(s[5:] for s in meta if s.startswith("owns="))
     base = "refs/remotes/origin/"+leader_base()
+    top = git("rev-parse", "--show-toplevel")
     changed = set()
     for args in (["diff", "--no-renames", "--name-only", "-z", "HEAD", base],
                  ["diff", "--no-renames", "--name-only", "-z", "HEAD"],
+                 ["diff", "--cached", "--no-renames", "--name-only", "-z", "HEAD"],
                  ["ls-files", "--others", "--exclude-standard", "-z"]):
-        changed.update(os.fsdecode(subprocess.check_output(["git", *args])).split("\0")[:-1])
+        changed.update(os.fsdecode(subprocess.check_output(["git", *args], cwd=top)).split("\0")[:-1])
     hits = predict(jobs, changed, busy)
     if hits:
         raise ValueError("conflicts: "+json.dumps(hits[:20]))
@@ -320,6 +326,10 @@ def main():
         if state["status"] not in ("ready", "publishing") or state["repo"] != repo or state["session"] != SESSION:
             raise ValueError("mission is not ready in this repository and session")
         ids = [item["id"] for item in state["jobs"].values()]
+        for item in state["jobs"].values():
+            note = read_note(ROOT/item["id"])
+            if not note or hashlib.sha256(note.encode()).hexdigest() != item["note_hash"]:
+                raise ValueError("publication evidence changed")
         branch = "swarm/"+ids[0].replace(".", "-")
         if state["status"] == "ready" and subprocess.run(
                 ["git", "show-ref", "--verify", "--quiet", "refs/heads/"+branch]).returncode == 0:

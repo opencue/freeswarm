@@ -21,10 +21,17 @@ await taskSpaces.run('FCC visual preview', async () => {
     for (const [width,height] of [[375,812],[1440,900]]) {
       await cdp('Emulation.setDeviceMetricsOverride',{width,height,mobile:false,deviceScaleFactor:1})
       await page.goto(PREVIEW,{waitUntil:'load'})
+      await page.evaluate(async () => {
+        await new Promise(resolve => setTimeout(resolve, 500))
+        const images = [...document.images]
+        for (const image of images) image.loading = 'eager'
+        await Promise.race([Promise.allSettled(images.map(i => i.decode())),
+                            new Promise(resolve => setTimeout(resolve, 3000))])
+      })
       const metrics = await page.evaluate(() => ({
         viewport: innerWidth,
         overflow: Math.max(0,document.documentElement.scrollWidth-innerWidth),
-        broken: [...document.images].filter(i => i.complete && !i.naturalWidth).length
+        broken: [...document.images].filter(i => !i.complete || !i.naturalWidth).length
       }))
       console.log(JSON.stringify({width,...metrics,path:await page.screenshot()}))
       if (metrics.viewport !== width || metrics.overflow || metrics.broken) failed = true

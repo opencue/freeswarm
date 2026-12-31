@@ -13,6 +13,7 @@ from fcc_visual import visual
 
 class Tools(unittest.TestCase):
     def test_capacity(self):
+        self.assertEqual(choose(4, {}, 0, {})["reason"], "unavailable")
         stats = dict(cpus=2, load_1m=4.8, available_mb=4100, quota={"codex": 1})
         self.assertEqual(choose(8, stats, 2, {}), dict(slots=4, reason="ok", quota={"codex": 1}))
         self.assertEqual(choose(8, stats, 6, {})["slots"], 0)
@@ -27,6 +28,8 @@ class Tools(unittest.TestCase):
             ("a", "src/a.ts", "base"), ("a", "src/a.ts", "case"), ("a", "src/a.ts", "writer"),
             ("b", "src/A.ts", "base"), ("b", "src/A.ts", "case")])
         self.assertFalse(predict(jobs[:1], ["src2"], []))
+        jobs[1]["files"] = ["src/A.ts/helper.ts"]
+        self.assertEqual(len(predict(jobs, [], [])), 2)
 
     def test_lessons(self):
         item = dict(status="blocked", jobs={"sensitive": {"repairs": 2}, "b": {"repairs": 1}})

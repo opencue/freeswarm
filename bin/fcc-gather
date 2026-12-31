@@ -56,6 +56,9 @@ if (( codex )); then
   # Recovery commands are stored on disk. Never embed credentials in them.
   [[ $url =~ ^(https://|ssh://git@|git@|/)[a-zA-Z0-9._:/-]+$ ]] || die "use a credential-free HTTPS, Git SSH or absolute origin"
   pinned=$(printf '%s\n%s\n' "$url" "$url" | sha256sum | cut -d' ' -f1)
+  rewrite='^url\..*\.(pushinsteadof|insteadof)$'
+  rc=0; git config --get-regexp "$rewrite" >/dev/null || rc=$?
+  (( rc == 1 )) || die "Codex publication requires an origin without Git URL rewrite rules"
   [[ $pinned == "$(origin_key)" ]] || die "origin changed during collection"
 fi
 repo=$(repo_of "$url")
@@ -330,11 +333,18 @@ if (( codex )); then
   destination=$url
   push=$(printf '%q ' git push --no-follow-tags --recurse-submodules=no "${lease[@]}" "$destination" "$source_ref:refs/heads/$branch")
   expected=$tip$'\t'refs/heads/$branch
+  guard=$(printf '(git config --get-regexp %q >/dev/null; test $? = 1)' "$rewrite")
+  push="$guard && $push"
+  again=$(printf '%s && %s && test "$(gh --repo %q pr view %q --json headRefOid --jq .headRefOid)" = %q' "$guard" "$again" "$repo" "$branch" "$tip")
   again=$(printf 'test "$(git ls-remote --refs %q %q)" = %q && %s' "$destination" "refs/heads/$branch" "$expected" "$again")
   [[ $pinned == "$(origin_key)" ]] || die "destination changed before push"
   [[ $(tail -1 "$W/${ids[0]}/collection") == "origin=$(origin_key)" ]] || die "origin changed before push"
 fi
 branch_here; mark "" "$push && $again"
+if (( codex )); then
+  config_rc=0; git config --get-regexp "$rewrite" >/dev/null || config_rc=$?
+  (( config_rc == 1 )) || die "Git rewrite rules changed before publication"
+fi
 # From the user's own folder: a pre-push hook is then theirs, not one a job has changed.
 git push -q --no-follow-tags --recurse-submodules=no "${lease[@]}" "$destination" "$source_ref:refs/heads/$branch" 9>&- ||
   die "the push failed. The branch $branch stays here; go on with: $push && $again" 1
@@ -345,6 +355,11 @@ if (( codex )); then
 fi
 link=$("${create[@]}" 9>&-) || die "the branch $branch is pushed, but no pull request was opened; go on with: $again" 1
 link=$(grep -Eo 'https://[^[:space:]]+' <<< "$link" | tail -n 1)
+if (( codex )); then
+  mark "" "Inspect draft before proceeding: $link"
+  [[ -n $link && $(gh --repo "$repo" pr view "$link" --json headRefOid --jq .headRefOid) == "$tip" ]] ||
+    die "draft created but head not verified: $link" 1
+fi
 mark "$link"
 echo "branch: $branch"
 echo "pull request: $link"

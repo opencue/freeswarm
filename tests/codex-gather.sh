@@ -29,6 +29,10 @@ cat > "$tmp/gh" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$@" >> "$HOME/argv"
 [[ ! -f $HOME/fail-gh ]] || exit 1
+if [[ $4 == view ]]; then
+  git rev-parse "refs/heads/$(awk '/^--head$/{getline; head=$0} END{print head}' "$HOME/argv")"
+  exit
+fi
 echo https://github.com/o/r/pull/42
 STUB
 chmod +x "$tmp/fcc-codex" "$tmp/gh"
@@ -161,10 +165,12 @@ cat > "$tmp/mission.json" <<'JSON'
          {"name":"api","task":"write contract","files":["api.txt"]}]}
 JSON
 mission() { "$bin/codex-free-swarm" mission "$@"; }
-mission plan "$tmp/mission.json" | grep -q '^wave 1 api$'
+mission plan "$tmp/mission.json" > "$tmp/plan"
+grep -q '^wave 1 api$' "$tmp/plan"
 mission check "$tmp/mission.json"
 touch api.txt
-if mission check "$tmp/mission.json"; then exit 1; fi
+mkdir -p nested
+if (cd nested && mission check "$tmp/mission.json"); then exit 1; fi
 rm api.txt
 GIT_INDEX_FILE="$tmp/not-the-writer-index" GIT_WORK_TREE="$tmp/leader" mission start release "$tmp/mission.json" --repair --step --jobs auto
 mission status release | grep -q paused
@@ -184,6 +190,11 @@ git remote set-url --push origin "$tmp/another.git"
 git remote set-url --add --push origin "$tmp/o/r.git"
 if mission publish release; then exit 1; fi
 git config --unset-all remote.origin.pushurl
+git config "url.$tmp/other.git.pushInsteadOf" "$tmp/o/r.git"
+git config remote.origin.pushurl "$tmp/o/r.git"
+if mission publish release; then exit 1; fi
+git config --unset-all remote.origin.pushurl
+git config --unset-all "url.$tmp/other.git.pushInsteadOf"
 selected=$(sed -n 's/^  api: done id=\([^ ]*\).*/\1/p' "$tmp/status")
 selected_patch=$FCC_WORKER_DIR/.codex-missions/$selected/patch
 cp "$selected_patch" "$tmp/reviewed"

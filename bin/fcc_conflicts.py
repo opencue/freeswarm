@@ -51,7 +51,7 @@ def predict(jobs, changed, busy):
         for j in range(i + 1, len(entries)):
             name_i, path_i = entries[i]
             name_j, path_j = entries[j]
-            if path_i != path_j and path_i.lower() == path_j.lower():
+            if path_i != path_j and _overlaps(path_i.casefold(), path_j.casefold()):
                 hits.add((name_i, path_i, "case"))
                 hits.add((name_j, path_j, "case"))
 

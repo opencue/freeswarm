@@ -18,6 +18,8 @@ def choose(requested, stats, active, env):
     min_mb = threshold("FCC_MIN_FREE_MB", 3072)
     slots = max(0, min(requested, 16, remaining))
     reason = "ok" if slots else "active"
+    if (max_load and not {"load_1m", "cpus"} <= stats.keys()) or (min_mb and "available_mb" not in stats):
+        return dict(slots=0, reason="unavailable", quota=stats.get("quota", {}))
     if max_load and stats.get("load_1m", 0) > max_load * (stats.get("cpus") or 1):
         slots, reason = 0, "load"
     if min_mb and stats.get("available_mb", 0) < min_mb:
