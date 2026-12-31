@@ -16,10 +16,13 @@ from pathlib import Path
 
 LIMIT = 65536
 GITHUB = re.compile(r'(?:(?:https?|ssh|git)://(?:[\w.-]+@)?github\.com(?::[0-9]+)?/|ssh://git@ssh\.github\.com:443/|git@github\.com:)[\w-]+/[\w.-]+/?', re.ASCII)
-SECRET = re.compile(rb'(?:\.env.*|.*\.(?:env|pem|key|p12|pfx|jks|keystore)|id_(?:rsa|dsa|ecdsa|ed25519).*|\.?credentials.*|service[-_]?account.*\.json|\.npmrc|\.netrc|\.pgpass|\.pypirc|\.git-credentials)', re.I | re.S)
+SECRET = re.compile(rb'(?:\.env.*|.*\.(?:env|pem|key|p12|pfx|jks|keystore)|id_(?:rsa|dsa|ecdsa|ed25519).*|\.?credentials.*|service[-_]?account.*\.json|\.npmrc|\.netrc|\.pgpass|\.pypirc|\.git-credentials|secrets?\.(?:json|ya?ml|toml|txt|ini))', re.I | re.S)
+KEYS = ('-----BEGIN [A-Z ]*PRIVATE KEY|(AKIA|ASIA)[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{40}|sk-ant-[A-Za-z0-9_-]{20}'
+        '|sk_live_[A-Za-z0-9]{16}|xox[abpr]-[A-Za-z0-9-]{20}|AIza[A-Za-z0-9_-]{35}|"auths?"[[:space:]]*:[[:space:]]*["{]')
 PUSH = ['push', '-q', '--no-verify', '--no-follow-tags', '--no-recurse-submodules']
 RECORDS = Path(os.getenv('FCC_WORKER_DIR', '/nonexistent')) / '.testdoor'
 stopping = preparing = False
+current = None  # the request that is being served; its caller keeps the file fresh
 
 
 def put(name, data):
@@ -81,7 +84,10 @@ def request(args):
             os.utime(key + '.req', dir_fd=door)
             start = time.monotonic()
         except FileNotFoundError:
-            pass
+            try:
+                os.utime(key + '.run', dir_fd=door)
+            except FileNotFoundError:
+                pass
         try:
             answer = read(key + '.out')
         except FileNotFoundError:
@@ -116,6 +122,12 @@ def stop(*unused):
 
 
 def ended():
+    if current:
+        try:
+            if time.time() - os.stat(current, dir_fd=door, follow_symlinks=False).st_mtime > 10:
+                return True
+        except FileNotFoundError:
+            return True
     return stopping or os.getppid() != parent
 
 
@@ -194,6 +206,10 @@ def snapshot(index):
         name = os.path.basename(path)
         if SECRET.fullmatch(name) and name != b'.env.example':
             raise ValueError('refusing possible secret ' + os.fsdecode(path))
+    keys = git('diff-tree', '-r', '-z', '--no-renames', '--no-textconv', '--no-ext-diff', '--name-only', '--diff-filter=d', '-G', KEYS,
+               parent, tree)
+    if keys:
+        raise ValueError('refusing a possible key or password in ' + os.fsdecode(keys.split(b'\0')[0]))
     sha = git('-c', 'user.name=fcc-worker', '-c', 'user.email=fcc@localhost',
               'commit-tree', tree, '-p', parent, '-m', 'Temporary cloud test [skip ci]').decode()
     for new in sorted((p for p in fresh.rglob('*') if p.is_file()), key=lambda p: p.suffix == '.idx'):  # a pack before its index
@@ -236,7 +252,8 @@ def cloud(secs, command):
     where = subprocess.check_output(['git', 'rev-parse', '--path-format=absolute', '--git-common-dir'], timeout=10)
     RECORDS.mkdir(mode=0o700, exist_ok=True)
     record = RECORDS / ref.rsplit('-', 1)[1]
-    record.write_text('\n'.join([os.fsdecode(where[:-1]), ref, sha, str(os.getpid()), urls[0]]))
+    result, left = None, ''
+    record.write_text('\n'.join([os.fsdecode(where[:-1]), ref, sha, f'{os.getpid()} {born(os.getpid())}', urls[0]]))
     try:
         subprocess.run(['git', *PUSH, '--force-with-lease=' + ref + ':', urls[0], sha + ':' + ref],
                        timeout=60, check=True)
@@ -249,24 +266,32 @@ def cloud(secs, command):
             while not ended() and time.monotonic() < deadline:
                 try:
                     output, notes = proc.communicate(timeout=.25)
-                    return reply(proc.returncode if proc.returncode >= 0 else 96, output, notes)
+                    result = proc.returncode if proc.returncode >= 0 else 96, output, notes
+                    break
                 except subprocess.TimeoutExpired:
                     pass
-            # fcc-cloud traps TERM and schedules cleanup of its own test job.
-            os.killpg(proc.pid, signal.SIGTERM)
-            try:
-                proc.communicate(timeout=5)
-            except subprocess.TimeoutExpired:
-                os.killpg(proc.pid, signal.SIGKILL)
-                proc.communicate()
-            raise ValueError('cloud test interrupted')
+            if not result:
+                # fcc-cloud traps TERM and schedules cleanup of its own test job.
+                os.killpg(proc.pid, signal.SIGTERM)
+                try:
+                    proc.communicate(timeout=5)
+                except subprocess.TimeoutExpired:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                    proc.communicate()
+                raise ValueError('cloud test interrupted')
     finally:
-        remove(record)
+        left = remove(record)
+    code, output, notes = result
+    return reply(code, output, notes + left.encode())
+
+
+def born(pid):
+    return Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[19]
 
 
 def remove(record):
     """Delete the branch of a record. The record stays until the branch is known to be gone."""
-    ref = record.name
+    ref, why = record.name, 'it is still there'
     try:
         where, ref, sha, _, url = record.read_text().split('\n')
         if ref != 'refs/heads/fcc-cloud/door-' + record.name:
@@ -279,10 +304,14 @@ def remove(record):
         # The push may have landed even if its acknowledgement was lost, or never have.
         if gone or not subprocess.check_output([*git, 'ls-remote', url, ref], timeout=15):
             record.unlink()
+            return ''
     except FileNotFoundError:
-        pass  # another helper has done it
+        return ''  # another helper has done it
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
-        print('fcc-testdoor: branch left for the next worker to delete:', ref, exc, file=sys.stderr)
+        why = exc
+    left = f'[fcc-testdoor] a snapshot stays on GitHub until the next worker deletes it: {ref} ({why})\n'
+    print(left, end='', file=sys.stderr)
+    return left
 
 
 def overlap():
@@ -295,15 +324,16 @@ def overlap():
 
 def abandoned(record):
     try:
-        os.kill(int(record.read_text().split('\n')[3]), 0)
-    except ProcessLookupError:
-        return True
+        pid, start = record.read_text().split('\n')[3].split()
+        return born(int(pid)) != start
+    except (FileNotFoundError, ProcessLookupError):
+        return True   # the process is gone; a record that is gone does no harm
     except (OSError, ValueError, IndexError):
-        pass
-    return False
+        return False
 
 
 def serve():
+    global current
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(sig, stop)
     fcntl.flock(door, fcntl.LOCK_EX)
@@ -328,7 +358,8 @@ def serve():
                     data = read(name, LIMIT)
                     age = time.time() - os.stat(name, dir_fd=door, follow_symlinks=False).st_mtime
                 finally:
-                    os.unlink(name, dir_fd=door)
+                    os.replace(name, name[:-4] + '.run', src_dir_fd=door, dst_dir_fd=door)
+                current = name[:-4] + '.run'
                 secs, command = validate(data)
                 if age > 5:
                     raise ValueError('nobody waited for this test any more')
@@ -342,6 +373,7 @@ def serve():
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 answer = reply(96, b'', os.fsencode(f'fcc-worker test: {exc}\n'))
             finally:
+                current = None
                 if busy.exists():
                     busy.touch()
                     busy.replace(done)

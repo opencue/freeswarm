@@ -76,6 +76,7 @@ if git cat-file -e "$3:ignored" 2>/dev/null; then exit 94; fi
 echo "$6" >> "$HOME/calls"
 case "$6" in
   wait) sleep 6 ;;
+  hang) trap 'touch "$HOME/hang-ended"; exit 143' TERM; for _ in {1..300}; do sleep .1; done ;;
   stop) trap 'touch "$HOME/cancelled"; exit 143' TERM
         touch "$HOME/running"; sleep 60 ;;
   'literal; touch LOCAL') printf 'a\0\377b' ;;
@@ -115,6 +116,13 @@ case $(cat "$HOME/mode") in
       ! git cat-file -e "$(git hash-object "$secret")" 2>/dev/null || { echo "$secret is in the repository" >&2; exit 1; }
       rm "$secret"
     done
+    printf -- '-----BEGIN RSA PRIVATE KEY-----\n' > notes.md
+    check 96 0 2>&1 | grep -F notes.md > /dev/null
+    rm notes.md
+    # A caller that is gone ends its test, and the next one gets its turn.
+    timeout -s KILL 2 fcc-worker test -t 15 hang || :
+    for _ in {1..150}; do [[ ! -e $HOME/hang-ended ]] || break; sleep .1; done
+    [[ -e $HOME/hang-ended ]] || { echo "an abandoned test goes on" >&2; exit 1; }
     for flag in -s --day --detach; do check 96 "$flag"; done
     check 96 -d / 0
     rc=0; (cd / && fcc-worker test 0) || rc=$?
@@ -147,7 +155,7 @@ attempt() {
   [[ -z $(git --git-dir="$tmp/origin" for-each-ref refs/heads/fcc-cloud/door-\*) ]] || fail "branch left behind"
 }
 attempt write claude Write write
-[[ $(wc -l < "$tmp/calls") == 10 && ! -e LOCAL && ! -e $tmp/filter ]] || fail "unsafe command or filter: $(wc -l < "$tmp/calls") calls, $(cat "$tmp/filter" 2>/dev/null)"
+[[ $(wc -l < "$tmp/calls") == 11 && ! -e LOCAL && ! -e $tmp/filter ]] || fail "unsafe command or filter: $(wc -l < "$tmp/calls") calls, $(cat "$tmp/filter" 2>/dev/null)"
 [[ $(git rev-parse HEAD) == "$head" && $(<tracked) == changed && $(<"new file") == new && $(<ignored) == private ]] || fail "worktree changed"
 cmp "$index" "$tmp/index"
 echo "ok: snapshot, exit codes, binary output, concurrent calls, secrets and stall credit"
@@ -205,6 +213,7 @@ git init -q --bare "$tmp/moved"
 git remote set-url origin "$tmp/moved"   # the branch is deleted where it was pushed to
 git push -q origin "$pushed:refs/heads/main"
 sed -i "1s|.*|$tmp/no such clone|" "$ROOT"/.testdoor/*   # the clone it came from is gone
+grep -q 'a snapshot stays on GitHub' "$ROOT/left/stderr.log" || fail "nobody was told"
 attempt swept claude Write part
 git remote set-url origin "$tmp/origin"
 [[ -z $(doors) && -z $(ls "$ROOT/.testdoor") ]] || fail "leftover not swept"
