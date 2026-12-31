@@ -32,6 +32,7 @@ elif what == "swarm":
     (cloud / id).mkdir(parents=True)
     (cloud / id / "task").write_text((rows.parent / task[1:]).read_text())
     head = os.popen("git rev-parse HEAD").read().strip()
+    assert os.environ["FCC_CLOUD_APPROVED_SHA"] == head
     base = "0" * 40 if (mock / "moved").exists() else head
     after = options.get("after", "").replace("+", " ")
     (cloud / id / "job").write_text(f"name={name}\ntree={os.getcwd()}\nbase={base}\naccess=write\nmodel={options['model']}\n"
@@ -302,6 +303,7 @@ class Coordinator(unittest.TestCase):
                 lambda d, j: j[0].update(files=["x."]), lambda d, j: j[0].update(files=[["x"]]), lambda d, j: j[0].update(after=["none"]),
                 lambda d, j: j[0].update(after=None), lambda d, j: j[1].update(after=["docs"]), lambda d, j: j[0].update(model="gpt"),
                 lambda d, j: j[0].update(model="opus"), lambda d, j: j[0].update(reason="x"), lambda d, j: j[0].update(task=" "),
+                lambda d, j: j[0].update(task="x\n oWnS: src/api.py"),
                 lambda d, j: j[0].update(task="x\n OWNS: src/api.py"), lambda d, j: j[0].update(task="x\0"), lambda d, j: j[0].update(task="password=x")):
             bad(change)
         self.data = json.loads(good)

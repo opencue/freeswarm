@@ -865,6 +865,7 @@ cmd_check() {  # [COMMIT]
   cloud_origin "$url" || die "a cloud session needs a repository on GitHub"
   [[ -n ${1:-} || -z $(git status --porcelain --untracked-files=no) ]] || die "commit first: a cloud session only sees what is on GitHub"
   sha=$(git rev-parse -q --verify "${1:-HEAD}^{commit}") || die "no such commit: ${1:-HEAD}"
+  [[ -z ${FCC_CLOUD_APPROVED_SHA:-} || $sha == "$FCC_CLOUD_APPROVED_SHA" ]] || die "the cloud commit differs from the approved pipeline"
   on_github "$url" "$sha" || die "push first: ${sha:0:12} is not on GitHub"
 }
 
@@ -1218,7 +1219,7 @@ watch_jobs() {  # what the running tests use, and whether the kernel had to kill
     }')
 }
 learn() {  # TEST 0|1: it is over, and passed (0)
-  local k=${key[$1]:-} seen=${top[$1]:-0} high=
+  local k=${key[$1]:-} seen=${top[$1]:-0} high= aggregate=
   if [[ -f $home/rss-$1 ]]; then
     read -r high < "$home/rss-$1" || high=
     rm -f -- "$home/rss-$1"
@@ -1227,6 +1228,15 @@ learn() {  # TEST 0|1: it is over, and passed (0)
     (( high <= seen )) || seen=$high
   elif (( seen < reserve )); then
     seen=$reserve   # no kernel peak: never discount the reservation
+  fi
+  # wait4 sees the largest child, not siblings peaking together. The whole
+  # cgroup peak is conservative (it includes unrelated jobs); never reset it.
+  aggregate=$(cat "$cgroups$group/memory.peak" 2>/dev/null) || aggregate=
+  if num "$aggregate" && (( 10#$aggregate > 0 )); then
+    aggregate=$((10#$aggregate / 1048576 + 1))
+    (( aggregate <= seen )) || seen=$aggregate
+  elif (( seen < reserve )); then
+    seen=$reserve
   fi
   if [[ -n ${hit[$1]:-} ]]; then (( seen >= reserve )) || seen=$reserve   # it was cut short, so it needs more than was seen
   elif (( $2 || ${looks[$1]:-0} < 3 )) && (( seen < reserve )) && [[ -z ${peak[$k]:-} ]]; then k=; fi   # too little to go by
@@ -1238,11 +1248,12 @@ need() {  # TEST → MiB, nothing: not known
   [[ -z $n ]] || { n=$((n + n / 4 + 512)); echo $((n > floor ? n : floor)); }
 }
 admit() {  # TEST → 0: it may start now. `note` says why, in numbers alone: it goes to GitHub.
-  local want known=1 other n why=measured
+  local want known=1 other n why=measured missing=0
   watch_jobs; measure
   want=$(need "$1"); [[ -n $want ]] || { want=$reserve known=0; }
   for other in "${!jobs[@]}"; do
     n=$(need "$other"); [[ -n $n ]] || known=0
+    [[ -n ${now[$other]:-} ]] || missing=1
   done
   (( known && sure )) || { why=reserve; (( want >= reserve )) || want=$reserve; }
   for other in "${!jobs[@]}"; do   # what those that run will still take
@@ -1251,7 +1262,7 @@ admit() {  # TEST → 0: it may start now. `note` says why, in numbers alone: it
   done
   if (( ! ${#jobs[@]} )); then why=alone
   elif (( ${#hit[@]} )); then why=held-oom
-  elif [[ -z $free || $sure == 0 ]]; then why=held-unknown
+  elif [[ -z $free || $sure == 0 || $missing == 1 ]]; then why=held-unknown
   elif (( psi >= 5 )); then why=held-pressure
   elif (( ${#jobs[@]} >= width )); then why=held-cpu
   elif (( free <= want )); then why=held-memory; fi

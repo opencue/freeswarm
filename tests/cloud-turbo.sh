@@ -65,3 +65,14 @@ printf '#!/bin/sh\necho "permission denied"\nexit 1\n' > "$CLAUDE"
 rc=0; launch "$id" || rc=$?
 [[ $rc == 1 && ! -e $dir/queued ]]
 echo "ok: capacity wait is scoped, a known session is never relaunched"
+
+# Dispatch resolves HEAD again after planning. Only the approved object can be published.
+(
+  git() { case "$1" in remote) echo origin ;; rev-parse) printf '%040d\n' 1 ;; status) : ;; *) exit 99 ;; esac; }
+  cloud_origin() { :; }
+  on_github() { :; }
+  FCC_CLOUD_APPROVED_SHA=$(printf '%040d' 1)
+  cmd_check
+  rc=0; ( FCC_CLOUD_APPROVED_SHA=$(printf '%040d' 2); cmd_check ) || rc=$?
+  [[ $rc == 2 ]]
+)

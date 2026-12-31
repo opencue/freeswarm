@@ -41,7 +41,7 @@ ROOT = Path(os.getenv("FCC_WORKER_DIR") or Path(os.getenv("FCC_HOME") or Path.ho
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,30}")  # what fcc-cloud keeps of a name unchanged
 CLOUD_ID = re.compile(r"[0-9]{4}-[0-9]{6}-([a-z0-9][a-z0-9-]{0,30})-[0-9a-f]{4}")
 CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
-DIRECTIVE = re.compile(r"^\s*(AFTER|OWNS|MODEL|PIPELINE):", re.M)
+DIRECTIVE = re.compile(r"^\s*(AFTER|OWNS|MODEL|PIPELINE)\s*:", re.M | re.I)
 OVER = ("done", "failed", "lost", "stopped")
 MAX_JOBS = 64
 POLL = 60
@@ -268,6 +268,7 @@ def submit(data, digest):
                                                     for job in data["jobs"]]}
         rows = write_rows(folder, state, data["jobs"])
         env = environment()
+        env["FCC_CLOUD_APPROVED_SHA"] = data["commit"]
         # Its dry run finds what would refuse the batch (not pushed, not signed in, OWNS of other sessions) while that costs no id.
         dry = subprocess.run(["bash", BIN / "fcc-worker", "swarm", "--strict-owns", "--plan", "-f", rows],
                              stdin=subprocess.DEVNULL, stdout=2, env=env, cwd=data["repo"])

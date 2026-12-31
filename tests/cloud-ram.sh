@@ -59,14 +59,18 @@ free_mb 2046; says 1 held-memory "exactly two floors"
 free_mb 2047; says 0 measured "more than two floors"; [[ $note == *" need_mb=2046 "* ]] || fail "floor: $note"
 
 fresh; running a 100 x; mkdir -p "$base/a"; echo yes > "$base/a/ready"
+echo 1048576 > "$cgroups/memory.peak"
 echo 10 > "$home/rss-a"
 watch_jobs; watch_jobs; watch_jobs; learn a 0; [[ -z ${peak[x]:-} ]] || fail "learned from a wrapper alone"
 # Learned from the whole tree of processes, by the highest use of each.
 fresh; running a 100 x 10; process 101 100 200 900; process 102 101 50 50; process 300 1 7000 7000
+echo 1048576 > "$cgroups/memory.peak"
 watch_jobs; watch_jobs; watch_jobs
 (( now[a] == 261 && top[a] == 961 )) || fail "tree: ${now[a]} ${top[a]}"
 mv "$proc/100" "$tmp/missing"; watch_jobs
 [[ -z ${now[a]:-} ]] || fail "credited stale RSS"
+key[new]=n; peak[n]=10 peak[x]=10; says 1 held-unknown "no current sample"
+unset 'peak[x]'
 mv "$tmp/missing" "$proc/100"
 echo 900 > "$home/rss-a"
 learn a 1; [[ -z ${peak[x]:-} ]] || fail "learned from a test that failed"
@@ -79,6 +83,9 @@ process 101 100 10 10; watch_jobs; watch_jobs; watch_jobs; learn a 0; [[ ${peak[
 echo 5400 > "$home/rss-a"
 watch_jobs; watch_jobs; watch_jobs; learn a 0; [[ ${peak[x]} == 5400 ]] || fail "missed a short-lived child"
 process 101 100 6000 6000; watch_jobs; learn a 1; [[ ${peak[x]} == 6061 ]] || fail "a big failed run was not kept: ${peak[x]}"
+echo $((8000 * 1048576)) > "$cgroups/memory.peak"
+echo 100 > "$home/rss-a"
+watch_jobs; learn a 0; [[ ${peak[x]} == 8001 ]] || fail "missed simultaneous children"
 
 # cgroup v2: each group above limits too, files read once count as free, `max` is no limit.
 fresh; key[new]=n; running a 100 x 3000; group=/s/t; mkdir -p "$cgroups$group"
@@ -141,7 +148,8 @@ home=$tmp/home own=x sent= count=0 last=0 start=0 beat=0
 mkdir -p "$base" "$tmp/proc"; echo "MemAvailable: $((3000 * 1024)) kB" > "$tmp/proc/meminfo"
 declare -A seen jobs
 . "$tmp/memory"
-proc=$tmp/proc cgroups=$tmp/none processors=4
+proc=$tmp/proc cgroups=$tmp/none processors=4 group=
+mkdir -p "$cgroups"; echo 1048576 > "$cgroups/memory.peak"
 git() {   # ls-remote: the machine, and the tests that are asked for
   [[ ! -e $tmp/over/4 ]] || return 0
   printf 'aa\trefs/heads/fcc-cloud/%s\n' "$host"

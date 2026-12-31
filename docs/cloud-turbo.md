@@ -34,6 +34,8 @@ The host limits concurrent tests to the lowest visible CPU count, whole
 CPU quota (minimum one) and configured cap. It can admit fewer under
 pressure. The scheduler samples available memory and cgroup usage instead
 of assuming 16 GB; unknown commands retain a 4500 MiB reserve when sharing.
+If a running job disappears from a process sample, admission waits. A smaller
+reservation requires a kernel aggregate peak, not just individual child peaks.
 A quota refusal (75) or missing result (96) is
 not a pass. Use `pool` inside a remote test for verified public dependency
 blobs only. Don't cache secrets or restored executable trees.
