@@ -505,16 +505,20 @@ def watch_live():
 
 wave = sys.argv[2] if len(sys.argv) == 3 and sys.argv[1] == "--frame" else ""
 report = sys.argv[2] if len(sys.argv) == 3 and sys.argv[1] == "--report" else ""
+# `fcc-worker main` asks: no workers are read, and the session is the command's, empty when there is none.
+main_mode = sys.argv[1:2] == ["--main"]
 status = {}
 try:
-    if report or sys.argv[1:] == ["--live"]:
+    if report or main_mode or sys.argv[1:] == ["--live"]:
         session = os.environ.get("FCC_SESSION_ID")
     else:
         status = json.load(sys.stdin)
         session = status.get("session_id")
 except (ValueError, AttributeError):
     session = None
-if not isinstance(session, str) or not session:
+if main_mode:
+    session = os.environ.get("FCC_SESSION_ID", "")
+elif not isinstance(session, str) or not session:
     sys.exit(0)
 
 
@@ -1628,7 +1632,7 @@ def unseen(exit_file):
 
 
 rows, found_workers = [], []
-if ROOT.is_dir():
+if ROOT.is_dir() and not main_mode:
     # Thousands of finished workers stay in the folder: skip them by name, before any other look at them.
     with os.scandir(ROOT) as found:
         names = sorted(e.name for e in found if os.environ.get("FCC_HUD_FORCE_ALIVE") or unseen(e.path + "/exit"))
@@ -1953,6 +1957,154 @@ def has_commit(folder, commit):
                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
 
 
+def health_records():
+    """(updatedAt, commit, status, kind, owner) of every well-formed main-health record, newest first, whatever its age."""
+    state = Path(os.getenv("XDG_STATE_HOME") or Path.home() / ".local/state")
+    found = []
+    for path in (state / "gitguardex/main-health").glob("*.json"):
+        with contextlib.suppress(OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
+            info = path.lstat()
+            if not re.fullmatch(r"[a-f0-9]{40}", path.stem) or not stat.S_ISREG(info.st_mode) or info.st_size > 4096:
+                continue
+            data = json.loads(path.read_text())
+            if data["base"] != path.stem or not number(data["updatedAt"] / 1000):
+                continue
+            found.append((data["updatedAt"], path.stem, data["status"], clean(data["kind"], 24), clean(data["owner"], 36)))
+    return sorted(found, reverse=True)
+
+
+def fresh(record):
+    return 0 <= time.time() - record[0] / 1000 < 7200
+
+
+def repo_fault(folder, records):
+    """The record of the fault that main of this repository has now, or None; raises when git cannot be asked."""
+    for record in records:
+        # A recheck is no fault: windows are not told. A main that is good again ends the faults before it.
+        if record[2] in ("AUTO_FIXING", "MAIN_BLOCKED", "READY") and fresh(record) and has_commit(folder, record[1]):
+            return None if record[2] == "READY" else record
+    return None
+
+
+# ---- who repairs a broken main: one claim per repository in $ROOT/.main ----
+def claim_path(store):
+    return ROOT / ".main" / hashlib.sha256(os.fsencode(store)).hexdigest()[:32]
+
+
+def read_claim(path):
+    got = read_end(path)
+    if not got:
+        return {}
+    return dict(line.partition("=")[::2] for line in got[0].decode("utf-8", "replace").split("\n") if "=" in line)
+
+
+def live_claim(path, folder, records, before=None):
+    """The claim in that file while it holds, else {}: it ends after 4 hours, when its window is closed, or when main was
+    good again since. `before` is the time of the current fault: repo_fault has ruled out a READY after it."""
+    claim = read_claim(path)
+    try:
+        at = float(claim["at"])
+        owner = claim["session"]
+    except (KeyError, ValueError):
+        return {}
+    if not owner or not 0 <= time.time() - at < 14400:
+        return {}
+    # No heartbeat file: nobody knows whether that window is open, so it is not taken for closed.
+    with contextlib.suppress(OSError, ValueError):
+        if time.time() - (ROOT / ".windows" / hashlib.sha256(owner.encode()).hexdigest()[:32]).stat().st_mtime >= 600:
+            return {}
+    for record in records:
+        if record[2] == "READY" and at < record[0] / 1000 <= time.time() + 60 and (before is None or record[0] < before):
+            with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):
+                if has_commit(folder, record[1]):
+                    return {}
+    return claim
+
+
+def window_label(folder):
+    """The worktree or repository of the window and the start of its session."""
+    here = Path(os.path.realpath(folder))
+    top = next((p for p in (here, *here.parents) if (p / ".git").exists()), here)
+    return f"{clean(top.name, 24)} {clean(session, 4)}"
+
+
+def repairer_of(commit, records):
+    """For the view of all sessions, which has no folder: the label of who repairs the repository that has the commit."""
+    for path in list((ROOT / ".main").glob("[0-9a-f]" * 32))[:32]:
+        with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):
+            repo = read_claim(path).get("repo")
+            if not repo or not os.path.isdir(repo):
+                continue
+            claim = live_claim(path, repo, records)  # first: an ended claim costs no git
+            if claim and has_commit(repo, commit):
+                return clean(claim.get("label", ""), 30)
+    return ""
+
+
+def kind_word(kind):
+    return {"tests": L("tesztek", "tests"), "typecheck": L("típusellenőrzés", "typecheck")}.get(kind, kind)
+
+
+def main_command(verb, force):
+    """`fcc-worker main [take|drop]`: here, so that the command and the status line go by the same rules."""
+    def say(text, code=0):
+        print(text if code != 2 else "fcc-worker: " + text, file=sys.stderr if code == 2 else sys.stdout)
+        return code
+
+    folder = os.getcwd()
+    store = git_store(folder)
+    if not store:
+        return say(L("ez a mappa nem git-tároló", "this folder is no git repository"), 2)
+    path, records = claim_path(store), health_records()
+    try:
+        fault = repo_fault(folder, records)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return say(L("a git nem válaszol", "git does not answer"), 2)
+    none = L("a main most nem hibás ebben a tárolóban", "main of this repository has no fault now")
+    held = live_claim(path, folder, records, fault[0] if fault else None)
+    who = clean(held.get("label", ""), 30)
+    if not verb:
+        if not fault:
+            return say(none, 1)
+        head = (L("🔧 a main javítása folyik", "🔧 main is being repaired") if fault[2] == "AUTO_FIXING"
+                else L("⚠ a main hibás", "⚠ main is broken"))
+        print(" · ".join(part for part in (head, kind_word(fault[3]), fault[1][:8], fault[4]) if part))
+        if not held:
+            return say(L("senki nem javítja · fcc-worker main take", "nobody is repairing it · fcc-worker main take"))
+        mine = L(" (ez az ablak)", " (this window)") if held["session"] == session else ""
+        return say(L(f"javítja: {who}{mine}", f"repairing: {who}{mine}"))
+    # The session is one line of the record.
+    if not session.isprintable():
+        return say(L("érvénytelen munkamenet", "invalid session ID"), 2)
+    # A window may give its own claim back when the record of the fault is gone.
+    if verb == "take" and not fault or verb == "drop" and not fault and read_claim(path).get("session") != session:
+        return say(none, 1)
+    import fcntl
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with open(path.parent / ".lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        held = live_claim(path, folder, records, fault[0] if fault else None)
+        who = clean(held.get("label", ""), 30)
+        theirs = held and held["session"] != session
+        if verb == "drop":
+            if read_claim(path).get("session") == session:
+                path.unlink(missing_ok=True)
+                return say(L("visszaadtad: a main javítása nem a tiéd", "given back: repairing main is no longer yours"))
+            if theirs:
+                return say(L(f"nem a tiéd, {who} javítja", f"not yours, {who} is repairing it"), 2)
+            return say(L("senki nem javítja, nincs mit visszaadni", "nobody is repairing it, nothing to give back"), 1)
+        if theirs and not force:
+            return say(L(f"már javítja: {who}; --force így is átveszi", f"{who} is already repairing it; --force takes it all the same"), 2)
+        label = window_label(folder)
+        # The time is not rounded: one ahead of the clock would not count.
+        fields = {"session": session, "at": str(time.time()), "commit": fault[1], "label": label,
+                  "repo": store if store.isprintable() else ""}
+        temp = path.with_name(f".{path.name}.{os.getpid()}")
+        temp.write_text("".join(f"{k}={v}\n" for k, v in fields.items()), "utf-8", "replace")
+        os.replace(temp, path)
+    return say(L(f"a main javítása a tiéd: {label}", f"repairing main is yours: {label}"))
+
+
 def main_health():
     """Local status only: on windows of the repository concerned and in `fcc-worker top`. Never count incidents as workers or shift their click targets."""
     every, folder = os.environ.get("FCC_HUD_ALL"), ""
@@ -1963,36 +2115,44 @@ def main_health():
         # An empty folder would make git look at its own.
         if wave or not isinstance(folder, str) or not folder:
             return ""
-    state = Path(os.getenv("XDG_STATE_HOME") or Path.home() / ".local/state")
-    found = []
-    for path in (state / "gitguardex/main-health").glob("*.json"):
-        with contextlib.suppress(OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
-            info = path.lstat()
-            if not re.fullmatch(r"[a-f0-9]{40}", path.stem) or not stat.S_ISREG(info.st_mode) or info.st_size > 4096:
-                continue
-            data = json.loads(path.read_text())
-            if data["base"] != path.stem or not 0 <= time.time() - data["updatedAt"] / 1000 < 7200:
-                continue
-            # A recheck is no fault: windows are not told. A main that is good again ends the faults before it.
-            if data["status"] in ("AUTO_FIXING", "MAIN_BLOCKED", "RECHECK" if every else "READY"):
-                found.append((data["updatedAt"], path.stem, data["status"], clean(data["kind"], 24), clean(data["owner"], 36)))
-    for _, base, phase, kind, owner in sorted(found, reverse=True):
-        if every:
-            return " · ".join([phase, base[:8], kind, owner])
-        try:
-            if not has_commit(folder, base):
-                continue
-        except (OSError, ValueError, subprocess.SubprocessError):
-            break  # git is missing or stuck: asking again for the next record would only stall the line
-        if phase == "READY":
-            break
-        head = (L("🔧 a main javítása folyik", "🔧 main is being repaired") if phase == "AUTO_FIXING"
-                else L("⚠ a main hibás", "⚠ main is broken"))
-        kind = {"tests": L("tesztek", "tests"), "typecheck": L("típusellenőrzés", "typecheck")}.get(kind, kind)
-        columns = os.environ.get("COLUMNS", "")
-        width = max(30, int(columns) - 4) if re.fullmatch(r"[0-9]{1,5}", columns) else 100
-        return fit_cells(" · ".join(part for part in (head, kind, base[:8], owner) if part), width)
-    return ""
+    records = health_records()
+    columns = os.environ.get("COLUMNS", "")
+    width = max(30, int(columns) - 4) if re.fullmatch(r"[0-9]{1,5}", columns) else 100
+    if every:
+        for record in records:
+            if record[2] in ("AUTO_FIXING", "MAIN_BLOCKED", "RECHECK") and fresh(record):
+                _, base, phase, kind, owner = record
+                line = " · ".join([phase, base[:8], kind, owner])
+                who = "" if phase == "AUTO_FIXING" else repairer_of(base, records)
+                return fit_cells(line + L(f" · 🔧 javítja: {who}", f" · 🔧 repairing: {who}"), width) if who else line
+        return ""
+    try:
+        fault = repo_fault(folder, records)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return ""  # git is missing or stuck: the line goes on without it
+    if not fault:
+        return ""
+    at, base, phase, kind, owner = fault
+    kind = kind_word(kind)
+    held = {}
+    if phase != "AUTO_FIXING":
+        with contextlib.suppress(OSError, ValueError):
+            store = git_store(folder)
+            held = live_claim(claim_path(store), folder, records, at) if store else {}
+    head = (L("🔧 a main javítása folyik", "🔧 main is being repaired") if phase == "AUTO_FIXING"
+            else L("⚠ a main hibás", "⚠ main is broken"))
+    if held and held["session"] == session:
+        head = L("🔧 te javítod a main hibáját", "🔧 you are repairing main")
+    elif held:
+        head = L("🔧 javítja: ", "🔧 repairing: ")
+        name, _, tail = clean(held.get("label", ""), 30).rpartition(" ")
+        # A long folder name gives way, so that the kind and the commit stay.
+        room = width - cells(" · ".join(part for part in (head, kind, base[:8]) if part)) - cells(tail) - 1 - bool(owner)
+        head += fit_cells(name, max(2, room)) + " " + tail
+    line = " · ".join(part for part in (head, kind, base[:8], owner) if part)
+    if phase != "AUTO_FIXING" and not held and cells(line + " · fcc-worker main take") <= width:
+        line += " · fcc-worker main take"
+    return fit_cells(line, width)
 
 
 def git_store(folder):
@@ -2044,6 +2204,13 @@ def left_jobs():
     said = L(f"{count} munka gazdája bezárt", f"{count} job{'s' if count > 1 else ''} whose window closed")
     return paint(fit_cells(said + " · fcc-worker adopt --here", width), "2")
 
+
+if main_mode:
+    try:
+        sys.exit(main_command("" if sys.argv[2] == "show" else sys.argv[2], sys.argv[3:] == ["--force"]))
+    except OSError as error:  # not exit 1: that means there is no fault
+        print(f"fcc-worker: {clean(error, 200)}", file=sys.stderr)
+        sys.exit(2)
 
 incident = main_health()
 if wave:

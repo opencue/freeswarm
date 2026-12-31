@@ -81,6 +81,8 @@
 #   fcc-worker adopt ID|NAME [--force]  # this window becomes the owner of a cloud or server job that nobody owns or whose window is
 #                                # closed; --force: also of one whose window is open or unknown. Workers of this machine stay where they are
 #   fcc-worker adopt [--here]    # all such jobs of this repository that are not over; without --here they are only listed
+#   fcc-worker main              # the fault main of this repository has now, and which window repairs it (exit 1: no fault)
+#   fcc-worker main take|drop    # this window becomes the repairer, or gives it back; --force: take it from an open or unknown window
 #   fcc-worker msg TARGET "text"  # send a message to a running worker, here or in the cloud. TARGET: an id, the name of a
 #                                # running worker of this session, or `all` running workers of this machine
 #   fcc-worker msg --swarm WORD "text"  # to every running worker that is called WORD or WORD-…
@@ -3301,6 +3303,16 @@ cmd_takeover() {
 }
 
 adoptable() { case $(server_get "$1" state) in queued|running|checking|lost) return 0 ;; *) return 1 ;; esac; }  # by its record; _own decides
+
+cmd_main() {  # [take [--force] | drop]; the rules are in the HUD, which shows the same
+  local scope
+  case "$*" in ""|take|"take --force"|drop) ;; *) die "usage: fcc-worker main [take [--force] | drop]" ;; esac
+  scope=$(session_id) || return 2
+  [[ -z $* || -n $scope ]] || die "$(t "nincs munkamenet: csak egy Claude- vagy Codex-ablak javíthatja a maint" "no session: only a window of Claude or Codex can take on main")"
+  (( $# )) || set -- show
+  FCC_SESSION_ID=$scope FCC_WORKER_DIR=$ROOT FCC_LANG=$(ui_lang) "$HELPERS/claude-fcc-hud" --main "$@"
+}
+
 # The calling window becomes the owner of jobs in the cloud or on the server. Not of workers of this machine: their session also stands
 # in the launch record that valid_policy compares, and the queue counts by it while they run.
 cmd_adopt() {  # [ID|NAME [--force] | --here]
@@ -3583,6 +3595,7 @@ cmd_help() {  # short cheatsheet; the long version is the comment at the top of 
   help_row 'usage-cloud' "$(t "a mai felhős feladatok tokenjei modellenként" "tokens of today's cloud jobs, by model")"
   help_row 'takeover <id|all>' "$(t "futó ingyenes workert most átad Claude-nak" "hand a running free worker to Claude now")"
   help_row 'adopt [<id|name>|--here]' "$(t "gazdátlan vagy bezárt ablakhoz tartozó munkák átvétele ebbe az ablakba" "take over jobs of nobody or of a closed window")"
+  help_row 'main [take|drop]' "$(t "a main hibája: melyik ablak javítja; take: ez, drop: visszaadás" "a broken main: which window repairs it; take: this one, drop: give it back")"
   help_row 'stop <id|all>' "$(t "leállítás, Claude-átvétel nélkül" "stop without takeover")"
   help_row 'retry <id> [-m claude|MODEL]' "$(t "egy befejezett worker feladatának újrafuttatása" "re-run a finished worker's task")"
   help_row 'accounts' "$(t "authmux-fiókok és a megmaradt keretük" "authmux accounts and the usage they have left")"
@@ -4402,6 +4415,7 @@ case "${1:-}" in
   stop) shift; cmd_stop "$@" ;;
   takeover) shift; cmd_takeover "$@" ;;
   adopt) shift; cmd_adopt "$@" ;;
+  main) shift; cmd_main "$@" ;;
   msg) shift; cmd_msg "$@" ;;
   gather) shift; exec bash "$HELPERS/fcc-gather" "$@" ;;
   fix) shift; exec bash "$HELPERS/fcc-cloud" fix "$@" ;;
