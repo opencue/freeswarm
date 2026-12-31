@@ -50,14 +50,14 @@ git add tracked
 echo changed > tracked
 echo new > 'new file'
 echo private > ignored
-git config filter.probe.clean 'touch "$HOME/filter"; cat'
+git config filter.probe.clean 'echo "$PWD: $(ps -o args= $PPID)" >> "$HOME/filter"; cat'
 # A submodule's own config is the worker's to write: its filter must not run outside the sandbox.
 git init -q mod
 echo a > mod/a
 git -C mod add a
 git -C mod -c user.name=test -c user.email=t@t commit -qm mod
 echo '* filter=probe' > mod/.gitattributes
-git -C mod config filter.probe.clean 'touch "$HOME/filter"; cat'
+git -C mod config filter.probe.clean 'echo "$PWD: $(ps -o args= $PPID)" >> "$HOME/filter"; cat'
 echo b > mod/a
 head=$(git rev-parse HEAD)
 index=$(git rev-parse --git-path index)
@@ -144,7 +144,7 @@ attempt() {
   [[ -z $(git --git-dir="$tmp/origin" for-each-ref refs/heads/fcc-cloud/door-\*) ]] || fail "branch left behind"
 }
 attempt write claude Write write
-[[ $(wc -l < "$tmp/calls") == 10 && ! -e LOCAL && ! -e $tmp/filter ]] || fail "unsafe command or filter"
+[[ $(wc -l < "$tmp/calls") == 10 && ! -e LOCAL && ! -e $tmp/filter ]] || fail "unsafe command or filter: $(wc -l < "$tmp/calls") calls, $(cat "$tmp/filter" 2>/dev/null)"
 [[ $(git rev-parse HEAD) == "$head" && $(<tracked) == changed && $(<"new file") == new && $(<ignored) == private ]] || fail "worktree changed"
 cmp "$index" "$tmp/index"
 echo "ok: snapshot, exit codes, binary output, concurrent calls, secrets and stall credit"
