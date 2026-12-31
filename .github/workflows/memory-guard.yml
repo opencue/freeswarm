@@ -1,0 +1,24 @@
+name: Memory guard
+on:
+  pull_request:
+    paths:
+      - bin/fcc-worker
+      - bin/fcc_ram.py
+      - bin/claude-fcc-hud
+      - tests/adaptive-memory.sh
+      - tests/memory-gate.sh
+      - tests/live-hud.sh
+      - .github/workflows/memory-guard.yml
+permissions:
+  contents: read
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash tests/adaptive-memory.sh
+      - run: bash tests/memory-gate.sh
+      - run: bash tests/live-hud.sh

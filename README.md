@@ -500,6 +500,18 @@ design review or repair that gets no memory is skipped and the finished work sta
 workers are never affected. `status` and the HUD say a `no-memory` worker was held back for lack of
 memory: nothing failed, and it can be retried.
 
+**Adaptive RAM guard (Linux, opt in):** create an empty `$FCC_HOME/adaptive-memory`
+(default `touch ~/.fcc/adaptive-memory`); remove the marker to restore the normal gate.
+All local FCC windows sharing that home recheck memory under one lock before launch.
+Each start books 1 GiB for 20 seconds to cover startup lag. After bookings, keep
+at least 6 GiB (or a higher `FCC_MIN_FREE_MB`); zero still disables the gate.
+Below 4 GiB the guard reports critical. From 6–8 GiB starts are at least 20 s
+apart, from 8–12 GiB 5 s apart, above that no delay. Linux memory PSI full
+avg10 ≥2% also spaces starts by 20 s; ≥5% pauses them. New work waits or uses
+an already permitted remote route, never an automatic paid upgrade.
+The live HUD and `fcc-worker status` show headroom and bookings. Status flags
+possible surviving children of lost workers without killing them.
+
 ## How routing works
 
 ```mermaid

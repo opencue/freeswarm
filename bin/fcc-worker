@@ -2335,20 +2335,34 @@ host_busy() {
 # Polling never writes the stamp; only mem_start does, at a real start.
 MEM_START_GAP=20
 MEM_SINCE="" MEM_WAITED=""
+adaptive_ram() { [[ -n ${FCC_HOME:-} && -f $FCC_HOME/adaptive-memory ]]; }
+ram_guard() {
+  local min=${FCC_MIN_FREE_MB:-3072}
+  [[ $min =~ ^[0-9]{1,9}$ ]] || min=3072
+  (( 10#$min )) || return 0
+  python3 -I "$HELPERS/fcc_ram.py" "$FCC_HOME" "$1" "$min" "${2:-0}" ||
+    echo 'low memory: guard unavailable'
+}
 mem_step() {
   local w=$1 min=${FCC_MIN_FREE_MB:-3072} max=${FCC_LOAD_WAIT_MAX:-600} stamp=$ROOT/.mem-start
   local free now why last=""
   [[ $min =~ ^[0-9]{1,9}$ ]] || min=3072
   [[ $max =~ ^[0-9]{1,9}$ ]] || max=600
   (( 10#$min )) || return 0
-  free=$(awk '/^MemAvailable:/ {print int($2 / 1024)}' "${FCC_PROC_MEMINFO:-/proc/meminfo}" 2>/dev/null) || free=""
   now=$(date +%s)
-  [[ ! -f $stamp || ! -r $stamp ]] || last=$(<"$stamp")
-  if [[ -n $free ]] && (( free < 10#$min )); then
-    why="low memory: $free MiB free, needs $min"
-  elif [[ $last =~ ^[0-9]+$ ]] && (( now - last < MEM_START_GAP )); then
-    why="low memory: waiting workers start one at a time"
+  why=""
+  if adaptive_ram; then
+    why=$(ram_guard check)
   else
+    free=$(awk '/^MemAvailable:/ {print int($2 / 1024)}' "${FCC_PROC_MEMINFO:-/proc/meminfo}" 2>/dev/null) || free=""
+    [[ ! -f $stamp || ! -r $stamp ]] || last=$(<"$stamp")
+    if [[ -n $free ]] && (( free < 10#$min )); then
+      why="low memory: $free MiB free, needs $min"
+    elif [[ $last =~ ^[0-9]+$ ]] && (( now - last < MEM_START_GAP )); then
+      why="low memory: waiting workers start one at a time"
+    fi
+  fi
+  if [[ -z $why ]]; then
     [[ $(meta_get "$w" waiting_reason) != "low memory"* ]] || meta_set "$w" waiting_reason "" 2>/dev/null || true
     return 0
   fi
@@ -2367,6 +2381,10 @@ mem_step() {
 # Look and stamp under one lock, or two waiters both see an old stamp. A stamp file that cannot
 # be opened or written costs the spacing only, never the start.
 mem_start() {
+  if adaptive_ram; then
+    [[ -z $(ram_guard start) ]]
+    return
+  fi
   [[ -n $MEM_WAITED ]] || return 0
   (
     stamp=$ROOT/.mem-start last=""
@@ -2774,6 +2792,10 @@ server_result() {  # ID
 
 # KIND any: memory here for one more Claude? $1 = how many this swarm already starts (they do not show in the numbers yet).
 room_here() {
+  if adaptive_ram; then
+    [[ -z $(ram_guard check "$1") ]]
+    return
+  fi
   local min=${FCC_MIN_FREE_MB:-3072} free
   [[ $min =~ ^[0-9]{1,9}$ ]] || min=3072
   (( 10#$min )) || return 0
@@ -2788,6 +2810,11 @@ task_head() {
 
 cmd_status() {
   local any=0 st w line f why ask
+  if adaptive_ram; then
+    local summary
+    summary=$(ram_guard status)
+    [[ -z $summary ]] || printf 'RAM: %s\n' "$summary"
+  fi
   server_ask
   for w in "$ROOT"/*/; do
     [ -d "$w" ] || continue; any=1
@@ -2797,12 +2824,19 @@ cmd_status() {
       [ ! -e "$w/$f" ] || [ "$w/status-line" -nt "$w/$f" ] || { f=stale; break; }
     done
     # Builtins only. Without the final newline the line is still being written.
-    if [ "$f" != stale ] && IFS= read -r line 2>/dev/null <"$w/status-line" && [ -n "$line" ] && [[ ! $line =~ \[[a-z\ ]+\ rules\] ]]; then
+    if [ "$f" != stale ] && IFS= read -r line 2>/dev/null <"$w/status-line" && [ -n "$line" ] && [[ ! $line =~ \[[a-z\ ]+\ rules\] ]] && [[ -f $w/exit || ! -s $w/child ]]; then
       printf '%s\n' "$line"
       continue
     fi
     st=$(state_of "$w")
     is_queued "$w" && st=queued
+    if [[ $st == lost && -s $w/child ]]; then
+      local child
+      child=$(<"$w/child")
+      if [[ $child =~ ^[1-9][0-9]{0,8}$ ]] && { kill -0 "$child" 2>/dev/null || kill -0 -- "-$child" 2>/dev/null; }; then
+        st="lost (possible orphan PID/PGID $child)"
+      fi
+    fi
     why=""
     [[ $st != queued && $st != no-memory ]] || why=$(meta_get "$w" waiting_reason)
     if [[ $why == "low memory"* ]]; then

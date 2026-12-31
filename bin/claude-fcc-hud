@@ -144,6 +144,21 @@ def worker_view(card, mode, entries, width, height, offset, message):
     return lines, offset, hits, min(12, max(4, len(body)+3))
 
 
+def ram_summary():
+    if not (FCC_HOME / "adaptive-memory").is_file():
+        return ""
+    raw = os.getenv("FCC_MIN_FREE_MB", "")
+    minimum = int(raw) if re.fullmatch(r"[0-9]{1,9}", raw) else 3072
+    if not minimum:
+        return ""
+    try:
+        import runpy
+        guard = runpy.run_path(str(Path(__file__).resolve().with_name("fcc_ram.py")))
+        return guard["budget"](FCC_HOME, "status", minimum)
+    except (OSError, ValueError, ImportError):
+        return L("nem elérhető", "unavailable")
+
+
 def capacity_line(counts, quota, previous_cpu):
     """Local counters only. A missing measurement is not a zero balance."""
     parts = []
@@ -152,11 +167,15 @@ def capacity_line(counts, quota, previous_cpu):
         remaining = f"{left}%" if type(left) is int and 0 <= left <= 100 else "—"
         parts.append(f"{name} {counts.get(name, 0)} ({remaining})")
     parts += [f"FCC {counts.get('FCC', 0)}", L("vár", "waiting") + f" {counts.get('queued', 0)}"]
+    guard = ram_summary()
+    if guard:
+        parts.insert(0, f"RAM {guard} · ☁ {counts.get('cloud', 0)}")
     cpu = None
     try:
         mem = dict(re.findall(r"^(MemTotal|MemAvailable):\s+(\d+)", Path("/proc/meminfo").read_text(), re.M))
         total, available = int(mem["MemTotal"]), int(mem["MemAvailable"])
-        parts.append(f"RAM {(total-available)/1048576:.1f}/{total/1048576:.1f} GiB")
+        if not guard:
+            parts.append(f"RAM {(total-available)/1048576:.1f}/{total/1048576:.1f} GiB")
         with open("/proc/stat") as stats:
             ticks = list(map(int, stats.readline().split()[1:9]))
         cpu = sum(ticks), sum(ticks[3:5])
@@ -208,7 +227,7 @@ def watch_live():
     snapshot = []
     notified = None
     offset = first = 0
-    quota, refresh_at, previous_cpu = {}, 0, None
+    quota, refresh_at, previous_cpu, cloud_count = {}, 0, None, 0
     try:
         while True:
             try:
@@ -238,8 +257,10 @@ def watch_live():
             # Check before scanning workers: a live launcher may still submit
             # one last worker while the frame is being collected.
             settled = all(outcomes.get(batch) or launcher_gone(batch) for batch in batches)
+            sample_cloud = not compact and not mode and time.monotonic() >= refresh_at and (FCC_HOME / "adaptive-memory").is_file()
             frame = subprocess.run([__file__, "--frame", wave], input=json.dumps({"session_id": scope}),
                                    capture_output=True, text=True, env={**os.environ, "COLUMNS": str(width),
+                                                                      "FCC_HUD_SAMPLE_CLOUD": "1" if sample_cloud else "",
                                                                       "FCC_HUD_TYPICAL": str(typical),
                                                                       "FCC_HUD_FOCUS": selected or ""})
             if frame.returncode:
@@ -325,7 +346,9 @@ def watch_live():
                         quota = json.loads(raw)
                     except (OSError, ValueError, subprocess.SubprocessError):
                         quota = {}
-                footer, previous_cpu = capacity_line(data.get("counts", {}), quota, previous_cpu)
+                counts = data.get("counts", {})
+                cloud_count = counts.get("cloud", cloud_count)
+                footer, previous_cpu = capacity_line({**counts, "cloud": cloud_count}, quota, previous_cpu)
             target = min(12, max(2, room+height-8), detail_height if mode else 1 if compact else max(2, len(lines) + bool(footer)))
             if not zoom and (x, cols, y+room+1) == (left, width, top) and height != target:
                 subprocess.run(["tmux", "resize-pane", "-t", leader, "-y", str(max(1, room+height-target))],
@@ -2074,6 +2097,9 @@ if wave:
     if answer_hint:
         lines.append(paint(fit_cells(answer_hint, width), "33"))
     counts = {}
+    if os.getenv("FCC_HUD_SAMPLE_CLOUD"):
+        counts["cloud"] = sum(1 for source in (server_rows(), test_rows()) for row in source
+                              if row[-1]["cloud"] and not row[-1]["waits"] and row[-1]["done"] is None)
     for row in running:
         provider = "queued" if row[-1]["queued"] else row[-1]["provider"]
         counts[provider] = counts.get(provider, 0) + 1
