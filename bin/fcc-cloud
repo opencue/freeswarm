@@ -1154,7 +1154,7 @@ watch_jobs() {  # what the running tests use, and whether the kernel had to kill
         while (!(q in root) && (q in up) && d++ < 500) q = up[q]
         if (q in root) { a[q] += rss[p]; b[q] += high[p]; if (p != q && rss[p]) child[q]++ }
       }
-      for (q in root) if (b[q]) printf "%d %d %d %d\n", q, a[q] / 1024 + 1, b[q] / 1024 + 1, child[q]
+      for (q in root) if ((q in up) && rss[q] && b[q]) printf "%d %d %d %d\n", q, a[q] / 1024 + 1, b[q] / 1024 + 1, child[q]
     }')
 }
 learn() {  # TEST 0|1: it is over, and passed (0)
