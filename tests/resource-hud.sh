@@ -46,6 +46,7 @@ out=$(frame)
 [[ $(row psi) == *'waiting for memory'* ]]
 
 touch "$FCC_HOME/adaptive-memory"
+printf '{"big":["4242","bad",%s]}\n' "$(date +%s)" > "$FCC_WORKER_DIR/.hud-rss"
 out=$(frame)
 [[ $(row big) == *512MiB* ]]
 [[ $(row unknown) != *MiB* && $(row nochild) != *MiB* && $(row done-one) != *MiB* && $(row disk) != *MiB* ]]
