@@ -229,8 +229,10 @@ def main():
         if state["status"] not in ("ready", "publishing") or state["repo"] != repo or state["session"] != SESSION:
             raise ValueError("mission is not ready in this repository and session")
         ids = [item["id"] for item in state["jobs"].values()]
+        branch = "swarm/"+ids[0].replace(".", "-")
         def consumed():
-            return any((SNAPSHOTS/token/"gathered").exists() for token in ids)
+            return (any((SNAPSHOTS/token/"gathered").exists() for token in ids) or
+                    subprocess.run(["git", "show-ref", "--verify", "--quiet", "refs/heads/"+branch]).returncode != 1)
 
         if consumed():
             state["status"] = "recovery"
