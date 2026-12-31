@@ -44,6 +44,18 @@ active() {  # ID
 }
 # The window that started something, for the HUD. Without one (a timer, a plain terminal) it is empty: only `fcc-worker top` shows it then.
 owner() { local o=${FCC_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-${CODEX_THREAD_ID:-}}}; printf '%s' "${o//[[:cntrl:]]/}"; }
+# Who started what has no owner: FCC_SOURCE, else the systemd unit it runs in, else a terminal.
+unit_of() { tr / '\n' | grep '\.service$' | grep -vE '^user@[0-9]+\.service$' | tail -n 1 | sed 's/\.service$//'; }  # < /proc/PID/cgroup
+source_of() {
+  local LC_ALL=C.UTF-8 s   # a timer often has no language: a cut must not split a letter
+  for s in "${FCC_SOURCE:-}" "$(unit_of 2>/dev/null < /proc/self/cgroup)" terminal; do
+    s=$(printf '%s' "$s" | iconv -c -f UTF-8 -t UTF-8 2>/dev/null | tr -s '\000-\037\177' ' '); s=${s//[[:cntrl:]]/}
+    read -r s <<< "$s"; [[ -z $s ]] || break
+  done
+  printf '%s' "${s:0:60}"
+}
+cmd__source() { source_of; }
+source_line() { [[ -n $(owner) ]] || printf 'source=%s\n' "$(source_of)"; }  # for a record; nothing when a window owns it
 shown() { printf '%s' "${1:0:300}" | LC_ALL=C tr -s '\000-\037\177' ' '; }  # COMMAND, as one line
 # A test without a place ends with 75 and its caller tries again: the HUD shows it as waiting meanwhile.
 waits() {  # 0|1 COMMAND
@@ -51,7 +63,7 @@ waits() {  # 0|1 COMMAND
   (( $1 )) || { rm -f -- "$f"; return 0; }
   mkdir -p "$ROOT/.waits" && find "$ROOT/.waits" -type f -mmin +5 -delete
   since=$(sed -n 's/^started=//p' "$f" 2>/dev/null)
-  printf 'owner=%s\nstarted=%s\ncmd=%s\n' "$(owner)" "${since:-$(date +%s)}" "$(shown "$2")" > "$f.$$" && mv -f "$f.$$" "$f" || true
+  { printf 'owner=%s\nstarted=%s\ncmd=%s\n' "$(owner)" "${since:-$(date +%s)}" "$(shown "$2")"; source_line; } > "$f.$$" && mv -f "$f.$$" "$f" || true
 }
 known() { [[ ${1:-} =~ $ID && -f $ROOT/$1/job ]] || die "unknown job: ${1:-}"; }
 # Sets `as`, the start of a claude command on the account the job was queued with. The window that wakes the line may be on
@@ -840,9 +852,45 @@ cmd_swarm() {
 # The record by which the HUD and `fcc-worker status` know a job, also when nobody went through fcc-worker (which writes its own over it).
 on_hud() {  # ID
   local list; list=$(dirname "$ROOT")/.server
-  mkdir -p "$list" && printf 'script=%s\ndir=%s\nname=%s\nsession=%s\nmodel=%s\naccess=%s\nstate=queued\nsince=%s\n' "$(realpath "$0")" "$PWD" \
-    "$(get "$1" name)" "$(owner)" "$(get "$1" model)" "$(get "$1" access)" "$(date +%s)" > "$list/$1" || true
+  mkdir -p "$list" && { printf 'script=%s\ndir=%s\nname=%s\nsession=%s\nmodel=%s\naccess=%s\nstate=queued\nsince=%s\n' "$(realpath "$0")" "$PWD" \
+    "$(get "$1" name)" "$(owner)" "$(get "$1" model)" "$(get "$1" access)" "$(date +%s)"; source_line; } > "$list/$1" || true
 }
+
+# Makes the calling window the owner of a job. Whether it may and the write are one step under the lock, so of two windows one wins.
+# WHEN: nobody (only a job without an owner), closed (or one whose window is closed), open (the same, but only a job that is not over),
+# look (like open, but writes nothing), force (anybody's). With QUEUED the job is put back in the line too, whoever keeps it,
+# and `asked` names the window that did so when the job is another's: its HUD shows the job as well. Nothing else goes by `asked`.
+# 0 taken, 1 not written, 2 no session, 3 mine already, 4 of an open window, 5 of a window nobody knows about, 6 over, 7 no record
+own() {  # ID WHEN [queued]
+  local list; list=$(dirname "$ROOT")/.server
+  (
+    flock 8 && [[ $1 =~ $ID && -f $list/$1 ]] || exit 7
+    me=$(owner) was=$(sed -n 's/^session=//p' "$list/$1" | tail -n 1) rc=0
+    beat() { printf '%s/../.windows/%s' "$list" "$(printf %s "$1" | sha256sum | cut -c1-32)"; }   # touched by the HUD of that window
+    if [[ $2 == open || $2 == look ]]; then
+      state=$(cat "$ROOT/$1/state" 2>/dev/null)   # the launcher may know the end before the record does
+      [[ ${state:-$(sed -n 's/^state=//p' "$list/$1" | tail -n 1)} =~ ^(queued|running|checking|lost)$ ]] || rc=6
+    fi
+    if (( rc )); then :
+    elif [[ -z $me ]]; then rc=2
+    elif [[ $was == "$me" ]]; then rc=3
+    elif [[ -n $was && $2 != force ]]; then
+      if ! seen=$(stat -c %Y "$(beat "$was")" 2>/dev/null); then rc=5
+      elif [[ $2 == nobody ]] || (( $(date +%s) - seen < 600 )); then rc=4; fi
+    fi
+    [[ $2 != look ]] && { (( ! rc )) || [[ -n ${3:-} ]]; } || exit "$rc"
+    (( rc )) || was=$me
+    drop="session${3:+|state|since|ahead|seen}" asked=""
+    if [[ -n ${3:-} && $rc == [45] ]]; then asked=$me drop+='|asked'
+    elif [[ -n $me && $was == "$me" ]] && { [[ -n ${3:-} ]] || [[ $(sed -n 's/^asked=//p' "$list/$1" | tail -n 1) == "$me" ]]; }; then drop+='|asked'; fi
+    { sed -E "/^($drop)=/d" "$list/$1" && printf 'session=%s\n' "$was" && { [[ -z $asked ]] || printf 'asked=%s\n' "$asked"; } &&
+      { [[ -z ${3:-} ]] || printf 'state=queued\nsince=%s\n' "$(date +%s)"; }; } > "$list/.put" && mv -f "$list/.put" "$list/$1" || exit 1
+    # A window that takes a job is open, however long ago its HUD was drawn. No new file: without a HUD it would soon count as closed.
+    (( rc )) || touch -c "$(beat "$me")" 2>/dev/null
+    exit "$rc"
+  ) 8>> "$list/.write"
+}
+cmd__own() { own "$1" "$2"; }
 
 # ── A test for a caller who waits ───────────────────────────────────────────────────────────────
 # Its result must not depend on what a model writes: a script runs the command and pushes the exit code, the commit and the
@@ -1224,7 +1272,7 @@ take_test() (  # attempt → test host new
   mkdir "$ROOT/$id" &&
     printf 'kind=test\nname=test\ncaller=%s\nsince=%s\nurl=%s\nstore=%s\nbase=%s\ntime=%s\nstarted=%s\nhost=%s\n' \
       "$$" "$(since "$$")" "$url" "$store" "$sha" "$secs" "$(date +%s)" "$host" > "$ROOT/$id/job" || exit 96
-  printf 'owner=%s\ncmd=%s\n' "$(owner)" "$(shown "$2")" >> "$ROOT/$id/job"
+  { printf 'owner=%s\ncmd=%s\n' "$(owner)" "$(shown "$2")"; source_line; } >> "$ROOT/$id/job"
   find "$ROOT" -maxdepth 1 \( -name '.tests-20*' -o -name '.tokens-20*' \) -mtime +30 -delete
   [[ ! -d $ROOT/.plan ]] || find "$ROOT/.plan" -name '.seen-*' -mtime +8 -delete
   echo "$id $host $new"
@@ -1523,11 +1571,8 @@ cmd_fix() {  # ID [--again] [--log] < findings
     mv -f "$new" "$dir/findings" && { if (( never )); then printf 'reason=\nqueued_at=%s\nstarted=%s\n' "$(date +%s)" "$(date +%s)" >> "$dir/job"; else requeue "$id" "$tip" fix; fi; } && touch "$dir/queued" || die "the job could not be opened again in $dir" 1
     rm -f "$dir/gathered" "$dir/state" "$dir/tries"
     if [[ -f $list/$id ]]; then
-      ( flock 8
-        # A job that no window started belongs to the one that sends it back to work: its HUD shows it from now on.
-        { sed -E '/^(state|since|ahead|seen)=|^session=$/d' "$list/$id"; grep -q '^session=.' "$list/$id" || printf 'session=%s\n' "$(owner)"
-          printf 'state=queued\nsince=%s\n' "$(date +%s)"; } > "$list/.put" && mv -f "$list/.put" "$list/$id"
-      ) 8>> "$list/.write"
+      # A job that no window started belongs to the one that sends it back to work: its HUD shows it from now on. Another window's stays there, and is on both.
+      own "$id" nobody queued || (( $? != 1 ))
     else on_hud "$id"; fi
   ) 4>> "$list/.asking" 5>> "$ROOT/.gather.lock" 6>> "$dir/.loop" || { rc=$?; rm -f "$new"; exit "$rc"; }
   wake
@@ -1654,7 +1699,7 @@ cmd_clean() {
 }
 
 case ${1:-} in
-  swarm|test|max|result|blocked|fetch|fix|msg|stop|clean|usage|_pump|_state) c=$1; shift; "cmd_$c" "$@" ;;
+  swarm|test|max|result|blocked|fetch|fix|msg|stop|clean|usage|_pump|_state|_own|_source) c=$1; shift; "cmd_$c" "$@" ;;
   check) cmd_check ;;
   doctor) cmd_doctor ;;
   status) cmd_status ;;

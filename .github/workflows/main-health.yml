@@ -4,7 +4,11 @@ on:
     paths:
       - bin/fcc-main-health
       - bin/claude-fcc-hud
+      - bin/fcc-cloud
+      - bin/fcc-worker
       - tests/main-health.sh
+      - tests/hud-owners.sh
+      - tests/adopt.sh
       - .github/workflows/main-health.yml
 permissions:
   contents: read
@@ -17,3 +21,5 @@ jobs:
         with:
           persist-credentials: false
       - run: bash tests/main-health.sh
+      - run: bash tests/hud-owners.sh
+      - run: bash tests/adopt.sh
