@@ -54,14 +54,18 @@ def validate(data):
 
 
 def request(args):
-    secs = '1800'
+    secs, chosen = '1800', False
     while args and args[0] in ('-d', '-t') and len(args) >= 2:
         opt, value, *args = args
         if opt == '-d':
             if not os.path.samefile(value, os.getenv('FCC_TEST_DIR', '.')):
                 raise ValueError('-d must be the worker folder')
+            chosen = True
         else:
             secs = value
+    elsewhere = not chosen and not os.path.samefile('.', os.getenv('FCC_TEST_DIR', '.'))
+    if elsewhere:
+        raise ValueError('call it from the worker folder and put the cd into the command: "cd DIR && COMMAND"')
     if len(args) != 1 or args[0].startswith('-'):
         raise ValueError('use [-d DIR] [-t SECONDS] "COMMAND"; -s, --day and --detach are unavailable')
     if not re.fullmatch('[1-9][0-9]{0,5}', secs):
@@ -139,7 +143,8 @@ def snapshot(index):
         return git('rev-list', '--boundary', head, '--not', *there).split(b'\n'), tips.difference(there)
 
     commits, missing = beyond()
-    if commits != [b''] and missing:   # others have pushed since the last fetch; only objects are fetched, no ref moves
+    # No commit of GitHub's known here: others have pushed since the last fetch. Only objects are fetched, no ref moves.
+    if missing and commits != [b''] and not any(line.startswith(b'-') for line in commits):
         subprocess.run(['git', 'fetch', '-q', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules', '--no-auto-gc',
                         '--refmap=', 'origin', *missing], timeout=300, check=True)
         commits, _ = beyond()

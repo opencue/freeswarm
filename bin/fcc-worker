@@ -1749,7 +1749,7 @@ End with a short report: files changed, commands run, what is verified, what is 
     rm -f "$w/last.md"
     [ -z "$lean_prompt" ] || preamble="$lean_prompt Sandbox: $sb."
     local door_env=() supervisor=$BASHPID
-    if [[ $actual_route == codex && $sb == workspace-write && -z $lean_prompt && $kind != planned* ]]; then
+    if [[ $actual_route == codex && $sb == workspace-write && -z $lean_prompt && -z $adddir && $kind != planned* ]]; then
       door=$(mktemp -d "$w/test.XXXXXXXX") || { ATTEMPT_REASON=failed; return 0; }
       python3 -I "$HELPERS/fcc-testdoor" serve "$door" "$supervisor" </dev/null >> "$w/stderr.log" 2>&1 &
       server=$!
@@ -1883,6 +1883,7 @@ print(o+i, 1 if hit else 0, 1 if think else 0)' "$w/out.json" "$off" "$fast" 2>/
       fi
     fi
     if [ -n "$ATTEMPT_REASON" ]; then
+      [[ -z $server ]] || kill -TERM "$server" 2>/dev/null   # first: no waiting test may start now
       kill -TERM -- "-$child" 2>/dev/null; sleep 3; kill -KILL -- "-$child" 2>/dev/null
       break
     fi

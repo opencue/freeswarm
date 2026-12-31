@@ -117,6 +117,8 @@ case $(cat "$HOME/mode") in
     done
     for flag in -s --day --detach; do check 96 "$flag"; done
     check 96 -d / 0
+    rc=0; (cd / && fcc-worker test 0) || rc=$?
+    [[ $rc == 96 ]]
     ;;
 esac
 echo '{"type":"item.completed","item":{"type":"command_execution"}}'
@@ -136,7 +138,7 @@ attempt() {
   printf 'kind=%s\naccount=%s\nengine=codex\nname=test\n' "$kind" "$account" > "$job/meta"
   echo "$4" > "$tmp/mode"
   set +e
-  run_attempt "$job" "$lane" 40 "" "$allow" ""
+  run_attempt "$job" "$lane" 40 "" "$allow" "${add:-}"
   set -e
   if [[ ${ATTEMPT_REASON:-ok} != "${5:-ok}" ]]; then
     cat "$job/stderr.log" "$job/attempts.log" >&2
@@ -151,6 +153,7 @@ cmp "$index" "$tmp/index"
 echo "ok: snapshot, exit codes, binary output, concurrent calls, secrets and stall credit"
 attempt free fcc Write none
 attempt read claude Read none
+add=$tmp attempt added claude Write none
 kind=planned attempt planned claude Write none
 echo "ok: free, read-only and planned attempts have no door"
 ( for _ in {1..100}; do
