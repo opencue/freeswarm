@@ -585,13 +585,13 @@ publish_start() {  # ID
   sha=$(start_commit "$1") && echo "start=$sha" >> "$ROOT/$1/job" &&
     timeout 60 git --git-dir="$store" push -q --no-verify "$(get "$1" url)" "+$sha:refs/heads/$name" &&
     git --git-dir="$store" update-ref "refs/remotes/origin/$name" "$sha" &&
-    flock "$ROOT/.trees" git --git-dir="$store" -c core.hooksPath=/dev/null worktree add -q -b "$name" "$store/$name" "$sha"
+    flock -o -w 120 "$ROOT/.trees" git --git-dir="$store" -c core.hooksPath=/dev/null worktree add -q -b "$name" "$store/$name" "$sha"
 }
 drop_start() {  # ID; 1: the branch is still on GitHub, or nobody could say
   local store url name=fcc-cloud/$1-start left
   [[ -n $(get "$1" start) ]] || return 0
   store=$(get "$1" store) url=$(get "$1" url)
-  flock "$ROOT/.trees" git --git-dir="$store" worktree remove --force "$store/$name" 2>/dev/null
+  flock -o -w 120 "$ROOT/.trees" git --git-dir="$store" worktree remove --force "$store/$name" 2>/dev/null
   git --git-dir="$store" update-ref -d "refs/heads/$name" 2>/dev/null
   git --git-dir="$store" update-ref -d "refs/remotes/origin/$name" 2>/dev/null
   timeout 30 git --git-dir="$store" push -q --no-verify "$url" ":refs/heads/$name" 2>/dev/null ||
@@ -1298,7 +1298,7 @@ publish() {  # ID [SHA COMMAND SECONDS]
 start_host() (
   local dir=$ROOT/$host rc=0 FCC_CLOUD_OWN=$host
   { publish "$host" && git update-ref "refs/remotes/origin/fcc-cloud/$host" "$job" &&
-    flock "$ROOT/.trees" git -c core.hooksPath=/dev/null worktree add -q -b "fcc-cloud/$host" "$store/fcc-cloud/$host" "$job"; } > "$dir/start.log" 2>&1 &&
+    flock -o -w 120 "$ROOT/.trees" git -c core.hooksPath=/dev/null worktree add -q -b "fcc-cloud/$host" "$store/fcc-cloud/$host" "$job"; } > "$dir/start.log" 2>&1 &&
     test_brief > "$dir/brief" &&
     ( flock 7; echo "started=$(date +%s)" >> "$dir/job"; launch "$host" 7>&- ) 7>> "$ROOT/.start$((RANDOM % 3))" || rc=$?
   (( rc )) || exit 0
@@ -1679,7 +1679,7 @@ forget() {  # ID: what a job left on this computer
   if [[ -n $(get "$1" kind) ]]; then
     git --git-dir="$store" update-ref -d "refs/fcc-cloud/$1" 2>/dev/null
     if [[ -n $(get "$1" tree) ]]; then
-      flock "$ROOT/.trees" git --git-dir="$store" worktree remove --force "$store/fcc-cloud/$1" 2>/dev/null
+      flock -o -w 120 "$ROOT/.trees" git --git-dir="$store" worktree remove --force "$store/fcc-cloud/$1" 2>/dev/null
       git --git-dir="$store" update-ref -d "refs/heads/fcc-cloud/$1" "$(get "$1" job)" 2>/dev/null
     fi
   fi

@@ -210,7 +210,8 @@ mkdir "$tmp/acc-a" "$tmp/acc-b"; trust "$tmp/acc-a"; trust "$tmp/acc-b"; : > "$t
 sleep 1.1; CLAUDE_CONFIG_DIR=$tmp/acc-a "$worker" swarm -f "$tmp/one" > "$tmp/o2" 2>/dev/null
 pkill -f "$bin/fcc-cloud _pump" || true; rm "$tmp/full"; sleep 1.2
 for _ in $(seq 20); do CLAUDE_CONFIG_DIR=$tmp/acc-b "$worker" _server_refresh; [[ $(wc -l < "$tmp/accounts") == 2 ]] && break; sleep .5; done
-[[ $(cat "$tmp/accounts") == "default"$'\n'"$tmp/acc-a" ]] || fail "accounts: $(cat "$tmp/accounts")"
+# Both start together: each on its own account, in either order.
+[[ $(sort "$tmp/accounts") == "$(printf '%s\n' default "$tmp/acc-a" | sort)" ]] || fail "accounts: $(cat "$tmp/accounts")"
 for f in o1 o2; do answer "$(grep -oE '[0-9]{4}-[0-9]{6}-third-[0-9a-f]{4}' "$tmp/$f")" done; done; "$worker" _server_refresh
 ! CLAUDE_CONFIG_DIR=$tmp/nowhere "$worker" swarm -f "$tmp/one" > /dev/null 2> "$tmp/err" || fail "an account that is gone"
 grep -q 'account folder of this job is gone' "$tmp/err" || fail "gone: $(cat "$tmp/err")"
