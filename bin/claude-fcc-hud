@@ -472,6 +472,28 @@ def keep_plan(limits, session):
 keep_plan(status.get("rate_limits"), session)
 
 
+def heartbeat(session):
+    """A status line drawn for a window says that it is open: the other fcc commands read how old its file is."""
+    windows = ROOT / ".windows"
+    with contextlib.suppress(OSError, ValueError):
+        windows.mkdir(mode=0o700, parents=True, exist_ok=True)
+        (windows / hashlib.sha256(session.encode()).hexdigest()[:32]).touch(mode=0o600)
+        swept, now = windows / ".swept", time.time()
+        if swept.exists() and now - swept.stat().st_mtime < 86400:
+            return
+        swept.touch(mode=0o600)
+        for path in windows.iterdir():
+            # Another window may sweep at the same time: one vanished file must not end the sweep.
+            with contextlib.suppress(OSError):
+                if re.fullmatch(r"[a-f0-9]{32}", path.name) and now - path.lstat().st_mtime > 14 * 86400:
+                    path.unlink()
+
+
+# Only the status line itself: not the view of all sessions, and no argument mode.
+if not sys.argv[1:] and session != "*" and not os.environ.get("FCC_HUD_ALL"):
+    heartbeat(session)
+
+
 def meta(path):
     out = {}
     try:
@@ -1803,12 +1825,26 @@ def test_rows():
                {"done": None, "claude": "", "short": "", "stuck": False, "server": True, "waits": waiting, "cloud": True, "ago": 0, "tokens": ""})
 
 
+def has_commit(folder, commit):
+    """Whether the repository of the folder has the commit; raises when git cannot be asked."""
+    # No lazy fetch: a partial clone must not go to the network for a status line.
+    return not subprocess.run(["git", "-C", folder, "cat-file", "-e", commit + "^{commit}"],
+                              env={**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_NO_LAZY_FETCH": "1"}, timeout=2,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+
+
 def main_health():
-    """Local status only, in `fcc-worker top`: it belongs to no window. Never count incidents as workers or shift their click targets."""
-    if not os.environ.get("FCC_HUD_ALL"):
-        return ""
+    """Local status only: on windows of the repository concerned and in `fcc-worker top`. Never count incidents as workers or shift their click targets."""
+    every, folder = os.environ.get("FCC_HUD_ALL"), ""
+    if not every:
+        place = status.get("workspace")
+        folder = place.get("current_dir") if isinstance(place, dict) else ""
+        folder = folder or status.get("cwd")
+        # An empty folder would make git look at its own.
+        if wave or not isinstance(folder, str) or not folder:
+            return ""
     state = Path(os.getenv("XDG_STATE_HOME") or Path.home() / ".local/state")
-    latest, message = 0, ""
+    found = []
     for path in (state / "gitguardex/main-health").glob("*.json"):
         with contextlib.suppress(OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
             info = path.lstat()
@@ -1817,10 +1853,24 @@ def main_health():
             data = json.loads(path.read_text())
             if data["base"] != path.stem or not 0 <= time.time() - data["updatedAt"] / 1000 < 7200:
                 continue
-            if data["updatedAt"] > latest and data["status"] in ("AUTO_FIXING", "MAIN_BLOCKED", "RECHECK"):
-                message = " · ".join([data["status"], path.stem[:8], clean(data["kind"], 24), clean(data["owner"], 36)])
-                latest = data["updatedAt"]
-    return message
+            # A recheck is no fault: windows are not told.
+            if data["status"] in ("AUTO_FIXING", "MAIN_BLOCKED", "RECHECK") and (every or data["status"] != "RECHECK"):
+                found.append((data["updatedAt"], path.stem, data["status"], clean(data["kind"], 24), clean(data["owner"], 36)))
+    for _, base, phase, kind, owner in sorted(found, reverse=True):
+        if every:
+            return " · ".join([phase, base[:8], kind, owner])
+        try:
+            if not has_commit(folder, base):
+                continue
+        except (OSError, ValueError, subprocess.SubprocessError):
+            break  # git is missing or stuck: asking again for the next record would only stall the line
+        head = (L("🔧 a main javítása folyik", "🔧 main is being repaired") if phase == "AUTO_FIXING"
+                else L("⚠ a main hibás", "⚠ main is broken"))
+        kind = {"tests": L("tesztek", "tests"), "typecheck": L("típusellenőrzés", "typecheck")}.get(kind, kind)
+        columns = os.environ.get("COLUMNS", "")
+        width = max(30, int(columns) - 4) if re.fullmatch(r"[0-9]{1,5}", columns) else 100
+        return fit_cells(" · ".join(part for part in (head, kind, base[:8], owner) if part), width)
+    return ""
 
 
 incident = main_health()
