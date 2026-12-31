@@ -202,6 +202,35 @@ class Scheduler(unittest.TestCase):
         finally:
             path.write_text(saved)
 
+    def test_corrupted_launch_key_cannot_charge_twice(self):
+        manifest = self.manifest(kind="cloud")
+        self.cli("submit", manifest, "--cloud")
+        self.drain()
+        path = self.tmp/"fcc/pilot/state.json"
+        saved = path.read_text()
+        try:
+            for key in ("", "f"*64):
+                state = json.loads(saved)
+                state["jobs"][0]["key"] = key
+                path.write_text(json.dumps(state))
+                self.cli("submit", manifest, "--cloud", code=2)
+            path.unlink()
+            self.cli("drain", "--wait", "0", code=2)
+            self.assertEqual(len(self.calls()), 1)
+        finally:
+            path.write_text(saved)
+
+    def test_cleanup_interruption_does_not_lose_launch_evidence(self):
+        self.add()
+        self.drain()
+        path = self.tmp/"fcc/pilot/state.json"
+        state = json.loads(path.read_text())
+        state["retired"] = ["1"]
+        state["jobs"] = []
+        path.write_text(json.dumps(state))
+        self.assertEqual(self.add(), "2")
+        self.assertFalse((path.parent/"jobs/1/attempted").exists())
+
     def test_pin_directory(self):
         link = self.tmp/"work"
         link.symlink_to(self.repo)
