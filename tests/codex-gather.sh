@@ -158,7 +158,7 @@ if [[ $PWD == */discussion/* ]]; then
 elif [[ $* == *"-s read-only"* ]]; then
   python3 - <<'PY'
 import json, subprocess
-cmd = ("env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 "
+cmd = ("env LC_ALL=C GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 "
        "GIT_CONFIG_COUNT=0 git -c core.hooksPath=/dev/null -c core.fsmonitor=false "
        "diff --cached --no-ext-diff --no-textconv")
 diff = subprocess.check_output(cmd.split(), text=True)

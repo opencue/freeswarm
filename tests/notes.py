@@ -105,6 +105,21 @@ class ReadNoteTests(unittest.TestCase):
             write_out(folder, [json.dumps(dict(type="item.completed", item=item)), '{"type":"result","result":"PASS"}'])
             self.assertEqual(fcc_notes.read_note(folder, verdict=True, expected=hashlib.sha256(b"full").digest()), "")
 
+    def test_only_final_attempt_can_authorize_verdict(self):
+        folder = self.tmp / "attempts"
+        folder.mkdir()
+        item = dict(type="command_execution", status="completed", exit_code=0,
+                    command=fcc_notes.quality.REVIEW_DIFF, aggregated_output="full")
+        proof = dict(type="item.completed", item=item)
+        passed = dict(type="result", result="PASS")
+        for events, want in [([proof, passed], "PASS"),
+                             ([proof, dict(type="result", result="BLOCKED"), passed], ""),
+                             ([proof, dict(type="turn.started"), passed], ""),
+                             ([proof, dict(type="item.completed", item=dict(item, command="true")), passed], "")]:
+            write_out(folder, [json.dumps(event) for event in events])
+            self.assertEqual(fcc_notes.read_note(folder, verdict=True,
+                                                 expected=hashlib.sha256(b"full").digest()), want)
+
     def test_64kib_tail(self):
         folder = self.tmp / "tail"
         folder.mkdir()
