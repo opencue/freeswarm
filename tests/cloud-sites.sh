@@ -86,7 +86,7 @@ printf 'cloud | %s | %s | read | %s\n' one "$repo" 'SITES: a.com' two "$repo" 'r
 ! swarm || fail "started after a broken check"
 grep -q 'nothing was started' "$tmp/out" && [ "$(ls "$tmp/jobs" | wc -l)" = "$before" ] || fail "a worker after a broken check: $(cat "$tmp/out")"
 rmdir "$tmp/.fcc/cloud-sites.lock"; mv "$tmp/lock" "$tmp/.fcc/cloud-sites.lock"
-FCC_CLOUD_SITES=off swarm || fail "the switch"
+row 'SITES: later.com'; FCC_CLOUD_SITES=off swarm || fail "the switch"
 row 'see https://later.com/x'; swarm || fail "an address stopped the swarm: $(cat "$tmp/out")"
 grep -q 'SITES: later.com' "$tmp/out" || fail "no warning"
 seq -f 'https://n%g.com' 100 | "$sites" _swarm 2> /dev/null || fail "many addresses stopped it"
