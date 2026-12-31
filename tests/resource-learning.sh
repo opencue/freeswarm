@@ -39,6 +39,8 @@ run record "$tmp" claude 100
 [[ $(estimate claude) == 1024 ]] # one small job is not enough to lower it
 run record "$tmp" claude 2000
 [[ $(estimate claude) == 2500 ]]
+touch -d '2 hours ago' "$tmp/.ram-peaks-claude"
+[[ $(estimate claude) == 1024 ]]
 [[ $(estimate codex) == 1024 ]]
 for _ in {1..20}; do run record "$tmp" claude 400 & done
 wait

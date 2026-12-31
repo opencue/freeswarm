@@ -156,6 +156,15 @@ with patch("time.monotonic") as clock:
         with patch("shutil.disk_usage", slow):
             assert not budget(home, "start", 3072)
         assert (home / ".ram-starts").read_text() == "407\n"
+        def pressure_during_probe(path):
+            mem(6300)
+            return slow(path)
+        with patch("shutil.disk_usage", pressure_during_probe):
+            assert "hold" in budget(fresh("slow-disk"), "check", 3072)
+        mem(20000)
+        for bad in ("407 -100", "407 0", "junk"):
+            (home / ".ram-starts-mib").write_text(bad)
+            assert "1G booked" in budget(home, "status", 3072)
     # An extra reserve can only raise the floor.
     home = fresh("reserve")
     mem(9000)
