@@ -1,0 +1,364 @@
+#!/usr/bin/env python3
+"""Warm cache of public dependency packages for the tests of one cloud machine.
+
+Opt-in: nothing happens until a test command calls it. It lives in $FCC_CLOUD_CACHE, the one folder
+those tests share, and keeps only packages whose digest stands in the lockfile. It never unpacks or
+runs one. Every test can write to that folder, so a package is trusted only after its digest was
+checked again while it was copied out.
+"""
+import argparse
+import base64
+import binascii
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+import platform
+import re
+import secrets
+import stat
+import sys
+import time
+from urllib.parse import urlsplit
+
+POOL = "fcc-turbo-pool-v1"
+FILL = ".fill"  # only the holder of the pool lock writes it
+COUNTS = ("hits", "misses", "corrupt", "fills")
+LOCKFILE_BYTES = 64 << 20
+LOCK_SECONDS = 30
+LIMITS = {"FCC_TURBO_POOL_BYTES": 2 << 30, "FCC_TURBO_POOL_BLOB_BYTES": 256 << 20, "FCC_TURBO_POOL_FILES": 20000}
+PUBLIC = {
+    "registry.npmjs.org", "registry.yarnpkg.com", "files.pythonhosted.org", "crates.io", "static.crates.io",
+    "rubygems.org", "proxy.golang.org", "repo1.maven.org", "repo.maven.apache.org",
+}
+DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+READ = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+NEW = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+class Refused(ValueError):
+    """Wrong or unsafe input: the caller has to change something."""
+
+
+class Unavailable(Exception):
+    """The cache cannot help now: the caller goes on without it."""
+
+
+def limits():
+    found = []
+    for name, default in LIMITS.items():
+        value = os.getenv(name) or str(default)
+        if not re.fullmatch(r"[1-9][0-9]{0,15}", value):
+            raise Refused(f"{name} must be a positive whole number")
+        found.append(int(value))
+    return found
+
+
+def parse_digest(text):
+    """sha256/sha512 as ALGO:HEX or as ALGO-BASE64 (npm integrity) -> (algo, hex)."""
+    match = re.fullmatch(r"(sha256|sha512)(?::([0-9a-fA-F]+)|-([A-Za-z0-9+/]+={0,2}))", text)
+    if match:
+        algo, plain, encoded = match.groups()
+        try:
+            raw = bytes.fromhex(plain) if plain else base64.b64decode(encoded, validate=True)
+        except (ValueError, binascii.Error):
+            raw = b""
+        if len(raw) == hashlib.new(algo).digest_size:
+            return algo, raw.hex()
+    raise Refused("the digest must be sha256:HEX, sha512:HEX, sha256-BASE64 or sha512-BASE64")
+
+
+def listed(lock, algo, digest):
+    encoded = base64.b64encode(bytes.fromhex(digest))
+    return (re.search(rb"(?<![0-9a-f])" + digest.encode() + rb"(?![0-9a-f])", lock.lower()) is not None
+            or algo.encode() + b"-" + encoded in lock)
+
+
+def repo_identity(text):
+    """One name for the ssh and https address of a repository, without the credentials in it."""
+    match = re.fullmatch(r"(?:(?:https?|ssh|git)://)?(?:[^/@\s]+@)?([A-Za-z0-9.-]+)(?::[0-9]+(?=/))?[:/]/*(\S+)", text)
+    path = re.sub(r"(\.git)?/*$", "", match[2]) if match else ""
+    if not re.fullmatch(r"[A-Za-z0-9._~-]+(/[A-Za-z0-9._~-]+)*", path):
+        raise Refused("--repo must be HOST/OWNER/NAME or the address of the repository")
+    return f"{match[1].lower()}/{path}"
+
+
+def this_platform():
+    return "-".join((sys.platform, platform.machine(), *platform.libc_ver()))
+
+
+def namespace(repo, lock, runtime, trust, system=None):
+    for name, value in (("runtime", runtime), ("trust", trust)):
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}", value):
+            raise Refused(f"--{name} must be 1 to 64 letters, digits, dots, dashes, _ or +")
+    parts = {"lock": hashlib.sha256(lock).hexdigest(), "platform": system or this_platform(),
+             "repo": repo_identity(repo), "runtime": runtime, "trust": trust}
+    return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()
+
+
+def check_source(url):
+    try:
+        parts = urlsplit(url)
+        good = (parts.scheme == "https" and parts.netloc.lower() in PUBLIC and parts.path.strip("/")
+                and not parts.query and not parts.fragment)
+    except ValueError:
+        good = False
+    if not good:  # not repeated here: it may hold a token
+        raise Refused("--source must be a plain https address, without login or query, at " + ", ".join(sorted(PUBLIC)))
+
+
+def is_package(head):
+    """gzip, zip, xz, bzip2 or tar. Programs, scripts, keys and settings begin in another way."""
+    return head.startswith((b"\x1f\x8b", b"PK\x03\x04", b"\xfd7zXZ\0", b"BZh")) or head[257:262] == b"ustar"
+
+
+@contextlib.contextmanager
+def opened(path, limit):
+    """A regular file of the caller, never through a link."""
+    try:
+        fd = os.open(path, READ)
+    except OSError as error:
+        raise Refused(f"cannot open {path}: {error.strerror}") from None
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode):
+        os.close(fd)
+        raise Refused(f"{path} is not a regular file")
+    with os.fdopen(fd, "rb") as file:
+        if info.st_size > limit:
+            raise Refused(f"{path} is larger than {limit} bytes")
+        yield file
+
+
+@contextlib.contextmanager
+def directory(name, parent, create):
+    """A folder of the pool, opened without following links; nobody else may own or write it."""
+    if create:
+        with contextlib.suppress(FileExistsError):
+            os.mkdir(name, 0o700, dir_fd=parent)
+    try:
+        fd = os.open(name, DIR, dir_fd=parent)
+    except FileNotFoundError:
+        raise
+    except OSError:
+        raise Refused("a folder of the cache is a link or not a folder") from None
+    try:
+        info = os.fstat(fd)
+        if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+            raise Refused("a folder of the cache belongs to somebody else or others can write to it")
+        yield fd
+    finally:
+        os.close(fd)
+
+
+@contextlib.contextmanager
+def pool(create=True):
+    base = os.getenv("FCC_CLOUD_CACHE")
+    if not base:
+        raise Unavailable("FCC_CLOUD_CACHE is not set: no cache here")
+    if not os.path.isabs(base):
+        raise Refused("FCC_CLOUD_CACHE must be an absolute path")
+    try:
+        parent = os.open(base, DIR)
+    except OSError as error:
+        raise Unavailable(f"FCC_CLOUD_CACHE cannot be opened: {error.strerror}") from None
+    try:
+        # The shared folder is open to every user of the machine: each has a pool of its own.
+        with directory(f"{POOL}-{os.geteuid()}", parent, create) as fd:
+            yield fd
+    finally:
+        os.close(parent)
+
+
+@contextlib.contextmanager
+def locked(root):
+    end = time.monotonic() + LOCK_SECONDS
+    while True:
+        try:
+            fcntl.flock(root, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            if time.monotonic() > end:
+                raise Unavailable("another test keeps the cache busy") from None
+            time.sleep(0.05)
+    try:
+        yield
+    finally:
+        fcntl.flock(root, fcntl.LOCK_UN)
+
+
+def count(root, name):
+    """One byte for each event: appending needs no lock."""
+    with contextlib.suppress(OSError):
+        fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                     0o600, dir_fd=root)
+        try:
+            if stat.S_ISREG(os.fstat(fd).st_mode):
+                os.write(fd, b".")
+        finally:
+            os.close(fd)
+
+
+def copy(source, target, algo, limit):
+    """Copies at most `limit` bytes; the digest is that of the bytes written. (size, None) when there are more."""
+    digest, size = hashlib.new(algo), 0
+    while chunk := source.read(1 << 20):
+        size += len(chunk)
+        if size > limit:
+            return size, None
+        digest.update(chunk)
+        target.write(chunk)
+    return size, digest.hexdigest()
+
+
+def inventory(root, clean=False):
+    """[(last use, size, namespace, name)]. `clean`, under the lock, removes what a killed fill or a stranger left."""
+    found = []
+    for space in os.listdir(root):
+        if not re.fullmatch(r"[0-9a-f]{64}", space):
+            continue
+        with contextlib.suppress(FileNotFoundError, Refused), directory(space, root, False) as fd:
+            for name in os.listdir(fd):
+                with contextlib.suppress(FileNotFoundError):
+                    info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                    if stat.S_ISREG(info.st_mode) and re.fullmatch(r"sha(256|512)-[0-9a-f]+", name):
+                        found.append((info.st_mtime_ns, info.st_size, space, name))
+                    elif clean and not stat.S_ISDIR(info.st_mode):
+                        os.unlink(name, dir_fd=fd)
+    return found
+
+
+def make_room(root, space, name, size, most_bytes, most_files):
+    entries = sorted(e for e in inventory(root, clean=True) if e[2:] != (space, name))
+    total, files = size + sum(e[1] for e in entries), 1 + len(entries)
+    for _, old, where, what in entries:
+        if total <= most_bytes and files <= most_files:
+            break
+        with directory(where, root, False) as fd:
+            os.unlink(what, dir_fd=fd)
+        total, files = total - old, files - 1
+        if where != space:
+            with contextlib.suppress(OSError):  # still holds others
+                os.rmdir(where, dir_fd=root)
+
+
+def put(space, algo, digest, path):
+    most_bytes, most_blob, most_files = limits()
+    most_blob = min(most_blob, most_bytes)
+    with opened(path, most_blob) as source, pool() as root, locked(root):
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(FILL, dir_fd=root)  # of a fill that was killed
+        try:
+            with os.fdopen(os.open(FILL, NEW, 0o400, dir_fd=root), "wb") as target:
+                if not is_package(source.read(512)):
+                    raise Refused("not a package: only gzip, zip, xz, bzip2 and tar files are kept")
+                source.seek(0)
+                size, actual = copy(source, target, algo, most_blob)
+            if actual != digest:
+                raise Refused("the file does not have this digest")
+            name = f"{algo}-{digest}"
+            make_room(root, space, name, size, most_bytes, most_files)
+            with directory(space, root, True) as fd:
+                os.rename(FILL, name, src_dir_fd=root, dst_dir_fd=fd)
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(FILL, dir_fd=root)
+        count(root, "fills")
+
+
+def get(space, algo, digest, out):
+    """True when `out` now holds the package with exactly this digest; otherwise `out` is as it was."""
+    if os.path.isdir(out) or not os.path.isdir(os.path.dirname(out) or "."):
+        raise Refused("OUT must be a file in a folder that exists")
+    name, most_blob = f"{algo}-{digest}", limits()[1]
+    draft = os.path.join(os.path.dirname(out), f".fcc-turbo-{secrets.token_hex(8)}")
+    with pool() as root:
+        try:
+            with directory(space, root, False) as fd:
+                actual = None
+                if stat.S_ISREG(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
+                    with os.fdopen(os.open(name, READ, dir_fd=fd), "rb") as source:
+                        with os.fdopen(os.open(draft, NEW, 0o666), "wb") as target:
+                            actual = copy(source, target, algo, most_blob)[1]
+                        if actual == digest:
+                            os.utime(source.fileno())  # the least recently used goes first
+                if actual != digest:
+                    count(root, "corrupt")
+                    with contextlib.suppress(OSError):
+                        os.unlink(name, dir_fd=fd)
+                    raise FileNotFoundError
+            os.replace(draft, out)
+        except FileNotFoundError:
+            count(root, "misses")
+            return False
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(draft)
+        count(root, "hits")
+        return True
+
+
+def stats():
+    most_bytes, most_blob, most_files = limits()
+    entries, counts = [], dict.fromkeys(COUNTS, 0)
+    with contextlib.suppress(FileNotFoundError), pool(create=False) as root:
+        entries = inventory(root)
+        for name in COUNTS:
+            with contextlib.suppress(FileNotFoundError):
+                counts[name] = os.stat(name, dir_fd=root, follow_symlinks=False).st_size
+    return {"namespaces": len({e[2] for e in entries}), "files": len(entries), "bytes": sum(e[1] for e in entries),
+            "max_files": most_files, "max_bytes": most_bytes, "max_blob_bytes": most_blob, **counts}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        prog="fcc_turbo_pool.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="exit: 0 done; 1 not in the cache, or no cache now: download it as usual; 2 refused, wrong or unsafe input\n"
+               "limits, by environment: " + ", ".join(f"{k} ({v})" for k, v in LIMITS.items()))
+    commands = parser.add_subparsers(dest="command", required=True)
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--repo", required=True, help="HOST/OWNER/NAME or the address of the repository")
+    common.add_argument("--lock", required=True, metavar="FILE", help="the lockfile; another content is another namespace")
+    common.add_argument("--runtime", required=True, help="with its version, such as node-22.12.0")
+    common.add_argument("--trust", required=True, help="who wrote the code under test, such as main or fork; never shared")
+    one = argparse.ArgumentParser(add_help=False)
+    one.add_argument("digest", help="as in the lockfile: sha256:HEX, sha512:HEX, sha256-BASE64 or sha512-BASE64")
+    commands.add_parser("key", parents=[common], help="print the namespace")
+    command = commands.add_parser("get", parents=[common, one], help="copy a package to OUT, its digest checked")
+    command.add_argument("out")
+    command = commands.add_parser("put", parents=[common, one], help="keep a package that was just downloaded")
+    command.add_argument("file")
+    command.add_argument("--source", required=True, metavar="URL",
+                         help="its address at a public registry; never give a private package of that registry")
+    commands.add_parser("stats", help="print what the cache holds and how often it helped, as JSON")
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "stats":
+            print(json.dumps(stats(), sort_keys=True))
+            return 0
+        with opened(args.lock, LOCKFILE_BYTES) as file:
+            lock = file.read(LOCKFILE_BYTES)
+        space = namespace(args.repo, lock, args.runtime, args.trust)
+        if args.command == "key":
+            print(space)
+            return 0
+        algo, digest = parse_digest(args.digest)
+        if not listed(lock, algo, digest):
+            raise Refused("this digest does not stand in the lockfile")
+        if args.command == "get":
+            return 0 if get(space, algo, digest, args.out) else 1
+        check_source(args.source)
+        put(space, algo, digest, args.file)
+        return 0
+    except Refused as error:
+        print(f"fcc_turbo_pool: refused: {error}", file=sys.stderr)
+        return 2
+    except Unavailable as error:
+        print(f"fcc_turbo_pool: {error}", file=sys.stderr)
+    except OSError as error:
+        print(f"fcc_turbo_pool: the cache cannot be used: {error.strerror or error}", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
