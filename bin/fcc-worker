@@ -1720,7 +1720,7 @@ $handoff_note"
 
 $(shots_note "$shots")"
   [ -f "$w/start.mark" ] || touch "$w/start.mark"   # first attempt: later retries count earlier writes too
-  local child start now last fd7 codex=0
+  local child start now last fd7 codex=0 door="" server=""
   # Record the selected lane on every attempt, not the initial scheduling intent.
   local actual_route=free
   if [[ $lane == claude ]]; then
@@ -1754,7 +1754,16 @@ $( [ "$sb" = read-only ] && echo "This is a read-only task: you may run commands
 End with a short report: files changed, commands run, what is verified, what is not."
     rm -f "$w/last.md"
     [ -z "$lean_prompt" ] || preamble="$lean_prompt Sandbox: $sb."
-    setsid env -i HOME="$HOME" PATH="$cx_path" LANG=C.UTF-8 FCC_HOME="$FCC_HOME" FCC_RED=0 \
+    local door_env=() supervisor=$BASHPID
+    if [[ $actual_route == codex && $sb == workspace-write && -z $lean_prompt && -z $adddir && $kind != planned* ]]; then
+      door=$(mktemp -d "$w/test.XXXXXXXX") || { ATTEMPT_REASON=failed; return 0; }
+      python3 -I "$HELPERS/fcc-testdoor" serve "$door" "$supervisor" </dev/null >> "$w/stderr.log" 2>&1 &
+      server=$!
+      cx+=(--add-dir "$door")
+      door_env=(FCC_TEST_DOOR="$door" FCC_TEST_DIR="$PWD" FCC_WORKER_DIR="$ROOT" FCC_BIN_DIR="$HELPERS")
+      preamble+=' Tests, typechecks and builds never run on this computer. Run targeted ones with fcc-worker test "COMMAND".'
+    fi
+    setsid env -i "${door_env[@]}" HOME="$HOME" PATH="$cx_path" LANG=C.UTF-8 FCC_HOME="$FCC_HOME" FCC_RED=0 \
       CODEX_HOME="$home" FCC_CODEX_HOME="$home" \
       CODEX_HUD_LABEL="$(meta_get "$w" name)" "$cli" "${cx[@]}" - <<< "$preamble
 
@@ -1798,6 +1807,12 @@ $task" > "$w/out.json" 2>> "$w/stderr.log" &
   while kill -0 "$child" 2>/dev/null; do
     sleep 2
     prev=$now; now=$(date +%s); last=$(stat -c %Y "$w/out.json" 2>/dev/null || echo "$now")
+    # The helper owns this marker outside the writable door. Only silence gets credit.
+    if [[ -n $server ]] && kill -0 "$server" 2>/dev/null; then
+      if [[ -f $door.busy ]]; then backoff_at=$now
+      elif [[ -f $door.done ]]; then backoff_at=$(stat -c %Y "$door.done" 2>/dev/null || echo "$backoff_at")
+      fi
+    fi
     # Count only the extension actually granted, not a fresh stall window.
     [ "$backoff_at" -gt "$last" ] && last=$backoff_at
     if [ -f "$w/ctl.stop" ]; then ATTEMPT_REASON=stopped
@@ -1874,11 +1889,17 @@ print(o+i, 1 if hit else 0, 1 if think else 0)' "$w/out.json" "$off" "$fast" 2>/
       fi
     fi
     if [ -n "$ATTEMPT_REASON" ]; then
+      [[ -z $server ]] || kill -TERM "$server" 2>/dev/null   # first: no waiting test may start now
       kill -TERM -- "-$child" 2>/dev/null; sleep 3; kill -KILL -- "-$child" 2>/dev/null
       break
     fi
   done
   wait "$child" 2>/dev/null; ATTEMPT_CODE=$?
+  if [[ -n $server ]]; then
+    kill -TERM "$server" 2>/dev/null
+    wait "$server" 2>/dev/null
+    rm -rf -- "$door" "$door.busy" "$door.done"
+  fi
   : > "$w/inbox.closed"
   [ "$fd7" = open ] && exec 7>&-
   rm -f "$w/in.fifo"
@@ -3358,6 +3379,9 @@ EOF
 }
 
 cmd_test() {  # [-d DIR] + what fcc-cloud test takes
+  if [[ -n ${FCC_TEST_DOOR:-} ]]; then
+    exec python3 -I "$HELPERS/fcc-testdoor" request "$FCC_TEST_DOOR" "$@"
+  fi
   if [[ ${1:-} == -d ]]; then cd -- "${2:-}" || exit 96; shift 2; fi
   exec bash "$HELPERS/fcc-cloud" test "$@"
 }

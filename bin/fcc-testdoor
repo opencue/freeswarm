@@ -1,0 +1,414 @@
+#!/usr/bin/env python3
+"""One private file queue per writing Codex attempt."""
+import fcntl
+import os
+import re
+import secrets
+import shlex
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+LIMIT = 65536
+GITHUB = re.compile(r'(?:(?:https?|ssh|git)://(?:[\w.-]+@)?github\.com(?::[0-9]+)?/|ssh://git@ssh\.github\.com:443/|git@github\.com:)[\w-]+/[\w.-]+/?', re.ASCII)
+SECRET = re.compile(rb'(?:\.env.*|.*\.(?:env|pem|key|p12|pfx|jks|keystore)|id_(?:rsa|dsa|ecdsa|ed25519).*|\.?credentials.*|service[-_]?account.*\.json|\.npmrc|\.netrc|\.pgpass|\.pypirc|\.git-credentials|secrets?\.(?:json|ya?ml|toml|txt|ini))', re.I | re.S)
+KEYS = ('-----BEGIN [A-Z ]*PRIVATE KEY|(AKIA|ASIA)[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{40}|sk-ant-[A-Za-z0-9_-]{20}'
+        '|sk_live_[A-Za-z0-9]{16}|xox[abpr]-[A-Za-z0-9-]{20}|AIza[A-Za-z0-9_-]{35}')
+PUSH = ['push', '-q', '--no-verify', '--no-follow-tags', '--no-recurse-submodules']
+RECORDS = Path(os.getenv('FCC_WORKER_DIR', '/nonexistent')) / '.testdoor'
+stopping = preparing = False
+current = None  # the request that is being served; its caller keeps the file fresh
+
+
+def put(name, data):
+    tmp = '.' + secrets.token_hex(16)
+    with os.fdopen(os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=door), 'wb') as f:
+        f.write(data)
+    os.replace(tmp, name, src_dir_fd=door, dst_dir_fd=door)
+
+
+def read(name, limit=None):
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=door)
+    with os.fdopen(fd, 'rb') as f:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError('expected a regular file')
+        data = f.read(limit + 1 if limit else -1)
+        if limit and len(data) > limit:
+            raise ValueError('request too large')
+        return data
+
+
+def reply(code, output, notes):
+    return bytes([code]) + len(output).to_bytes(8, 'big') + output + notes
+
+
+def validate(data):
+    secs, _, command = data.partition(b'\n')
+    if (len(data) > LIMIT or not re.fullmatch(rb'[1-9][0-9]{0,5}', secs)
+            or not command or command.startswith(b'-') or b'\0' in command):
+        raise ValueError('expected [-t SECONDS] "COMMAND" (up to 64 KiB)')
+    return secs.decode(), os.fsdecode(command)
+
+
+def request(args):
+    secs, chosen = '1800', False
+    while args and args[0] in ('-d', '-t') and len(args) >= 2:
+        opt, value, *args = args
+        if opt == '-d':
+            if not os.path.samefile(value, os.getenv('FCC_TEST_DIR', '.')):
+                raise ValueError('-d must be the worker folder')
+            chosen = True
+        else:
+            secs = value
+    elsewhere = not chosen and not os.path.samefile('.', os.getenv('FCC_TEST_DIR', '.'))
+    if elsewhere:
+        raise ValueError('call it from the worker folder and put the cd into the command: "cd DIR && COMMAND"')
+    if len(args) != 1 or args[0].startswith('-'):
+        raise ValueError('use [-d DIR] [-t SECONDS] "COMMAND"; -s, --day and --detach are unavailable')
+    if not re.fullmatch('[1-9][0-9]{0,5}', secs):
+        raise ValueError('invalid -t SECONDS')
+    data = os.fsencode(secs + '\n' + args[0])
+    validate(data)
+    key = secrets.token_hex(16)
+    put(key + '.req', data)
+    began = start = time.monotonic()
+    # The time in the line does not count. A fresh request file says that somebody still waits for it.
+    while time.monotonic() - start < int(secs) + 2700:
+        try:
+            os.utime(key + '.req', dir_fd=door)
+            start = time.monotonic()
+        except FileNotFoundError:
+            try:
+                os.utime(key + '.run', dir_fd=door)
+            except FileNotFoundError:
+                pass
+        try:
+            answer = read(key + '.out')
+        except FileNotFoundError:
+            try:
+                fcntl.flock(door, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                pass
+            else:
+                fcntl.flock(door, fcntl.LOCK_UN)
+                if time.monotonic() - began > 2:
+                    break
+            time.sleep(.1)
+            continue
+        if answer:
+            size = 9 + int.from_bytes(answer[1:9], 'big')
+            sys.stdout.buffer.write(answer[9:size])
+            sys.stderr.buffer.write(answer[size:])
+            return answer[0]
+        break
+    try:
+        os.unlink(key + '.req', dir_fd=door)  # nobody waits for it any more
+    except FileNotFoundError:
+        pass
+    raise ValueError('no answer from test supervisor')
+
+
+def stop(*unused):
+    global stopping
+    stopping = True
+    if preparing:
+        raise ValueError('attempt ended')  # subprocess kills the git command it waits for
+
+
+def ended():
+    if current:
+        try:
+            if time.time() - os.stat(current, dir_fd=door, follow_symlinks=False).st_mtime > 10:
+                return True
+        except FileNotFoundError:
+            return True
+    return stopping or os.getppid() != parent
+
+
+def snapshot(index):
+    # New objects lie beside the index until every check has passed: what is refused never gets into the repository.
+    store = Path(os.fsdecode(subprocess.check_output(['git', 'rev-parse', '--path-format=absolute', '--git-path', 'objects'],
+                                                     timeout=10)[:-1]))
+    fresh = Path(index + '.objects')
+    fresh.mkdir()
+    env = dict(os.environ, GIT_INDEX_FILE=index, GIT_OBJECT_DIRECTORY=str(fresh), GIT_ALTERNATE_OBJECT_DIRECTORIES=str(store))
+
+    def git(*args):
+        return subprocess.check_output(['git', *args], env=env, timeout=60).rstrip(b'\n')
+
+    head = git('rev-parse', '--verify', 'HEAD')
+    # A push takes along every commit GitHub does not have, so the snapshot stands on the newest one it has. GitHub is
+    # asked: refs/remotes may name a branch that is gone.
+    tips = {line.split(b'\t')[0] for line in git('ls-remote', '--heads', 'origin').split(b'\n')
+            if line and b'\trefs/heads/fcc-cloud/' not in line}
+
+    def beyond():
+        here = subprocess.run(['git', 'cat-file', '--batch-check=%(objectname) %(objecttype)'], input=b'\n'.join(tips) + b'\n',
+                              stdout=subprocess.PIPE, timeout=60, check=True).stdout.splitlines()
+        there = [line.split()[0] for line in here if line.endswith(b' commit')]
+        return git('rev-list', '--boundary', head, '--not', *there).split(b'\n'), tips.difference(there)
+
+    commits, missing = beyond()
+    if missing and commits != [b'']:   # others have pushed since the last fetch; only objects are fetched, no ref moves
+        known = any(line.startswith(b'-') for line in commits)
+        try:
+            subprocess.run(['git', 'fetch', '-q', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules', '--no-auto-gc',
+                            '--refmap=', 'origin', *missing], timeout=60 if known else 300, check=True)
+        except subprocess.SubprocessError:
+            if not known:
+                raise
+        commits, _ = beyond()
+    parent = head
+    if any(line and not line.startswith(b'-') for line in commits):
+        known = [line[1:] for line in commits if line.startswith(b'-')]
+        if not known:
+            raise ValueError('push first: GitHub has no commit of this branch')
+        parent = known[0]
+    # A worker can select any configured clean/process driver via .gitattributes.
+    keys = git('config', '-z', '--name-only', '--list').split(b'\0')
+    disable = []
+    for key in keys:
+        if re.fullmatch(rb'filter\..+\.(clean|process|required)', key, re.S):
+            disable.extend(['-c', key + (b'=false' if key.endswith(b'.required') else b'=')])
+    # Outside the worker's folder everything stays as GitHub has it. Inside, git tracks what it tracks in the worktree.
+    git(*disable, 'read-tree', parent)
+    real = subprocess.check_output(['git', 'ls-files', '-s', '-z', '--full-name', '--', '.'], timeout=60)
+    gone = [b'0 ' + b'0' * len(head) + b'\t' + path for path in git('ls-files', '-z', '--full-name', '--', '.').split(b'\0') if path]
+    subprocess.run(['git', 'update-index', '-z', '--index-info'], input=b''.join(line + b'\0' for line in gone) + real,
+                   env=env, timeout=60, check=True)
+    # git add asks each submodule for its state, which runs filters from that submodule's own config: the worker can write it.
+    links = [entry.split(b'\t', 1)[1] for entry in real.split(b'\0') if entry.startswith(b'160000 ')]
+    git(*disable, 'add', '-A', '--', '.', *(b':(exclude,top,literal)' + path for path in links))
+    tree = git(*disable, 'write-tree')   # it reads files again whose time is that of the index
+    # Without its filter a file goes up as it lies here: git-crypt in plain text, LFS in full.
+    changed = git('diff-tree', '-r', '-z', '--no-renames', '--name-only', '--diff-filter=d', parent, tree)
+    top = git('rev-parse', '--show-toplevel')
+    # Earlier rules count too, on GitHub, in HEAD and in the index: one taken out here has protected the file until now.
+    # The frozen tree itself comes first: the files here may change meanwhile.
+    for source, where in (([], None), (['--cached'], env), (['--cached'], None), (['--source=' + head.decode()], None),
+                          (['--source=' + parent.decode()], None)):
+        attrs = subprocess.run(['git', '-C', top, 'check-attr', *source, '-z', '--stdin', 'filter'], input=changed,
+                               env=where, stdout=subprocess.PIPE, timeout=60)
+        if attrs.returncode:
+            raise ValueError('git check-attr failed (Git 2.40 or newer is needed)')
+        attrs = attrs.stdout.split(b'\0')
+        for path, value in zip(attrs[::3], attrs[2::3]):
+            if value not in (b'unspecified', b'unset'):
+                raise ValueError('refusing a file with a git filter: ' + os.fsdecode(path))
+    # The frozen tree, not the worktree. A changed file counts too: its new content may be the real key.
+    for path in changed.split(b'\0'):
+        name = os.path.basename(path)
+        if (SECRET.fullmatch(name) or path.endswith(b'.docker/config.json')) and name != b'.env.example':
+            raise ValueError('refusing possible secret ' + os.fsdecode(path))
+    keys = git('diff-tree', '-r', '-z', '--no-renames', '--text', '--no-textconv', '--no-ext-diff', '--name-only', '--diff-filter=d', '-G', KEYS,
+               parent, tree)
+    if keys:
+        raise ValueError('refusing a possible key or password in ' + os.fsdecode(keys.split(b'\0')[0]))
+    sha = git('-c', 'user.name=fcc-worker', '-c', 'user.email=fcc@localhost',
+              'commit-tree', tree, '-p', parent, '-m', 'Temporary cloud test [skip ci]').decode()
+    for new in sorted((p for p in fresh.rglob('*') if p.is_file()), key=lambda p: p.suffix == '.idx'):  # a pack before its index
+        goal = store / new.relative_to(fresh)
+        if not goal.exists():
+            goal.parent.mkdir(exist_ok=True)
+            part = goal.with_name('tmp_obj_' + secrets.token_hex(8))
+            shutil.copy2(new, part)
+            os.replace(part, goal)
+    return sha
+
+
+def cloud(secs, command):
+    global preparing
+    repos = set()
+    for option in ([], ['--push']):
+        urls = subprocess.check_output(['git', 'remote', 'get-url', *option, '--all', 'origin'],
+                                       timeout=10).decode().splitlines()
+        if len(urls) != 1 or not (GITHUB.fullmatch(urls[0]) or os.getenv('FCC_CLOUD_ANY_REMOTE')):
+            raise ValueError('cloud tests need a GitHub origin')
+        name = re.split('[/:]', urls[0].rstrip('/').lower())[-2:]
+        repos.add((name[0], name[-1].removesuffix('.git')))
+    if len(repos) != 1:
+        raise ValueError('origin fetches from one repository and pushes to another')
+    with tempfile.TemporaryDirectory(dir=folder.parent) as tmp:
+        preparing = True
+        try:
+            if stopping:
+                raise ValueError('attempt ended')
+            sha = snapshot(tmp + '/index')
+            prefix = os.fsdecode(subprocess.check_output(['git', 'rev-parse', '--show-prefix'], timeout=10)[:-1])
+        finally:
+            preparing = False
+    if prefix:  # the cloud starts at the top of the repository, this worker does not
+        command = f'cd -- {shlex.quote(prefix)} || exit 96; {command}'
+    ref = 'refs/heads/fcc-cloud/door-' + secrets.token_hex(16)
+    if ended():
+        raise ValueError('attempt ended')
+    # Written before the push: after a crash or without a network the next worker's helper deletes the branch.
+    where = subprocess.check_output(['git', 'rev-parse', '--path-format=absolute', '--git-common-dir'], timeout=10)
+    RECORDS.mkdir(mode=0o700, exist_ok=True)
+    record = RECORDS / ref.rsplit('-', 1)[1]
+    result, left = None, ''
+    record.write_text('\n'.join([os.fsdecode(where[:-1]), ref, sha, f'{os.getpid()} {born(os.getpid())}', urls[0]]))
+    try:
+        subprocess.run(['git', *PUSH, '--force-with-lease=' + ref + ':', urls[0], sha + ':' + ref],
+                       timeout=60, check=True)
+        if ended():
+            raise ValueError('attempt ended')
+        args = ['bash', os.environ['FCC_BIN_DIR'] + '/fcc-cloud', 'test', '-s', sha, '-t', secs, command]
+        with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              start_new_session=True) as proc:
+            deadline = time.monotonic() + int(secs) + 1800   # fcc-cloud tries up to four machines, each may start slowly
+            while not ended() and time.monotonic() < deadline:
+                try:
+                    output, notes = proc.communicate(timeout=.25)
+                    result = proc.returncode if proc.returncode >= 0 else 96, output, notes
+                    break
+                except subprocess.TimeoutExpired:
+                    pass
+            if not result:
+                # fcc-cloud traps TERM and schedules cleanup of its own test job.
+                os.killpg(proc.pid, signal.SIGTERM)
+                try:
+                    proc.communicate(timeout=5)
+                except subprocess.TimeoutExpired:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                    proc.communicate()
+                raise ValueError('cloud test interrupted')
+    finally:
+        left = remove(record)
+    code, output, notes = result
+    return reply(code, output, notes + left.encode())
+
+
+def said(exc):
+    """An error in words. That of a subprocess names its arguments, and the address of the remote may hold a token."""
+    if isinstance(exc, subprocess.SubprocessError):
+        verb = next((arg for arg in map(os.fsdecode, exc.cmd[1:]) if arg in ('push', 'fetch', 'ls-remote', 'add', 'init')), 'command')
+        return f'git {verb} ' + ('took too long' if isinstance(exc, subprocess.TimeoutExpired) else 'failed')
+    return str(exc)
+
+
+def born(pid):
+    return Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[19]
+
+
+def remove(record):
+    """Delete the branch of a record. The record stays until the branch is known to be gone."""
+    ref, why = record.name, 'it is still there'
+    try:
+        where, ref, sha, _, url = record.read_text().split('\n')
+        if ref != 'refs/heads/fcc-cloud/door-' + record.name:
+            raise ValueError('not a record of this program')
+        if not os.path.isdir(where):   # the clone is gone; a deletion needs none of its objects
+            where = str(RECORDS.parent / '.testdoor.git')
+            subprocess.run(['git', 'init', '-q', '--bare', where], timeout=10, check=True)
+        git = ['git', '--git-dir=' + where]
+        gone = subprocess.run([*git, *PUSH, '--force-with-lease=' + ref + ':' + sha, url, ':' + ref], timeout=30).returncode == 0
+        # The push may have landed even if its acknowledgement was lost, or never have.
+        if gone or not subprocess.check_output([*git, 'ls-remote', url, ref], timeout=15):
+            record.unlink()
+            return ''
+    except FileNotFoundError:
+        return ''  # another helper has done it
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        why = said(exc)
+    left = f'[fcc-testdoor] a snapshot stays on GitHub until the next worker deletes it: {ref} ({why})\n'
+    print(left, end='', file=sys.stderr)
+    return left
+
+
+def overlap():
+    """What runs out here, and the state of all workers, must not lie where this worker writes and its snapshot looks."""
+    here = Path.cwd().resolve()
+    for path in (Path(os.environ['FCC_BIN_DIR']), Path(os.environ['FCC_BIN_DIR'], 'fcc-cloud'), folder, RECORDS):
+        if path.resolve().is_relative_to(here):
+            return f'no tests from here: {path} lies in the folder of this worker'
+
+
+def abandoned(record):
+    try:
+        pid, start = record.read_text().split('\n')[3].split()
+        return born(int(pid)) != start
+    except (FileNotFoundError, ProcessLookupError):
+        return True   # the process is gone; a record that is gone does no harm
+    except (OSError, ValueError, IndexError):
+        return False
+
+
+def serve():
+    global current, preparing
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(sig, stop)
+    fcntl.flock(door, fcntl.LOCK_EX)
+    os.environ['FCC_RED'] = '0'
+    for key, value in [('core.hooksPath', '/dev/null'), ('core.fsmonitor', 'false')]:
+        n = int(os.getenv('GIT_CONFIG_COUNT', '0'))
+        os.environ.update({f'GIT_CONFIG_KEY_{n}': key, f'GIT_CONFIG_VALUE_{n}': value,
+                           'GIT_CONFIG_COUNT': str(n + 1)})
+    refusal = overlap()
+    old = [] if refusal else [record for record in RECORDS.glob('*') if abandoned(record)]
+    busy = Path(str(folder) + '.busy')
+    done = Path(str(folder) + '.done')
+    count = 0
+    while not ended():
+        if old:   # one at a time: a test does not wait for all of them
+            preparing = True   # a stop ends it
+            busy.touch()       # a worker that waits meanwhile is not stalled
+            try:
+                remove(old.pop())
+            except ValueError:
+                pass
+            finally:
+                preparing = False
+                busy.replace(done)
+        for name in os.listdir(door):
+            if ended() or not re.fullmatch(r'[0-9a-f]{32}\.req', name):
+                continue
+            try:
+                try:
+                    data = read(name, LIMIT)
+                    age = time.time() - os.stat(name, dir_fd=door, follow_symlinks=False).st_mtime
+                finally:
+                    os.replace(name, name[:-4] + '.run', src_dir_fd=door, dst_dir_fd=door)
+                current = name[:-4] + '.run'
+                secs, command = validate(data)
+                if age > 5:
+                    raise ValueError('nobody waited for this test any more')
+                if refusal:
+                    raise ValueError(refusal)
+                if count >= 20:
+                    raise ValueError('20 tests per attempt')
+                count += 1
+                busy.touch()
+                answer = cloud(secs, command)
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                answer = reply(96, b'', os.fsencode(f'fcc-worker test: {said(exc)}\n'))
+            finally:
+                current = None
+                if busy.exists():
+                    busy.touch()
+                    busy.replace(done)
+            try:
+                put(name[:-4] + '.out', answer)
+            except OSError as exc:
+                print(exc, file=sys.stderr)
+        time.sleep(.1)
+
+
+if __name__ == '__main__':
+    mode, path, *args = sys.argv[1:]
+    folder = Path(path)
+    try:
+        door = os.open(path, os.O_DIRECTORY | os.O_NOFOLLOW)
+        if mode == 'request':
+            sys.exit(request(args))
+        parent = int(args[0])
+        serve()
+    except (OSError, ValueError, KeyError) as exc:
+        print('fcc-worker test:', exc, file=sys.stderr)
+        sys.exit(96)
