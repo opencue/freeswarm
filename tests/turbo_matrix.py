@@ -267,7 +267,7 @@ class Cli(unittest.TestCase):
         for self.manifest in (inside, link, hard):
             done = subprocess.run(self.command("--final", "--run"), capture_output=True, text=True, env=self.environment())
             self.assertEqual((done.returncode, done.stdout), (2, ""))
-            self.assertIn("git working tree", done.stderr)
+            self.assertIn("hard links" if self.manifest == hard else "git working tree", done.stderr)
         self.assertEqual(self.calls(), [])
 
     def test_changed_paths_from_stdin(self):
