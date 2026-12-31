@@ -10,16 +10,19 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 
 BIN = Path(__file__).resolve().parent
 sys.path.insert(0, str(BIN))
 import fcc_quality as quality
 import fcc_board as board
 import fcc_living as living
+import fcc_queue as queue
+from fcc_team import classify, direct, scores
 from fcc_capacity import choose
 from fcc_conflicts import predict
 from fcc_lessons import recommend
-from fcc_visual import visual
+from fcc_visual import design, visual
 from fcc_control import render
 from fcc_notes import handoff, read_note
 from fcc_waves import plan
@@ -83,8 +86,46 @@ def batch(folder, rows, review=False):
     return ids
 
 
+def record(item, token):
+    item.setdefault("attempts", []).append(token)
+    count = board.metrics(ROOT/token)[2]
+    previous = item.get("tokens", 0)
+    item["tokens"] = None if count is None or previous is None else previous+count
+    # Never infer a provider charge from a token count or a route name.
+    for line in reversed(board.read(ROOT/token/"out.json", 65536).splitlines()):
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and event.get("type") == "result":
+            charge = event.get("total_cost_usd")
+            previous = item.get("cost_usd", 0)
+            if type(charge) in (float, int) and 0 <= charge < 1e6 and previous is not None:
+                item["cost_usd"] = previous+charge
+                return
+            break
+    item["cost_usd"] = None
+
+
 def run_wave(folder, state, wave, notes, repair):
     pending, findings = wave, {}
+    peers = {}
+    if state["discuss"] and len(wave) > 1:
+        rows = []
+        for job in wave:
+            name = job["name"]
+            tree = folder/"discussion"/name
+            git("-c", "core.hooksPath=/dev/null", "worktree", "add", "-q", "--detach", str(tree), state["head"])
+            rows.append((name, tree, "Read only. Inspect tracked paths using git ls-files. "
+                         "Propose one short interface contract for your peers, no code, commands in the reply or secrets. "
+                         "Your scope: "+json.dumps(job["files"])+" Goal: "+json.dumps(job["task"])))
+        for (name, _, _), token in zip(rows, batch(folder, rows, review=True)):
+            peers[name] = read_note(ROOT/token)
+            if not peers[name]:
+                raise ValueError("unsafe discussion: "+name)
+            state["jobs"][name]["discussion"] = token
+            record(state["jobs"][name], token)
+    round_no = 0
     while pending:
         rows = []
         for job in pending:
@@ -92,14 +133,17 @@ def run_wave(folder, state, wave, notes, repair):
             if any(not notes.get(dep) for dep in job.get("after", [])):
                 raise ValueError("missing dependency evidence: "+name)
             item = state["jobs"][name]
-            item.update(status="writing", repairs=int(name in findings))
+            item.update(status="writing", repairs=round_no)
+            item.setdefault("started", time.time())
             item.pop("id", None)
             item.pop("checksum", None)
-            tree = folder/("retry" if name in findings else "work")/name
+            tree = folder/("work" if not round_no else "retry" if round_no == 1 else f"retry{round_no}")/name
             git("-c", "core.hooksPath=/dev/null", "worktree", "add", "-q", "--detach", str(tree), state["head"])
             prompt = ("OWNS: "+", ".join(job["files"])+"\nImplement this task on a clean base: "
                       + json.dumps(job["task"]) + handoff(job, notes)
                       + "\nNo staging, commits, delegation, tests or builds. Return one short evidence note.")
+            prompt += quality.context({n: text for n, text in peers.items() if n != name})
+            prompt += "\nFCC role: "+item["role"]
             if name in findings:
                 prompt += "\nRedo the entire original task from scratch, addressing this previous defect:\n"
                 prompt += quality.repair_prompt(job["task"], findings[name])
@@ -115,6 +159,7 @@ def run_wave(folder, state, wave, notes, repair):
             if "head="+state["head"] not in receipt or "base="+state["base"] not in receipt:
                 raise ValueError("snapshot base changed")
             notes[name] = read_note(ROOT/token)
+            record(state["jobs"][name], token)
             if not notes[name]:
                 raise ValueError("missing, unsafe or blocked writer result: "+name)
             state["jobs"][name].update(id=token, checksum=checksum, status="reviewing" if repair else "done",
@@ -149,16 +194,18 @@ def run_wave(folder, state, wave, notes, repair):
         for job, token in zip(pending, reviews):
             name = job["name"]
             feedback = read_note(ROOT/token, verdict=True, expected=expected[name]).strip()
+            record(state["jobs"][name], token)
             verdict = quality.verdict(feedback)
             if verdict == "pass":
                 state["jobs"][name]["status"] = "done"
-            elif (verdict == "repair" and name not in findings and
+            elif (verdict == "repair" and round_no < state["max_repairs"] and feedback != findings.get(name) and
                   any(feedback.startswith("REPAIR: "+path+":") for path in job["files"])):
                 findings[name] = feedback
                 retry.append(job)
             else:
                 raise ValueError("blocked or repair exhausted: "+name)
         pending = retry
+        round_no += 1
         save(folder, state)
 
 
@@ -214,7 +261,13 @@ def execute(folder, state, waves, step):
     try:
         for i in range(state["wave"], len(waves)):
             state.update(status="running", wave=i+1)
-            run_wave(folder, state, waves[i], notes, state["repair"])
+            try:
+                run_wave(folder, state, waves[i], notes, state["repair"])
+            finally:
+                for job in waves[i]:
+                    item = state["jobs"][job["name"]]
+                    if "started" in item:
+                        item["seconds"] = round(max(0, time.time()-item["started"]), 2)
             if step and i+1 < len(waves):
                 state["status"] = "paused"
                 return
@@ -235,29 +288,69 @@ def main():
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("capacity")
     commands.add_parser("lessons")
+    commands.add_parser("queue")
+    commands.add_parser("drain")
+    bg = commands.add_parser("background")
+    bg.add_argument("id")
+    bg.add_argument("command")
+    remove = commands.add_parser("dequeue")
+    remove.add_argument("id")
+    director = commands.add_parser("direct")
+    director.add_argument("goal")
+    director.add_argument("paths", nargs="+")
+    designer = commands.add_parser("design")
+    designer.add_argument("before")
+    designer.add_argument("after")
+    designer.add_argument("paths", nargs="+")
     commands.add_parser("visual").add_argument("url")
-    for action in ("plan", "check", "start", "resume", "status", "publish"):
+    for action in ("plan", "check", "start", "resume", "status", "score", "publish", "enqueue"):
         sub = commands.add_parser(action)
         if action not in ("plan", "check"):
             sub.add_argument("id")
-        if action in ("plan", "check", "start", "resume"):
+        if action in ("plan", "check", "start", "resume", "enqueue"):
             sub.add_argument("file", type=Path)
+        if action == "enqueue":
+            sub.add_argument("--priority", type=int, default=0, choices=range(10))
         if action in ("plan", "start"):
             sub.add_argument("--jobs", default="4")
         if action in ("start", "resume"):
             sub.add_argument("--step", action="store_true")
         if action == "start":
             sub.add_argument("--repair", action="store_true")
+            sub.add_argument("--max-repairs", type=int, choices=(1, 2, 3))
+            sub.add_argument("--discuss", action="store_true")
         if action == "publish":
             sub.add_argument("--onto", help="previous published mission ID")
     args = parser.parse_args()
+    if args.action in ("direct", "design"):
+        goal = args.goal if args.action == "direct" else design(args.before, args.after)
+        print(json.dumps(direct(goal, args.paths), ensure_ascii=False, indent=2))
+        return
     if args.action == "capacity":
         print(json.dumps(capacity()))
         return
     if args.action == "visual":
         visual(args.url)
         return
-    if args.action not in ("plan", "status"):
+    if args.action in ("queue", "drain", "dequeue"):
+        if not SESSION:
+            raise ValueError("need a session")
+        for key in git("rev-parse", "--local-env-vars").splitlines():
+            os.environ.pop(key, None)
+        directory = queue.queue(ROOT, SESSION)
+        if args.action == "drain":
+            return queue.drain(directory, BIN/"codex-free-swarm", capacity)
+        if args.action == "dequeue":
+            if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,47}", args.id):
+                raise ValueError("invalid queue ID")
+            with (directory/"lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                (directory/(args.id+".json")).unlink()
+            return
+        for row in queue.entries(directory):
+            print(row["priority"], row["name"])
+        return
+    if args.action not in ("plan", "status", "score"):
         for key in git("rev-parse", "--local-env-vars").splitlines():
             os.environ.pop(key, None)
         repo = git("rev-parse", "--path-format=absolute", "--git-common-dir")
@@ -300,6 +393,9 @@ def main():
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,47}", args.id):
         raise ValueError("invalid mission ID")
     folder = ROOT/".missions"/args.id
+    if args.action == "score":
+        print(json.dumps(scores(json.loads((folder/"state.json").read_text())["jobs"])))
+        return
     if args.action == "status":
         print(render(json.loads((folder/"state.json").read_text())))
         return
@@ -308,18 +404,30 @@ def main():
     os.environ["FCC_SESSION_ID"] = SESSION
     os.environ["CODEX_THREAD_ID"] = SESSION
     origin = origin_key()
+    if args.action in ("enqueue", "start", "resume"):
+        identity = dict(head=git("rev-parse", "HEAD"), base=leader_base(), repo=repo,
+                        origin=origin, session=SESSION, manifest=digest)
+    if args.action == "enqueue":
+        if folder.exists():
+            raise ValueError("mission exists")
+        return queue.enqueue(queue.queue(ROOT, SESSION), args.id, manifest, args.priority, identity)
     if args.action == "start":
+        if "FCC_QUEUED_IDENTITY" in os.environ:
+            expected = json.loads(os.environ["FCC_QUEUED_IDENTITY"])
+            if expected != identity:
+                raise ValueError("queued checkout changed")
         folder.mkdir(parents=True, mode=0o700)
     with (folder/"lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if args.action in ("start", "resume"):
             os.environ["FCC_MISSION_ID"] = args.id
             os.environ["FCC_MISSION_ORIGIN"] = origin
-            identity = dict(head=git("rev-parse", "HEAD"), base=leader_base(), repo=repo,
-                            origin=origin, session=SESSION, manifest=digest)
             if args.action == "start":
-                state = dict(**identity, status="running", wave=0, limit=int(limit), repair=args.repair,
-                             jobs={j["name"]: dict(status="queued") for wave in waves for j in wave})
+                state = dict(**identity, status="running", wave=0, limit=int(limit),
+                             repair=bool(args.repair or args.max_repairs), max_repairs=args.max_repairs or 1,
+                             discuss=args.discuss,
+                             jobs={j["name"]: dict(status="queued", role=classify(j["files"][0]))
+                                   for wave in waves for j in wave})
             else:
                 state = json.loads((folder/"state.json").read_text())
                 if state["status"] != "paused" or any(state.get(k) != v for k,v in identity.items()):
@@ -329,6 +437,14 @@ def main():
         state = json.loads((folder/"state.json").read_text())
         if state["origin"] != origin:
             raise ValueError("mission origin changed")
+        if args.action == "background":
+            if (state["repo"] != repo or state["session"] != SESSION or not args.command.strip()
+                    or not args.command.isprintable() or args.command.startswith("-")
+                    or quality._SECRET.search(args.command)):
+                raise ValueError("need matching session and non-sensitive cloud check")
+            _, tip, _ = living.verify(state, state)
+            subprocess.run([BIN/"fcc-worker", "test", "--detach", "-s", tip, args.command], check=True)
+            return
         if state["status"] not in ("ready", "publishing") or state["repo"] != repo or state["session"] != SESSION:
             raise ValueError("mission is not ready in this repository and session")
         ids = [item["id"] for item in state["jobs"].values()]

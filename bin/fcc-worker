@@ -769,6 +769,11 @@ lean_access() {
 can_edit() { [[ ,$1, =~ ,(Write|Edit|MultiEdit|NotebookEdit)[,\(] ]]; }
 
 task_class() {
+  local role_pattern=$'\nFCC role: (design|backend|docs|test|code)($|\n)'
+  if [[ $1 =~ $role_pattern ]]; then
+    echo "mission-${BASH_REMATCH[1]}"
+    return
+  fi
   if grep -qiE '^[[:space:]]*(translate (the )?(labels|strings|messages|text|captions|copy)|fordíts(d)? (le )?((a|az) )?(szöveg(ek)?et|címkéket|üzeneteket))\b' <<< "$1"; then echo translation
   elif grep -qiE '\b(debug(ging)?|root causes?|hibakeresés|race conditions?)\b' <<< "$1"; then echo debug
   elif grep -qiE '\b(review|audit|ellenőrzés)\b' <<< "$1"; then echo review

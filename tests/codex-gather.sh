@@ -174,6 +174,13 @@ cat > "$tmp/mission.json" <<'JSON'
          {"name":"api","task":"write contract","files":["api.txt"]}]}
 JSON
 mission() { "$bin/codex-free-swarm" mission "$@"; }
+mission direct "one goal" api/index.ts src/menu.tsx > "$tmp/direct.json"
+mission check "$tmp/direct.json"
+mission enqueue low "$tmp/mission.json" --priority 1
+mission enqueue high "$tmp/mission.json" --priority 9
+[[ $(mission queue) == $'9 high\n1 low' ]]
+mission dequeue high
+mission dequeue low
 mission plan "$tmp/mission.json" > "$tmp/plan"
 grep -q '^wave 1 api$' "$tmp/plan"
 mission check "$tmp/mission.json"
@@ -188,6 +195,8 @@ sed 's/use contract/other task/' "$tmp/mission.json" > "$tmp/changed.json"
 if mission resume release "$tmp/changed.json"; then exit 1; fi
 if FCC_SESSION_ID=other mission resume release "$tmp/mission.json"; then exit 1; fi
 mission resume release "$tmp/mission.json"
+mission score release > "$tmp/score"
+grep -q '"repairs": 1' "$tmp/score"
 if mission resume release "$tmp/mission.json"; then exit 1; fi
 [[ ! -e $tmp/not-the-writer-index ]]
 mission status release > "$tmp/status"
