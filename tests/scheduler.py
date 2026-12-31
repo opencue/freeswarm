@@ -312,6 +312,16 @@ class Scheduler(unittest.TestCase):
         self.drain()
         self.assertEqual(len(self.calls()), 1)
 
+    def test_git_probe_timeout_keeps_work_pending(self):
+        self.add()
+        git = self.tmp/"git"
+        git.write_text("#!/bin/sh\nexec sleep 8\n")
+        git.chmod(0o755)
+        self.drain(code=75, PATH=str(self.tmp)+":"+self.env["PATH"])
+        self.assertEqual(self.states("queued"), ["1"])
+        self.assertFalse(self.calls())
+        self.drain()
+
     def test_pin_directory(self):
         link = self.tmp/"work"
         link.symlink_to(self.repo)
