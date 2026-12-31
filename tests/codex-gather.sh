@@ -240,6 +240,19 @@ mission start follow "$tmp/more" --follow release
 mission publish follow
 new=$(git --git-dir="$tmp/o/r.git" rev-parse "refs/heads/$topic")
 [[ $(git rev-parse "$new^") == "$(git rev-parse "$topic")" && $(git show "$new:more.txt") == */work/more ]]
+echo '{"jobs":[{"name":"append","task":"independent","files":["append.txt"]}]}' > "$tmp/append"
+mission start independent "$tmp/append"
+if mission publish independent --onto release; then exit 1; fi
+mission publish independent --onto follow
+latest=$(git --git-dir="$tmp/o/r.git" rev-parse "refs/heads/$topic")
+[[ $(git rev-parse "$latest^") == "$new" ]]
+mission start rejected "$tmp/append" --follow independent
+printf '#!/bin/sh\nexit 1\n' > "$tmp/o/r.git/hooks/pre-receive"
+chmod +x "$tmp/o/r.git/hooks/pre-receive"
+if mission publish rejected; then exit 1; fi
+rm "$tmp/o/r.git/hooks/pre-receive"
+mission status rejected | grep -q 'Mission: recovery'
+[[ $(git --git-dir="$tmp/o/r.git" rev-parse "refs/heads/$topic") == "$latest" ]]
 [[ $(grep -cx create "$tmp/argv") == 2 ]]
 touch "$tmp/block"
 if mission start blocked "$tmp/mission.json" --repair; then exit 1; fi

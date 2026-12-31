@@ -79,7 +79,7 @@ def handoff(job, notes):
     """
     after = job.get("after", []) or []
     subset = {key: notes[key] for key in after if key in notes}
-    return quality.context(subset)
+    return quality.context(subset, required=True)
 
 
 if __name__ == "__main__":

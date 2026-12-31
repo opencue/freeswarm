@@ -108,9 +108,12 @@ def record(item, token):
 
 
 def run_wave(folder, state, wave, notes, repair):
-    pending, findings = wave, {}
+    pending, findings, seen = wave, {}, set()
     peers = {}
-    if state["discuss"] and len(wave) > 1:
+    if state.get("discuss") and len(wave) > 1:
+        for job in wave:
+            state["jobs"][job["name"]].update(status="discussing", started=time.time())
+        save(folder, state)
         rows = []
         for job in wave:
             name = job["name"]
@@ -143,7 +146,7 @@ def run_wave(folder, state, wave, notes, repair):
                       + json.dumps(job["task"]) + handoff(job, notes)
                       + "\nNo staging, commits, delegation, tests or builds. Return one short evidence note.")
             prompt += quality.context({n: text for n, text in peers.items() if n != name})
-            prompt += "\nFCC role: "+item["role"]
+            prompt += "\nFCC role: "+item.setdefault("role", classify(job["files"][0]))
             if name in findings:
                 prompt += "\nRedo the entire original task from scratch, addressing this previous defect:\n"
                 prompt += quality.repair_prompt(job["task"], findings[name])
@@ -175,11 +178,12 @@ def run_wave(folder, state, wave, notes, repair):
                 patch = (SNAPSHOTS/token/"patch").read_bytes()
                 if hashlib.sha256(patch).hexdigest() != state["jobs"][name]["checksum"]:
                     raise ValueError("snapshot changed before review")
-                git("clone", "--shared", "--no-checkout", "--template=", "-q", state["repo"], str(tree))
                 # Only populate the index. Never materialize worker-supplied
                 # attributes or invoke checkout filters in the coordinator.
                 isolated = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
-                                GIT_ATTR_NOSYSTEM="1")
+                                GIT_ATTR_NOSYSTEM="1", GIT_CONFIG_COUNT="0")
+                subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "clone", "--shared", "--no-checkout",
+                                "--template=", "-q", state["repo"], tree], env=isolated, check=True)
                 cmd = ["git", "-C", tree, "-c", "core.hooksPath=/dev/null"]
                 subprocess.run([*cmd, "update-ref", "--no-deref", "HEAD", state["head"]], env=isolated, check=True)
                 subprocess.run([*cmd, "read-tree", "HEAD"], env=isolated, check=True)
@@ -198,9 +202,10 @@ def run_wave(folder, state, wave, notes, repair):
             verdict = quality.verdict(feedback)
             if verdict == "pass":
                 state["jobs"][name]["status"] = "done"
-            elif (verdict == "repair" and round_no < state["max_repairs"] and feedback != findings.get(name) and
+            elif (verdict == "repair" and round_no < state.get("max_repairs", 1) and (name, feedback) not in seen and
                   any(feedback.startswith("REPAIR: "+path+":") for path in job["files"])):
                 findings[name] = feedback
+                seen.add((name, feedback))
                 retry.append(job)
             else:
                 raise ValueError("blocked or repair exhausted: "+name)
@@ -516,7 +521,12 @@ def main():
                 report = stream.read().decode(errors="replace")
             print(report, end="")
             if not result.returncode:
-                tip = git("rev-parse", "--verify", "refs/heads/"+branch)
+                receipts = re.findall(r"^assembled commit: ([a-f0-9]{40}(?:[a-f0-9]{24})?)$", report, re.M)
+                if len(receipts) != 1:
+                    raise ValueError("invalid assembly receipt")
+                tip = receipts[0]
+                if git("rev-parse", "--verify", "refs/heads/"+branch) != tip:
+                    raise ValueError("assembly branch moved")
                 if parent:
                     living.verify(previous, state)
                     destination = git("remote", "get-url", "origin")

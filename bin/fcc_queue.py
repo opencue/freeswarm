@@ -32,7 +32,10 @@ def entries(folder):
 
 def drain(folder, launcher, capacity):
     with (folder/"lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit(75) from None
         for row in entries(folder):
             if not capacity()["slots"]:
                 raise SystemExit(75)

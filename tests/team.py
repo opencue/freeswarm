@@ -31,6 +31,8 @@ class Team(unittest.TestCase):
                                                 tokens=100, cost_usd=None))
 
     def test_dedup(self):
+        with self.assertRaises(ValueError):
+            context({str(i):str(i)*510 for i in range(5)}, required=True)
         text = context({"a":"contract", "b":"contract", "c":"password=123"})
         self.assertEqual(json.loads(text.splitlines()[-1]), [[["a", "b"], "contract"]])
 

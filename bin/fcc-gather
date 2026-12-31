@@ -304,6 +304,9 @@ branch_here() {
   own update-ref refs/heads/gathered "$tip" &&
     git -c gc.auto=0 -c maintenance.auto=false fetch -q --no-tags --recurse-submodules=no --no-write-fetch-head "$tmp/git" refs/heads/gathered 9>&- &&
     git update-ref "refs/heads/$branch" "$tip" "" || die "the branch $branch could not be made" 1
+  if (( codex )) && [[ -n ${FCC_PUBLISH_MISSION:-} ]]; then
+    printf 'assembled commit: %s\n' "$tip"
+  fi
 }
 mark() { local id; for id in "${taken[@]}"; do printf 'branch=%s\nlink=%s\nnext=%s\n' "$branch" "$1" "${2:-}" > "$ROOT/$id/gathered"; done; }  # LINK [COMMAND]
 rc=0; (( ! ${#left[@]} )) || rc=1
