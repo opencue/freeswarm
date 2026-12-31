@@ -5,6 +5,7 @@ import os
 import re
 import secrets
 import shlex
+import shutil
 import signal
 import stat
 import subprocess
@@ -15,7 +16,7 @@ from pathlib import Path
 
 LIMIT = 65536
 GITHUB = re.compile(r'(?:(?:https?|ssh|git)://(?:[\w.-]+@)?github\.com(?::[0-9]+)?/|ssh://git@ssh\.github\.com:443/|git@github\.com:)[\w-]+/[\w.-]+/?', re.ASCII)
-SECRET = re.compile(rb'(?:\.env.*|.*\.(?:pem|key|p12|pfx|jks|keystore)|id_(?:rsa|dsa|ecdsa|ed25519).*|\.?credentials.*|service[-_]?account.*\.json|\.npmrc|\.netrc|\.pgpass|\.pypirc|\.git-credentials)', re.I | re.S)
+SECRET = re.compile(rb'(?:\.env.*|.*\.(?:env|pem|key|p12|pfx|jks|keystore)|id_(?:rsa|dsa|ecdsa|ed25519).*|\.?credentials.*|service[-_]?account.*\.json|\.npmrc|\.netrc|\.pgpass|\.pypirc|\.git-credentials)', re.I | re.S)
 PUSH = ['push', '-q', '--no-verify', '--no-follow-tags', '--no-recurse-submodules']
 RECORDS = Path(os.getenv('FCC_WORKER_DIR', '/nonexistent')) / '.testdoor'
 stopping = preparing = False
@@ -115,7 +116,12 @@ def ended():
 
 
 def snapshot(index):
-    env = dict(os.environ, GIT_INDEX_FILE=index)
+    # New objects lie beside the index until every check has passed: what is refused never gets into the repository.
+    store = Path(os.fsdecode(subprocess.check_output(['git', 'rev-parse', '--path-format=absolute', '--git-path', 'objects'],
+                                                     timeout=10)[:-1]))
+    fresh = Path(index + '.objects')
+    fresh.mkdir()
+    env = dict(os.environ, GIT_INDEX_FILE=index, GIT_OBJECT_DIRECTORY=str(fresh), GIT_ALTERNATE_OBJECT_DIRECTORIES=str(store))
 
     def git(*args):
         return subprocess.check_output(['git', *args], env=env, timeout=60).rstrip(b'\n')
@@ -177,8 +183,16 @@ def snapshot(index):
         name = os.path.basename(path)
         if SECRET.fullmatch(name) and name != b'.env.example':
             raise ValueError('refusing possible secret ' + os.fsdecode(path))
-    return git('-c', 'user.name=fcc-worker', '-c', 'user.email=fcc@localhost',
-               'commit-tree', tree, '-p', parent, '-m', 'Temporary cloud test [skip ci]').decode()
+    sha = git('-c', 'user.name=fcc-worker', '-c', 'user.email=fcc@localhost',
+              'commit-tree', tree, '-p', parent, '-m', 'Temporary cloud test [skip ci]').decode()
+    for new in sorted((p for p in fresh.rglob('*') if p.is_file()), key=lambda p: p.suffix == '.idx'):  # a pack before its index
+        goal = store / new.relative_to(fresh)
+        if not goal.exists():
+            goal.parent.mkdir(exist_ok=True)
+            part = goal.with_name('tmp_obj_' + secrets.token_hex(8))
+            shutil.copy2(new, part)
+            os.replace(part, goal)
+    return sha
 
 
 def cloud(secs, command):
@@ -244,6 +258,9 @@ def remove(record):
     ref = record.name
     try:
         where, ref, sha, _, url = record.read_text().split('\n')
+        if not os.path.isdir(where):   # the clone is gone; a deletion needs none of its objects
+            where = str(RECORDS.parent / '.testdoor.git')
+            subprocess.run(['git', 'init', '-q', '--bare', where], timeout=10, check=True)
         git = ['git', '--git-dir=' + where]
         gone = subprocess.run([*git, *PUSH, '--force-with-lease=' + ref + ':' + sha, url, ':' + ref], timeout=30).returncode == 0
         # The push may have landed even if its acknowledgement was lost, or never have.
@@ -291,7 +308,7 @@ def serve():
                 finally:
                     os.unlink(name, dir_fd=door)
                 secs, command = validate(data)
-                if age > 30:
+                if age > 5:
                     continue  # its caller has given up
                 if count >= 20:
                     raise ValueError('20 tests per attempt')

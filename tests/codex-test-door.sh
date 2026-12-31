@@ -109,9 +109,10 @@ case $(cat "$HOME/mode") in
     check 0 0 & first=$!
     check 1 1 & second=$!
     wait "$first"; wait "$second"
-    for secret in .env.local id_ed25519 .credentials.json .npmrc .netrc; do
-      touch "$secret"
+    for secret in .env.local production.env id_ed25519 .credentials.json .npmrc .netrc; do
+      echo "key of $secret" > "$secret"
       check 96 0 2>&1 | grep -F "$secret" > /dev/null   # stdout is for events
+      ! git cat-file -e "$(git hash-object "$secret")" 2>/dev/null || { echo "$secret is in the repository" >&2; exit 1; }
       rm "$secret"
     done
     for flag in -s --day --detach; do check 96 "$flag"; done
@@ -200,6 +201,7 @@ git --git-dir="$tmp/origin" config receive.denyDeletes false
 git init -q --bare "$tmp/moved"
 git remote set-url origin "$tmp/moved"   # the branch is deleted where it was pushed to
 git push -q origin "$pushed:refs/heads/main"
+sed -i "1s|.*|$tmp/no such clone|" "$ROOT"/.testdoor/*   # the clone it came from is gone
 attempt swept claude Write part
 git remote set-url origin "$tmp/origin"
 [[ -z $(doors) && -z $(ls "$ROOT/.testdoor") ]] || fail "leftover not swept"
