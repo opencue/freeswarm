@@ -112,6 +112,10 @@ import json,sys
 d=json.load(sys.stdin)
 assert len(d["ids"]) == 3 and not d["finished"] and d["card"]["queued"], d
 assert "waiting for the cloud" in " ".join(d["lines"]), d'
+FCC_HUD_SAMPLE_CLOUD=1 frame "$wave+$next" test | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+assert d["counts"] == {"cloud": 2, "queued": 1}, d'
 frame "$wave" other | python3 -c 'import json,sys; assert not json.load(sys.stdin)["ids"]'
 grep -q 'Opus · ☁️' "$tmp/out" && grep -q 'dolgozik a felhőben' "$tmp/out" && grep -q '2 Claude · 1 sorban vár' "$tmp/out" && grep -q 'sorban vár a felhőre' "$tmp/out" || fail "hud: $(cat "$tmp/out")"
 echo "ok: status, limit and HUD"

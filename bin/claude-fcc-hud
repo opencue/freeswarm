@@ -2203,7 +2203,8 @@ if wave:
         lines.append(paint(fit_cells(incident, width), "33"))
     if answer_hint:
         lines.append(paint(fit_cells(answer_hint, width), "33"))
-    counts = {}
+    # Remote jobs waiting for capacity are not in running. Local queued rows are.
+    counts = {"queued": waits} if waits else {}
     if os.getenv("FCC_HUD_SAMPLE_CLOUD"):
         counts["cloud"] = sum(1 for source in (server_rows(), test_rows()) for row in source
                               if row[-1]["cloud"] and not row[-1]["waits"] and row[-1]["done"] is None)
