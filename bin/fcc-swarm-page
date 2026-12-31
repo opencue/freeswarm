@@ -310,17 +310,16 @@ def upload(key, title, html):
     sent = {"title": title[:97] + "…" if len(title) > 98 else title, "html": html, "agent": "FreeSwarm"}
     if present and present.get("revision"):
         sent["revision"] = present["revision"]
-    if not A.is_off():
-        sent["replies"] = True
+    sent["replies"] = not A.is_off()   # said also when it is off: a page that took asks would go on taking them
     saved, said = save(path, sent)
     # A Haszno that does not know the field yet. A long refusal is cut before its status.
-    if not saved and sent.get("replies") and (A.status_in(said) == 400 or A.status_in(said) is None and len(said) >= 200):
+    if not saved and (A.status_in(said) == 400 or A.status_in(said) is None and len(said) >= 200):
         del sent["replies"]
         saved, said = save(path, sent)
     url = G.web_url((saved or {}).get("url"))
     if not url:
         raise ValueError(L("a Haszno nem vette át: ", "Haszno did not take it: ") + said)
-    return url, "replies" in sent
+    return url, sent.get("replies") is True
 
 
 # One space with one tab for all swarms. A tab that the owner has taken elsewhere is theirs.
@@ -415,19 +414,24 @@ def main():
     if not all(ID.fullmatch(i) for i in ids):
         G.say("invalid worker ID")
         return 2
-    key = A.key_of(ids) or "workspace/" + slug_of(ids)
+    key, asked_for = "workspace/" + slug_of(ids), ids
+    if not args.title_only:
+        key, ids = A.grown(key, ids)
     if args.on is not None:
         found = A.page_of(args.on)
         if not found:
             G.say(L("nincs ilyen kérés: ", "no such ask: ") + G.clean(args.on))
             return 2
-        key, before = found
-        ids = list(dict.fromkeys([*ids, *before["ids"]]))
-        args.title = args.title or before["title"]
-    now = states(ids) if args.no_wait or args.title_only else wait_for(ids)
+        key, noted = found
+        ids = list(dict.fromkeys([*ids, *noted["ids"]]))
+        args.title = args.title or noted["title"]
+    now = {**states(ids), **({} if args.no_wait or args.title_only else wait_for(asked_for))}
+    before = A.cards_of(key)
     session = G.env_session()
     try:
         workers = [worker(i, now[i]) for i in ids]
+        workers = [w if w["task"] or w["answer"] or w["id"] not in before else before[w["id"]] for w in workers]
+        cards = {w["id"]: dict(w) for w in workers}
         session = next((w["session"] for w in workers if w["session"]), session)
         if not any(w["task"] or w["answer"] for w in workers):
             raise ValueError(L("nincs ilyen munkás", "no such worker"))
@@ -454,7 +458,7 @@ def main():
         return 1
     print(url, flush=True)
     try:
-        A.remember(key, session, ids, title, url, replies)
+        A.remember(key, session, ids, title, url, replies, cards)
         if replies:
             A.start()
     except (OSError, ValueError) as error:   # the page is up all the same

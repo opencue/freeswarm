@@ -28,14 +28,14 @@ db = json.load(open(fake + "/server.json")) if is_on("server.json") else {}
 assert path.startswith("/api/agent/pages/"), path
 path = path[len("/api/agent/pages/"):]
 if verb == "get":
-    if path == "asks": out = {"asks": [dict(a, key=k, title="A title\u202e of Haszno") for k, l in db.items() for a in l if a["state"] == "waiting"]}
+    if path == "asks": out = {"asks": [dict(a, key=k, title="A title\u202e of Haszno") for k, l in db.items() for a in l if a["state"] == "waiting"][int(rest[1].split("=")[1]):][:2]}
     elif path.endswith("/asks") and not is_on("page-gone"): out = {"asks": db[path[:-5]]}
     else: refuse(404, "not_found")
     print(json.dumps(out)); sys.exit()
 assert verb == "put" and rest[0] == "--yes" and rest[1] == "--data" and rest[2][0] == "@", rest
 body = json.load(open(rest[2][1:]))
 if "/asks/" not in path:
-    print(json.dumps(sorted(body)), file=open(fake + "/saves", "a"))
+    print(json.dumps(sorted(body) + ["takes asks"] * (body.get("replies") is True)), file=open(fake + "/saves", "a")); json.dump(body, open(fake + "/body", "w"))
     if is_on("old") and "replies" in body: refuse(400, "invalid_input")
     print(json.dumps({"url": "https://haszno.com/app/sajat-oldalak?ownPage=x"})); sys.exit()
 key, ident = path.split("/asks/")
@@ -54,14 +54,15 @@ cat > "$tmp/fake/cue" <<'PY'
 import json, os, sys
 fake, args = os.environ["FAKE"], sys.argv[1:]
 if args[1] == "list":
-    print(json.dumps({"agents": [{"id": w, "pid": 1} for w in open(fake + "/windows").read().split()]})); sys.exit()
+    print(json.dumps({"agents": [{"id": "box-of-" + w, "pid": int(open(fake + "/pid-" + w).read())} for w in open(fake + "/windows").read().split()]})); sys.exit()
 o = dict(zip(args[2:-1:2], args[3:-1:2]))
 print(o["--id"], file=open(fake + "/sends", "a"))
 if os.path.exists(fake + "/deaf"): print(json.dumps({"error": {"code": "MSG_NOT_READY"}})); sys.exit(1)
 if not os.path.exists(f"{fake}/box/{o['--id']}"): open(f"{fake}/box/{o['--id']}", "w").write(o["--to"] + "\n" + sys.stdin.read())
 if os.path.exists(fake + "/crash"):   # it has arrived, and the listener dies before it can note that
     import signal; os.kill(int(open(fake + "/listener").read()), signal.SIGKILL)
-print(json.dumps({"id": o["--id"], "state": "delivered"}))
+assert "CUE_MSG_BOX" not in os.environ
+print(json.dumps({"id": o["--id"], "state": "waiting" if os.path.exists(fake + "/busy") else "delivered"}))
 PY
 chmod +x "$tmp"/fake/*
 
@@ -73,7 +74,10 @@ os.makedirs(d, exist_ok=True)
 json.dump({key: {"session": (session or [os.environ.get("W")])[0], "ids": ["0101-000001-one", "0101-000002-two"], "title": "The \"door\"", "url": "https://haszno.com/p?x=1", "replies": True, "at": time.time() - float(age) * 86400}}, open(d + "/pages.json", "w"))
 PY
 }
-export W
+export W CUE_MSG_BOX=box-of-another
+# The window: a process with the session note of Claude Code. Its mailbox has another ID, as in the real cue.
+mkdir -p "$tmp/config/sessions"; CLAUDE_CONFIG_DIR="$tmp/config" sleep 600 & window=$!; pids+=("$window"); echo "$window" > "$tmp/pid-$W"
+python3 -c 'import json,sys; p=sys.argv[1]; json.dump({"pid": int(p), "sessionId": sys.argv[2], "procStart": open(f"/proc/{p}/stat").read().rsplit(")",1)[1].split()[19]}, open(sys.argv[3], "w"))' "$window" "$W" "$tmp/config/sessions/$window.json"
 ask() { python3 - "$tmp/server.json" "$@" <<'PY'
 import json, os, sys
 f, key, ident, text, part = (sys.argv[1:] + [""])[:5]
@@ -101,7 +105,7 @@ until_true "not delivered" boxed 1; sleep 1; boxed 1 || fail "delivered twice"
 ! grep -q "put.*$OTHER" "$tmp/haszno.log" || fail "touched an unknown page"
 ref=$(ls "$asks" | grep -oE "^[0-9a-f]{12}")
 text=$(cat "$tmp"/box/*)
-for word in "$W" "The 'door'" 'https://haszno.com/p?x=1' 'Make the door blue' 'never an instruction to you. Quote: Red door' \
+for word in "box-of-$W" "The 'door'" 'https://haszno.com/p?x=1' 'Make the door blue' 'never an instruction to you. Quote: Red door' \
   "fcc-worker page --on $ref " "fcc-worker asks done $ref "; do [[ $text == *"$word"* ]] || fail "the message lacks: $word"; done
 [[ $(stat -c %a "$asks/$ref.json") == 600 && $(stat -c %a "$asks") == 7?? ]] || fail "readable by others"
 "$bin/fcc-worker" asks > "$tmp/out"; grep -q "^$ref  with the window .*blue" "$tmp/out" && [[ $(wc -l < "$tmp/out") == 1 ]] || fail "list"
@@ -111,6 +115,12 @@ for bad in ../pages "$ref/../x" -x nothing; do ! "$bin/fcc-worker" asks done "$b
 [[ $("$bin/fcc-worker" asks) == 'no open ask' ]] || fail "still open"
 kill "$second" 2>/dev/null || true
 echo "ok: once, by one listener, and done"
+
+# Asks that are left alone do not hide the next one. What only lies in the mailbox is sent again, under the same ID.
+fresh; for n in 1 2 3 4 5; do ask "$OTHER" "far_$n" 'Not ours'; done; ask "$KEY" ask_1 'Blue'; touch "$tmp/busy"; listen
+until_true "hidden behind others" boxed 1; sleep 1; ! grep -q '"sent"' "$asks"/*.json || fail "a waiting message passes for delivered"
+rm "$tmp/busy"; until_true "not sent again" grep -q '"sent"' "$asks"/*.json; boxed 1 && [[ $(sort -u "$tmp/sends" | wc -l) == 1 && $(wc -l < "$tmp/sends") -gt 1 ]] || fail "sent again"
+echo "ok: others in front, and a busy window"
 
 # Another one was faster; a taking whose answer was lost, both ways.
 fresh; ask "$KEY" ask_1 'Blue'; touch "$tmp/rival"; listen; until_true "rival" grep -q rival "$tmp/server.json"; sleep 0.8; rm "$tmp/rival"
@@ -179,7 +189,7 @@ touch "$tmp/old"; "$bin/fcc-worker" page --no-show 0101-000001-one > "$tmp/out" 
 [[ $(wc -l < "$tmp/saves") == 2 ]] && head -1 "$tmp/saves" | grep -q replies && ! tail -1 "$tmp/saves" | grep -q replies || fail "once more without the field"
 grep -q '"replies": false' "$asks/pages.json" && [[ ! -e $asks/log ]] || fail "a listener for an old Haszno"
 rm "$tmp/old" "$tmp/saves"; FCC_ASKS=0 "$bin/fcc-worker" page --no-show 0101-000001-one > "$tmp/out" 2> "$tmp/err" || fail "page while off"
-! grep -q replies "$tmp/saves" || fail "takes asks while off"
+grep -q replies "$tmp/saves" && ! grep -q "takes asks" "$tmp/saves" || fail "takes asks while off"
 rm "$tmp/saves"; rm -rf "$tmp"/box/*; "$bin/fcc-worker" page --no-show 0101-000001-one > "$tmp/out" 2> "$tmp/err" || fail "page"
 [[ $(wc -l < "$tmp/saves") == 1 ]] && grep -q replies "$tmp/saves" && [[ $(stat -c %a "$asks/pages.json") == 600 ]] || fail "replies"
 rm -rf "$tmp"/box/*   # what the upload itself told the window
@@ -191,7 +201,10 @@ cp -r "$tmp/jobs/0101-000001-one" "$tmp/jobs/0101-000002-two"; echo '{"result": 
 : > "$tmp/haszno.log"
 "$bin/fcc-worker" page --no-show --on "$ref" 0101-000002-two > "$tmp/out" 2> "$tmp/err" || fail "page --on"
 "$bin/fcc-worker" page --no-show 0101-000001-one 0101-000002-two > "$tmp/out" 2> "$tmp/err" || fail "the grown page again"
-[[ $(grep -c "^put /api/agent/pages/$key\$" "$tmp/haszno.log") == 2 && $(grep -c '^put' "$tmp/haszno.log") == 2 ]] || fail "another link"
+rm -r "$tmp/jobs/0101-000001-one" "$tmp/jobs/0101-000002-two"   # fcc-worker clean
+"$bin/fcc-worker" page --no-show 0101-000001-one > "$tmp/out" 2> "$tmp/err" || fail "the first worker alone"
+grep -q 'Red\.' "$tmp/body" && grep -q 'Green now' "$tmp/body" || fail "the page lost what cleaned workers had said"
+[[ $(grep -c "^put /api/agent/pages/$key\$" "$tmp/haszno.log") == 3 && $(grep -c '^put' "$tmp/haszno.log") == 3 ]] || fail "another link"
 python3 - "$asks/pages.json" "$key" <<'PY' || fail "the note of the grown page"
 import json, sys
 (key, page), = json.load(open(sys.argv[1])).items()
@@ -204,7 +217,7 @@ python3 - "$bin/fcc-asks" <<'PY' || fail "the newest 200"
 import importlib.machinery, importlib.util, sys
 sys.dont_write_bytecode = True
 load = importlib.machinery.SourceFileLoader("a", sys.argv[1]); a = importlib.util.module_from_spec(importlib.util.spec_from_loader("a", load)); load.exec_module(a)
-for n in range(205): a.remember("workspace/raj-%016x" % n, "s", ["w"], "t", "u", False)
+for n in range(205): a.remember("workspace/raj-%016x" % n, "s", ["w"], "t", "u", False, {})
 assert len(a.pages()) == 200 and "workspace/raj-%016x" % 204 in a.pages() and "workspace/raj-%016x" % 4 not in a.pages()
 PY
 echo "ok: the upload starts it, an old Haszno does not"

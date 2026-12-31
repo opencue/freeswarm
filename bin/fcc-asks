@@ -99,12 +99,21 @@ def pages():
     return {k: p for k, p in read_json(os.path.join(folder(), "pages.json")).items() if KEY.fullmatch(k) and isinstance(p, dict)}
 
 
-def remember(key, session, ids, title, url, replies):
+def cards_of(key):
+    """What the workers of a page said when it was uploaded: `fcc-worker clean` deletes them long before the owner stops asking."""
+    return read_json(os.path.join(folder(), key.partition("/")[2] + ".cards"))
+
+
+def remember(key, session, ids, title, url, replies, cards):
     with alone(".lock"):
+        G.write_file(os.path.join(folder(), key.partition("/")[2] + ".cards"), json.dumps(cards).encode())
         known = pages()
         known[key] = {"session": session, "ids": ids, "title": title, "url": url, "replies": replies, "at": time.time()}
         newest = sorted(known.items(), key=lambda p: p[1].get("at") or 0)[-PAGES:]
         G.write_file(os.path.join(folder(), "pages.json"), json.dumps(dict(newest)).encode())
+        for gone in known.keys() - dict(newest).keys():
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(os.path.join(folder(), gone.partition("/")[2] + ".cards"))
 
 
 def page_of(ref):
@@ -113,9 +122,13 @@ def page_of(ref):
     return (j["key"], pages().get(j["key"]) or j) if j else None
 
 
-def key_of(ids):
-    """The page that grew to these workers through an ask: its link is not the one these IDs alone would get."""
-    return next((k for k, p in pages().items() if isinstance(p.get("ids"), list) and set(p["ids"]) == set(ids)), None)
+def grown(key, ids):
+    """Key and workers of the page for these IDs, when it grew through an ask: its link is not the one all its IDs would get,
+    and with only the first ones it would lose what came later."""
+    for k, p in pages().items():
+        if isinstance(p.get("ids"), list) and (set(p["ids"]) == set(ids) or k == key and set(ids) < set(p["ids"])):
+            return k, [*ids, *(i for i in p["ids"] if i not in ids)]
+    return key, ids
 
 
 def someone_may_ask():
@@ -158,8 +171,8 @@ def status_in(said):
     return int(found[1] or found[2]) if found else None
 
 
-def asks_at(path):
-    answer, said = G.haszno("get", API + path)
+def asks_at(path, *query):
+    answer, said = G.haszno("get", API + path, *query)
     if not answer or not isinstance(answer.get("asks"), list):
         raise ValueError(L("a Haszno nem válaszolt: ", "Haszno gave no answer: ") + said)
     return [a for a in answer["asks"] if isinstance(a, dict)]
@@ -212,7 +225,9 @@ def take(j):
 
 # ---- the window -------------------------------------------------------------------------
 def cue(*words, text="", **env):
-    return subprocess.run(["bash", os.path.join(HERE, "fcc-cue"), *words], input=text, env={**os.environ, **env}, stdout=subprocess.PIPE,
+    # The mailbox of the window that happened to start the listener is not the sender.
+    own = {k: v for k, v in os.environ.items() if k not in ("CUE_MSG_BOX", "CLAUDE_JOB_DIR")}
+    return subprocess.run(["bash", os.path.join(HERE, "fcc-cue"), *words], input=text, env={**own, **env}, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, text=True, errors="replace", timeout=40)
 
 
@@ -222,7 +237,7 @@ def open_windows():
         return set()
     if done.returncode:
         raise ValueError(done.stderr)
-    return {w["id"] for w in json.loads(done.stdout)["windows"]}
+    return {w["session"] for w in json.loads(done.stdout)["windows"]}
 
 
 def message(j):
@@ -251,10 +266,11 @@ def deliver(j, windows):
         done = cue("send", j["session"], "--from", "haszno", text=message(j), FCC_CUE_BIN=os.path.join(HERE, "fcc-asks"),
                    FCC_ASKS_CUE=os.environ.get("FCC_CUE_BIN") or "cue",
                    FCC_ASKS_MESSAGE=str(uuid.uuid5(uuid.NAMESPACE_URL, f"freeswarm:ask:{j['key']}:{j['id']}")))
-        why = done.stderr if done.returncode else ""
+        # `waiting`: it lies in the mailbox, which goes when the window closes. Sent again until the window has it.
+        why = done.stderr if done.returncode else "" if done.stdout.startswith("delivered") else "it waits in the mailbox"
     except subprocess.TimeoutExpired:
         done, why = None, "fcc-cue did not end"
-    if done and done.returncode == 0:
+    if not why:
         mark(j["ref"], state="sent", at=time.time())
         note_down(f"{j['ref']}: handed over")
         return
@@ -271,7 +287,14 @@ def reachable(page):
 
 def waiting(known):
     """The waiting asks of our own pages; the others may belong to another computer."""
-    return [a for a in asks_at("asks") if isinstance(a.get("key"), str) and a["key"] in known
+    found, seen = [], 0
+    for _ in range(20):   # what is left alone here must not hide what comes after it
+        part = asks_at("asks", "--query", f"offset={seen}")
+        found += part
+        seen += len(part)
+        if not part:
+            break
+    return [a for a in found if isinstance(a.get("key"), str) and a["key"] in known
             and isinstance(a.get("id"), str) and ASK.fullmatch(a["id"]) and a.get("state") == "waiting"]
 
 
@@ -377,13 +400,14 @@ def done(ref, note):
     if not j:
         G.say(L("nincs ilyen kérés: ", "no such ask: ") + G.clean(ref))
         return 2
-    note = G.clean(load("fcc-swarm-page").black_out(note), NOTE_MAX)
+    note = G.clean(load("fcc-swarm-page").black_out(note), NOTE_MAX).encode("utf-16-le")[:2 * NOTE_MAX].decode("utf-16-le", "ignore")   # counted as Haszno counts
     if not note:
         G.say(L("egy mondat kell arról, mi változott", "it needs one sentence about what is different"))
         return 2
     try:
         got, said = answer_ask(j, {"state": "done", "note": note})
-        if not (got and got.get("state") == "done") and not any(a.get("id") == j["id"] and a.get("state") == "done" for a in asks_at(j["key"] + "/asks")):
+        gone = status_in(said) == 404   # the page or the ask was deleted: nobody waits for it
+        if not (got and got.get("state") == "done") and not gone and not any(a.get("id") == j["id"] and a.get("state") == "done" for a in asks_at(j["key"] + "/asks")):
             raise ValueError(L("a Haszno nem vette át: ", "Haszno did not take it: ") + said)
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         G.say(G.clean(error, 300))
