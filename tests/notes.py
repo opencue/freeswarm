@@ -74,6 +74,12 @@ class ReadNoteTests(unittest.TestCase):
         write_out(folder, [json.dumps({"type": "result", "result": "x" * 9000})])
         self.assertEqual(fcc_notes.read_note(folder), "")
 
+    def test_blocker_after_preview(self):
+        folder = self.tmp / "blocked"
+        folder.mkdir()
+        write_out(folder, [json.dumps({"type": "result", "result": "x"*600+" BLOCKED"})])
+        self.assertEqual(fcc_notes.read_note(folder), "")
+
     def test_partial_verdict_is_not_a_record(self):
         folder = self.tmp / "partial"
         folder.mkdir()

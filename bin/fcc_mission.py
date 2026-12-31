@@ -108,10 +108,10 @@ def run_wave(folder, state, wave, notes, repair):
             receipt = (SNAPSHOTS/token/"job").read_text().splitlines()
             if "head="+state["head"] not in receipt or "base="+state["base"] not in receipt:
                 raise ValueError("snapshot base changed")
-            state["jobs"][name].update(id=token, checksum=checksum, status="reviewing" if repair else "done")
             notes[name] = read_note(ROOT/token)
-            if re.search(r"\b(?:BLOCKED|REPAIR|NEEDS_REVIEW)\b", notes[name]):
-                raise ValueError("writer reported a blocker: "+name)
+            if not notes[name]:
+                raise ValueError("missing, unsafe or blocked writer result: "+name)
+            state["jobs"][name].update(id=token, checksum=checksum, status="reviewing" if repair else "done")
         save(folder, state)
         if not repair:
             return

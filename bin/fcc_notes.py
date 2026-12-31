@@ -2,6 +2,7 @@
 """Read a worker folder's final JSONL result and build handoff context."""
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -39,6 +40,8 @@ def read_note(folder, *, verdict=False):
         return ""
     if verdict:
         return result if quality.verdict(result) != "blocked" else ""
+    if re.search(r"\b(?:BLOCKED|REPAIR|NEEDS_REVIEW)\b", result, re.I):
+        return ""
     return quality.clean_note(result)
 
 

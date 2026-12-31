@@ -197,6 +197,7 @@ echo 'ok: mission dependencies, repair, handoff, dashboard and one draft PR'
 echo '{"jobs":[{"name":"fix","task":"write fix","files":["fix.txt"]}]}' > "$tmp/single"
 for failure in push gh; do
   mission start "$failure" "$tmp/single"
+  "$bin/fcc-worker" clean --days 0
   if [[ $failure == push ]]; then
     printf '#!/bin/sh\nexit 1\n' > "$tmp/o/r.git/hooks/pre-receive"
     chmod +x "$tmp/o/r.git/hooks/pre-receive"
