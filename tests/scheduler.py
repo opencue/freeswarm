@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Offline tests of bin/fcc_scheduler.py with a stub launcher: no model, network or paid call."""
 import json
+import contextlib
+import runpy
 import os
 from pathlib import Path
 import shutil
@@ -262,6 +264,28 @@ class Scheduler(unittest.TestCase):
         (job/"approved").rmdir()
         self.cli("resume")
         self.assertFalse(job.exists())
+
+    def test_supervisor_validates_inside_claim_lock(self):
+        supervisor = runpy.run_path(str(BIN/"fcc_scheduler.py"))["execute"]
+        job = dict(id="1", engine="free", state="launching", session="s", token="t")
+        inside = False
+
+        @contextlib.contextmanager
+        def claim(**kwargs):
+            nonlocal inside
+            inside = True
+            try:
+                yield dict(jobs=[job])
+            finally:
+                inside = False
+
+        def changed(_):
+            self.assertTrue(inside)
+            return "repository revision changed"
+
+        supervisor.__globals__.update(locked=claim, stale=changed)
+        supervisor("1", "t")
+        self.assertEqual(job["state"], "stale")
 
     def test_pin_directory(self):
         link = self.tmp/"work"
