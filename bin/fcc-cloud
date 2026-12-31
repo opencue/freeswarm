@@ -571,8 +571,14 @@ launch() {  # ID → 0 started, 75 later, 1 refused
   [[ $rc != 75 || $(get "$1" kind) == host ]] || touch "$ROOT/$1/queued"
   return "$rc"
 }
+no_github() {  # ID: without GitHub claude would upload the clone, and that session could neither read the commit nor push its answer
+  local dir=$ROOT/$1 folder
+  folder=$(get "$1" config); folder=${folder##*/}
+  [[ $folder != *@* ]] || folder=redacted
+  echo "This Claude account (${folder:-.claude}) cannot start this repository from GitHub. Connect GitHub for this account at https://claude.ai/code, then try again. The upload of the local repository to Anthropic was declined." > "$dir/start.log"
+}
 start_session() {  # ID
-  local dir=$ROOT/$1 session rc=1 pid as tree folder
+  local dir=$ROOT/$1 session rc=1 pid as tree
   printf '%s\n' 'exec "$1" --model "$2" --cloud "$(cat "$3")" --name "$4"' > "$dir/start.sh"
   tree=$(get "$1" tree)
   if account_of "$1" > "$dir/start.log" && {
@@ -601,14 +607,14 @@ start_session() {  # ID
       fi
       if grep -aiqE 'upload.{1,12}this.{1,12}repository.{1,12}to.{1,12}anthropic' "$dir/start.log"; then
         kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
-        folder=$(get "$1" config); folder=${folder##*/}
-        [[ $folder != *@* ]] || folder=redacted
-        echo "This Claude account (${folder:-.claude}) cannot start this repository from GitHub. Connect GitHub for this account at https://claude.ai/code, then try again. The upload of the local repository to Anthropic was declined." > "$dir/start.log"
+        no_github "$1"
         return 1
       fi
       sleep .5
     done
     wait "$pid"; rc=$?
+    # The start folder lies inside .git, and from there claude (2.1.358) refuses the upload by itself, without the question.
+    ! grep -aiqE 'upload.{1,12}does.{1,12}not.{1,12}take.{1,12}a.{1,12}repository' "$dir/start.log" || { no_github "$1"; return 1; }
   fi
   session=$(grep -aoE 'claude\.ai/code/session_[A-Za-z0-9]+' "$dir/start.log" | head -n 1); session=${session##*/}
   if [[ -z $session ]]; then

@@ -57,6 +57,7 @@ cat > "$tmp/claude" <<'STUB'
 [ ! -e "$FAKE/refuse" ] || { echo "Error: not signed in"; exit 1; }
 [ ! -e "$FAKE/theme" ] || { echo "Choose the text style"; sleep 15; exit 1; }
 [ ! -e "$FAKE/trust" ] || { echo "trust this folder"; sleep 15; exit 1; }
+[ ! -e "$FAKE/no-upload" ] || { printf 'Error:\033[1Cupload\033[1Cdoes\033[1Cnot\033[1Ctake\033[1Ca\033[1Crepository\033[1Cfrom inside .git\n'; exit 1; }
 [ ! -e "$FAKE/upload" ] || { printf 'Upload\033[1Cthis\033[1Crepository\033[1Cto\033[1CAnthropic?\n'; sleep 15; exit 1; }
 [ ! -e "$FAKE/full" ] || exit 75
 [ ! -e "$FAKE/no-receipt" ] || exit 0
@@ -404,6 +405,10 @@ CLAUDE_CONFIG_DIR=$tmp/work-account run --detach true; rm "$tmp/upload"
 [[ $rc == 96 && ! -s $tmp/out && $(wc -l < "$tmp/briefs") == "$starts" ]] && nothing &&
   grep -q 'work-account.*cannot start this repository from GitHub.*Connect GitHub.*https://claude.ai/code.*try again.*upload.*declined' "$tmp/err" &&
   ! grep -Fq "$tmp/work-account" "$tmp/err" || fail "upload question: $rc $(cat "$tmp/err")"
+# From inside .git claude refuses the upload by itself: the reason is told, not claude's advice to use another folder.
+touch "$tmp/no-upload"; CLAUDE_CONFIG_DIR=$tmp/work-account run --detach true; rm "$tmp/no-upload"
+[[ $rc == 96 && ! -s $tmp/out ]] && nothing && grep -q 'work-account.*cannot start this repository from GitHub.*Connect GitHub' "$tmp/err" ||
+  fail "refused upload: $rc $(cat "$tmp/err")"
 touch "$tmp/no-receipt"; run --detach true; rm "$tmp/no-receipt"
 [[ $rc == 96 && ! -s $tmp/out && -z $(tests) ]] && nothing || fail "a session that never confirms left something: $rc $(cat "$tmp/err")"
 rc=0; "$worker" test --detach 'sleep 30' 2> "$tmp/broken" | head -c0 || rc=${PIPESTATUS[0]}
