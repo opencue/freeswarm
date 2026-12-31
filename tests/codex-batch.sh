@@ -393,6 +393,7 @@ printf 'original' > "$tmp/.tmux.conf"
 for _ in 1 2; do isolated ./install.sh --no-systemd --no-route --yes --no-test; done
 [[ $(grep -c 'free-swarm >>>' "$tmp/.tmux.conf") == 1 ]]
 grep -q fcc-statusline "$tmp/.claude/settings.json"
+grep -q '"refreshInterval": 30' "$tmp/.claude/settings.json"   # else a resting window leaves no sign that it is open
 grep -Fq 'free-swarm:start' "$tmp/.claude/CLAUDE.md"
 sed -i '/free-swarm:start/a edited rules' "$tmp/.claude/CLAUDE.md"
 cp systemd/fcc-server.service "$unit"
