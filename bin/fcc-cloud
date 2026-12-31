@@ -844,6 +844,38 @@ on_hud() {  # ID
     "$(get "$1" name)" "$(owner)" "$(get "$1" model)" "$(get "$1" access)" "$(date +%s)" > "$list/$1" || true
 }
 
+# Makes the calling window the owner of a job. Whether it may and the write are one step under the lock, so of two windows one wins.
+# WHEN: nobody (only a job without an owner), closed (or one whose window is closed), open (the same, but only a job that is not over),
+# look (like open, but writes nothing), force (anybody's). With QUEUED the job is put back in the line too, whoever keeps it.
+# 0 taken, 1 not written, 2 no session, 3 mine already, 4 of an open window, 5 of a window nobody knows about, 6 over, 7 no record
+own() {  # ID WHEN [queued]
+  local list; list=$(dirname "$ROOT")/.server
+  (
+    flock 8 && [[ $1 =~ $ID && -f $list/$1 ]] || exit 7
+    me=$(owner) was=$(sed -n 's/^session=//p' "$list/$1" | tail -n 1) rc=0
+    beat() { printf '%s/../.windows/%s' "$list" "$(printf %s "$1" | sha256sum | cut -c1-32)"; }   # touched by the HUD of that window
+    if [[ $2 == open || $2 == look ]]; then
+      state=$(cat "$ROOT/$1/state" 2>/dev/null)   # the launcher may know the end before the record does
+      [[ ${state:-$(sed -n 's/^state=//p' "$list/$1" | tail -n 1)} =~ ^(queued|running|checking|lost)$ ]] || rc=6
+    fi
+    if (( rc )); then :
+    elif [[ -z $me ]]; then rc=2
+    elif [[ $was == "$me" ]]; then rc=3
+    elif [[ -n $was && $2 != force ]]; then
+      if ! seen=$(stat -c %Y "$(beat "$was")" 2>/dev/null); then rc=5
+      elif [[ $2 == nobody ]] || (( $(date +%s) - seen < 600 )); then rc=4; fi
+    fi
+    [[ $2 != look ]] && { (( ! rc )) || [[ -n ${3:-} ]]; } || exit "$rc"
+    (( rc )) || was=$me
+    { sed -E "/^(session${3:+|state|since|ahead|seen})=/d" "$list/$1" && printf 'session=%s\n' "$was" &&
+      { [[ -z ${3:-} ]] || printf 'state=queued\nsince=%s\n' "$(date +%s)"; }; } > "$list/.put" && mv -f "$list/.put" "$list/$1" || exit 1
+    # A window that takes a job is open, however long ago its HUD was drawn. No new file: without a HUD it would soon count as closed.
+    (( rc )) || touch -c "$(beat "$me")" 2>/dev/null
+    exit "$rc"
+  ) 8>> "$list/.write"
+}
+cmd__own() { own "$1" "$2"; }
+
 # ── A test for a caller who waits ───────────────────────────────────────────────────────────────
 # Its result must not depend on what a model writes: a script runs the command and pushes the exit code, the commit and the
 # whole output. Claude only starts that script, so the smallest model will do.
@@ -1523,11 +1555,8 @@ cmd_fix() {  # ID [--again] [--log] < findings
     mv -f "$new" "$dir/findings" && { if (( never )); then printf 'reason=\nqueued_at=%s\nstarted=%s\n' "$(date +%s)" "$(date +%s)" >> "$dir/job"; else requeue "$id" "$tip" fix; fi; } && touch "$dir/queued" || die "the job could not be opened again in $dir" 1
     rm -f "$dir/gathered" "$dir/state" "$dir/tries"
     if [[ -f $list/$id ]]; then
-      ( flock 8
-        # A job that no window started belongs to the one that sends it back to work: its HUD shows it from now on.
-        { sed -E '/^(state|since|ahead|seen)=|^session=$/d' "$list/$id"; grep -q '^session=.' "$list/$id" || printf 'session=%s\n' "$(owner)"
-          printf 'state=queued\nsince=%s\n' "$(date +%s)"; } > "$list/.put" && mv -f "$list/.put" "$list/$id"
-      ) 8>> "$list/.write"
+      # A job that no window started belongs to the one that sends it back to work: its HUD shows it from now on.
+      own "$id" nobody queued || (( $? != 1 ))
     else on_hud "$id"; fi
   ) 4>> "$list/.asking" 5>> "$ROOT/.gather.lock" 6>> "$dir/.loop" || { rc=$?; rm -f "$new"; exit "$rc"; }
   wake
@@ -1654,7 +1683,7 @@ cmd_clean() {
 }
 
 case ${1:-} in
-  swarm|test|max|result|blocked|fetch|fix|msg|stop|clean|usage|_pump|_state) c=$1; shift; "cmd_$c" "$@" ;;
+  swarm|test|max|result|blocked|fetch|fix|msg|stop|clean|usage|_pump|_state|_own) c=$1; shift; "cmd_$c" "$@" ;;
   check) cmd_check ;;
   doctor) cmd_doctor ;;
   status) cmd_status ;;
