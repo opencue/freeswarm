@@ -21,7 +21,7 @@ import subprocess
 import sys
 import time
 
-SCHEMA = 1  # raise it whenever a summary or a rule about secrets changes: old entries then no longer match
+SCHEMA = 2  # raise it whenever a summary or a rule about secrets changes: old entries then no longer match
 MAX_PATHS = 256
 MAX_FILE = 1 << 20
 MAX_ENTRIES = 2048
@@ -46,6 +46,12 @@ SECRET_TEXT = re.compile(
 _WORD = r"(?i:token|secret|password|passwd|api[_-]?key|authorization)[\w.-]{0,64}[\"']?[ \t]{0,16}[:=][ \t]{0,16}"
 SECRET_QUOTED = re.compile(_WORD + r"[\"'][^\"'\s$<{][^\"'\n]{7,}")
 SECRET_PLAIN = re.compile(_WORD + r"[^\s\"'$<{#\[(][^\s]{7,}")  # only where values stand without quotes
+# Comments and docstrings of source files, where values stand without quotes too. Strings are not parsed,
+# so a marker inside one only makes the check stricter. Each kind of comment is found on its own.
+_C_COMMENTS = (re.compile(r"//[^\n]*"), re.compile(r"/\*(?s:.*?)(?:\*/|\Z)"))
+COMMENTS = {
+    "python": (re.compile(r"#[^\n]*"), re.compile(r"(\"\"\"|''')(?s:.*?)(?:\1|\Z)")),
+    "javascript": _C_COMMENTS, "go": _C_COMMENTS, "rust": _C_COMMENTS}
 
 SUFFIXES = {
     ".py": "python", ".js": "javascript", ".jsx": "javascript", ".mjs": "javascript", ".cjs": "javascript",
@@ -191,7 +197,9 @@ def _summarize(kind, data):
     except UnicodeDecodeError:
         raise Rejected("not-text") from None
     if (SECRET_TEXT.search(text) or SECRET_QUOTED.search(text)
-            or kind in ("text", "shell", "markdown") and SECRET_PLAIN.search(text)):
+            or kind in ("text", "shell", "markdown") and SECRET_PLAIN.search(text)
+            or any(SECRET_PLAIN.search(found[0])
+                   for pattern in COMMENTS.get(kind, ()) for found in pattern.finditer(text))):
         raise Rejected("secret-content")
     lines = text.split("\n")
     if not lines[-1]:

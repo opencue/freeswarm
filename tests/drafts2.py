@@ -197,6 +197,12 @@ class Drafts(unittest.TestCase):
     def test_damaged_receipts(self):
         (self.store/".missions/broken").mkdir()
         self.assertEqual(self.run_tool("discover")["unreadable"], ["broken"])
+        self.log.unlink(missing_ok=True)  # discover has read the pull request
+        self.refused("unreadable mission receipts: broken")
+        for text in ("", "{", "[]"):
+            (self.store/".missions/broken/state.json").write_text(text)
+            self.refused("unreadable mission receipts: broken")
+        self.assertFalse(self.log.exists())
         self.state("first", jobs=[])
         self.refused("malformed")
 

@@ -125,6 +125,20 @@ with tempfile.TemporaryDirectory() as tmp:
     assert key not in json.dumps(result) and key.encode() not in stored and b"hunter" not in stored
     assert not reasons("ci.yml", "code.py", ".env.example")
 
+    # Unquoted credential assignments in comments and docstrings of source files; plain code stays.
+    value = "password: " + "hunter2hunter2"
+    noted = {"n1.py": f"# {value}\n", "n2.py": f"x = 1  # {value}\n", "n3.py": f'"""Setup.\n\n{value}\n"""\n',
+             "n4.js": f"// {value}\n", "n5.ts": f"/*\n{value}\n*/\n", "n6.go": f"x := 1 // {value}\n",
+             "n7.rs": f"fn f<'a>(x: &'a str) {{}} // {value}\n", "n8.py": f"'''\n{value}\n"}
+    plain = {"p1.py": "# The token is read from the request.\ntoken = parse_the_header(request)\n",
+             "p2.js": "/* Parse. */\nconst token = parseTheHeader(request) // then check it\n"}
+    for name, text in {**noted, **plain}.items():
+        put(name, text)
+    commit()
+    assert reasons(*noted) == ["secret-content"] * len(noted)
+    assert not reasons(*plain)
+    assert b"hunter" not in b"".join(p.read_bytes() for p in cache.rglob("*") if p.is_file())
+
     # Links: tracked, and put in the place of a tracked file or folder after the commit.
     put("bin.dat", b"a\0b")
     put("latin.txt", b"\xe9t\xe9")

@@ -177,6 +177,9 @@ def plan(args, root):
     others = rivals(states, root, chain, current)
     if others:
         raise ValueError("draft is already being continued by: "+", ".join(others))
+    # One of them could be exactly such a mission.
+    if unreadable:
+        raise ValueError("cannot rule out another continuation; unreadable mission receipts: "+", ".join(unreadable))
     # Last, so that the live answer is as fresh as possible.
     branch, tip, url = living.verify(state, current, args.expected)
     start = ["codex-free-swarm", "mission"]
