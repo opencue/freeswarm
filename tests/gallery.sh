@@ -384,17 +384,14 @@ grep -q -- '--yes --data @' "$tmp/haszno.log" && [ "$(stat -c %a "$tmp/letters/p
 export FCC_GALLERY_DIR="$tmp/store"
 echo "ok: a job, or one picture, as a page in Haszno Artifacts"
 
-"$gallery" show
-[ ! -e "$tmp/ego.log" ] || fail "a page that is being looked at was opened again"
 kill "$server"; wait "$server" || true; server=
-export FCC_GALLERY_IDLE=5
-unset FCC_GALLERY
-pic one.png pink; pic two.png gray
-"$gallery" add "$tmp/pics/one.png"; "$gallery" add "$tmp/pics/two.png"
-[ "$(wc -l < "$tmp/ego.log")" = 1 ] || fail "ego-browser calls: $(cat "$tmp/ego.log")"
-grep -q 'createTaskSpace' "$tmp/ego.js" && grep -q 'handOff' "$tmp/ego.js" || fail "the script: $(cat "$tmp/ego.js")"
-touch "$tmp/ego.fail"; rm "$tmp/store/.opened"
-"$gallery" show > "$tmp/out"; grep -q 'http://127.0.0.1:' "$tmp/out" || fail "no address when ego-browser fails"
-grep -q 'saved = {"space": 7, "name": "K\\u00e9pek", "tab": "T1"}' "$tmp/ego.js" || fail "the space is not remembered by id"
-sleep 8; [ ! -e "$tmp/store/server.json" ] || fail "the idle server still runs"
-echo "ok: opened once, address on failure, ends when idle"
+[ ! -e "$tmp/store/server.json" ] || fail "a stopped server left its address"
+# Nothing starts or opens a page by itself, also where portless and ego-browser are there.
+printf '#!/bin/sh\necho "$*" >> "$FAKE/portless.log"\n' > "$tmp/fake/portless"; chmod +x "$tmp/fake/portless"
+unset FCC_GALLERY PORTLESS
+pic one.png pink; "$gallery" add "$tmp/pics/one.png"; "$gallery" add --group opened --url https://haszno.com/
+FCC_GALLERY_DIR="$tmp/quiet" "$gallery" cloud job1 > "$tmp/out"; grep -q '^3 new' "$tmp/out" || fail "cloud: $(cat "$tmp/out")"
+[ ! -e "$tmp/ego.log" ] && [ ! -e "$tmp/portless.log" ] && [ ! -e "$tmp/store/server.json" ] && [ ! -e "$tmp/quiet/server.json" ] || fail "a page was started or opened"
+for gone in show page; do ! "$gallery" "$gone" > /dev/null 2>&1 || fail "$gone still works"; done
+FCC_GALLERY_IDLE=2 timeout 20 "$gallery" serve > /dev/null || fail "the idle server still runs"
+echo "ok: nothing starts or opens by itself, ends when idle"

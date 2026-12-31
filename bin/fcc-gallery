@@ -1,28 +1,26 @@
 #!/usr/bin/env python3
-"""fcc-gallery: pictures from cloud workers and browser screenshots, on one live local page.
+"""fcc-gallery: the store of pictures from cloud workers and browser screenshots, for the pages in Haszno Artifacts.
 
   fcc-gallery add [--session S] [--source cloud|browser|local] [--group NAME] [--title T]
                   [--url U] [--before-url U] [--after-url U] [--variant HASH] [--consume]
-                  [--task T] [--result R] [--note N] [--label before|after] [--again] [--no-show] [--manifest JSON] [FILE...]
+                  [--task T] [--result R] [--note N] [--label before|after] [--again] [--manifest JSON] [FILE...]
   fcc-gallery note [--session S] [--source S] [--group G | --job ID] [--task T] [--result R]
                    [--state working|done|failed] [--again]     what a job was asked and what became of it
   fcc-gallery note ... --picture TITLE_OR_ID [--note N] [--label before|after]     words on a picture
   fcc-gallery list [--session S]       jobs and pictures with their ids and words
-  fcc-gallery cloud ID [--no-show]     pictures and words of a cloud job
+  fcc-gallery cloud ID                 pictures and words of a cloud job
   fcc-gallery publish ID|GROUP         a job, or one picture, as a private page in Haszno Artifacts; prints its link
-  fcc-gallery show                     open the live page in ego-browser (one space, one tab)
-  fcc-gallery page                     start the live page's server and print its address
-  fcc-gallery serve                    the server itself (127.0.0.1, port from PORT)
+  fcc-gallery serve                    a local page of the store, only by hand (127.0.0.1, port from PORT); nothing starts it
   fcc-gallery status                   new and seen pictures by session
 
 --manifest: a geometry report of your own checks, {pages:[{name,width,theme,phase,overflowPx,brokenImages,
 smallControls,clippedControls}]}; it marks the failures on the files named NAME-THEME-PHASE-WIDTH.png.
 Cloud jobs never supply one: what a model wrote does not mark a test as failed or passed.
 
-Store: FCC_GALLERY_DIR (default ~/.fcc/gallery). FCC_GALLERY=off never opens the page by itself.
+Store: FCC_GALLERY_DIR (default ~/.fcc/gallery).
 Needs ImageMagick (convert).
 """
-import argparse, base64, contextlib, datetime, fcntl, hashlib, hmac, html, http.client, http.server, json, os, re, secrets, shutil
+import argparse, base64, contextlib, datetime, fcntl, hashlib, hmac, html, http.server, json, os, re, secrets, shutil
 import signal, socket, stat, struct, subprocess, sys, tempfile, threading, time, unicodedata, urllib.parse
 
 MAX_FILE = 20 << 20
@@ -424,8 +422,8 @@ def put(root, data, meta, again=False):
         return "known"
     if not make_room(root, len(data)):
         leave_out(root, sha)
-        say(L("a tár megtelt csupa meg nem nézett képpel: nyisd meg a képoldalt",
-              "the store is full of unseen pictures: open the picture page"))
+        say(L("a tár megtelt csupa meg nem nézett képpel: `fcc-worker pictures serve`, ott jelöld látottnak",
+              "the store is full of unseen pictures: run `fcc-worker pictures serve` and mark them as seen there"))
         return "full"
     total = stored_bytes(root)
     if meta.get("label") is None and same:
@@ -525,12 +523,10 @@ def cmd_add(args):
                         {"task": args.task, "result": args.result}, args.again)
     if not args.files:
         with locked(root):
-            new = put_links(root, dict(common, title=clean(args.title or args.group or L("oldal", "page")), name=""),
-                            args.again)
-        if new and not args.no_show:
-            auto_show()
+            put_links(root, dict(common, title=clean(args.title or args.group or L("oldal", "page")), name=""),
+                      args.again)
         return 0
-    added, failed = set(), 0
+    failed = 0
     for path in args.files[:MAX_CALL]:
         title = clean(args.title or os.path.splitext(os.path.basename(path))[0])
         meta = dict(common, title=title, name=clean(os.path.basename(path)))
@@ -547,16 +543,12 @@ def cmd_add(args):
                 result = put(root, data, meta, args.again)
             if result in (None, "full"):
                 failed += 1
-            elif result != "known":
-                added.add(result["id"])
         except OSError as error:
             say(f"{clean(path, 300)}: {clean(error, 200)}")
             failed += 1
         if args.consume:
             with contextlib.suppress(OSError):
                 os.unlink(path)
-    if added and not args.no_show:
-        auto_show()
     return 1 if failed or len(args.files) > MAX_CALL else 0
 
 
@@ -716,14 +708,7 @@ def cmd_cloud(args):
     tell(found)
     if added:
         print(f"{len(added)} " + L("új kép", "new pictures"))
-        if not args.no_show:
-            auto_show()
     return 0
-
-
-def auto_show():
-    if os.environ.get("FCC_GALLERY", "").lower() != "off":
-        open_page(store())
 
 
 # ---- words ------------------------------------------------------------------------------
@@ -2247,126 +2232,6 @@ def renewed(code, born):
         return False
 
 
-def running_server(root):
-    """(address, seconds since a page last asked) of a server that answers, else None."""
-    try:
-        with open(os.path.join(root, "server.json"), encoding="utf-8") as f:
-            info = json.load(f)
-        conn = http.client.HTTPConnection("127.0.0.1", int(info["port"]), timeout=2)
-        try:
-            conn.request("GET", "/ping")
-            answer = json.loads(conn.getresponse().read(1000))
-        finally:
-            conn.close()
-        return (info["url"], answer["viewer"]) if answer["app"] == "fcc-gallery" else None
-    except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
-        return None
-
-
-def ensure_server(root):
-    """Start the server detached when none answers: named through portless, else on a free port."""
-    fd = os.open(os.path.join(root, ".start.lock"), os.O_RDWR | os.O_CREAT, 0o600)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        found = running_server(root)
-        if found:
-            return found
-        serve = [sys.executable, os.path.realpath(__file__), "serve"]
-        portless = None if os.environ.get("PORTLESS") == "0" else shutil.which("portless")
-        # A worktree label must not rename the page, hence --no-worktree.
-        ways = ([[portless, "run", "--no-worktree", "--name", "kepek", *serve]] if portless else []) + [serve]
-        for command in ways:
-            env = dict(os.environ, FCC_GALLERY_DIR=root, FCC_LANG=LANG)
-            env.pop("PORT", None)   # the caller's own dev server port is not ours
-            env.pop("PORTLESS_URL", None)
-            child = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                     stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
-            for _ in range(80):
-                time.sleep(0.1)
-                found = running_server(root)
-                if found:
-                    return found
-                if child.poll() is not None:
-                    break
-        return None
-    finally:
-        os.close(fd)
-
-
-# One space, one tab. A handed-off space is the owner's: it is never idle-closed, and no window is raised.
-# Only the space and tab this script made (remembered by id) are used: a space the owner happens to
-# call the same, or a tab they opened in ours, is left alone.
-EGO_SCRIPT = """
-{
-const url = %s, saved = %s;
-const mine = (await listTaskSpaces()).find((s) => s.id === saved.space && s.name === saved.name);
-let name = mine?.name, task;
-if (mine) task = await claimTaskSpace(mine.id);
-else {
-  try { task = await createTaskSpace((name = "Képek")); }
-  catch { task = await createTaskSpace((name = "Képek (fcc)")); }
-}
-let page = mine && (await task.pages()).find((p) => p.targetId === saved.tab);
-// Our tab at another address: the owner went on in it, so it is theirs now.
-if (page && !String(await page.url()).startsWith(url)) page = null;
-if (!page) {
-  page = await task.newPage();
-  await page.goto(url);
-}
-console.log("FCC_GALLERY " + JSON.stringify({ space: task.spaceId, name, tab: page.targetId }));
-await task.handOff();
-}
-"""
-
-
-def remember_tab(root, output):
-    for line in str(output or "").splitlines():
-        if line.startswith("FCC_GALLERY "):
-            with contextlib.suppress(ValueError):
-                write_file(os.path.join(root, ".ego.json"), json.dumps(json.loads(line[12:])).encode())
-
-
-def open_page(root):
-    """Show the page unless it is open already. Prints the address when ego-browser cannot."""
-    found = ensure_server(root)
-    if not found:
-        say(L("a képoldal nem indult el", "the picture page did not start"))
-        return 1
-    url, viewer = found
-    # A hidden tab may be slowed to one request a minute, hence the margin.
-    if viewer is not None and viewer < 90:
-        return 0
-    stamp = os.path.join(root, ".opened")
-    with locked(root):
-        with contextlib.suppress(OSError):
-            # Longer than the time ego-browser gets below, so that two calls never open two tabs.
-            if time.time() - os.path.getmtime(stamp) < 90:
-                return 0
-        write_file(stamp, b"")
-    ego = shutil.which("ego-browser")
-    if ego:
-        # An agent's private browser settings would open the page where nobody sees it.
-        env = {k: v for k, v in os.environ.items() if not k.startswith("EGO_")}
-        env["EGO_BROWSER_SESSION_ID"] = "fcc-gallery"
-        try:
-            with open(os.path.join(root, ".ego.json"), encoding="utf-8") as f:
-                saved = json.load(f)
-            saved = {k: saved.get(k) for k in ("space", "name", "tab")}
-        except (OSError, ValueError, AttributeError):
-            saved = {}
-        script = EGO_SCRIPT % (json.dumps(url.rstrip("/") + "/"), json.dumps(saved))
-        try:
-            done = subprocess.run([ego, "nodejs"], input=script, env=env, text=True, errors="replace", timeout=60,
-                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-            remember_tab(root, done.stdout)
-            if done.returncode == 0:
-                return 0
-        except (OSError, subprocess.TimeoutExpired):
-            pass
-    print(f"{L('Képek', 'Pictures')}: {url}")
-    return 0
-
-
 def cmd_status(_args):
     counts = {}
     for item in items(store()):
@@ -2394,7 +2259,7 @@ def main(argv):
     add.add_argument("--after-url")
     add.add_argument("--variant", help="keeps pictures apart whose address differs only in what is not stored")
     add.add_argument("--consume", action="store_true", help="delete the file after storing (hand-over folder only)")
-    add.add_argument("--no-show", action="store_true")
+    add.add_argument("--no-show", action="store_true", help=argparse.SUPPRESS)   # older callers; nothing opens any more
     add.add_argument("--manifest", help="geometry report (JSON) of your own checks; marks failures on the matching files")
     add.add_argument("files", nargs="*")
     note = subs.add_parser("note")
@@ -2415,23 +2280,14 @@ def main(argv):
     subs.add_parser("list").add_argument("--session")
     cloud = subs.add_parser("cloud")
     cloud.add_argument("id")
-    cloud.add_argument("--no-show", action="store_true")
+    cloud.add_argument("--no-show", action="store_true", help=argparse.SUPPRESS)
     subs.add_parser("publish").add_argument("id")
-    for name in ("show", "page", "serve", "status"):
+    for name in ("serve", "status"):
         subs.add_parser(name)
     args = parser.parse_args(argv)
     commands = {"add": cmd_add, "note": cmd_note, "list": cmd_list, "cloud": cmd_cloud, "status": cmd_status, "serve": cmd_serve,
                 "publish": cmd_publish}
-    if args.command in commands:
-        return commands[args.command](args)
-    if args.command == "show":
-        return open_page(store())
-    found = ensure_server(store())
-    if not found:
-        say(L("a képoldal nem indult el", "the picture page did not start"))
-        return 1
-    print(found[0])
-    return 0
+    return commands[args.command](args)
 
 
 if __name__ == "__main__":
