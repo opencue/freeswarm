@@ -10,6 +10,7 @@ on:
       - tests/resource-hud.sh
       - tests/resource-routing.sh
       - tests/host-integration.sh
+      - tests/resource-pressure.sh
       - bin/claude-fcc-hud
       - tests/adaptive-memory.sh
       - tests/memory-gate.sh
@@ -26,6 +27,7 @@ jobs:
         with:
           persist-credentials: false
       - run: bash tests/host-integration.sh
+      - run: bash tests/resource-pressure.sh
       - run: bash tests/adaptive-memory.sh
       - run: bash tests/resource-routing.sh
       - run: bash tests/resource-learning.sh
