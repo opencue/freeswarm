@@ -111,7 +111,7 @@ case $(cat "$HOME/mode") in
     wait "$first"; wait "$second"
     for secret in .env.local id_ed25519 .credentials.json .npmrc .netrc; do
       touch "$secret"
-      check 96 0 2>&1 | grep -F "$secret"
+      check 96 0 2>&1 | grep -F "$secret" > /dev/null   # stdout is for events
       rm "$secret"
     done
     for flag in -s --day --detach; do check 96 "$flag"; done
