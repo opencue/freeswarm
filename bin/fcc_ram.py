@@ -85,7 +85,12 @@ def live(name, path):
     """Text of a host-wide reading, or None. A synthetic meminfo (tests) never mixes with the live host."""
     path = os.getenv(name) or (None if "FCC_PROC_MEMINFO" in os.environ else path)
     try:
-        return Path(path).read_text() if path else None
+        if not path:
+            return None
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)) as source:
+            if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                return None
+            return source.read(65536)
     except (OSError, ValueError):
         return None
 

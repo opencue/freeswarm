@@ -2340,7 +2340,7 @@ host_busy() {
   local nproc=${FCC_NPROC:-$(nproc 2>/dev/null || echo 1)}
   local max_load_per_cpu=${FCC_MAX_LOAD_PER_CPU:-2.5}
 
-  if [[ $max_load_per_cpu != 0 ]] && [[ -r $loadavg_file ]]; then
+  if [[ $max_load_per_cpu != 0 && -f $loadavg_file && -r $loadavg_file ]]; then
     local load1
     load1=$(awk '{print $1}' "$loadavg_file" 2>/dev/null) || load1=""
     if [[ -n $load1 ]] && awk -v avg="$load1" -v cpus="$nproc" -v limit="$max_load_per_cpu" 'BEGIN { exit (limit + 0 > 0 && avg/cpus > limit + 0) ? 0 : 1 }'; then
@@ -2680,7 +2680,8 @@ claim_slot() {
     fi
     mem_pause=""
     [ -f "$w/queued" ] || date +%s > "$w/queued"
-    sleep 3
+    local slot_pause=3
+    queue_pause "$w" slot_pause 0 takeover
   done
 }
 

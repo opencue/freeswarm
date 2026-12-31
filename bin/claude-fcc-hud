@@ -188,12 +188,14 @@ def cached_json(path):
 def write_cache(path, data):
     temporary = path.with_name(f"{path.name}.{os.getpid()}")
     try:
-        with open(temporary, "x") as handle:
+        handle = open(temporary, "x")
+    except OSError:
+        return
+    try:
+        with handle:
             json.dump(data, handle)
         os.replace(temporary, path)
     except OSError:
-        pass  # only a cache: the next frame measures again
-    finally:
         with contextlib.suppress(OSError):
             temporary.unlink(missing_ok=True)
 
