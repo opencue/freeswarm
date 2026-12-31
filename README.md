@@ -186,6 +186,50 @@ Mission patches live separately in `$FCC_WORKER_DIR/.codex-missions/JOB_ID/patch
 Use a new ID per run. Only publish opens a draft PR, in the original repository
 and session, with one commit per selected result. No automatic merge.
 
+#### Coordinating a longer change
+
+Run these commands with the same FCC session in an authorized checkout.
+Direct groups only approved paths by role; inspect the JSON before starting.
+The existing free model router learns separately for each mission role.
+There is no automatic switch to a paid account.
+
+```sh
+codex-free-swarm mission direct "Fix navigation" src/Menu.tsx tests/Menu.test.tsx > /tmp/menu-jobs.json
+codex-free-swarm mission start menu /tmp/menu-jobs.json --jobs auto --discuss --max-repairs 2
+codex-free-swarm mission score menu --agents
+# Review snapshots and run the repository checks before each publication.
+codex-free-swarm mission publish menu
+codex-free-swarm mission start polish polish.json --follow menu --repair
+codex-free-swarm mission publish polish
+```
+
+* `--discuss` adds a read-only contract proposal per parallel job before
+  writing. Peers receive bounded, deduplicated notes, not a live shell or
+  transcripts. `--max-repairs 1..3` retries just the named job on a new,
+  scoped finding. Repeated findings stop. `score ID` aggregates by role;
+  success is job completion, not a test verdict. Seconds include wave wait.
+  Tokens and cost are reported only when available; null means unknown.
+* `--follow ID` starts on the verified draft commit. Use the latest successful
+  ID next time. `publish ID --onto PREVIOUS` can instead append independent
+  work made on the original base. The draft must be open, unchanged, in
+  this repository and session. A moved head stops publication. Inspect
+  publication.log and the actual remote before recovering; never force a retry.
+* `design BEFORE_URL AFTER_URL src/Menu.tsx` prints a proposed repair manifest
+  based on two local previews at both widths. Screenshot paths go to stderr.
+  Images stay local. Review small-target hints manually, then start the approved
+  manifest and recapture. This is layout measurement, not an aesthetic verdict.
+* `enqueue ID FILE --priority 9` snapshots a plan. `queue` lists pending jobs;
+  `dequeue ID` removes a pending plan. `drain` dispatches the current snapshot
+  of the session queue across checkouts, highest priority first (0..9, FIFO
+  ties), with automatic wave sizing and repair. Busy returns 75. Failure or
+  checkout drift stops the queue for inspection. No automatic publication.
+* `drain --detach` starts the dispatcher on the current host and prints its
+  PID and log, not completion. For laptop-off operation, enqueue and dispatch
+  on an already provisioned persistent FCC host. Nothing migrates local jobs.
+  `background ID "CHECK"` explicitly starts a detached Claude Cloud test
+  of an unchanged published draft. This uses the cloud allowance; use only
+  approved, secret-free commands. It does not hand writers to Claude.
+
 `codex-free-swarm --codex tasks.txt` accepts only `codex` rows, even with the
 planner enabled. It never switches to Claude or paid workers. For a change
 spread across writers, start in the leader checkout on the intended base

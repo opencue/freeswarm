@@ -289,7 +289,7 @@ def main():
     commands.add_parser("capacity")
     commands.add_parser("lessons")
     commands.add_parser("queue")
-    commands.add_parser("drain")
+    commands.add_parser("drain").add_argument("--detach", action="store_true")
     bg = commands.add_parser("background")
     bg.add_argument("id")
     bg.add_argument("command")
@@ -322,6 +322,8 @@ def main():
             sub.add_argument("--follow", help="work from this published draft and keep its PR")
         if action == "publish":
             sub.add_argument("--onto", help="previous published mission ID")
+        if action == "score":
+            sub.add_argument("--agents", action="store_true")
     args = parser.parse_args()
     if args.action in ("direct", "design"):
         goal = args.goal if args.action == "direct" else design(args.before, args.after)
@@ -340,6 +342,14 @@ def main():
             os.environ.pop(key, None)
         directory = queue.queue(ROOT, SESSION)
         if args.action == "drain":
+            if args.detach:
+                log = directory/f"drain-{time.time_ns()}.log"
+                with log.open("x") as stream:
+                    child = subprocess.Popen([BIN/"codex-free-swarm", "mission", "drain"],
+                                             stdin=subprocess.DEVNULL, stdout=stream, stderr=stream,
+                                             start_new_session=True)
+                print("dispatcher", child.pid, log)
+                return
             return queue.drain(directory, BIN/"codex-free-swarm", capacity)
         if args.action == "dequeue":
             if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,47}", args.id):
@@ -395,7 +405,10 @@ def main():
         raise ValueError("invalid mission ID")
     folder = ROOT/".missions"/args.id
     if args.action == "score":
-        print(json.dumps(scores(json.loads((folder/"state.json").read_text())["jobs"])))
+        jobs = json.loads((folder/"state.json").read_text())["jobs"]
+        if args.agents:
+            jobs = {name: dict(item, role=name) for name, item in jobs.items()}
+        print(json.dumps(scores(jobs)))
         return
     if args.action == "status":
         print(render(json.loads((folder/"state.json").read_text())))

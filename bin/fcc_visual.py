@@ -49,11 +49,10 @@ await taskSpaces.run('FCC visual preview', async () => {
       if (metrics.viewport !== width || metrics.overflow || metrics.broken) failed = true
     }
   } finally { await cdp('Emulation.clearDeviceMetricsOverride',{}) }
-  if (failed) throw new Error('Review viewport or broken images')
+  if (failed && STRICT_CHECK) throw new Error('Review viewport or broken images')
 })
 """
-    if measure:
-        script = script.replace("if (failed)", "if (false)")
+    script = script.replace("STRICT_CHECK", json.dumps(not measure))
     output = subprocess.run(["ego-browser", "nodejs"], check=True, text=True,
                             stdout=subprocess.PIPE if measure else None,
                             input=script.replace("PREVIEW", json.dumps(url)),

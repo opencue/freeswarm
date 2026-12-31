@@ -26,6 +26,10 @@ Use `mission check FILE` first. Choose `--jobs auto` for current capacity,
 `mission lessons` is advisory; `mission visual URL` is for trusted local previews only.
 `after` shares sanitized notes, not source changes. Check `mission status ID`
 and inspect selected snapshots before `mission publish ID` (one draft PR).
+For related follow-ups use `mission start NEXT FILE --follow ID` on the
+latest verified draft. Use `mission direct GOAL FILE...` only with approved
+paths. Optional `--discuss` exchanges short contract notes. See README for the
+queue, metrics and background checks; never escalate providers implicitly.
 Respect repository locks and delivery rules. Never run tests or builds on
 the coordinator's computer, including through workers.
 
