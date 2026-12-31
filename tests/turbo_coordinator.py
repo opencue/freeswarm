@@ -200,6 +200,75 @@ class Coordinator(unittest.TestCase):
         shutil.rmtree(self.root / ".cloud")
         self.assertEqual(self.states(self.run_cli("--monitor", "other", code=1)), {"docs": "missing", "api": "missing"})
 
+    def test_links_and_old_modes_are_not_written_through(self):
+        folder = self.root / ".pipelines" / "night"
+        folder.mkdir(parents=True)
+        folder.chmod(0o777)
+        victim = self.tmp / "victim"
+        victim.write_text("keep")
+        victim.chmod(0o644)
+        for name in ("tasks", "api.md"):
+            (folder / name).symlink_to(victim)
+        for name in ("docs.md", "lock"):
+            (folder / name).touch()
+            (folder / name).chmod(0o666)
+        self.manifest("--submit")
+        self.assertEqual((victim.read_text(), victim.stat().st_mode & 0o777), ("keep", 0o644))
+        self.assertEqual(folder.stat().st_mode & 0o777, 0o700)
+        for name in ("tasks", "api.md", "docs.md", "lock", "state.json"):
+            self.assertFalse((folder / name).is_symlink(), name)
+            self.assertEqual((folder / name).stat().st_mode & 0o777, 0o600, name)
+
+    def test_unsafe_lock_or_checkpoint_starts_nothing(self):
+        folder = self.root / ".pipelines" / "night"
+        folder.mkdir(parents=True)
+        victim = self.tmp / "victim"
+        victim.write_text("keep")
+        victim.chmod(0o644)
+        for make in (lambda p: p.symlink_to(victim), lambda p: os.link(victim, p), os.mkfifo):
+            make(folder / "lock")
+            self.manifest("--submit", code=2)
+            (folder / "lock").unlink()
+        (folder / "state.json").symlink_to(self.tmp / "nowhere")
+        self.manifest("--submit", code=2)
+        self.assertEqual((victim.read_text(), victim.stat().st_mode & 0o777), ("keep", 0o644))
+        self.assertEqual(self.calls(), [])
+
+    def test_receipt_that_is_not_whole_is_not_adopted(self):
+        self.data["jobs"] = self.data["jobs"][1:]
+        self.manifest("--submit")
+        job = next((self.root / ".cloud").glob("*api*"))
+        whole = (job / "job").read_text()
+        state = self.root / ".pipelines/night/state.json"
+        fresh = json.loads(state.read_text())
+        fresh["jobs"][0].update(id=None, seen=[])
+        state.write_text(json.dumps(fresh))   # as if the coordinator had not seen the job yet
+        for part in ("", "name=api\n", whole[:whole.index("model=") + 8]):
+            (job / "job").write_text(part)
+            out = self.run_cli("--monitor", "night", code=1)
+            self.assertEqual((out["jobs"][0]["id"], out["jobs"][0].get("problem")), (None, None), part)
+        (job / "job").write_text(whole)
+        self.assertEqual(self.run_cli("--monitor", "night", code=3)["jobs"][0]["id"], job.name)
+
+    def test_second_receipt_after_adoption_needs_a_person(self):
+        self.manifest("--submit")
+        self.finish()
+        job = next((self.root / ".cloud").glob("*api*"))
+        copies = [job.with_name(f"1231-130000-api-000{n}") for n in (1, 2)]
+        for copy in copies:
+            shutil.copytree(job, copy)
+            out = self.run_cli("--monitor", "night", code=1)
+            problem = out["jobs"][1]["problem"]
+            self.assertIn("sent more than once", problem)
+            self.assertIn(copy.name, problem)
+            self.assertEqual(problem.count("sent more than once"), 1)
+        for folder in (job, *copies):   # cleaned: what was seen stays seen
+            shutil.rmtree(folder)
+        out = self.run_cli("--monitor", "night", code=1)
+        self.assertEqual(out["status"], "ambiguous")
+        self.assertNotIn("handoff", out)
+        self.assertEqual(len(self.calls()), 2)
+
     def test_invalid_manifests(self):
         good = json.dumps(self.data)
 
