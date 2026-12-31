@@ -77,8 +77,8 @@ for who in "" mine; do
 done
 own() { printf '{"session_id":"%s"}' "$1" | FCC_WORKER_DIR=$jobs FCC_LANG=en NO_COLOR=1 COLUMNS=160 "$bin/claude-fcc-hud"; }
 [[ -z $(own other) ]] || fail "an idle window shows work of nobody: $(own other)"
-hud=$(own mine); [[ $hud == *jobmine*checkmine* && $hud == *"2 Claude"* ]] || fail "a window lost its own work, or has more: $hud"
-hud=$(FCC_HUD_ALL=1 own '*'); [[ $hud == *"4 Claude"* ]] || fail "work of nobody is not in the view of all sessions: $hud"
+hud=$(own mine); [[ $hud == *jobmine*checkmine* && $hud == *"1 Claude · 1 waiting"* ]] || fail "a window lost its own work, or has more: $hud"
+hud=$(FCC_HUD_ALL=1 own '*'); [[ $hud == *"2 Claude · 2 waiting"* ]] || fail "work of nobody is not in the view of all sessions: $hud"
 echo "ok: main-health stub"
 
 # A lost launch acknowledgement must not cause another attempt.
