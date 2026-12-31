@@ -377,7 +377,7 @@ next_round() (  # ID TIP → queued | failed | nothing (another caller has done 
   requeue "$1" "$2" && : > "$dir/more-$2" && touch "$dir/queued" && echo queued
 ) 9>> "$ROOT/$1/.more"
 
-to_page() {  # ID: its pictures go to the picture page, each once; in the background and without the locks of this process
+to_page() {  # ID: its pictures go to the picture store, each once; in the background and without the locks of this process
   [[ $(get "$1" kind) == test ]] || ! git --git-dir="$(get "$1" store)" rev-parse -q --verify "refs/fcc-cloud/$1" > /dev/null 2>&1 ||
     setsid -f "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/fcc-gallery" cloud "$1" > /dev/null 2>&1 < /dev/null 7>&- 8>&- 9>&-
 }

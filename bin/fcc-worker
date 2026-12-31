@@ -2725,8 +2725,11 @@ server_start() {  # NAME DIR ACCESS TIMEOUT MODEL [LAUNCHER [ID+ID that it waits
   id=$(printf '%s\n' "$out" | grep -E "$SERVER_ID" | tail -n 1) || return 1
   who=$(session_id 2>/dev/null || true)
   [[ -n $who ]] || from=$(bash "$HELPERS/fcc-cloud" _source) || true
-  printf 'script=%s\ndir=%s\nname=%s\nsession=%s\nmodel=%s\naccess=%s\nstate=queued\nsince=%s\n%s' "$script" "$dir" "$1" \
-    "$who" "$5" "$access" "$(date +%s)" "${from:+source=$from$'\n'}" > "$ROOT/.server/$id"
+  {
+    printf 'script=%s\ndir=%s\nname=%s\nsession=%s\nmodel=%s\naccess=%s\nstate=queued\nsince=%s\n%s' "$script" "$dir" "$1" \
+      "$who" "$5" "$access" "$(date +%s)" "${from:+source=$from$'\n'}"
+    if [[ ${FCC_HUD_WAVE:-} =~ ^[0-9]+-[0-9]+$ ]]; then printf 'hud_wave=%s\n' "$FCC_HUD_WAVE"; fi
+  } > "$ROOT/.server/$id"
   printf '%s\n' "$id"
 }
 
@@ -3559,7 +3562,7 @@ cmd_help() {  # short cheatsheet; the long version is the comment at the top of 
   help_row 'stop <id|all>' "$(t "leállítás, Claude-átvétel nélkül" "stop without takeover")"
   help_row 'retry <id> [-m claude|MODEL]' "$(t "egy befejezett worker feladatának újrafuttatása" "re-run a finished worker's task")"
   help_row 'accounts' "$(t "authmux-fiókok és a megmaradt keretük" "authmux accounts and the usage they have left")"
-  help_row 'pictures [show|page]' "$(t "a felhős és böngészős képek egy helyi weboldalon" "cloud and browser pictures on one local page")"
+  help_row 'pictures [list|publish]' "$(t "a felhős és böngészős képek: lista, feltöltés a Haszno Artifactsba" "cloud and browser pictures: list, upload to Haszno Artifacts")"
   help_row 'page ID...|auto on' "$(t "egy raj eredménye egy privát Haszno-oldalon, saját linkkel" "a swarm's results as one private Haszno page with its own link")"
   help_row 'diag [--auto]' "$(t "modellek állapota; --auto újrarangsorol (indításkor 15 percenként magától is)" "model health; --auto re-ranks routing (also runs every 15 min on launch)")"
   help_row 'clean [--days N]' "$(t "régi, befejezett workerek törlése" "delete old finished workers")"
@@ -3838,11 +3841,13 @@ after_swarm() {  # ID...
 swarm_page() {  # ID...
   local id ids=()
   for id in "$@"; do [[ -z $id ]] || ids+=("$id"); done
-  [[ -f $ROOT/.swarm-page && ${FCC_SWARM_PAGE:-1} != 0 ]] && (( ${#ids[@]} > 1 )) || return 0
-  local scope=()
+  [[ -f $ROOT/.swarm-page && ${FCC_SWARM_PAGE:-1} != 0 ]] && (( ${#ids[@]} )) || return 0
+  local scope=() only=()
+  (( ${#ids[@]} > 1 )) || only=(--if-pictures)
   # A scope of its own, like a worker: a killed caller must not take the waiter with it.
   ! systemd-run --user --scope --quiet --collect true > /dev/null 2>&1 || scope=(systemd-run --user --scope --quiet --collect)
-  setsid -f "${scope[@]}" "$HELPERS/fcc-swarm-page" "${ids[@]}" > "$ROOT/.swarm-page.log" 2>&1 < /dev/null 6>&- 7>&- 8>&- || true
+  setsid -f "${scope[@]}" "$HELPERS/fcc-swarm-page" "${only[@]}" "${ids[@]}" > "$ROOT/.swarm-page.log" 2>&1 < /dev/null 6>&- 7>&- 8>&- || true
+  (( ${#ids[@]} > 1 )) || return 0
   t "az eredményoldal a raj végén kerül fel a Hasznóba" "the page of this swarm goes to Haszno when it is over" >&2; echo >&2
 }
 
@@ -4188,6 +4193,7 @@ cmd_swarm() {
     done
   }
 
+  local -A no_site=()
   # A cloud worker reaches only the sites on the list of its environment: see to those its task names before it starts.
   {
     local i cloud_text=
@@ -4205,7 +4211,13 @@ cmd_swarm() {
       [[ ${FCC_CLOUD_SITES:-} == off || ( $cloud_text != *SITES:* && $cloud_text != *http?(s)://* ) ]] ||
         why=$("$HELPERS/fcc-sites" check <<< "$cloud_text" 2>/dev/null) || echo "note: sites that the start would first have to add for the cloud: ${why//$'\n'/, }" >&2
     elif [[ $cloud_text == *SITES:* || $cloud_text == *http?(s)://* ]]; then
-      FCC_LANG=$(ui_lang) "$HELPERS/fcc-sites" _swarm <<< "$cloud_text" || die "$(t "a felhős munkások nem érnék el a feladat oldalait, ezért nem indult el semmi" "the cloud workers could not open the sites of their tasks, so nothing was started")"
+      # One site that cannot be opened holds back the rows that name it, not the others.
+      if ! FCC_LANG=$(ui_lang) "$HELPERS/fcc-sites" _swarm <<< "$cloud_text"; then
+        for i in "${!tasks[@]}"; do
+          [[ ${kinds[$i]} != cloud* ]] || "$HELPERS/fcc-sites" _row <<< "${tasks[$i]}" || no_site[$i]=1
+        done
+        (( ${#no_site[@]} > 0 && ${#no_site[@]} < ${#tasks[@]} )) || die "$(t "a felhős munkások nem érnék el a feladat oldalait, ezért nem indult el semmi" "the cloud workers could not open the sites of their tasks, so nothing was started")"
+      fi
     fi
   }
 
@@ -4231,6 +4243,7 @@ ${tasks[$i]}"
   local id extra failed=0 ids=() labels=() after
   unset deps; local deps
   for i in "${order[@]}"; do
+    [[ -z ${no_site[$i]:-} ]] || { failed=1; echo "${kinds[$i]} ${names[$i]} FAILED-TO-START (it cannot open a site of its SITES: line)" >&2; continue; }
     if [[ ${kinds[$i]} == server* || ${kinds[$i]} == cloud* ]]; then
       local model=${FCC_SERVER_MODEL:-sonnet} launcher="" hint="scripts/server-worker.sh status"
       [[ ${kinds[$i]} != cloud* ]] || { model=${FCC_CLOUD_MODEL:-sonnet}; launcher=$HELPERS/fcc-cloud; hint=https://claude.ai/code; }
