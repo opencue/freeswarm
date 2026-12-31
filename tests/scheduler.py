@@ -205,6 +205,15 @@ class Scheduler(unittest.TestCase):
     def test_corrupted_launch_key_cannot_charge_twice(self):
         manifest = self.manifest(kind="cloud")
         self.cli("submit", manifest, "--cloud")
+        path = self.tmp/"fcc/pilot/state.json"
+        original = path.read_text()
+        try:
+            pending = json.loads(original)
+            pending["jobs"][0]["key"] = "a"*64
+            path.write_text(json.dumps(pending))
+            self.cli("submit", manifest, "--cloud", code=2)
+        finally:
+            path.write_text(original)
         self.drain()
         path = self.tmp/"fcc/pilot/state.json"
         saved = path.read_text()
