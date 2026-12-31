@@ -1709,7 +1709,7 @@ for worker, info, done, _ in found_workers:
         act, part, quiet = [f"⏳ sorban vár szabad helyre ({timer(since)})"], "", 0.0
         if info.get("waiting_reason", "").startswith("low memory"):
             act = [L(f"⏳ memóriára vár ({timer(since)})", f"⏳ waiting for memory ({timer(since)})")]
-        if (FCC_HOME / "adaptive-memory").is_file():
+        if (FCC_HOME / "adaptive-memory").is_file() or info.get("waiting_reason") == "host-load":
             waiting = wait_cause(info.get("waiting_reason", ""))
             if waiting:
                 act = [f"⏳ {L('vár', 'wait')}: {waiting} · {timer(since)}"]
@@ -1839,6 +1839,11 @@ def started_by(owner, source):
     return L("terminál", "terminal") if source == "terminal" else L("időzítő: ", "timer: ") + source
 
 
+def moved_why(info):
+    """Why a job of a claude row is not on this computer; "" for every other job."""
+    return L("a gép túlterhelt, ezért a felhőben", "this computer is overloaded, so in the cloud") if info.get("moved") == "load" else ""
+
+
 def server_rows(batches=None):
     """Jobs on the project's own machine: their last known state, from the records fcc-worker keeps in .server."""
     folder, now, stale = ROOT / ".server", time.time(), False
@@ -1874,6 +1879,7 @@ def server_rows(batches=None):
         else:
             act = L("dolgozik a felhőben", "working in the cloud") if cloud else L("dolgozik a szerveren", "working on the server")
         whose = L("javítást kértél · más ablak munkája", "you asked for the fix · job of another window") if asked else started_by(owner, info.get("source", ""))
+        whose = " · ".join(filter(None, (moved_why(info), whose)))
         if whose:
             act = whose + " · " + act
         seen = info.get("seen", "")
