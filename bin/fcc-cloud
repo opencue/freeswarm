@@ -572,7 +572,7 @@ launch() {  # ID → 0 started, 75 later, 1 refused
   return "$rc"
 }
 start_session() {  # ID
-  local dir=$ROOT/$1 session rc=1 pid as tree
+  local dir=$ROOT/$1 session rc=1 pid as tree folder
   printf '%s\n' 'exec "$1" --model "$2" --cloud "$(cat "$3")" --name "$4"' > "$dir/start.sh"
   tree=$(get "$1" tree)
   if account_of "$1" > "$dir/start.log" && {
@@ -597,6 +597,13 @@ start_session() {  # ID
         else
           echo "claude does not trust this folder yet: open claude once in $(get "$1" tree) and inspect the folder before deciding" > "$dir/start.log"
         fi
+        return 1
+      fi
+      if grep -aiqE 'upload.{1,12}this.{1,12}repository.{1,12}to.{1,12}anthropic' "$dir/start.log"; then
+        kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+        folder=$(get "$1" config); folder=${folder##*/}
+        [[ $folder != *@* ]] || folder=redacted
+        echo "This Claude account (${folder:-.claude}) cannot start this repository from GitHub. Connect GitHub for this account at https://claude.ai/code, then try again. Nothing was uploaded." > "$dir/start.log"
         return 1
       fi
       sleep .5
@@ -741,9 +748,9 @@ cmd_doctor() {
     { echo "commit tracked changes first"; rc=1; }
   config=$(profile 2>/dev/null)
   [[ -z $config || -d $config ]] || { echo "the account folder of this job is gone: $config"; return 1; }
-  python3 -I - "${store%/.git}" "$config" <<'PY' || rc=1
-import json, pathlib, sys
-repo, config = sys.argv[1:]
+  python3 -I - "${store%/.git}" "$config" "$0" "${CODEX_HOME:-$HOME/.codex}/config.toml" <<'PY' || rc=1
+import json, pathlib, shutil, sys
+repo, config, launcher, codex = sys.argv[1:]
 home = pathlib.Path.home()
 try:
     data = json.loads(((pathlib.Path(config) if config else home) / ".claude.json").read_text())
@@ -758,6 +765,15 @@ if not signed:
     print("Claude account not confirmed: check sign-in in the selected profile")
 if not trusted:
     print("repository trust not confirmed: inspect the folder in Claude before approving")
+try:
+    import tomllib
+    with open(codex, "rb") as f:
+        path = tomllib.load(f)["shell_environment_policy"]["set"]["PATH"]
+except (ImportError, OSError, ValueError, KeyError, TypeError):
+    path = None
+if isinstance(path, str) and not shutil.which("fcc-worker", path=path):
+    print(f"Codex cannot find fcc-worker. Add {pathlib.Path(launcher).resolve().parent} to [shell_environment_policy.set] PATH.")
+    sys.exit(1)
 sys.exit(0 if onboarded and trusted and signed else 1)
 PY
   (( rc )) || echo "cloud: local prerequisites found (remote access and quota not probed)"
