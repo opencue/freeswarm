@@ -194,8 +194,9 @@ The existing free model router learns separately for each mission role.
 There is no automatic switch to a paid account.
 
 ```sh
-codex-free-swarm mission direct "Fix navigation" src/Menu.tsx tests/Menu.test.tsx > /tmp/menu-jobs.json
-codex-free-swarm mission start menu /tmp/menu-jobs.json --jobs auto --discuss --max-repairs 2
+plan=$(mktemp)
+codex-free-swarm mission direct "Fix navigation" src/Menu.tsx tests/Menu.test.tsx > "$plan"
+codex-free-swarm mission start menu "$plan" --jobs auto --discuss --max-repairs 2
 codex-free-swarm mission score menu --agents
 # Review snapshots and run the repository checks before each publication.
 codex-free-swarm mission publish menu

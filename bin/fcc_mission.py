@@ -548,7 +548,8 @@ def main():
                 start = out.tell()
                 result = subprocess.run([BIN/"fcc-worker", "gather", "--codex", *ids, *extra],
                                         env={**os.environ, "FCC_PUBLISH_MISSION": args.id, "FCC_MISSION_BASE": state["base"],
-                                             "FCC_APPEND_TIP": parent},
+                                             "FCC_APPEND_TIP": parent,
+                                             "FCC_DRAFT_BASE": previous.get("inherited", "") if parent else ""},
                                         stdout=out, stderr=subprocess.STDOUT, pass_fds=(lock.fileno(),))
             with log.open("rb") as stream:
                 stream.seek(start)
@@ -575,7 +576,8 @@ def main():
                                     "--force-with-lease="+ref+":"+parent, destination, tip+":"+ref],
                                    check=True, pass_fds=(lock.fileno(),))
                     living.verify(previous, state, tip)
-                    state.update(status="published", pr=link, branch=target, tip=tip, previous=args.onto)
+                    state.update(status="published", pr=link, branch=target, tip=tip,
+                                 inherited=previous["inherited"], previous=args.onto)
                     save(folder, state)
                     print("pull request:", link)
                     return
@@ -593,7 +595,8 @@ def main():
             state["status"] = "recovery"
             save(folder, state)
             raise ValueError("missing PR receipt; inspect publication.log")
-        state.update(status="published", pr=links[0], branch=branch, tip=tip)
+        state.update(status="published", pr=links[0], branch=branch, tip=tip,
+                     inherited=git("rev-parse", "--verify", f"{tip}~{len(ids)}"))
         save(folder, state)
 
 

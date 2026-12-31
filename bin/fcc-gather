@@ -224,6 +224,10 @@ if (( codex && ! pr )) && [[ -n ${FCC_PUBLISH_MISSION:-} && -n ${FCC_APPEND_TIP:
   [[ $FCC_APPEND_TIP =~ ^[a-f0-9]{40}([a-f0-9]{24})?$ ]] || die "invalid prior tip"
   git merge-base --is-ancestor "$(get "${ids[0]}" head)" "$FCC_APPEND_TIP" || die "unrelated draft"
   tip=$FCC_APPEND_TIP
+  [[ ${FCC_DRAFT_BASE:-} =~ ^[a-f0-9]{40}([a-f0-9]{24})?$ ]] &&
+    own merge-base --is-ancestor "$FCC_DRAFT_BASE" "$base" &&
+    own merge-base --is-ancestor "$FCC_DRAFT_BASE" "$tip" ||
+    die "draft inherited a base no longer on origin"
   fork=$(own merge-base --all "$base" "$tip") || die "draft diverged from origin"
   [[ $fork != *$'\n'* ]] || die "ambiguous draft base"
   own diff --quiet --no-ext-diff --no-textconv --no-renames "$fork" "$base" -- "${!owner[@]}" ||

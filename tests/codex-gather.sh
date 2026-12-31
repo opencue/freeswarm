@@ -236,6 +236,11 @@ topic=$(sed -n 's/^branch: //p' "$tmp/pub")
 if mission publish release; then exit 1; fi
 [[ $(grep -cx create "$tmp/argv") == 2 ]]
 mission status release | grep -q '/pull/42'
+mkdir "$tmp/dispatch"
+echo 'printf "%s\n" "$@" > "$HOME/check-args"' > "$tmp/dispatch/fcc-cloud"
+FCC_BIN_DIR="$tmp/dispatch" mission background release "check preview"
+[[ $(cat "$tmp/check-args") == $'test\n--detach\n-s\n'"$(git rev-parse "$topic")"$'\ncheck preview' ]]
+if FCC_BIN_DIR="$tmp/dispatch" mission background release "password=secret"; then exit 1; fi
 echo '{"jobs":[{"name":"more","task":"append changes","files":["more.txt"]}]}' > "$tmp/more"
 echo 'api.txt filter=preview' > .git/info/attributes
 git config filter.preview.smudge 'touch "$HOME/unexpected-smudge"; cat'
@@ -327,6 +332,11 @@ unset GIT_INDEX_FILE
 git push -q origin "$advanced:refs/heads/topic"
 rm "$tmp/fail-gh"
 echo "$topic" > "$tmp/draft-branch"
+replacement=$(git commit-tree "$(git rev-parse HEAD^{tree})" -m replacement)
+git --git-dir="$tmp/o/r.git" update-ref refs/heads/topic "$replacement" "$advanced"
+if mission publish pair --onto independent; then exit 1; fi
+grep -q 'draft inherited a base no longer on origin' "$FCC_WORKER_DIR/.missions/pair/publication.log"
+git --git-dir="$tmp/o/r.git" update-ref refs/heads/topic "$advanced" "$replacement"
 if mission publish pair --onto independent; then exit 1; fi
 grep -q 'changed an owned path since the draft diverged' "$FCC_WORKER_DIR/.missions/pair/publication.log"
 if mission publish pair; then exit 1; fi
