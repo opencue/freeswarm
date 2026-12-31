@@ -3,7 +3,7 @@
 
   fcc-gallery add [--session S] [--source cloud|browser|local] [--group NAME] [--title T]
                   [--url U] [--before-url U] [--after-url U] [--variant HASH] [--consume]
-                  [--task T] [--result R] [--note N] [--label before|after] [--again] [--no-show] [FILE...]
+                  [--task T] [--result R] [--note N] [--label before|after] [--again] [--no-show] [--manifest JSON] [FILE...]
   fcc-gallery note [--session S] [--source S] [--group G | --job ID] [--task T] [--result R]
                    [--state working|done|failed] [--again]     what a job was asked and what became of it
   fcc-gallery note ... --picture TITLE_OR_ID [--note N] [--label before|after]     words on a picture
@@ -14,6 +14,10 @@
   fcc-gallery page                     start the live page's server and print its address
   fcc-gallery serve                    the server itself (127.0.0.1, port from PORT)
   fcc-gallery status                   new and seen pictures by session
+
+--manifest: a geometry report of your own checks, {pages:[{name,width,theme,phase,overflowPx,brokenImages,
+smallControls,clippedControls}]}; it marks the failures on the files named NAME-THEME-PHASE-WIDTH.png.
+Cloud jobs never supply one: what a model wrote does not mark a test as failed or passed.
 
 Store: FCC_GALLERY_DIR (default ~/.fcc/gallery). FCC_GALLERY=off never opens the page by itself.
 Needs ImageMagick (convert).
@@ -203,6 +207,8 @@ def write_note(root, item, given, again=False):
         new["note"] = clean(given["note"], NOTE_MAX)
     if given.get("label") is not None:
         new["label"] = given["label"] if given["label"] in LABELS else ""
+    if given.get("geometry") is not None:
+        new["geometry"] = given["geometry"]
     if all(item.get(k) == v for k, v in new.items()):
         return
     news = new.get("note") and new["note"] != item.get("note")
@@ -366,6 +372,38 @@ def read_picture(path):
         return f.read(MAX_FILE + 1)
 
 
+MANIFEST_MAX = 256 << 10
+THEMES = ("light", "dark")
+COUNTS = ("overflowPx", "brokenImages", "smallControls", "clippedControls")
+SHOT_FILE = re.compile(r"-(light|dark)-(?:before|after)-[0-9]+\.png$")
+
+
+def read_manifest(path):
+    """{file name: its counts} of a geometry report. Anything odd refuses the whole report (ValueError)."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as f:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("not a regular file")
+        data = f.read(MANIFEST_MAX + 1)
+    if len(data) > MANIFEST_MAX:
+        raise ValueError("too large")
+    try:
+        report = json.loads(data)
+    except RecursionError:
+        raise ValueError("nested too deep") from None
+    pages = report.get("pages") if isinstance(report, dict) else None
+    if not isinstance(pages, list):
+        raise ValueError("no list of pages")
+    whole = lambda v: type(v) is int and 0 <= v <= 10**9
+    found = {}
+    for page in pages:
+        if not (isinstance(page, dict) and isinstance(page.get("name"), str) and page.get("theme") in THEMES
+                and page.get("phase") in LABELS and all(whole(page.get(k)) for k in ("width", *COUNTS))):
+            raise ValueError("a page with a missing or wrong field")
+        found[f'{page["name"]}-{page["theme"]}-{page["phase"]}-{page["width"]}.png'] = {k: page[k] for k in COUNTS}
+    return found
+
+
 def put(root, data, meta, again=False):
     """Store one picture (call under the lock). Returns the new item, "known", "full" or None (refused)."""
     found = sniff(data)
@@ -398,11 +436,14 @@ def put(root, data, meta, again=False):
     path = os.path.join(root, "items", item["file"])
     write_file(path, data)
     # A broken picture would be an empty card on the page, so it is decoded once here.
-    if subprocess.run(CONVERT + [f"{ext}:{item['file']}[0]", "null:"], cwd=os.path.dirname(path),
-                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+    # The same decode gives a signature of the pixels, so a pair can say whether anything differs.
+    decoded = subprocess.run(CONVERT + [f"{ext}:{item['file']}[0]", "-format", "%#", "info:-"], cwd=os.path.dirname(path),
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    if decoded.returncode:
         os.unlink(path)
         say(L("sérült kép, kihagyva: ", "broken picture, skipped: ") + meta["title"])
         return None
+    item["pixels"] = clean(decoded.stdout.decode("ascii", "replace"), 80)
     save(root, item)
     room_again(root)
     total += len(data)
@@ -464,6 +505,13 @@ def cmd_add(args):
         return 2
     if len(args.files) > MAX_CALL:
         say(L(f"egyszerre legfeljebb {MAX_CALL} kép", f"at most {MAX_CALL} pictures a call"))
+    geometry = {}
+    if args.manifest:
+        try:
+            geometry = read_manifest(args.manifest)
+        except (OSError, ValueError) as error:
+            say(L("a mérési jelentés nem olvasható: ", "the geometry report cannot be read: ") + clean(error, 200))
+            return 2
     common = dict(links, source=args.source, session=session, job="", model="",
                   variant=clean(args.variant, 64), group=clean(args.group or L("képek", "pictures"), 80))
     if args.label:
@@ -486,6 +534,8 @@ def cmd_add(args):
     for path in args.files[:MAX_CALL]:
         title = clean(args.title or os.path.splitext(os.path.basename(path))[0])
         meta = dict(common, title=title, name=clean(os.path.basename(path)))
+        if os.path.basename(path) in geometry:
+            meta["geometry"] = geometry[os.path.basename(path)]
         if args.consume and not handed_over(path):
             say(L("a --consume csak az átadó mappából vesz át: ", "--consume only takes from the hand-over folder: ")
                 + clean(path, 300))
@@ -1128,6 +1178,16 @@ clip-path:polygon(0 0,100% 0,100% 80%,45% 80%,15% 100%,20% 80%,0 80%)}
 .more{margin:28px auto 0;display:flex}
 .nopic{margin:0;max-width:760px;padding:34px 24px;border:1px dashed #3a444e;border-radius:12px;color:var(--mute);text-align:center}
 body.only-new .task.seen{display:none}
+#list .off{display:none}
+.hero:has(>.off)>.shot{grid-area:auto;grid-column:1/-1}.hero:has(>.off)>.phone{width:min(100%,320px)}
+.picks{display:flex;flex-wrap:wrap;gap:8px 16px;padding-top:12px;font-size:14px;color:var(--mute)}
+.picks label:not([hidden]){display:flex;align-items:center;gap:8px;min-width:0;max-width:100%}
+.picks select{min-height:44px;min-width:0;max-width:100%;padding:0 10px;border:1px solid var(--line);border-radius:9px;background:var(--panel);color:var(--ink);font:inherit}
+.nomatch{padding:48px 0;text-align:center;color:var(--soft)}
+.fails{margin:8px 0 0;font-size:13px;font-weight:700;color:var(--fail);overflow-wrap:anywhere}
+.broken{margin:14px 0 0;padding:0;list-style:none;color:var(--fail);font-size:14px;overflow-wrap:anywhere}.broken a{color:inherit;display:inline-block;padding:4px 0}
+.shot{scroll-margin-top:calc(var(--bar) + 16px)}
+.tag.diff-same{background:var(--line);color:var(--soft)}
 /* nothing new */
 .empty{padding:72px 0;text-align:center}
 .art{position:relative;width:min(340px,100%);height:200px;margin:0 auto 34px}
@@ -1204,6 +1264,7 @@ const places = new Map();   // slider place by the picture's key, which a new ta
 const sending = new Set(), failed = new Map();   // jobs on their way to Haszno, and what went wrong
 let filter = 'new';
 try { filter = localStorage.getItem('fcc-filter') || 'new'; } catch (e) {}
+const picked = {job: '', view: '', theme: '', show: ''};
 let drag = null, pending = null, open = null, swipe = null;
 let version = $('main').dataset.version, limit = 60, queue = Promise.resolve();
 
@@ -1231,10 +1292,38 @@ function shape() {
   }
 }
 
+/* Only what the list really has is offered; a choice that is gone falls back to all. */
+function sift() {
+  const tasks = $$('.task', list), shots = $$('.shot', list);
+  const has = {job: tasks.some(t => t.dataset.job), view: new Set(shots.map(f => f.dataset.view).filter(Boolean)).size > 1,
+               theme: shots.some(f => f.dataset.theme), show: shots.some(f => f.dataset.diff || f.dataset.fail)};
+  const jobs = $('[data-pick="job"]'), names = [...new Set(tasks.map(t => t.dataset.job).filter(Boolean))].sort();
+  if (jobs.dataset.names !== JSON.stringify(names)) {
+    jobs.dataset.names = JSON.stringify(names);
+    jobs.replaceChildren(jobs.options[0], ...names.map(n => new Option(n, n)));
+  }
+  if (!names.includes(picked.job)) picked.job = '';
+  for (const s of $$('[data-pick]')) {
+    const name = s.dataset.pick;
+    if (!has[name]) picked[name] = '';
+    s.value = picked[name];
+    s.parentElement.hidden = !has[name];
+  }
+  for (const f of shots) f.classList.toggle('off', !!(picked.view && f.dataset.view !== picked.view
+    || picked.theme && f.dataset.theme !== picked.theme
+    || picked.show === 'pairs' && !f.dataset.diff || picked.show === 'changed' && f.dataset.diff !== 'changed'
+    || picked.show === 'fails' && !f.dataset.fail));
+  for (const box of $$('.hero,.rest,.pairs', list)) box.classList.toggle('off', !$('.shot:not(.off)', box));
+  for (const h of $$('h3.then', list)) h.classList.toggle('off', h.nextElementSibling.classList.contains('off'));
+  const narrowed = picked.view || picked.theme || picked.show;
+  for (const t of tasks) t.classList.toggle('off', !!(picked.job && t.dataset.job !== picked.job || narrowed && !$('.shot:not(.off)', t)));
+}
+
 /* After every new list: put back what the reader had. */
 function decorate() {
   document.body.classList.toggle('only-new', filter === 'new');
   for (const b of $$('.filter [data-filter]')) b.setAttribute('aria-pressed', b.dataset.filter === filter);
+  sift();
   shape();
   for (const why of $$('.why', list)) why.remove();
   for (const b of $$('.publish', list)) {
@@ -1248,7 +1337,9 @@ function decorate() {
   $('#n-new').textContent = fresh;
   document.title = (fresh ? '(' + fresh + ') ' : '') + T.title;
   $('#all-seen').hidden = !fresh;
-  $('#empty').hidden = !!(filter === 'all' ? tasks.length : fresh);
+  const none = Object.values(picked).some(Boolean) && !tasks.some(t => t.offsetParent);
+  $('#nomatch').hidden = !none;
+  $('#empty').hidden = none || !!(filter === 'all' ? tasks.length : fresh);
   $('#empty h2').textContent = tasks.length ? T.allSeen : T.noPictures;
   $('#empty [data-filter]').hidden = !tasks.length;
   const busy = $$('.task .state.working', list).length;
@@ -1331,7 +1422,7 @@ function outdated(reply) {
 }
 
 async function markSeen(tasks) {
-  const ids = tasks.flatMap(t => $$('.shot.new', t)).flatMap(f => f.dataset.ids.split(' '));
+  const ids = tasks.flatMap(t => $$('.shot.new:not(.off)', t)).flatMap(f => f.dataset.ids.split(' '));
   const all = $$('.task', list).filter(t => t.offsetParent);
   const marked = new Set(tasks.map(t => t.dataset.key));
   const next = all.slice(all.indexOf(tasks[0]) + 1).find(t => !marked.has(t.dataset.key));
@@ -1493,7 +1584,7 @@ document.addEventListener('click', e => {
     try { localStorage.setItem('fcc-filter', filter); } catch (x) {}
     decorate();
     scrollTo(0, 0);
-  } else if (t.id === 'all-seen') markSeen($$('.task.new', list));
+  } else if (t.id === 'all-seen') markSeen($$('.task.new:not(.off)', list));
   else if (t.classList.contains('seen-task')) markSeen([t.closest('.task')]);
   else if (t.classList.contains('copy')) copyPicture(t, t.dataset.src);
   else if (t.classList.contains('copy-link')) tell(t, () => navigator.clipboard.writeText(t.dataset.url));
@@ -1505,6 +1596,11 @@ document.addEventListener('click', e => {
   else if (t.dataset.step) step(+t.dataset.step);
   else if (t.dataset.take !== undefined) show(open.key, t.dataset.take === '' ? null : +t.dataset.take);
   else if (t.matches('.big>img')) big.classList.toggle('full');
+});
+
+document.addEventListener('change', e => {
+  const name = e.target.dataset && e.target.dataset.pick;
+  if (name) { picked[name] = e.target.value; decorate(); }
 });
 
 function follow(e) {
@@ -1709,6 +1805,27 @@ def pairs(cards):
     return [(partner.get(card[-1]["id"]), card) for card in cards if card[-1]["id"] not in used]
 
 
+def failures(item):
+    """What a trusted geometry report found wrong on this picture, or ""."""
+    found = item.get("geometry")
+    if not isinstance(found, dict):
+        return ""
+    words = (L("kilógás (px)", "overflow px"), L("törött kép", "broken images"),
+             L("apró vezérlő", "small controls"), L("levágott vezérlő", "clipped controls"))
+    return ", ".join(f"{word}: {found[k]}" for k, word in zip(COUNTS, words) if type(found.get(k)) is int and found[k] > 0)
+
+
+def known_as(found):
+    """The pull request (from a GitHub address) or the cloud job these pictures belong to, or ""."""
+    for item in reversed(found):
+        for key in ("url", "after_url", "before_url"):
+            pr = re.match(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/([0-9]+)(?![^/?#])", web_url(item.get(key)))
+            if pr:
+                return f"PR #{pr[2]} · {pr[1]}"
+    job = next((i["job"] for i in reversed(found) if i.get("job")), "")
+    return f'{L("feladat", "job")} {job}' if job else ""
+
+
 def render(jobs, hidden, skipped, links, states, written, pages):
     """The page body: newest job first, one article a task: what was asked, what became of it, the pictures."""
     esc = lambda value: html.escape(str(value), quote=True)
@@ -1743,12 +1860,25 @@ def render(jobs, hidden, skipped, links, states, written, pages):
         old, before = before, before if compare else None
         key = "ba" + key if compare else key
         kind = "links" if not item["file"] else "phone" if is_phone(item) else "desk"
+        theme = SHOT_FILE.search(item.get("name") or "")
+        # Both figures of a pair carry the same marks, so a filter shows or hides them together.
+        sides = ([(L("Előtte", "Before"), old[-1])] if old else []) + [(L("Utána", "After") if old else "", item)]
+        wrong = [(side, i, failures(i)) for side, i in sides if failures(i)]
+        diff = ""
+        if old:
+            field = "pixels" if item.get("pixels") and old[-1].get("pixels") else "sha"
+            diff = "same" if item.get(field) == old[-1].get(field) else "changed"
+        marks = (f' data-view="{"phone" if kind == "phone" else "desk" if kind == "desk" else ""}"'
+                 f' data-theme="{theme[1] if theme else ""}" data-diff="{diff}" data-fail="{1 if wrong else ""}"')
+        anchor = f' id="{"c" if compare else "s"}-{esc(item["id"])}"'
         head = (f'<figure class="shot {kind}{" ba" if before else ""} {"new" if is_new(taken) and not compare else "seen"}" '
-                f'data-id="{esc(item["id"])}" data-ids="{esc(ids)}" data-key="{key}">')
+                f'data-id="{esc(item["id"])}" data-ids="{esc(ids)}" data-key="{key}"{anchor}{marks}>')
+        shown = wrong if compare or not old else [w for w in wrong if w[1] is item]
+        flags = "".join(f'<p class="fails">{esc((side + ": " if side else "") + text)}</p>' for side, _, text in shown)
         note = (before if compare else card)[-1].get("note") or ""   # each says it at its own picture
         if note and compare:
             note = f'{L("Előtte", "Before")}: {note}'
-        note = f'<p class="note">{esc(note)}</p>' if note else ""
+        note = flags + (f'<p class="note">{esc(note)}</p>' if note else "")
         if not item["file"]:
             return (f'{head}<p class="nopic">{esc(L("Ehhez nincs kép", "No picture for this"))}</p>{note}<figcaption><span class="cap">{esc(title)}</span> '
                     f'{buttons(taken)}</figcaption></figure>')
@@ -1775,7 +1905,9 @@ def render(jobs, hidden, skipped, links, states, written, pages):
                        else f' <span class="tag after">{esc(L("utána", "after"))}</span>')
         older = [i for c in taken for i in c[:-1] if i["file"]]
         if compare:
-            return (f'{head}<div class="frame">{chrome}{frame}</div>{note}<figcaption><span class="cap">{esc(title)}</span>{zoom}</figcaption></figure>')
+            what = L("eltér", "differs") if diff == "changed" else L("azonos", "identical")
+            return (f'{head}<div class="frame">{chrome}{frame}</div>{note}<figcaption><span class="cap">{esc(title)}</span>'
+                    f' <span class="tag diff-{diff}">{esc(what)}</span>{zoom}</figcaption></figure>')
         what = L("Az új változat képét másolja", "Copies the picture of the new version") if old else L("A képet másolja", "Copies the picture")
         zoom += (f' <button type="button" class="copy" data-role="copy" data-src="/items/{esc(item["file"])}" title="{esc(what)}">'
                  f'{esc(L("Másolás", "Copy"))}</button>')
@@ -1824,15 +1956,25 @@ def render(jobs, hidden, skipped, links, states, written, pages):
         many = (f'{fresh} {L("új kép", "new")}' if fresh and count else
                 f'{count} {L("kép", "pictures" if count > 1 else "picture")}' if count else "")
         ident = words_id(session, source, key)
+        broken = []
+        for old, card in shots:
+            after = card[-1]
+            # A before picture of a pair is only seen in its slider.
+            for item, where, side in ([(old[-1], "c", L("előtte", "before"))] if old else []) + [(after, "s", "")]:
+                if failures(item):
+                    name = " · ".join(filter(None, (readable(item, bool(old)), side)))
+                    broken.append(f'<li><a href="#{where}-{esc((after if where == "c" else item)["id"])}">{esc(name)}</a>: '
+                                  f'{esc(failures(item))}</li>')
         facts = ((f'<span class="state {chip[0]}">{esc(chip[1])}</span>' if chip else "")
                  + f'<span>{esc(who + (" · " + model if model else ""))}</span>'
                  + f'<time datetime="{time.strftime("%Y-%m-%dT%H:%M", time.localtime(added))}">{esc(when(added))}</time>'
                  + (f'<span class="count">{esc(many)}</span>' if many else "")
                  + (f'<span class="sess">{esc(L("munkamenet", "session"))} {esc(session[:8] or "—")}</span>' if several else ""))
-        out.append(f'<article class="task {"new" if fresh else "seen"}" id="t-{ident}" data-key="{ident}"><header class="story">'
+        out.append(f'<article class="task {"new" if fresh else "seen"}" id="t-{ident}" data-key="{ident}" data-job="{esc(known_as(found))}"><header class="story">'
                    f'<p class="facts">{facts}</p>'
                    f'<h2 class="ask" tabindex="-1" data-role="ask">{esc(words.get("task") or found[0]["group"])}</h2>'
                    + (f'<p class="got">{esc(words["result"])}</p>' if words.get("result") else "")
+                   + (f'<ul class="broken" aria-label="{esc(L("Hibás mérések", "Failed checks"))}">{"".join(broken)}</ul>' if broken else "")
                    + '<p class="acts">'
                    + (f'<button type="button" class="seen-task" data-role="seen">{esc(L("Láttam", "Seen"))}</button>' if fresh else "")
                    + (f'<a class="live" data-role="page" href="{esc(pages[ident])}" target="_blank" rel="noopener noreferrer">'
@@ -1917,7 +2059,18 @@ def shell(token, version, body):
     t = {name: html.escape(L(hu, en)) for name, hu, en in (
         ("title", "Képek", "Pictures"), ("filter", "Szűrő", "Filter"), ("new", "Új", "New"), ("every", "Összes", "All"),
         ("done", "Láttam mindet", "All seen"), ("jobs", "Feladatok", "Jobs"), ("older", "Korábbiak megnézése", "Look at the older ones"),
+        ("group", "Feladat vagy PR", "Job or PR"), ("view", "Nézet", "Viewport"), ("theme", "Téma", "Theme"),
+        ("show", "Mutat", "Show"), ("any", "mind", "all"), ("phone", "telefon", "mobile"), ("desk", "számítógép", "desktop"),
+        ("light", "világos", "light"), ("dark", "sötét", "dark"), ("pairs", "előtte–utána", "before and after"),
+        ("changed", "eltérő", "differs"), ("fails", "hibás", "failed checks"), ("none", "Nincs a szűrőnek megfelelő kép.", "No picture matches the filters."),
         ("prev", "Előző kép", "Previous picture"), ("next", "Következő kép", "Next picture"), ("close", "Bezárás", "Close"))}
+    def pick(name, label, choices=()):
+        options = "".join(f'<option value="{value}">{t[word]}</option>' for value, word in (("", "any"), *choices))
+        return f'<label hidden>{t[label]} <select data-pick="{name}">{options}</select></label>'
+
+    picks = (pick("job", "group") + pick("view", "view", (("phone", "phone"), ("desk", "desk")))
+             + pick("theme", "theme", (("light", "light"), ("dark", "dark")))
+             + pick("show", "show", (("pairs", "pairs"), ("changed", "changed"), ("fails", "fails"))))
     return (f'<!DOCTYPE html><html lang="{LANG}"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
             f'<meta name="fcc-token" content="{token}"><meta name="fcc-app" content="{APP}"><title>{t["title"]}</title>'
@@ -1927,7 +2080,8 @@ def shell(token, version, body):
             f'<button type="button" data-filter="all" aria-pressed="false">{t["every"]}</button></div>'
             f'<button type="button" id="all-seen" hidden>{t["done"]}</button></header>'
             f'<div class="page"><nav class="index" id="index" aria-label="{t["jobs"]}"></nav>'
-            f'<main class="main" data-version="{version}"><div id="list">{body}</div>'
+            f'<main class="main" data-version="{version}"><div class="picks">{picks}</div><p class="nomatch" id="nomatch" role="status" hidden>{t["none"]}</p>'
+            f'<div id="list">{body}</div>'
             '<div class="empty" id="empty" hidden><div class="art" aria-hidden="true"><i></i><i></i><i></i><i></i></div>'
             f'<h2></h2><p id="empty-text"></p><button type="button" data-filter="all">{t["older"]}</button></div></main></div>'
             '<dialog id="view" aria-labelledby="v-ask"><div class="big"></div><aside class="side"><div class="nav">'
@@ -2241,6 +2395,7 @@ def main(argv):
     add.add_argument("--variant", help="keeps pictures apart whose address differs only in what is not stored")
     add.add_argument("--consume", action="store_true", help="delete the file after storing (hand-over folder only)")
     add.add_argument("--no-show", action="store_true")
+    add.add_argument("--manifest", help="geometry report (JSON) of your own checks; marks failures on the matching files")
     add.add_argument("files", nargs="*")
     note = subs.add_parser("note")
     note.add_argument("--session")
