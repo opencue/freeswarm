@@ -285,6 +285,11 @@ def preflight(jobs, repo):
                  ["ls-files", "--others", "--exclude-standard", "-z"]):
         changed.update(os.fsdecode(subprocess.check_output([*inspect, *args], cwd=top)).split("\0")[:-1])
     hits = predict(jobs, changed, busy)
+    # Unchanged tracked paths are absent from every diff. Only an exact
+    # existing filename may be edited, never a case alias or file/directory clash.
+    tree = subprocess.check_output([*inspect, "ls-tree", "-rz", "--name-only", base], cwd=top)
+    tracked = set(os.fsdecode(tree).split("\0")[:-1])
+    hits.extend(predict(jobs, tracked.difference(paths), []))
     if hits:
         raise ValueError("conflicts: "+json.dumps(hits[:20]))
 

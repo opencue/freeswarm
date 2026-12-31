@@ -39,7 +39,7 @@ def reviewed_result(stream, expected):
             item = event.get("item")
             if not isinstance(item, dict):
                 return None
-            if item.get("type") == "agent_message":
+            if item.get("type") in ("agent_message", "reasoning"):
                 continue
             if matched or item.get("type") != "command_execution":
                 return None
