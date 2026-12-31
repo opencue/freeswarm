@@ -17,26 +17,41 @@ import fcc_quality as quality
 _TAIL = 64 * 1024
 
 
-def inspected(folder, expected):
-    """Require the complete staged diff, not just a command named git or a PASS."""
-    with (Path(folder)/"out.json").open("rb") as stream:
-        for line in stream:
-            event = json.loads(line)
-            if not isinstance(event, dict) or event.get("type") != "item.completed":
-                continue
+def reviewed_result(stream, expected):
+    """Bind the final result to the complete staged diff in that same attempt."""
+    matched = False
+    result = None
+    for line in stream:
+        if not line.strip():
+            continue
+        event = json.loads(line)
+        if not isinstance(event, dict):
+            return None
+        result = None
+        kind = event.get("type")
+        if kind == "result":
+            if matched and len(line.rstrip(b"\r\n")) <= _TAIL:
+                result = event
+            matched = False
+        elif kind in ("thread.started", "turn.started", "turn.failed", "error"):
+            matched = False
+        elif kind == "item.completed":
             item = event.get("item")
-            if not isinstance(item, dict) or item.get("type") != "command_execution":
+            if not isinstance(item, dict):
+                return None
+            if item.get("type") == "agent_message":
                 continue
+            if matched or item.get("type") != "command_execution":
+                return None
             output = item.get("aggregated_output")
             if not isinstance(output, str) or item.get("exit_code") != 0 or item.get("status") != "completed":
-                continue
+                return None
             args = shlex.split(str(item.get("command", "")))
-            if len(args) == 3 and args[1] in ("-c", "-lc"):
+            if len(args) == 3 and Path(args[0]).name in ("sh", "bash", "zsh", "dash") and args[1] in ("-c", "-lc"):
                 args = shlex.split(args[2])
-            if args == shlex.split(quality.REVIEW_DIFF):
-                if hashlib.sha256(output.encode()).digest() == expected:
-                    return True
-    return False
+            matched = (args == shlex.split(quality.REVIEW_DIFF)
+                       and hashlib.sha256(output.encode()).digest() == expected)
+    return result
 
 
 def read_note(folder, *, verdict=False, expected=None):
@@ -47,16 +62,17 @@ def read_note(folder, *, verdict=False, expected=None):
     """
     try:
         folder = Path(folder)
-        if verdict and (not expected or not inspected(folder, expected)):
-            return ""
         with (folder / "out.json").open("rb") as stream:
-            offset = max(0, os.fstat(stream.fileno()).st_size - _TAIL - 1)
-            stream.seek(offset)
-            data = stream.read(_TAIL + 1)
-            if offset or len(data) > _TAIL:
-                data = data.partition(b"\n")[2]
-        lines = data.rstrip().split(b"\n")
-        event = json.loads(lines[-1]) if lines else None
+            if verdict:
+                event = reviewed_result(stream, expected)
+            else:
+                offset = max(0, os.fstat(stream.fileno()).st_size - _TAIL - 1)
+                stream.seek(offset)
+                data = stream.read(_TAIL + 1)
+                if offset or len(data) > _TAIL:
+                    data = data.partition(b"\n")[2]
+                lines = data.rstrip().split(b"\n")
+                event = json.loads(lines[-1]) if lines else None
     except (OSError, ValueError, UnicodeDecodeError, IndexError):
         return ""
     if not isinstance(event, dict) or event.get("type") != "result" or event.get("is_error"):

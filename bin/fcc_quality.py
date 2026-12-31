@@ -113,7 +113,7 @@ def verified_note(answer):
     return "" if needs_review(note) or re.search(r"\b(BLOCKED|REPAIR)\b", note) else note
 
 
-REVIEW_DIFF = ("env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 "
+REVIEW_DIFF = ("env LC_ALL=C GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 "
                "GIT_CONFIG_COUNT=0 git -c core.hooksPath=/dev/null -c core.fsmonitor=false "
                "diff --cached --no-ext-diff --no-textconv")
 
