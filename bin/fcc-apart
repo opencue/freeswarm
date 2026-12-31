@@ -32,28 +32,31 @@ own() {
 snapshot_codex() {
   local id=$1 name=$2 dir=$3 claims=$4 path
   local -A allowed=()
+  local -a changed=()
   umask 077
-  [[ ! -L $ROOT/.codex ]] || die "unsafe collection directory"
-  mkdir -p "$ROOT/.codex"
-  tmp=$(mktemp -d "$ROOT/.codex/.snapshot.XXXXXXXX")
-  trap 'rm -rf -- "$tmp"' EXIT
+  local tmp=$wave/$id
+  mkdir "$tmp"
   [[ $(git -C "$dir" rev-parse HEAD) == "$gather_head" ]] || die "worker changed HEAD: $id"
   while IFS= read -r path; do
     [[ $path != owns=* ]] || allowed[${path#owns=}]=1
   done <<< "$claims"
-  isolate "$tmp/git" || die "cannot isolate $id"
-  own read-tree "$gather_head"
-  own --work-tree="$dir" add -A
-  own diff --cached --no-renames --name-only -z "$gather_head" > "$tmp/files"
+  # Only the writer checkout knows its local and global excludes. Never scan
+  # the entire directory with the temporary repository's ignore rules.
+  git -C "$dir" diff --no-ext-diff --no-textconv --no-renames --name-only -z "$gather_head" > "$tmp/files"
+  git -C "$dir" ls-files --others --exclude-standard -z >> "$tmp/files"
   while IFS= read -r -d '' path; do
     [[ -n ${allowed[$path]:-} ]] || die "$id changed a file outside OWNS: $path"
+    [[ ! -d $dir/$path && ! -L $dir/$path ]] || die "not a regular file: $path"
+    changed+=("$path")
   done < "$tmp/files"
   [[ -s $tmp/files ]] || die "no changes: $id"
+  isolate "$tmp/git" || die "cannot isolate $id"
+  own read-tree "$gather_head"
+  own --work-tree="$dir" --literal-pathspecs add -f -A -- "${changed[@]}"
   mkdir "$tmp/record"
   own diff --cached --binary --full-index --no-renames "$gather_head" > "$tmp/record/patch"
   printf 'name=%s\naccess=write\nsession=%s\nbase=%s\nhead=%s\nrepo=%s\ncommon=%s\n' \
     "$name" "$gather_session" "$gather_base" "$gather_head" "$(repo_of "$gather_url")" "$gather_common" > "$tmp/record/job"
   echo done > "$tmp/record/state"
-  printf 'Codex FCC: %s file(s)\n' "${#allowed[@]}" > "$tmp/record/answer.md"
-  mv -T "$tmp/record" "$ROOT/.codex/$id"
+  printf 'Codex FCC: %s file(s)\n' "${#changed[@]}" > "$tmp/record/answer.md"
 }

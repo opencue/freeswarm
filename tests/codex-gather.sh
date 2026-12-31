@@ -37,21 +37,33 @@ cd "$tmp/leader"
 echo original > one.txt
 git add one.txt; git commit -qm base
 git remote add origin "$tmp/o/r.git"; git push -q origin topic
-for w in one two wrong; do git worktree add -q --detach "$tmp/$w"; done
+git tag topic
+for w in one two wrong three four; do git worktree add -q --detach "$tmp/$w"; done
 echo 'unrelated' > mine
 row() { echo "codex | $1 | $tmp/$1 | write | OWNS: $2"; }
 row one one.txt > "$tmp/tasks"
 echo "free | wrong | $tmp/wrong | read | lookup" >> "$tmp/tasks"
 if "$bin/codex-free-swarm" --codex "$tmp/tasks"; then exit 1; fi
 [[ $(cat "$tmp/one/one.txt") == original && ! -e $tmp/argv ]]
-row wrong other.txt > "$tmp/tasks"
+row three three.txt > "$tmp/tasks"
+row wrong other.txt >> "$tmp/tasks"
 if "$bin/codex-free-swarm" --codex --gather "$tmp/tasks"; then exit 1; fi
-[[ -f $tmp/wrong/wrong.txt && ! -e $tmp/argv ]]
+[[ -f $tmp/wrong/wrong.txt && ! -e $tmp/argv && -z $(ls -A "$FCC_WORKER_DIR/.codex") ]]
+rm "$tmp/three/three.txt"
+echo private.txt >> .git/info/exclude
+echo private > "$tmp/one/private.txt"
+row one private.txt > "$tmp/tasks"
+if "$bin/codex-free-swarm" --codex --collect "$tmp/tasks"; then exit 1; fi
+[[ $(cat "$tmp/one/one.txt") == original ]]
+git -C "$tmp/one" update-index --skip-worktree one.txt
+row one one.txt > "$tmp/tasks"
+if "$bin/codex-free-swarm" --codex --collect "$tmp/tasks"; then exit 1; fi
+git -C "$tmp/one" update-index --no-skip-worktree one.txt
 row one one.txt > "$tmp/tasks"
 row two two.txt >> "$tmp/tasks"
 "$bin/codex-free-swarm" --codex --gather "$tmp/tasks" > "$tmp/out"
 branch=$(sed -n 's/^branch: //p' "$tmp/out")
-[[ $(git rev-list --count "topic..$branch") == 2 && $(git show "$branch:one.txt") == changed &&
+[[ $(git rev-list --count "HEAD..$branch") == 2 && $(git show "$branch:one.txt") == changed &&
    $(git show "$branch:two.txt") == changed && $(git status --porcelain) == '?? mine' ]]
 [[ $(git ls-remote origin "refs/heads/$branch" | cut -f1) == "$(git rev-parse "$branch")" ]]
 [[ $(grep -cx create "$tmp/argv") == 1 ]]
@@ -61,3 +73,17 @@ read -ra ids <<< "$(sed -n 's/^collected: fcc-worker gather --codex //p' "$tmp/o
 if "$bin/fcc-worker" gather --codex "${ids[@]}" -b swarm/twice; then exit 1; fi
 [[ $(grep -cx create "$tmp/argv") == 1 ]]
 echo "ok: FCC Codex only, owned edits, two commits, one draft PR on the leader base"
+
+ids=()
+for w in three four; do
+  row "$w" "$w.txt" > "$tmp/tasks"
+  "$bin/codex-free-swarm" --codex --collect "$tmp/tasks" > "$tmp/out"
+  ids+=("$(sed -n 's/^collected: fcc-worker gather --codex //p' "$tmp/out")")
+  echo later > "$tmp/$w/$w.txt"
+done
+if FCC_SESSION_ID=other "$bin/fcc-worker" gather --codex "${ids[@]}" --no-pr; then exit 1; fi
+"$bin/fcc-worker" gather --codex "${ids[1]}" "${ids[0]}" --no-pr -b swarm/local
+[[ $(git log -2 --format=%s swarm/local) == $'three\nfour' && $(git show swarm/local:three.txt) == changed ]]
+[[ $(grep -cx create "$tmp/argv") == 1 && -z $(git ls-remote origin refs/heads/swarm/local) ]]
+if "$bin/fcc-worker" gather --codex "${ids[@]}" --no-pr -b swarm/repeat; then exit 1; fi
+echo "ok: private snapshots across waves, caller order, same session, no repeat"

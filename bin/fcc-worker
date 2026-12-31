@@ -3910,7 +3910,8 @@ cmd_swarm() {
     gather_common=$(git rev-parse --path-format=absolute --git-common-dir)
     gather_head=$(git rev-parse --verify HEAD)
     gather_url=$(git remote get-url origin) || die "collection needs origin"
-    gather_base=$(git symbolic-ref --short HEAD) || die "collection needs a base branch"
+    gather_base=$(git symbolic-ref HEAD) || die "collection needs a base branch"
+    gather_base=${gather_base#refs/heads/}
     if [[ $gather_base == agent/* ]]; then
       gather_base=$(git config --get "branch.$gather_base.guardexBase") || die "missing guardexBase"
     fi
@@ -3924,12 +3925,17 @@ cmd_swarm() {
          $(git -C "$d" rev-parse --path-format=absolute --git-common-dir) == "$gather_common" &&
          $(git -C "$d" rev-parse HEAD) == "$gather_head" ]] || die "use separate worktrees of this HEAD"
       used_dirs[$d]=1
-      local dirty
+      local dirty flags
+      flags=$(git -C "$d" ls-files -v | cut -c1 | sort -u) || die "cannot inspect index"
+      [[ $flags != *[Ss]* ]] || die "sparse worktree: $d"
       dirty=$(git -C "$d" status --porcelain --untracked-files=normal) || die "cannot inspect $d"
       [[ -z $dirty ]] || die "dirty worktree: $d"
       while IFS= read -r line; do
         [[ $line == owns=* ]] || continue
         owns_path=${line#owns=}
+        if [[ -e $d/$owns_path || -L $d/$owns_path ]]; then
+          git -C "$d" ls-files --error-unmatch -- "$owns_path" >/dev/null 2>&1 || die "untracked OWNS file: $owns_path"
+        fi
         [[ ! -d $d/$owns_path && -z ${used_files[$owns_path]:-} ]] || die "use disjoint OWNS files: $owns_path"
         used_files[$owns_path]=1
       done <<< "${owns_record[$i]}"
@@ -4107,17 +4113,25 @@ ${tasks[$i]}"
     fi
     [ "$st" = done ] || failed=1
   done
-  if [[ -n $collect && $failed == 0 ]]; then
+  if [[ -n $collect && $failed == 0 ]]; then (
+    umask 077
+    [[ ! -L $ROOT/.codex ]] || die "unsafe collection directory"
+    mkdir -p "$ROOT/.codex"
+    local wave
+    wave=$(mktemp -d "$ROOT/.codex/.wave.XXXXXXXX")
+    trap 'rm -rf -- "$wave"' EXIT
+    . "${worker_path%/*}/fcc-apart"
     for i in "${gather_rows[@]}"; do
       id=${ids[$i]}
-      ( . "${worker_path%/*}/fcc-apart"; snapshot_codex "$id" "${names[$i]}" "${dirs[$i]}" "${owns_record[$i]}" )
+      snapshot_codex "$id" "${names[$i]}" "${dirs[$i]}" "${owns_record[$i]}"
       collected+=("$id")
     done
+    for id in "${collected[@]}"; do mv -T "$wave/$id/record" "$ROOT/.codex/$id"; done
     printf 'collected: fcc-worker gather --codex %s\n' "${collected[*]}"
     if [[ $collect == gather ]]; then
       bash "${worker_path%/*}/fcc-gather" --codex "${collected[@]}"
     fi
-  fi
+  ); fi
   return "$failed"
 }
 
