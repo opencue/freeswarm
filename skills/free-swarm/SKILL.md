@@ -21,6 +21,9 @@ If unavailable, report the blocker. For other free-only runs pass `--lean`.
 For multiple related Codex writers prefer `codex-free-swarm mission plan FILE`
 then `codex-free-swarm mission start ID FILE --repair` with the README jobs
 manifest. Only name approved exact files, disjoint across the mission.
+Use `mission check FILE` first. Choose `--jobs auto` for current capacity,
+`--step` and `mission resume ID FILE` for explicit wave checkpoints.
+`mission lessons` is advisory; `mission visual URL` is for trusted local previews only.
 `after` shares sanitized notes, not source changes. Check `mission status ID`
 and inspect selected snapshots before `mission publish ID` (one draft PR).
 Respect repository locks and delivery rules. Never run tests or builds on

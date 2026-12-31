@@ -213,14 +213,18 @@ if "$bin/fcc-worker" gather --codex "$bad"; then exit 1; fi
 [[ $(grep -cx create "$tmp/argv") == 2 ]]
 echo 'ok: mission dependencies, repair, handoff, dashboard and one draft PR'
 echo '{"jobs":[{"name":"fix","task":"write fix","files":["fix.txt"]}]}' > "$tmp/single"
-for failure in push gh; do
+for failure in push moved gh; do
   mission start "$failure" "$tmp/single"
   "$bin/fcc-worker" clean --days 0
   if [[ $failure == push ]]; then
     printf '#!/bin/sh\nexit 1\n' > "$tmp/o/r.git/hooks/pre-receive"
     chmod +x "$tmp/o/r.git/hooks/pre-receive"
-  else
+  elif [[ $failure == moved ]]; then
     rm "$tmp/o/r.git/hooks/pre-receive"
+    printf '#!/bin/sh\nread old new ref\ngit update-ref "$ref" refs/heads/topic "$new"\n' > "$tmp/o/r.git/hooks/post-receive"
+    chmod +x "$tmp/o/r.git/hooks/post-receive"
+  else
+    rm "$tmp/o/r.git/hooks/post-receive"
     touch "$tmp/fail-gh"
   fi
   if mission publish "$failure"; then exit 1; fi

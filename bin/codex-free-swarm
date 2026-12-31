@@ -2,7 +2,7 @@
 # One persistent HUD per Codex pane and thread. Batch lifetime is independent.
 set -euo pipefail
 usage() {
-  echo '       codex-free-swarm mission plan FILE | start ID FILE [--repair] | status ID | publish ID' >&2
+  echo '       codex-free-swarm mission plan FILE | check FILE | start ID FILE [--jobs auto|N] [--repair] [--step] | resume ID FILE [--step] | status ID | publish ID | capacity | lessons | visual URL' >&2
   echo '       codex-free-swarm --codex [--collect|--gather] [-c CMD] TASKS_FILE' >&2
   echo '       codex-free-swarm [--lean|--turbo-max] auto [--preview] "goal" (read-only)' >&2
   echo 'usage: codex-free-swarm [--plan|--lean] [-c CMD] TASKS_FILE | [--turbo-max] flow start|resume ID FILE [--jobs N] | doctor | planner status | hud [open|status|close|history|stats|usage]' >&2

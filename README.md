@@ -157,13 +157,28 @@ codex-free-swarm mission status mobile
 codex-free-swarm mission publish mobile
 ```
 
-Plan is offline. Start creates isolated worktrees from the same leader HEAD
+Plain plan is offline. Start creates isolated worktrees from the same leader HEAD
 and schedules independent jobs in parallel (default 4, maximum 16).
 Use disjoint exact file lists. A dependency passes only a short sanitized
 evidence note, **not** the other writer's files. With `--repair`, read-only
 Codex workers check the changes. A concrete in-scope finding gets one fresh
 attempt from the original base and another check. Ambiguous or repeated
 failures block publication. This does not replace tests or independent PR review.
+
+* `mission capacity` shows available slots and cached quota separately.
+  `--jobs auto` chooses an initial limit from active workers, load and free RAM.
+  Zero slots stops before launch. No paid fallback.
+* `mission check FILE` checks against the cached origin base (fetch first),
+  local changes, recent active writer claims in this checkout and case collisions.
+  Start and resume also run this preflight; it does not replace locks.
+* Start with `--step` to pause after a complete wave. Use `mission resume ID FILE`
+  in the same session and checkout, optionally with `--step` again. Keep the
+  manifest, base, patches and evidence unchanged. No replay of interrupted writers.
+* `mission visual http://localhost:3000/preview` captures 375 and 1440 px views
+  via ego-browser; review the screenshots and check overflow and broken images.
+  Use only a trusted local preview without credentials, query or fragment.
+* `mission lessons` reports repeated issues in this checkout among the latest
+  100 mission directories. It never changes settings or replays prompts.
 
 Run status in another terminal for progress and selected snapshot IDs.
 Worktrees stay under `$FCC_WORKER_DIR/.missions/ID/{work,retry}` for inspection.
