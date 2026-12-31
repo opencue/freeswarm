@@ -16,7 +16,6 @@ from pathlib import Path
 import re
 import runpy
 import secrets
-import shutil
 import stat
 import subprocess
 import sys
@@ -28,8 +27,8 @@ HERE = Path(__file__).resolve().parent
 MODES = {"eco": (1, 1, 2048), "balanced": (3, 3, 0), "turbo": (6, 6, 0),
          "cloud-first": (1, 6, 0), "night": (2, 2, 0), "emergency": (0, 1, 0)}
 ACTIVE = ("launching", "running")
-PENDING = ("queued",) + ACTIVE + ("ambiguous",)
-TERMINAL = ("done", "failed", "launched", "stale")
+PENDING = ("queued",) + ACTIVE + ("ambiguous", "launched")
+TERMINAL = ("done", "failed", "stale")
 LIMIT, KEEP, HISTORY = 65536, 100, 240
 
 
@@ -111,6 +110,8 @@ def load():
             if not re.fullmatch(r"[1-9][0-9]*", job["id"]) or not previous < int(job["id"]) < saved["next"]:
                 raise Refused("invalid job id")
             previous = int(job["id"])
+            if job["state"] == "queued" and os.path.lexists(path.parent/"jobs"/job["id"]/"attempted"):
+                job["state"] = "ambiguous"
         state.update(saved)
     return state
 
@@ -131,9 +132,17 @@ def store(state):
     done = [j for j in state["jobs"] if j["state"] in TERMINAL]
     for job in done[:-KEEP]:
         state["jobs"].remove(job)
-        shutil.rmtree(private(base()/"pilot"/"jobs")/job["id"], ignore_errors=True)
     state["history"] = state["history"][-HISTORY:]
     write_private(base()/"pilot"/"state.json", json.dumps(state).encode())
+    # Never remove evidence before the new queue is durable or recurse into foreign content.
+    for job in done[:-KEEP]:
+        folder = base()/"pilot"/"jobs"/job["id"]
+        if folder.is_symlink() or folder.parent.is_symlink():
+            continue
+        with contextlib.suppress(OSError):
+            for name in ("brief", "manifest", "log", "attempted"):
+                (folder/name).unlink(missing_ok=True)
+            folder.rmdir()
 
 
 def snapshot():
@@ -348,7 +357,9 @@ def stale(job):
     """Why the reviewed job may no longer start, or ''."""
     try:
         folder = base()/"pilot"/"jobs"/job["id"]
-        if (folder.is_symlink() or folder.parent.is_symlink() or os.path.lexists(folder/"attempted")
+        if os.path.lexists(folder/"attempted"):
+            return "prior launch uncertain"
+        if (folder.is_symlink() or folder.parent.is_symlink()
                 or digest(folder) != job["sha"] or job["engine"] not in ("free", "cloud")):
             return "reviewed bytes changed"
         facts = parse(read_file(folder/"manifest"), job["engine"] == "cloud")
@@ -432,6 +443,8 @@ def dispatch():
             state["history"].append(dict(time=now, free_mb=free, load=load1))
         jobs = {j["id"]: j for j in state["jobs"]}
         for ident, reason in why.items():
+            if reason == "prior launch uncertain":
+                jobs[ident]["state"] = "ambiguous"
             if reason in ("reviewed bytes changed", "repository revision changed", "reviewed input unavailable"):
                 jobs[ident]["state"] = "stale"
                 state["failures"] = state.get("failures", 0) + 1
@@ -481,14 +494,17 @@ def execute(ident, token):
     env["FCC_HOME"] = str(base())
     if env.get("FCC_WORKER_DIR"):
         env["FCC_WORKER_DIR"] = os.path.abspath(env["FCC_WORKER_DIR"])
-    outcome, code = "stale", None
-    if not stale(job):
+    reason = stale(job)
+    outcome, code = ("ambiguous" if reason == "prior launch uncertain" else "stale"), None
+    if not reason:
         launcher = os.environ.get("FCC_PILOT_LAUNCHER") or str(HERE/"codex-free-swarm")
         try:
             # Independent of the mutable queue: restoring an old state must not replay a launch.
             (folder/"attempted").touch(mode=0o600, exist_ok=False)
             code = subprocess.run([launcher, "--cloud" if job["engine"] == "cloud" else "--lean",
                                    str(folder/"manifest")], cwd=job["dir"], env=env).returncode
+        except FileExistsError:
+            outcome = "ambiguous"
         except OSError:
             outcome = "failed"  # The launcher itself did not start.
     if code == 0:
@@ -526,9 +542,8 @@ def drain(wait, interval):
         jobs = current["jobs"]
         queued = [j for j in jobs if j["state"] == "queued"]
         busy = any(j["state"] in ACTIVE for j in jobs)
+        bad = current.get("failures", 0) - failures + sum(j["state"] == "ambiguous" for j in jobs)
         if not queued and not busy:
-            # Outcomes of this drain, plus anything still waiting for a person.
-            bad = current.get("failures", 0) - failures + sum(j["state"] == "ambiguous" for j in jobs)
             print(f"drained; needs attention: {bad}")
             return 1 if bad else 0
         if not busy and queued and (started or set(why.values()) == {"slots full"}):
@@ -540,7 +555,7 @@ def drain(wait, interval):
             why.get(j["id"]) == "paused" or str(why.get(j["id"])).startswith("mode ") for j in queued)
         if never or (not busy and time.monotonic() - last >= wait):
             print(f"waiting: {len(queued)} queued ({', '.join(sorted(set(why.values()))) or 'blocked'})")
-            return 75
+            return 1 if bad else 75
         time.sleep(interval)
 
 
@@ -548,8 +563,8 @@ def resolve(ident, outcome):
     with locked() as state:
         reconcile(state)
         job = next((j for j in state["jobs"] if j["id"] == ident), None)
-        if not job or job["state"] != "ambiguous":
-            raise Refused("only an ambiguous job can be resolved")
+        if not job or job["state"] not in ("ambiguous", "launched"):
+            raise Refused("only an ambiguous or submitted cloud job can be resolved")
         job["state"] = outcome
         if outcome == "failed":
             state["failures"] = state.get("failures", 0) + 1
@@ -583,7 +598,7 @@ def main(argv=None):
     item.add_argument("id")
     item.add_argument("priority", type=int)
     sub.add_parser("mode", help="set the dispatch mode").add_argument("mode", choices=MODES)
-    item = sub.add_parser("resolve", help="close an ambiguous job after checking it yourself")
+    item = sub.add_parser("resolve", help="close an ambiguous or submitted cloud job after checking it yourself")
     item.add_argument("id")
     item.add_argument("outcome", choices=("done", "failed"))
     argv = sys.argv[1:] if argv is None else argv

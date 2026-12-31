@@ -152,8 +152,8 @@ def repo_state(folder):
 
 def fresh(entry, top, mark):
     """Lessons outlive commits unless a named file changed; the rest is for one exact state."""
-    if entry.get("type") != "lesson":
-        return entry.get("state") == mark
+    if entry.get("type") != "lesson" and entry.get("state") != mark:
+        return False
     return all(file_hash(top / name) == old for name, old in entry.get("files", {}).items())
 
 
@@ -259,11 +259,12 @@ def tokens_of(folder):
             counts = [usage["input_tokens"], usage["output_tokens"], usage.get("cache_read_input_tokens", 0),
                       usage.get("cache_creation_input_tokens", 0)]
         except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
-            continue
-        if all(type(n) is int and 0 <= n < 10**15 for n in counts):
-            if event.get("type") == "result":
-                return sum(counts) or None  # Provider aggregate, not another turn.
-            total += sum(counts)
+            return None
+        if not all(type(n) is int and 0 <= n < 10**15 for n in counts):
+            return None
+        if event.get("type") == "result":
+            return sum(counts) or None  # Provider aggregate, not another turn.
+        total += sum(counts)
     return total or None
 
 

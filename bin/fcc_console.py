@@ -375,6 +375,7 @@ let notice = "", noticeUntil = 0;
 async function send(body) {
   try { notice = "Scheduler: " + (await api("/api/control", body)).message; }
   catch (e) { notice = "Check state: " + e.message; }
+  delete drawn.queue;
   noticeUntil = Date.now() + 8000;
   if (document.activeElement) document.activeElement.blur();
   await refresh();
