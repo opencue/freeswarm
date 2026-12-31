@@ -132,6 +132,8 @@ for w in three four; do
 done
 if FCC_SESSION_ID=other "$bin/fcc-worker" gather --codex "${ids[@]}" --no-pr; then exit 1; fi
 patch=$FCC_WORKER_DIR/.codex/${ids[0]}/patch
+if flock -s "$FCC_WORKER_DIR" "$bin/fcc-worker" clean --days 0; then exit 1; fi
+[[ -f $patch && -f $FCC_WORKER_DIR/${ids[0]}/collection ]]
 mv "$patch" "$tmp/saved"
 sed 's/changed/altered/g' "$tmp/saved" > "$patch"
 if "$bin/fcc-worker" gather --codex "${ids[1]}" "${ids[0]}" --no-pr -b swarm/incomplete; then exit 1; fi

@@ -118,6 +118,8 @@ class ReadNoteTests(unittest.TestCase):
         for events, want in [([proof, passed], "PASS"),
                              ([failed, dict(type="turn.started"), proof, passed], "PASS"),
                              ([extra, proof, passed], ""),
+                             ([extra, dict(type="error"), proof, passed], ""),
+                             ([proof, dict(type="turn.failed"), proof, passed], ""),
                              ([reasoning, proof, reasoning, passed], "PASS"),
                              ([proof, dict(type="result", result="BLOCKED"), passed], ""),
                              ([proof, dict(type="turn.started"), passed], ""),
