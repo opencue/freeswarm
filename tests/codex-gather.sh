@@ -236,6 +236,12 @@ if mission publish release; then exit 1; fi
 [[ $(grep -cx create "$tmp/argv") == 2 ]]
 mission status release | grep -q '/pull/42'
 echo '{"jobs":[{"name":"more","task":"append changes","files":["more.txt"]}]}' > "$tmp/more"
+echo 'api.txt filter=preview' > .git/info/attributes
+git config filter.preview.smudge 'touch "$HOME/unexpected-smudge"; cat'
+if mission start filtered "$tmp/more" --follow release; then exit 1; fi
+[[ ! -e $tmp/unexpected-smudge ]]
+rm .git/info/attributes
+git config --unset filter.preview.smudge
 mission start follow "$tmp/more" --follow release
 mission publish follow
 new=$(git --git-dir="$tmp/o/r.git" rev-parse "refs/heads/$topic")
@@ -305,3 +311,13 @@ echo '{"jobs":[{"name":"left","files":["left.txt"],"task":"left side"},{"name":"
 mission start pair "$tmp/pair" --discuss
 mission status pair | grep -q '2 done'
 echo 'ok: parallel roles exchange bounded contract notes'
+blob=$(echo remote | git hash-object -w --stdin)
+export GIT_INDEX_FILE="$tmp/remote-index"
+git read-tree HEAD
+git update-index --add --cacheinfo 100644 "$blob" left.txt
+advanced=$(git commit-tree "$(git write-tree)" -p HEAD -m advance)
+unset GIT_INDEX_FILE
+git push -q origin "$advanced:refs/heads/topic"
+if mission publish pair; then exit 1; fi
+grep -q 'changed an owned path' "$FCC_WORKER_DIR/.missions/pair/publication.log"
+echo 'ok: publication rechecks owned files on the actual remote base'

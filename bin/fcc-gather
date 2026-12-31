@@ -227,6 +227,13 @@ if (( codex && ! pr )) && [[ -n ${FCC_PUBLISH_MISSION:-} && -n ${FCC_APPEND_TIP:
   base=$tip
 fi
 own read-tree "$tip" || die "the default branch could not be read" 1
+if (( codex )); then
+  start=$(get "${ids[0]}" head)
+  if [[ $start != "$base" ]]; then
+    own diff --quiet --no-ext-diff --no-textconv --no-renames "$start" "$base" -- "${!owner[@]}" ||
+      die "publication base changed an owned path; collect again on the current base"
+  fi
+fi
 
 # Fetch every patch first: the files that several jobs changed are named before any is applied.
 declare -A who=() several=()

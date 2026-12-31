@@ -7,7 +7,7 @@ import subprocess
 
 def verify(previous, current, expected=None):
     if (previous.get("status") != "published" or
-            any(previous.get(k) != current[k] for k in ("session", "origin", "repo", "base"))):
+            any(previous.get(k) != current.get(k) for k in ("session", "origin", "repo", "base", "checkout"))):
         raise ValueError("not a published mission in this session and repository")
     branch = previous.get("branch", "")
     tip = expected or previous.get("tip", "")

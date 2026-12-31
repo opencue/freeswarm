@@ -107,6 +107,23 @@ def record(item, token):
     item["cost_usd"] = None
 
 
+def checkout(tree, state):
+    cmd = ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]
+    if state.get("follow"):
+        # Inspect the draft index before checking out even one file. This
+        # includes nested .gitattributes and previously tracked files.
+        subprocess.run([*cmd, "worktree", "add", "-q", "--detach", "--no-checkout", tree, state["head"]], check=True)
+        cmd += ["-C", tree]
+        subprocess.run([*cmd, "read-tree", state["head"]], check=True)
+        files = subprocess.check_output([*cmd, "ls-files", "-z"])
+        attrs = subprocess.check_output([*cmd, "check-attr", "--cached", "-z", "--stdin", "filter"], input=files)
+        if any(value not in (b"unspecified", b"unset") for value in attrs.split(b"\0")[2::3]):
+            raise ValueError("draft contains filtered paths; refusing checkout")
+        subprocess.run([*cmd, "checkout-index", "--all"], check=True)
+    else:
+        subprocess.run([*cmd, "worktree", "add", "-q", "--detach", tree, state["head"]], check=True)
+
+
 def run_wave(folder, state, wave, notes, repair):
     pending, findings, seen = wave, {}, set()
     peers = {}
@@ -118,7 +135,7 @@ def run_wave(folder, state, wave, notes, repair):
         for job in wave:
             name = job["name"]
             tree = folder/"discussion"/name
-            git("-c", "core.hooksPath=/dev/null", "worktree", "add", "-q", "--detach", str(tree), state["head"])
+            checkout(tree, state)
             rows.append((name, tree, "Read only. Inspect tracked paths using git ls-files. "
                          "Propose one short interface contract for your peers, no code, commands in the reply or secrets. "
                          "Your scope: "+json.dumps(job["files"])+" Goal: "+json.dumps(job["task"])))
@@ -141,7 +158,7 @@ def run_wave(folder, state, wave, notes, repair):
             item.pop("id", None)
             item.pop("checksum", None)
             tree = folder/("work" if not round_no else "retry" if round_no == 1 else f"retry{round_no}")/name
-            git("-c", "core.hooksPath=/dev/null", "worktree", "add", "-q", "--detach", str(tree), state["head"])
+            checkout(tree, state)
             prompt = ("OWNS: "+", ".join(job["files"])+"\nImplement this task on a clean base: "
                       + json.dumps(job["task"]) + handoff(job, notes)
                       + "\nNo staging, commits, delegation, tests or builds. Return one short evidence note.")
@@ -429,13 +446,16 @@ def main():
         previous = json.loads((folder.parent/name/"state.json").read_text())
         return previous, living.verify(previous, current)
     if args.action in ("enqueue", "start", "resume"):
-        identity = dict(head=git("rev-parse", "HEAD"), base=leader_base(), repo=repo,
+        identity = dict(head=git("rev-parse", "HEAD"), base=leader_base(), repo=repo, checkout=git("rev-parse", "--show-toplevel"),
                         origin=origin, session=SESSION, manifest=digest)
     if args.action == "enqueue":
         if folder.exists():
             raise ValueError("mission exists")
         return queue.enqueue(queue.queue(ROOT, SESSION), args.id, manifest, args.priority, identity)
     if args.action == "start":
+        if args.follow:
+            _, (_, tip, _) = prior(args.follow, identity)
+            git("merge-base", "--is-ancestor", identity["head"], tip)
         if "FCC_QUEUED_IDENTITY" in os.environ:
             expected = json.loads(os.environ["FCC_QUEUED_IDENTITY"])
             if expected != identity:
@@ -467,6 +487,8 @@ def main():
                 waves = plan(manifest["jobs"], state["limit"])
             return execute(folder, state, waves, args.step)
         state = json.loads((folder/"state.json").read_text())
+        if state.get("checkout") != git("rev-parse", "--show-toplevel"):
+            raise ValueError("wrong leader checkout")
         if state["origin"] != origin:
             raise ValueError("mission origin changed")
         if args.action == "background":

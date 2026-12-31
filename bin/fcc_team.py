@@ -23,6 +23,8 @@ def classify(path):
 def direct(goal, paths):
     groups = defaultdict(list)
     for path in paths:
+        if not re.search(r"[./]", path) or path.endswith("."):
+            raise ValueError("OWNS paths need an extension or directory and no trailing dot")
         groups[classify(path)].append(path)
     base = sorted(set(groups) - {"test", "docs"})
     jobs = [dict(name=role, task=goal, files=groups[role], after=base if role not in base else [])
