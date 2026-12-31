@@ -8,11 +8,14 @@
         -o FILE writes the page there and uploads nothing. --if-pictures: without a picture of these workers, nothing at all.
         --title-only prints the title and does nothing else. Without --title, Claude (haiku) says in a few words what the swarm
         was about, once per swarm; FCC_SWARM_TITLE=0, or no answer: the names of the workers.
+  fcc-swarm-page --on ASK ID...
+        what new workers made for an ask of the owner (`fcc-worker asks`): it comes first on the page the ask is about; link and title stay.
   fcc-swarm-page auto [on|off]
         by itself after every `fcc-worker swarm`; of a single worker only when it brought pictures. Off until switched on: it uploads the answers.
 
 Only the owner of the Haszno account can open the page. Keys, passwords and e-mail addresses are blacked out before the upload.
 FCC_SWARM_PAGE=0 leaves one swarm out.
+What the owner writes on the page comes back to the window: `fcc-worker asks --help`.
 """
 import argparse, base64, contextlib, hashlib, importlib.machinery, importlib.util, json, os, re, shutil, subprocess, sys, tempfile, time
 
@@ -22,6 +25,9 @@ _loader = importlib.machinery.SourceFileLoader("fcc_gallery", os.path.join(HERE,
 G = importlib.util.module_from_spec(importlib.util.spec_from_loader("fcc_gallery", _loader))
 _loader.exec_module(G)
 L = G.L
+_loader = importlib.machinery.SourceFileLoader("fcc_asks", os.path.join(HERE, "fcc-asks"))
+A = importlib.util.module_from_spec(importlib.util.spec_from_loader("fcc_asks", _loader))
+_loader.exec_module(A)
 
 OPEN = {"queued", "running", "checking", "unknown"}
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,200}")
@@ -290,20 +296,30 @@ def slug_of(ids):
     return "raj-" + hashlib.sha256("\n".join(sorted(ids)).encode()).hexdigest()[:16]
 
 
-def upload(slug, title, html):
-    path = f"/api/agent/pages/workspace/{slug}"
+def save(path, sent):
+    with tempfile.NamedTemporaryFile("w", suffix=".json", encoding="utf-8") as f:   # 0600
+        json.dump(sent, f)
+        f.flush()
+        return G.haszno("put", path, "--yes", "--data", "@" + f.name)
+
+
+def upload(key, title, html):
+    """The link, and whether the page takes what the owner asks of it."""
+    path = f"/api/agent/pages/{key}"
     present, _ = G.haszno("get", path, "--query", "offset=0")
     sent = {"title": title[:97] + "…" if len(title) > 98 else title, "html": html, "agent": "FreeSwarm"}
     if present and present.get("revision"):
         sent["revision"] = present["revision"]
-    with tempfile.NamedTemporaryFile("w", suffix=".json", encoding="utf-8") as f:   # 0600
-        json.dump(sent, f)
-        f.flush()
-        saved, said = G.haszno("put", path, "--yes", "--data", "@" + f.name)
+    sent["replies"] = not A.is_off()   # said also when it is off: a page that took asks would go on taking them
+    saved, said = save(path, sent)
+    # A Haszno that does not know the field yet. A long refusal is cut before its status.
+    if not saved and (A.status_in(said) == 400 or A.status_in(said) is None and len(said) >= 200):
+        del sent["replies"]
+        saved, said = save(path, sent)
     url = G.web_url((saved or {}).get("url"))
     if not url:
         raise ValueError(L("a Haszno nem vette át: ", "Haszno did not take it: ") + said)
-    return url
+    return url, sent.get("replies") is True
 
 
 # One space with one tab for all swarms. A tab that the owner has taken elsewhere is theirs.
@@ -387,6 +403,7 @@ def main():
     ask = argparse.ArgumentParser(prog="fcc-worker page", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ask.add_argument("ids", nargs="+", metavar="ID")
     ask.add_argument("--title")
+    ask.add_argument("--on", metavar="ASK")
     ask.add_argument("--title-only", action="store_true")
     ask.add_argument("--no-wait", action="store_true")
     ask.add_argument("--no-show", action="store_true")
@@ -397,10 +414,29 @@ def main():
     if not all(ID.fullmatch(i) for i in ids):
         G.say("invalid worker ID")
         return 2
-    now = states(ids) if args.no_wait or args.title_only else wait_for(ids)
+    key, asked_for = "workspace/" + slug_of(ids), ids
+    if not args.title_only and args.on is None:
+        key, ids = A.grown(key, ids)
+    if args.on is not None:
+        found = A.page_of(args.on)
+        if not found:
+            G.say(L("nincs ilyen kérés: ", "no such ask: ") + G.clean(args.on))
+            return 2
+        key, noted = found
+        ids = list(dict.fromkeys([*ids, *noted["ids"]]))
+        args.title = args.title or noted["title"]
+    now = states(asked_for) if args.no_wait or args.title_only else wait_for(asked_for)
+    try:
+        now.update(states([i for i in ids if i not in now]))
+    except (OSError, subprocess.SubprocessError):
+        pass
+    now = {i: now.get(i, "unknown") for i in ids}
+    before = A.cards_of(key)
     session = G.env_session()
     try:
         workers = [worker(i, now[i]) for i in ids]
+        workers = [w if w["task"] or w["answer"] or w["id"] not in before else before[w["id"]] for w in workers]
+        cards = {w["id"]: dict(w) for w in workers}
         session = next((w["session"] for w in workers if w["session"]), session)
         if not any(w["task"] or w["answer"] for w in workers):
             raise ValueError(L("nincs ilyen munkás", "no such worker"))
@@ -416,7 +452,7 @@ def main():
             with open(args.file, "w", encoding="utf-8") as f:
                 f.write(html)
             return 0
-        url = upload(slug_of(ids), title, html)
+        url, replies = upload(key, title, html)
     except Exception as error:   # it works unseen: whatever goes wrong, the window must hear of it
         why = G.clean(error, 300)
         G.say(why)
@@ -425,7 +461,13 @@ def main():
         tell(session, (L("A munkás kész, de az eredményoldala nem került fel a Hasznóba: ", "The worker is done, but its page was not uploaded to Haszno: ") if len(ids) == 1 else
                        L("A raj kész, de az eredményoldala nem került fel a Hasznóba: ", "The swarm is over, but its page was not uploaded to Haszno: ")) + why)
         return 1
-    print(url)
+    print(url, flush=True)
+    try:
+        A.remember(key, session, ids, title, url, replies, cards)
+        if replies:
+            A.start()
+    except (OSError, ValueError) as error:   # the page is up all the same
+        G.say(G.clean(error, 300))
     opened = not args.no_show and show(url)
     tell(session, (L("A munkás kész. Az eredménye a Hasznóban: ", "The worker is done. Its result in Haszno: ") if len(ids) == 1 else
                   L("A raj kész. Az eredménye a Hasznóban: ", "The swarm is over. Its results in Haszno: ")) + url

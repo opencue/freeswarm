@@ -565,11 +565,21 @@ fcc-worker pictures note --group api --result "…"                  # change th
 fcc-worker pictures publish ID|GROUP  # a job, or one picture, as a private page in Haszno Artifacts; prints its link
 fcc-worker page ID...              # a whole swarm (tasks, answers, pictures) as one private page in Haszno Artifacts, shown in ego-browser; its title is asked from Claude haiku
 fcc-worker page auto on            # by itself after every swarm, of a single worker only when it brought pictures (`auto off` stops it, FCC_SWARM_PAGE=0 leaves one out)
+fcc-worker asks [list]             # what the owner wrote on such pages, and where each ask is
+fcc-worker asks done ID "…"        # the window says that it is done; the owner reads the sentence on the page
+fcc-worker asks off|on             # no page takes asks and nothing listens (FCC_ASKS=0: for one call)
 fcc-worker pictures cloud ID          # what a job added or changed, straight from git
 ```
 
 `pictures publish` uploads through the signed-in `haszno` command (`@haszno/cli`), to a page that only the owner of that
 account can open; again: a new version of the same page.
+
+What the owner writes on a swarm's page in Haszno goes back to the Claude window that started the swarm. The upload starts
+a listener (`fcc-worker asks listen`, one per computer) that looks once a minute through the same `haszno` command and hands
+a new ask over with `fcc-cue`. While that window is closed, the ask waits. The window gets the owner's words, what they pointed at
+(marked as a quote from the page) and the IDs of the workers, puts the result of new workers on the same link (`fcc-worker page --on ASK ID...`) and says `asks done`.
+The listener ends when no page is younger than 7 days; the next upload starts it again. It needs cue, and keeps its
+notes in `~/.fcc/workers/.asks`. An older Haszno without this gets the page as before.
 
 A picture older than 7 days is deleted from this computer when the next one comes; what is in Haszno Artifacts stays there
 (uploading the same job again after that makes a version without the deleted pictures). The store stays under 1 GB:

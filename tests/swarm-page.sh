@@ -4,7 +4,7 @@ set -euo pipefail
 here=$(realpath "$(dirname "$0")/../bin")
 tmp=$(mktemp -d); trap 'rm -rf -- "$tmp"' EXIT
 export PATH="$tmp/fake:$(getconf PATH)" HOME=$tmp FCC_GALLERY_DIR="$tmp/store" FCC_WORKER_DIR="$tmp/jobs" FCC_LANG=en FAKE=$tmp TMPDIR=$tmp
-export FCC_SWARM_PAGE_POLL=0.2 FCC_SESSION_ID=owner FCC_CLAUDE_BIN="$tmp/fake/claude"
+export FCC_ASKS=0 FCC_SWARM_PAGE_POLL=0.2 FCC_SESSION_ID=owner FCC_CLAUDE_BIN="$tmp/fake/claude"
 unset FCC_HOME FCC_BIN_DIR FREESWARM_BIN CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID
 fail() { echo "FAIL: $*"; cat "$tmp/out" "$tmp/err" 2>/dev/null; exit 1; }
 mkdir -p "$tmp/fake" "$tmp/jobs"
