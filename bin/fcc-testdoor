@@ -206,7 +206,7 @@ def snapshot(index):
         name = os.path.basename(path)
         if (SECRET.fullmatch(name) or path.endswith(b'.docker/config.json')) and name != b'.env.example':
             raise ValueError('refusing possible secret ' + os.fsdecode(path))
-    keys = git('diff-tree', '-r', '-z', '--no-renames', '--no-textconv', '--no-ext-diff', '--name-only', '--diff-filter=d', '-G', KEYS,
+    keys = git('diff-tree', '-r', '-z', '--no-renames', '--text', '--no-textconv', '--no-ext-diff', '--name-only', '--diff-filter=d', '-G', KEYS,
                parent, tree)
     if keys:
         raise ValueError('refusing a possible key or password in ' + os.fsdecode(keys.split(b'\0')[0]))
@@ -285,6 +285,14 @@ def cloud(secs, command):
     return reply(code, output, notes + left.encode())
 
 
+def said(exc):
+    """An error in words. That of a subprocess names its arguments, and the address of the remote may hold a token."""
+    if isinstance(exc, subprocess.SubprocessError):
+        verb = next((arg for arg in map(os.fsdecode, exc.cmd[1:]) if arg in ('push', 'fetch', 'ls-remote', 'add', 'init')), 'command')
+        return f'git {verb} ' + ('took too long' if isinstance(exc, subprocess.TimeoutExpired) else 'failed')
+    return str(exc)
+
+
 def born(pid):
     return Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[19]
 
@@ -308,7 +316,7 @@ def remove(record):
     except FileNotFoundError:
         return ''  # another helper has done it
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
-        why = exc
+        why = said(exc)
     left = f'[fcc-testdoor] a snapshot stays on GitHub until the next worker deletes it: {ref} ({why})\n'
     print(left, end='', file=sys.stderr)
     return left
@@ -333,7 +341,7 @@ def abandoned(record):
 
 
 def serve():
-    global current
+    global current, preparing
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(sig, stop)
     fcntl.flock(door, fcntl.LOCK_EX)
@@ -349,7 +357,15 @@ def serve():
     count = 0
     while not ended():
         if old:   # one at a time: a test does not wait for all of them
-            remove(old.pop())
+            preparing = True   # a stop ends it
+            busy.touch()       # a worker that waits meanwhile is not stalled
+            try:
+                remove(old.pop())
+            except ValueError:
+                pass
+            finally:
+                preparing = False
+                busy.replace(done)
         for name in os.listdir(door):
             if ended() or not re.fullmatch(r'[0-9a-f]{32}\.req', name):
                 continue
@@ -371,7 +387,7 @@ def serve():
                 busy.touch()
                 answer = cloud(secs, command)
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
-                answer = reply(96, b'', os.fsencode(f'fcc-worker test: {exc}\n'))
+                answer = reply(96, b'', os.fsencode(f'fcc-worker test: {said(exc)}\n'))
             finally:
                 current = None
                 if busy.exists():

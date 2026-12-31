@@ -99,6 +99,7 @@ case $(cat "$HOME/mode") in
   stop) check 0 stop ;;
   part) check 0 0 ;;
   refused) check 96 0 ;;
+  token) check 96 0 2> "$HOME/said"; grep -q 'git ls-remote failed' "$HOME/said"; ! grep -q sometoken "$HOME/said" ;;
   write)
     [[ $prompt == *'fcc-worker test "COMMAND"'* && $* == *"--add-dir $FCC_TEST_DOOR"* ]]
     [[ $(stat -c %a "$FCC_TEST_DOOR") == 700 ]]
@@ -116,7 +117,7 @@ case $(cat "$HOME/mode") in
       ! git cat-file -e "$(git hash-object "$secret")" 2>/dev/null || { echo "$secret is in the repository" >&2; exit 1; }
       rm "$secret"
     done
-    printf -- '-----BEGIN RSA PRIVATE KEY-----\n' > notes.md
+    printf -- 'a\0b\n-----BEGIN RSA PRIVATE KEY-----\n' > notes.md   # binary for git
     check 96 0 2>&1 | grep -F notes.md > /dev/null
     rm notes.md
     # A caller that is gone ends its test, and the next one gets its turn.
@@ -236,6 +237,9 @@ cat > "$tmp/fcc-cloud" <<'CLOUD'
 [[ $(git rev-parse "$3^") == "$(cat "$HOME/pushed")" ]]
 CLOUD
 attempt gone claude Write part
+git remote set-url origin "https://sometoken@github.com.invalid/a/b"
+attempt token claude Write token
+git remote set-url origin "$tmp/origin"
 git init -q --bare "$tmp/other"
 git remote set-url --push origin "$tmp/other"
 attempt pushurl claude Write refused
