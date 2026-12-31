@@ -144,6 +144,21 @@ def worker_view(card, mode, entries, width, height, offset, message):
     return lines, offset, hits, min(12, max(4, len(body)+3))
 
 
+def ram_summary():
+    if not (FCC_HOME / "adaptive-memory").is_file():
+        return ""
+    raw = os.getenv("FCC_MIN_FREE_MB", "")
+    minimum = int(raw) if re.fullmatch(r"[0-9]{1,9}", raw) else 3072
+    if not minimum:
+        return ""
+    try:
+        import runpy
+        guard = runpy.run_path(str(Path(__file__).resolve().with_name("fcc_ram.py")))
+        return guard["budget"](FCC_HOME, "status", minimum)
+    except (OSError, ValueError, ImportError):
+        return L("nem elérhető", "unavailable")
+
+
 def capacity_line(counts, quota, previous_cpu):
     """Local counters only. A missing measurement is not a zero balance."""
     parts = []
@@ -152,11 +167,15 @@ def capacity_line(counts, quota, previous_cpu):
         remaining = f"{left}%" if type(left) is int and 0 <= left <= 100 else "—"
         parts.append(f"{name} {counts.get(name, 0)} ({remaining})")
     parts += [f"FCC {counts.get('FCC', 0)}", L("vár", "waiting") + f" {counts.get('queued', 0)}"]
+    guard = ram_summary()
+    if guard:
+        parts.insert(0, f"RAM {guard} · ☁ {counts.get('cloud', 0)}")
     cpu = None
     try:
         mem = dict(re.findall(r"^(MemTotal|MemAvailable):\s+(\d+)", Path("/proc/meminfo").read_text(), re.M))
         total, available = int(mem["MemTotal"]), int(mem["MemAvailable"])
-        parts.append(f"RAM {(total-available)/1048576:.1f}/{total/1048576:.1f} GiB")
+        if not guard:
+            parts.append(f"RAM {(total-available)/1048576:.1f}/{total/1048576:.1f} GiB")
         with open("/proc/stat") as stats:
             ticks = list(map(int, stats.readline().split()[1:9]))
         cpu = sum(ticks), sum(ticks[3:5])
@@ -2075,7 +2094,8 @@ if wave:
         lines.append(paint(fit_cells(answer_hint, width), "33"))
     counts = {}
     for row in running:
-        provider = "queued" if row[-1]["queued"] else row[-1]["provider"]
+        provider = ("cloud" if row[-1].get("cloud") else "server" if row[-1].get("server")
+                    else "queued" if row[-1]["queued"] else row[-1]["provider"])
         counts[provider] = counts.get(provider, 0) + 1
     print(json.dumps({"lines": lines, "counts": counts, "card": card, "ids": [r[-1]["worker"].name for r in rows],
                       "batches": {r[-1]["worker"].name: r[-1]["batch"] for r in rows},
