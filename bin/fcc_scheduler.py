@@ -471,7 +471,7 @@ def stale(job):
     return ""
 
 
-def plan(state, now, free, load1):
+def plan(state, now, free, load1, deferred=()):
     """Choose what starts now. Returns (chosen ids in order, {id: why not}, {id: MiB})."""
     mode = state["mode"]
     free_slots, cloud_slots, extra = MODES.get(mode, MODES["emergency"])
@@ -511,6 +511,8 @@ def plan(state, now, free, load1):
         waiting.remove(job)
         ident, engine = job["id"], job["engine"]
         reason = "paused" if state["paused"] else ""
+        if not reason and ident in deferred:
+            reason = "drain deadline reached"
         if not reason and slots[engine] <= 0:
             reason = "mode " + mode if not MODES[mode][engine == "cloud"] else "slots full"
             if any(j["engine"] == engine and j["state"] == "ambiguous" for j in running):
@@ -538,14 +540,17 @@ def plan(state, now, free, load1):
     return chosen, why, needs
 
 
-def dispatch():
+def dispatch(attempted=None, deadline=0):
     """One pass: claim under the lock, then start one detached supervisor per claim."""
     children = []
     with locked() as state:
         reconcile(state)
         now = time.time()
         free, load1 = host()
-        chosen, why, needs = plan(state, now, free, load1)
+        deferred = attempted if attempted is not None and time.monotonic() >= deadline else ()
+        chosen, why, needs = plan(state, now, free, load1, deferred)
+        if attempted is not None:
+            attempted.update(chosen)
         if free is not None:
             state["history"].append(dict(time=now, free_mb=free, load=load1))
         jobs = {j["id"]: j for j in state["jobs"]}
@@ -597,7 +602,8 @@ def capture_receipt(folder):
             return
         start = True
         while chunk := stream.readline(4096):
-            match = pattern.fullmatch(chunk.rstrip(b"\r\n")) if start else None
+            complete = len(chunk) < 4096 or chunk.endswith(b"\n")
+            match = pattern.fullmatch(chunk.rstrip(b"\r\n")) if start and complete else None
             start = chunk.endswith(b"\n")
             if match:
                 if found is not None and found != match[1]:
@@ -684,9 +690,12 @@ def preview():
 
 def drain(wait, interval):
     children, last = [], time.monotonic()
+    # Give every waiting job a first chance, but bound retries even when
+    # staggered final probes outlast each other's cooldown.
+    attempted = set()
     failures = current_state().get("failures", 0)
     while True:
-        started, why = dispatch()
+        started, why = dispatch(attempted, last + wait)
         children = [c for c in children + started if c.poll() is None]
         current = current_state()
         jobs = current["jobs"]

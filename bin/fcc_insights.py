@@ -506,7 +506,8 @@ def checkpoint(job):
         raise ValueError("no such local worker")
     meta, code, running = meta_of(folder), exit_code(folder), alive(folder)
     # Only tools known not to write; anything else (shell, MCP, unknown) may have.
-    policy = pairs(read(folder.parent / ".checks" / f"{job}.policy", 65536))
+    raw = read(folder.parent / ".checks" / f"{job}.policy", 65537) or b""
+    policy = pairs(raw) if len(raw) <= 65536 else {}
     read_only = set(policy.get("allow", "").split(",")) <= {"Read", "Glob", "Grep", "WebFetch", "WebSearch"}
     safe = read_only and code not in (None, 0, 130) and running is not True
     reason = "unfinished" if code is None else "ok" if code == 0 else EXITS.get(code, "error")
