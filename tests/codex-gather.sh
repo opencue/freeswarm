@@ -269,6 +269,9 @@ FCC_BIN_DIR="$tmp/dispatch" mission background release "check preview"
 [[ $(cat "$tmp/check-args") == $'test\n--detach\n-s\n'"$(git rev-parse "$topic")"$'\ncheck preview' ]]
 if FCC_BIN_DIR="$tmp/dispatch" mission background release "password=secret"; then exit 1; fi
 echo '{"jobs":[{"name":"more","task":"append changes","files":["more.txt"]}]}' > "$tmp/more"
+mission direct "draft collision" API.txt > "$tmp/alias"
+if mission start alias "$tmp/alias" --follow release 2>"$tmp/alias-error"; then exit 1; fi
+grep -q 'tracked path collision' "$tmp/alias-error"
 echo 'api.txt filter=preview' > .git/info/attributes
 git config filter.preview.smudge 'touch "$HOME/unexpected-smudge"; cat'
 if mission start filtered "$tmp/more" --follow release; then exit 1; fi
@@ -354,6 +357,15 @@ mission start pair "$tmp/pair" --discuss
 mission status pair | grep -q '2 done'
 echo 'ok: parallel roles exchange bounded contract notes'
 blob=$(echo remote | git hash-object -w --stdin)
+export GIT_INDEX_FILE="$tmp/remote-index"
+git read-tree HEAD
+git update-index --add --cacheinfo 100644 "$blob" LEFT.txt
+alias_tip=$(git commit-tree "$(git write-tree)" -p HEAD -m alias)
+unset GIT_INDEX_FILE
+git push -q origin "$alias_tip:refs/heads/topic"
+if mission publish pair; then exit 1; fi
+grep -q 'tracked path collision' "$FCC_WORKER_DIR/.missions/pair/publication.log"
+git --git-dir="$tmp/o/r.git" update-ref refs/heads/topic "$(git rev-parse HEAD)" "$alias_tip"
 export GIT_INDEX_FILE="$tmp/remote-index"
 git read-tree HEAD
 git update-index --add --cacheinfo 100644 "$blob" left.txt

@@ -113,7 +113,11 @@ class ReadNoteTests(unittest.TestCase):
         proof = dict(type="item.completed", item=item)
         passed = dict(type="result", result="PASS")
         reasoning = dict(type="item.completed", item=dict(type="reasoning"))
+        failed = dict(type="item.completed", item=dict(item, exit_code=1))
+        extra = dict(type="item.completed", item=dict(item, command="true"))
         for events, want in [([proof, passed], "PASS"),
+                             ([failed, dict(type="turn.started"), proof, passed], "PASS"),
+                             ([extra, proof, passed], ""),
                              ([reasoning, proof, reasoning, passed], "PASS"),
                              ([proof, dict(type="result", result="BLOCKED"), passed], ""),
                              ([proof, dict(type="turn.started"), passed], ""),
