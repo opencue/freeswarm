@@ -46,4 +46,7 @@ with patch("time.monotonic", return_value=140), patch("subprocess.check_output",
 (home / ".gx-budget").unlink()
 with patch("subprocess.check_output", side_effect=FileNotFoundError):
     assert floor(home) == 0
+(home / ".gx-budget").unlink()
+os.mkfifo(home / ".gx-budget")
+assert floor(home) == 0
 PY

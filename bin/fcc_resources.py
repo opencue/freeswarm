@@ -40,7 +40,7 @@ def stat(proc, pid):
         return None
 
 
-def rss_mib(pid):
+def rss_mib(pid, snapshot=None):
     """Summed RSS of the process group of pid, rounded up to MiB; 0 when unknown."""
     if pid <= 1:
         return 0
@@ -49,12 +49,19 @@ def rss_mib(pid):
     group = own[0] if own else pid  # an exited leader can leave its group behind
     if group <= 1:
         return 0
-    try:
-        names = os.listdir(proc)
-    except OSError:
-        return 0
-    found = (stat(proc, name) for name in names if name.isdigit())
-    size = sum(s[1] for s in found if s and s[0] == group) * os.sysconf("SC_PAGE_SIZE")
+    if snapshot is None:
+        snapshot = {}
+    if not snapshot:
+        try:
+            names = os.listdir(proc)
+        except OSError:
+            return 0
+        for name in names:
+            entry = stat(proc, name) if name.isdigit() else None
+            if entry:
+                pgid, pages = entry
+                snapshot[pgid] = snapshot.get(pgid, 0) + pages
+    size = snapshot.get(group, 0) * os.sysconf("SC_PAGE_SIZE")
     return -(-size // (1024 * 1024))
 
 

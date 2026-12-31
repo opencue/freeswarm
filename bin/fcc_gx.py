@@ -3,6 +3,7 @@
 import fcntl
 import json
 import os
+import stat
 from pathlib import Path
 import subprocess
 import sys
@@ -12,8 +13,11 @@ import time
 def reserve_mib(home):
     """Leave GX's reserve plus its active job estimates free, never lower FCC's floor."""
     try:
-        fd = os.open(home / ".gx-budget", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        fd = os.open(home / ".gx-budget", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
         with os.fdopen(fd, "r+b") as cache:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                return 0
             fcntl.flock(cache, fcntl.LOCK_EX)
             saved = cache.read(96).split()
             now = int(time.monotonic())

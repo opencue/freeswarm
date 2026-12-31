@@ -166,12 +166,18 @@ def worker_rss(workers):
         return {}
     try:
         import runpy
+        import stat
         rss_mib = runpy.run_path(str(Path(__file__).resolve().with_name("fcc_resources.py")))["rss_mib"]
     except Exception:  # optional sibling: the HUD works without it
         return {}
     cache_file, now = ROOT / ".hud-rss", time.time()
     try:
-        cache = {k: v for k, v in json.loads(cache_file.read_text()).items()
+        fd = os.open(cache_file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as handle:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise ValueError("not a regular cache")
+            data = json.loads(handle.read(65536))
+        cache = {k: v for k, v in data.items()
                  if isinstance(v, list) and len(v) == 3 and isinstance(v[0], str)
                  and type(v[1]) is int and 0 <= v[1] <= 1048576
                  and type(v[2]) in (int, float) and v[2] > now - 60 and v[2] <= now}
@@ -191,9 +197,10 @@ def worker_rss(workers):
             if now - old[2] < 5:
                 continue
         stale.append((old[2] if old and old[0] == pid else 0, worker.name, pid))
+    snapshot = {}
     for _, name, pid in sorted(stale)[:8]:
         try:
-            found[name] = max(0, int(rss_mib(int(pid))))
+            found[name] = max(0, int(rss_mib(int(pid), snapshot)))
         except Exception:
             found[name] = 0
         cache[name] = [pid, found[name], now]
@@ -238,7 +245,7 @@ def capacity_line(counts, quota, previous_cpu):
     queued = L("vár", "waiting") + f" {counts.get('queued', 0)}"
     guard = ram_summary()
     if guard:  # first, so a cut at the right edge takes the quotas, not these
-        parts[:0] = [f"RAM {guard} · ☁ {counts.get('cloud', 0)}", queued]
+        parts[:0] = [f"☁ {counts.get('cloud', 0)}", queued, f"RAM {guard}"]
     else:
         parts.append(queued)
     cpu = None

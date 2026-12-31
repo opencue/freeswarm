@@ -50,6 +50,11 @@ run record "$tmp" claude 100
 [[ $(estimate claude) == 1024 ]] # one small job is not enough to lower it
 run record "$tmp" claude 2000
 [[ $(estimate claude) == 2500 ]]
+echo 'MemAvailable: 8192000 kB' > "$tmp/mem"
+echo 20000 > "$tmp/disk"
+export FCC_PROC_MEMINFO=$tmp/mem FCC_PROC_PRESSURE=$tmp/no-psi FCC_PROC_DISK=$tmp/disk
+admit() { FCC_RAM_KIND=$1 python3 -I bin/fcc_ram.py "$tmp" check 3072; }
+[[ $(admit claude) == *hold* && -z $(admit free) ]]
 touch -d '2 hours ago' "$tmp/.ram-peaks-claude"
 [[ $(estimate claude) == 1024 ]]
 [[ $(estimate codex) == 1024 ]]

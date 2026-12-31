@@ -11,7 +11,7 @@ mkdir -p "$tmp/bin" "$FCC_HOME"
 cp bin/claude-fcc-hud bin/fcc_ram.py "$tmp/bin/"
 cat > "$tmp/bin/fcc_resources.py" <<'PY'
 import os
-def rss_mib(pid):
+def rss_mib(pid, snapshot):
     with open(os.environ["HOME"] + "/calls", "a") as log:
         log.write(f"{pid}\n")
     return {4242: 512}.get(pid, 0)
@@ -63,6 +63,10 @@ out=$(COLUMNS=60 frame)
 [[ $out != *MiB* && $(row disk) == *'wait: disk'* ]]
 while IFS= read -r line; do (( ${#line} <= 56 )); done <<< "$out"
 
+rm "$FCC_WORKER_DIR/.hud-rss"
+mkfifo "$FCC_WORKER_DIR/.hud-rss"
+out=$(frame)
+[[ $(row big) == *512MiB* ]]
 rm "$tmp/bin/fcc_resources.py" "$FCC_WORKER_DIR/.hud-rss"
 out=$(frame)
 [[ $out != *MiB* && $(row big) == *gpt-oss* ]]
