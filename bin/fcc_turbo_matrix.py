@@ -14,7 +14,12 @@ Manifest: {"tests": [{"name", "command", "paths", "after", "required"}]}
   required  part of --final; default true
 
 The manifest decides what is run with your account, so it must be a file of yours outside every git
-working tree. Do not pass on one that came out of a repository, an issue or a pull request.
+working tree, which nobody else can write to (chmod go-w). Do not pass on one that came out of a
+repository, an issue or a pull request.
+
+Every argument after --changed is a path, also one like --run: give all options before it.
+--run needs a commit in ROOT. A result counts only for that commit (the test door makes its own commits),
+and nothing passes when HEAD has moved by the end.
 
 The result is JSON on stdout. Nothing is tried again.
 Exit: 0 planned, or every selected test passed; 1 a test failed; 2 wrong input or nothing to run;
@@ -25,6 +30,7 @@ import json
 import os
 import re
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -141,10 +147,20 @@ def load(name):
     path = Path(name).resolve(strict=True)
     if any(os.path.lexists(folder / ".git") for folder in path.parents):
         raise ValueError("refusing a manifest inside a git working tree: keep it outside, as a file of your own")
-    if not path.is_file():
-        raise ValueError("the manifest must be a regular file")
-    with path.open("rb") as file:
-        data = file.read(MAX_BYTES + 1)
+    # Judged on the open file, so it cannot be exchanged in between; NONBLOCK: a pipe must not hang the check.
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("the manifest must be a regular file")
+        if info.st_uid != os.geteuid():
+            raise ValueError("the manifest must be a file of yours")
+        if info.st_mode & 0o022:
+            raise ValueError("others can write to the manifest: chmod go-w")
+        with open(fd, "rb", closefd=False) as file:
+            data = file.read(MAX_BYTES + 1)
+    finally:
+        os.close(fd)
     if len(data) > MAX_BYTES:
         raise ValueError("the manifest is too big")
     return parse(data.decode("utf-8"))
@@ -178,10 +194,23 @@ def argv(root, command):
     return [WORKER, "test", "-d", root, command]
 
 
-def judge(code, notes):
-    """Return (status, commit). Only the dispatcher's own line proves that the command ran."""
+def head_of(root):
+    """Return the commit that is checked out in root."""
+    env = {key: value for key, value in os.environ.items() if key not in ("GIT_DIR", "GIT_WORK_TREE")}
+    try:
+        done = subprocess.run(["git", "-C", root, "rev-parse", "--verify", "HEAD^{commit}"], env=env,
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+    except subprocess.TimeoutExpired:
+        raise ValueError("git did not say which commit ROOT is at") from None
+    if done.returncode:
+        raise ValueError("ROOT has no commit that is checked out")
+    return done.stdout.strip()
+
+
+def judge(code, notes, head=None):
+    """Return (status, commit). Only the dispatcher's own line, for head if given, proves that the command ran."""
     ran = RAN.findall(notes)
-    if len(ran) == 1 and int(ran[0][1]) == code:
+    if len(ran) == 1 and int(ran[0][1]) == code and (head is None or head.startswith(ran[0][0])):
         return ("failed" if code else "passed"), ran[0][0]
     if not ran and code == 75:
         return "no-place", None
@@ -190,7 +219,7 @@ def judge(code, notes):
     return "unknown", None
 
 
-def run(tests, chosen, root, jobs, logs, stopped=lambda: False, poll=.2):
+def run(tests, chosen, root, jobs, logs, stopped=lambda: False, poll=.2, head=None):
     """Run the chosen tests in the cloud and return {name: result}.
 
     One thread starts and collects everything, so a stop request cannot fall between a start and its record.
@@ -201,6 +230,8 @@ def run(tests, chosen, root, jobs, logs, stopped=lambda: False, poll=.2):
     try:
         while (waiting or running) and not stopped():
             for name in list(waiting):
+                if stopped():
+                    break
                 bad = [dep for dep in tests[name]["after"] if dep in results and results[dep]["status"] != "passed"]
                 if bad:
                     results[name] = {"status": "blocked", "by": bad}
@@ -219,11 +250,19 @@ def run(tests, chosen, root, jobs, logs, stopped=lambda: False, poll=.2):
                     continue
                 waiting.remove(name)
             for name, process in list(running.items()):
+                if stopped():
+                    break
                 code = process.poll()
                 if code is None:
                     continue
                 del running[name]
-                status, commit = judge(code, (logs / (name + ".err")).read_text(errors="replace"))
+                try:
+                    out, err = logs / (name + ".out"), logs / (name + ".err")
+                    if not all(stat.S_ISREG(os.lstat(log).st_mode) for log in (out, err)):
+                        raise OSError("a log is not a file")
+                    status, commit = judge(code, err.read_text(errors="replace"), head)
+                except OSError:
+                    status, commit = "unknown", None
                 results[name] = {"status": status, "exit": code, "commit": commit}
                 print(f"[matrix] {name} {status} (exit {code})", file=sys.stderr)
                 if status not in ("passed", "failed"):
@@ -274,14 +313,24 @@ def main(args=None):
                                      allow_abbrev=False)
     parser.add_argument("manifest", nargs="?", help="your JSON manifest, outside every git working tree")
     which = parser.add_mutually_exclusive_group(required=True)
-    which.add_argument("--changed", nargs="+", metavar="PATH", help="entries for these paths, relative to ROOT")
+    which.add_argument("--changed", action="store_true",
+                       help="PATH...: entries for these paths, relative to ROOT; every later argument is a path")
     which.add_argument("--changed0", action="store_true", help="the same, paths from stdin, each ended by NUL (git diff -z)")
     which.add_argument("--final", action="store_true", help="every required entry")
     which.add_argument("--example", action="store_true", help="print an example manifest")
     parser.add_argument("-d", "--root", default=".", metavar="ROOT", help="repository to test (default: this folder)")
     parser.add_argument("-j", "--jobs", type=_jobs, default=4, help=f"tests at the same time, 1 to {MAX_JOBS} (default: 4)")
     parser.add_argument("--run", action="store_true", help="really run them in the cloud; without it only the plan is printed")
+    # argparse would take a file that is called --run for the option, so it never sees what follows --changed.
+    args, paths = list(sys.argv[1:] if args is None else args), []
+    for index, arg in enumerate(args):
+        if arg == "--changed" or arg.startswith("--changed="):
+            paths = ([arg.partition("=")[2]] if "=" in arg else []) + args[index + 1:]
+            args[index:] = ["--changed"]
+            break
     options = parser.parse_args(args)
+    if options.changed and not paths:
+        parser.error("--changed needs at least one path")
     if options.example:
         if options.manifest or options.run:
             parser.error("--example takes no manifest and no --run")
@@ -294,13 +343,14 @@ def main(args=None):
         root = str(Path(options.root).resolve(strict=True))
         if not os.path.isdir(root):
             raise ValueError("ROOT is not a folder")
-        changed = options.changed
+        changed = paths if options.changed else None
         if options.changed0:
             data = sys.stdin.buffer.read()
             if data and not data.endswith(b"\0"):
                 raise ValueError("--changed0 needs paths that end with NUL: git diff -z --name-only")
             changed = [os.fsdecode(path) for path in data.split(b"\0")[:-1]]
         chosen, uncovered = select(tests, changed)
+        head = head_of(root) if options.run and chosen else None
     except (OSError, ValueError) as error:
         print(f"fcc_turbo_matrix: {error}", file=sys.stderr)
         return 2
@@ -316,12 +366,21 @@ def main(args=None):
         for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             signal.signal(number, lambda got, frame: stop.append(got))
         logs = Path(tempfile.mkdtemp(prefix="fcc-turbo-matrix-"))
-        results = run(tests, chosen, root, options.jobs, logs, lambda: bool(stop))
-        # The test door makes a temporary commit for each test, so there they always differ.
-        code = 130 if stop else verdict(results, not os.environ.get("FCC_TEST_DOOR"))
+        # The test door makes a temporary commit for each test, so there they always differ, also from HEAD.
+        door = bool(os.environ.get("FCC_TEST_DOOR"))
+        results = run(tests, chosen, root, options.jobs, logs, lambda: bool(stop), head=None if door else head)
+        code = 130 if stop else verdict(results, not door)
+        if code == 0:
+            try:
+                moved = head_of(root) != head
+            except (OSError, ValueError):
+                moved = True
+            if moved:
+                print("fcc_turbo_matrix: HEAD of ROOT has moved during the run, so nothing is proven", file=sys.stderr)
+                code = 96
         for test in report["tests"]:
             test.update(results[test["name"]])
-        report.update(logs=str(logs), exit=code)
+        report.update(head=head, logs=str(logs), exit=code)
     print(json.dumps(report, indent=2))
     return code
 

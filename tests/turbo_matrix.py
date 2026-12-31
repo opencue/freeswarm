@@ -9,6 +9,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 BIN = Path(__file__).resolve().parent.parent / "bin"
 sys.path.insert(0, str(BIN))
@@ -30,6 +31,9 @@ note("start")
 code, notes, seconds = json.loads((here / "answers.json").read_text()).get(sys.argv[-1], [0, None, 0])
 time.sleep(seconds)
 print("output of", sys.argv[-1])
+act = here / ("act-" + sys.argv[-1].replace(" ", "-"))
+if act.exists():
+    exec(act.read_text())
 print(f"[fcc-cloud] SHA exit={code} (1 s in the cloud, test 1)" if notes is None else notes, file=sys.stderr)
 note("end")
 sys.exit(code)
@@ -122,15 +126,27 @@ class Cli(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.tmp = Path(folder.name).resolve()
         self.root = self.tmp / "repo with space"
-        (self.root / ".git").mkdir(parents=True)
+        self.root.mkdir()
+        self.git("init", "-q")
+        self.head = self.commit()
         (self.tmp / "logs").mkdir()
         # The real program next to a fake fcc-worker: the way it finds its dispatcher is tested too.
         for name in ("fcc_turbo_matrix.py", "fcc_quality.py"):
             (self.tmp / name).write_bytes((BIN / name).read_bytes())
-        (self.tmp / "fcc-worker").write_text(FAKE)
+        (self.tmp / "fcc-worker").write_text(FAKE.replace(SHA, self.head[:12]))
         (self.tmp / "fcc-worker").chmod(0o755)
         self.manifest = self.tmp / "matrix.json"
         self.answers()
+
+    def git(self, *args):
+        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+        return subprocess.run(["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@localhost", *args],
+                              env=env, capture_output=True, text=True, check=True).stdout.strip()
+
+    def commit(self):
+        self.git("commit", "-q", "--allow-empty", "-m", "x")
+        return self.git("rev-parse", "HEAD")
 
     def answers(self, **answers):
         (self.tmp / "answers.json").write_text(json.dumps({"run " + name: answer for name, answer in answers.items()}))
@@ -143,10 +159,14 @@ class Cli(unittest.TestCase):
         return {**env, "TMPDIR": str(self.tmp / "logs"), **more}
 
     def go(self, entries, *args, stdin=b"", env=None):
-        self.manifest.write_text(json.dumps({"tests": entries}))
+        self.write(entries)
         done = subprocess.run(self.command(*args), input=stdin, capture_output=True, env=self.environment(**(env or {})), timeout=60)
         report = json.loads(done.stdout) if done.stdout else None
         return done.returncode, report, done.stderr.decode()
+
+    def write(self, entries):
+        self.manifest.write_text(json.dumps({"tests": entries}))
+        self.manifest.chmod(0o600)
 
     def calls(self, kind="start"):
         path = self.tmp / "calls"
@@ -212,7 +232,7 @@ class Cli(unittest.TestCase):
 
     def test_stop_reaches_the_dispatcher(self):
         self.answers(a=[0, None, 50])
-        self.manifest.write_text(json.dumps({"tests": [entry("a"), entry("b", ["a"])]}))
+        self.write([entry("a"), entry("b", ["a"])])
         with subprocess.Popen(self.command("--final", "--run"), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                               env=self.environment()) as process:
             end = time.monotonic() + 20
@@ -241,9 +261,84 @@ class Cli(unittest.TestCase):
         self.assertEqual((code, [test["name"] for test in report["tests"]], len(report["uncovered"])), (0, ["a"], 1))
         self.assertEqual(self.go([entry("a")], "--changed0", stdin=b"src/a\n")[0], 2)
 
+    def test_everything_after_changed_is_a_path(self):
+        for args in (("--changed", "src/a", "--run"), ("--changed=src/a", "--run"),
+                     ("--changed", "src/a", "--run", "--final", "-j", "99", "--")):
+            with self.subTest(args=args):
+                code, report, _ = self.go([entry("a")], *args)
+                self.assertEqual((code, report["mode"]), (0, "plan"))
+                self.assertIn("--run", report["uncovered"])
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.go([entry("a")], "--run", "--changed", "src/a")[1]["mode"], "run")
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_manifest_others_could_have_written_is_refused(self):
+        self.write([entry("a")])
+        for mode in (0o620, 0o602):
+            self.manifest.chmod(mode)
+            with self.subTest(mode=oct(mode)), self.assertRaisesRegex(ValueError, "others can write"):
+                matrix.load(str(self.manifest))
+        self.manifest.chmod(0o644)
+        self.assertEqual(list(matrix.load(str(self.manifest))), ["a"])
+        with mock.patch.object(matrix.os, "geteuid", return_value=os.geteuid() + 1), \
+                self.assertRaisesRegex(ValueError, "of yours"):
+            matrix.load(str(self.manifest))
+        pipe = self.tmp / "pipe"
+        os.mkfifo(pipe)
+        for other in (pipe, self.tmp):
+            with self.subTest(other=other), self.assertRaisesRegex(ValueError, "regular file"):
+                matrix.load(str(other))
+
+    def test_result_for_another_commit_than_head_is_unknown(self):
+        self.answers(a=[0, "[fcc-cloud] ba9876543210 exit=0 (1 s in the cloud)", 0])
+        code, report, _ = self.go([entry("a"), entry("b", ["a"])], "--final", "--run")
+        self.assertEqual((code, self.statuses(report)), (96, {"a": "unknown", "b": "blocked"}))
+        self.assertEqual(report["head"], self.head)
+
+    def test_head_that_moves_during_the_run_proves_nothing(self):
+        (self.tmp / "act-run-a").write_text(
+            "import subprocess\nsubprocess.run(['git', '-C', sys.argv[3], '-c', 'user.name=t', '-c', 'user.email=t@localhost',"
+            " 'commit', '-q', '--allow-empty', '-m', 'y'], check=True)\n")
+        for env in ({}, {"FCC_TEST_DOOR": "x"}):
+            with self.subTest(env=env):
+                (self.tmp / "fcc-worker").write_text(FAKE.replace(SHA, self.git("rev-parse", "HEAD")[:12]))
+                code, _, notes = self.go([entry("a")], "--final", "--run", env=env)
+                self.assertEqual(code, 96)
+                self.assertIn("HEAD of ROOT has moved", notes)
+
+    def test_root_without_a_commit_starts_nothing(self):
+        self.root = self.tmp / "plain"
+        self.root.mkdir()
+        self.assertEqual(self.go([entry("a")], "--final", "--run", env={"GIT_CEILING_DIRECTORIES": str(self.tmp)})[:2], (2, None))
+        self.assertEqual(self.calls(), [])
+
+    def test_missing_log_is_no_result(self):
+        for kind in ("out", "err"):
+            with self.subTest(kind=kind):
+                (self.tmp / "act-run-a").write_text(
+                    f"import glob\nfor log in glob.glob(os.environ['TMPDIR'] + '/*/a.{kind}'): os.unlink(log)\n")
+                code, report, notes = self.go([entry("a"), entry("b", ["a"])], "--final", "--run")
+                self.assertEqual((code, self.statuses(report)), (96, {"a": "unknown", "b": "blocked"}))
+                self.assertNotIn("Traceback", notes)
+
+    def test_stop_starts_nothing_more(self):
+        stop = []
+        real = subprocess.Popen
+
+        def start(*args, **more):
+            stop.append(True)
+            return real([sys.executable, "-c", "import time; time.sleep(30)"], **more)
+
+        with mock.patch.object(matrix.subprocess, "Popen", start):
+            results = matrix.run(tests_of(entry("a"), entry("b")), ["a", "b"], str(self.root), 2, self.tmp / "logs",
+                                 lambda: bool(stop))
+        self.assertEqual({name: result["status"] for name, result in results.items()},
+                         {"a": "interrupted", "b": "not-started"})
+
     def test_wrong_use(self):
         for args in ((), ("--final", "--changed", "x"), ("--final", "-j", "0"), ("--final", "-j", "17"),
-                     ("--final", "-d", str(self.tmp / "none")), ("--changed", "other", "--run"), ("--example",)):
+                     ("--final", "-d", str(self.tmp / "none")), ("--run", "--changed", "other"), ("--changed",),
+                     ("--chang", "src/a"), ("--final", "--ru"), ("--example",)):
             with self.subTest(args=args):
                 self.assertEqual(self.go([entry("a")], *args)[:2], (2, None))
         self.assertEqual(self.calls(), [])
