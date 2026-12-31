@@ -2,6 +2,7 @@
 # One persistent HUD per Codex pane and thread. Batch lifetime is independent.
 set -euo pipefail
 usage() {
+  echo '       codex-free-swarm --cloud TASKS_FILE (explicit paid Claude Cloud only)' >&2
   echo '       codex-free-swarm mission --help (direct, design, plan, check, start, resume, status, publish, queue, drain, background, score)' >&2
   echo '       codex-free-swarm --codex [--collect|--gather] [-c CMD] TASKS_FILE' >&2
   echo '       codex-free-swarm [--lean|--turbo-max] auto [--preview] "goal" (read-only)' >&2
@@ -26,6 +27,9 @@ if [[ ${1:-} == hud ]]; then
   case $action in open|status|close|history|stats|usage) ;; *) usage ;; esac
 else
   case ${1:-} in
+    --cloud)
+      [[ $# == 2 && -f $2 ]] || usage
+      policy=--cloud; shift ;;
     --codex)
       policy=--codex; shift
       case ${1:-} in --collect|--gather) extra+=("$1"); shift ;; esac ;;
@@ -50,7 +54,25 @@ else
     echo 'free / codex: FCC only · account availability checked at launch'
     exit 0
   fi
-  if [[ $policy == --codex ]]; then
+  if [[ $policy == --cloud ]]; then
+    # Pin the validated bytes; the caller can replace the original during HUD setup.
+    snapshot=$(mktemp)
+    trap 'rm -f -- "$snapshot"' EXIT
+    cat -- "$1" > "$snapshot"
+    line_no=0
+    while IFS= read -r line || [[ -n $line ]]; do
+      ((++line_no))
+      [[ $line =~ ^[[:space:]]*(#|$) ]] && continue
+      [[ $line =~ ^[[:space:]]*cloud(:(haiku|sonnet|opus))?[[:space:]]*\| ]] || {
+        echo "line $line_no: --cloud requires cloud, cloud:haiku, cloud:sonnet or cloud:opus" >&2
+        exit 2
+      }
+    done < "$snapshot"
+    exec {rows_fd}<"$snapshot"
+    rm -f -- "$snapshot"
+    trap - EXIT
+    batch=(swarm --strict-owns -f "/dev/fd/$rows_fd")
+  elif [[ $policy == --codex ]]; then
     if [[ ${1:-} == -c && -n ${2:-} ]]; then extra+=(-c "$2"); shift 2; fi
     [[ $# == 1 && -f $1 ]] || usage
     batch=(swarm --codex -f "$1" "${extra[@]}")
