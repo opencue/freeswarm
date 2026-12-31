@@ -52,6 +52,15 @@ def short(name):
     return hashlib.sha256(os.fsencode(name)).hexdigest()[:8]
 
 
+def label(value):
+    if isinstance(value, str) and value in {
+        *MODES, "read", "write", "task", "lean", "simple", "quality", "visual", "auto",
+        "review", "test", "lookup", "cloud", "free", "claude", "codex", "economy", "turbo-max"
+    }:
+        return value
+    return short(value) if isinstance(value, str) and value else "?"
+
+
 def workers():
     home = Path(os.environ.get("FCC_HOME") or Path.home() / ".fcc")
     return Path(os.environ.get("FCC_WORKER_DIR") or home / "workers").resolve()
@@ -92,7 +101,7 @@ def jobs():
         except OSError:
             age = None
         why = reason(meta.get("waiting_reason", ""))
-        rows.append(dict(id=short(job.name), where="local", kind=word(meta.get("kind")), state=state, seconds=age,
+        rows.append(dict(id=short(job.name), where="local", kind=label(meta.get("kind")), state=state, seconds=age,
                          wait=why if state == "queued" or meta.get("waiting_reason") else ""))
     for job in board.latest(root / ".cloud", 256):
         meta = pairs(job / "job")
@@ -106,20 +115,20 @@ def jobs():
             continue
         started = meta.get("started", "")
         wait = "" if state == "running" else "waiting for another job" if meta.get("after") else "waiting for a cloud place"
-        rows.append(dict(id=short(job.name), where="cloud", kind=word(meta.get("kind") or meta.get("access")),
+        rows.append(dict(id=short(job.name), where="cloud", kind=label(meta.get("kind") or meta.get("access")),
                          state=state, seconds=since(int(started)) if started.isdecimal() else None, wait=wait))
     return rows, dict(cloud)
 
 
 def scheduled():
     data = scheduler.snapshot()
-    queue = [dict(id=r["id"], priority=r["priority"], state=word(r.get("state")), kind=word(r.get("kind")))
+    queue = [dict(id=r["id"], priority=r["priority"], state=word(r.get("state")), kind=label(r.get("kind")))
              for r in data["queue"]
              if isinstance(r.get("id"), str) and QUEUE_ID.fullmatch(r["id"]) and type(r.get("priority")) is int]
     history = [dict(time=r["time"], free_mb=r["free_mb"], load=r["load"]) for r in data["history"][-360:]
                if all(number(r.get(k)) is not None for k in ("time", "free_mb", "load"))]
     return dict(mode=data["mode"] if data["mode"] in MODES else "?", paused=data["paused"] is True,
-                queue=queue[:200], history=history)
+                queue=sorted(queue, key=lambda r: r["state"] != "queued"), history=history)
 
 
 def learned():
@@ -136,7 +145,7 @@ def learned():
                           score=number(insights.score(kind, engine, **options)))
         except Exception:
             pass
-        rows.append(dict(engine=engine, kind=kind, values=values))
+        rows.append(dict(engine=engine, kind=label(kind), values=values))
     return rows
 
 
@@ -188,9 +197,9 @@ class Mission:
         if summary:
             data["board"] = dict(
                 total=dict(summary["total"]),
-                flows=[dict(id=short(f["id"]), mode=word(f.get("mode")), progress=f.get("progress_pct"),
+                flows=[dict(id=short(f["id"]), mode=label(f.get("mode")), progress=f.get("progress_pct"),
                             eta=f.get("eta_seconds"), counts=f.get("counts", {})) for f in summary["flows"]],
-                rankings=[dict(task=word(r["task_class"]), model=word(r["model"]), jobs=r["jobs"],
+                rankings=[dict(task=label(r["task_class"]), model=label(r["model"]), jobs=r["jobs"],
                                success=r["success_pct"], seconds=r["mean_seconds"], retries=r["retries"])
                           for r in summary["rankings"]])
         self.observe(data)
@@ -232,7 +241,7 @@ class Mission:
         with self.control_lock:
             if action == "priority":
                 try:
-                    known = any(r["id"] == body["id"] for r in scheduled()["queue"])
+                    known = any(r["id"] == body["id"] and r["state"] == "queued" for r in scheduled()["queue"])
                 except (Exception, SystemExit):
                     return 503, "scheduler unavailable"
                 if not known:
@@ -361,7 +370,7 @@ async function api(path, body) {
 let notice = "", noticeUntil = 0;
 async function send(body) {
   try { notice = "Scheduler: " + (await api("/api/control", body)).message; }
-  catch (e) { notice = "Not applied: " + e.message; }
+  catch (e) { notice = "Check state: " + e.message; }
   noticeUntil = Date.now() + 8000;
   if (document.activeElement) document.activeElement.blur();
   await refresh();
@@ -377,7 +386,7 @@ function render(d) {
     gauge("CPU load (1 min)", m.load, m.cpus, `${m.load} on ${m.cpus} CPUs`),
     gauge("RAM used", m.total_mb - m.free_mb, m.total_mb, m.total_mb ? `${m.total_mb - m.free_mb} of ${m.total_mb} MiB` : "unavailable"),
     gauge("Swap used", m.swap_mb, m.swap_total_mb, m.swap_total_mb === undefined ? "unavailable" : `${m.swap_mb} of ${m.swap_total_mb} MiB`)]);
-  const past = s && s.history.length ? s.history : d.samples;
+  const past = (s ? s.history.filter(r => r.time < d.samples[0].time) : []).concat(d.samples);
   const series = (rows, name) => rows.map(r => r[name]).filter(v => v !== undefined);
   draw("history", [past, d.samples], () => [chart("Free RAM", series(past, "free_mb"), " MiB"),
     chart("Load", series(past, "load"), ""), chart("Swap used", series(d.samples, "swap_mb"), " MiB")]);
@@ -396,6 +405,7 @@ function render(d) {
     open.map(j => [j.id, j.where, j.kind, j.state, j.seconds, j.wait]), d.jobs === null ? "Job records unavailable." : "No open jobs."));
   draw("queue", s && s.queue, () => table("Higher priority starts first (-100 to 100)", ["Item", "Kind", "State", "Priority"],
     (s ? s.queue : []).map(r => {
+      if (r.state !== "queued") return [r.id, r.kind, r.state, r.priority];
       const form = el("form", null, {class: "row"});
       const input = el("input", null, {type: "number", min: -100, max: 100, step: 1, required: "", value: r.priority,
         "aria-label": "Priority of " + r.id});

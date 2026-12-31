@@ -93,9 +93,13 @@ def load():
             saved = json.load(source)
         if not isinstance(saved, dict) or not state.keys() <= saved.keys():
             raise Refused("incomplete scheduler state")
+        if type(saved["next"]) is not int or saved["next"] < 1:
+            raise Refused("invalid next job id")
+        previous = 0
         for job in saved["jobs"]:
-            if not re.fullmatch(r"[1-9][0-9]*", job["id"]):
+            if not re.fullmatch(r"[1-9][0-9]*", job["id"]) or not previous < int(job["id"]) < saved["next"]:
                 raise Refused("invalid job id")
+            previous = int(job["id"])
         state.update(saved)
     return state
 
@@ -185,7 +189,10 @@ def parse(data, cloud):
                             or not re.fullmatch(r"[\w./@+-]+", p) or not re.search(r"[/.]", p)
                             or p.strip("./") == "" for p in owned):
             raise Refused("a cloud write task needs OWNS: lines with relative files only")
-    return dict(row=rows[0], lines=lines, kind=kind, access=access, dir=os.path.realpath(folder),
+    folder = os.path.realpath(folder)
+    if "|" in folder or not folder.isprintable() or folder.strip() != folder:
+        raise Refused("task directory cannot be represented in a manifest")
+    return dict(row=rows[0], lines=lines, kind=kind, access=access, dir=folder,
                 task=task, brief=brief)
 
 
@@ -212,14 +219,17 @@ def submit(manifest, cloud=False, priority=0, label="task"):
                 return job["id"], False
         ident = str(state["next"])
         state["next"] += 1
-        folder = private(private(base()/"pilot"/"jobs")/ident)
+        folder = private(base()/"pilot"/"jobs")/ident
+        folder.mkdir(mode=0o700, exist_ok=False)
+        lines = facts["lines"]
+        fields = lines[facts["row"]].split("|", 4)
+        fields[2] = " " + facts["dir"] + " "
         if facts["brief"] is not None:
             # The row points at a private copy of the reviewed brief; nothing else changes.
             write_private(folder/"brief", facts["brief"])
-            lines = facts["lines"]
-            head_part = lines[facts["row"]].split("|", 4)[:4]
-            lines[facts["row"]] = "|".join(head_part) + "| @" + str(folder.resolve()/"brief")
-            data = "\n".join(lines).encode()
+            fields[4] = " @" + str(folder.resolve()/"brief")
+        lines[facts["row"]] = "|".join(fields)
+        data = "\n".join(lines).encode()
         write_private(folder/"manifest", data)
         state["jobs"].append(dict(id=ident, state="queued", priority=clamp(priority), kind=label,
                                   engine=engine, key=key, session=session(), dir=facts["dir"], repo=repo,
@@ -320,7 +330,9 @@ def stale(job):
     try:
         if digest(base()/"pilot"/"jobs"/job["id"]) != job["sha"]:
             return "reviewed bytes changed"
-        if git(job["dir"], "rev-parse", "HEAD") != job["head"]:
+        if (os.path.realpath(job["dir"]) != job["dir"] or
+                git(job["dir"], "rev-parse", "--show-toplevel") != job["repo"] or
+                git(job["dir"], "rev-parse", "HEAD") != job["head"]):
             return "repository revision changed"
     except (Refused, OSError):
         return "reviewed input unavailable"
@@ -358,7 +370,7 @@ def plan(state, now, free, load1):
                 load_by.get(job["session"], 0), served.get(job["session"], 0),
                 -(0.5 if score is None else score), job["created"], int(job["id"]))
 
-    chosen, why, needs, held = [], {}, {}, False
+    chosen, why, needs = [], {}, {}
     while waiting:
         job = min(waiting, key=order)
         waiting.remove(job)
@@ -368,10 +380,9 @@ def plan(state, now, free, load1):
         if not reason and slots[engine] <= 0:
             reason = "mode " + mode if not MODES[mode][engine == "cloud"] else "slots full"
         if not reason and engine == "free":
-            reason = blocked or ("held for an older job" if held else "")
+            reason = blocked
             if not reason and (room is None or need > room):
                 reason = "does not fit"
-                held = now - job["created"] > 1800  # Stop smaller jobs from starving it.
         if reason:
             why[ident] = reason
             continue
@@ -399,6 +410,7 @@ def dispatch():
         for ident, reason in why.items():
             if reason in ("reviewed bytes changed", "repository revision changed", "reviewed input unavailable"):
                 jobs[ident]["state"] = "stale"
+                state["failures"] = state.get("failures", 0) + 1
         for ident in chosen:
             job = jobs[ident]
             job.update(state="launching", token=secrets.token_hex(16), started=now, need=needs[ident])
@@ -412,6 +424,7 @@ def dispatch():
                     stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
             except OSError:
                 job["state"] = "queued"  # Nothing was started.
+                why[ident] = "supervisor unavailable"
                 continue
             finally:
                 os.close(log)
@@ -437,6 +450,9 @@ def execute(ident, token):
            if k not in ("CODEX_THREAD_ID", "TMUX", "TMUX_PANE", "FCC_OWNS", "FCC_CLOUD_MODEL")
            and not k.startswith("GIT_")}
     env["FCC_SESSION_ID"] = job["session"]
+    env["FCC_HOME"] = str(base())
+    if env.get("FCC_WORKER_DIR"):
+        env["FCC_WORKER_DIR"] = os.path.abspath(env["FCC_WORKER_DIR"])
     outcome, code = "stale", None
     if not stale(job):
         launcher = os.environ.get("FCC_PILOT_LAUNCHER") or str(HERE/"codex-free-swarm")
@@ -455,6 +471,8 @@ def execute(ident, token):
         current = mine(state)
         if current:
             current["state"] = outcome
+            if outcome in ("failed", "stale"):
+                state["failures"] = state.get("failures", 0) + 1
     return 0
 
 
@@ -469,18 +487,18 @@ def preview():
 
 
 def drain(wait, interval):
-    children, last, seen = [], time.monotonic(), set()
+    children, last = [], time.monotonic()
+    failures = load().get("failures", 0)
     while True:
-        seen.update(j["id"] for j in load()["jobs"] if j["state"] in PENDING[:-1])
         started, why = dispatch()
         children = [c for c in children + started if c.poll() is None]
-        jobs = load()["jobs"]
+        current = load()
+        jobs = current["jobs"]
         queued = [j for j in jobs if j["state"] == "queued"]
         busy = any(j["state"] in ACTIVE for j in jobs)
         if not queued and not busy:
             # Outcomes of this drain, plus anything still waiting for a person.
-            bad = sum(j["state"] == "ambiguous" or (j["id"] in seen and j["state"] in ("failed", "stale"))
-                      for j in jobs)
+            bad = current.get("failures", 0) - failures + sum(j["state"] == "ambiguous" for j in jobs)
             print(f"drained; needs attention: {bad}")
             return 1 if bad else 0
         if started or busy:
@@ -557,8 +575,8 @@ def main(argv=None):
                     state["mode"] = args.mode
                 elif args.command == "priority":
                     job = next((j for j in state["jobs"] if j["id"] == args.id), None)
-                    if not job:
-                        raise Refused("no such job")
+                    if not job or job["state"] != "queued":
+                        raise Refused("no such queued job")
                     job["priority"] = clamp(args.priority)
                 else:
                     state["paused"] = args.command == "pause"

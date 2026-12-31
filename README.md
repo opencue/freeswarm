@@ -34,6 +34,50 @@ services, Claude settings or tmux config. Keep this checkout in place.
 For a fresh Codex-only setup, use `./install.sh --codex --no-claude`.
 You still need the Claude Code CLI for `free` rows.
 
+## Pilot: opt-in scheduling and Mission Control (Linux)
+
+This is a separate queue for trusted sessions sharing the same private
+`FCC_HOME` (default `~/.fcc`). Ordinary swarms keep their existing behavior.
+Use one reviewed, standalone manifest row per submission. For example:
+
+```bash
+export FCC_SESSION_ID=desk
+task=$(mktemp)
+printf 'free | map | %s | read | Identify the CLI entry point.\n' "$PWD" > "$task"
+fcc pilot submit "$task" --kind lookup
+fcc pilot preview                 # reasons, no launch
+fcc pilot drain --wait 60         # or run for just one scheduling pass
+fcc pilot snapshot
+fcc console serve                 # open the private URL printed here
+```
+
+The console binds to loopback only. Keep its URL private. Pause/resume, mode
+and priority affect **this queue**, not already running agents. Closing the
+page does not stop work. The server does not drain the queue on its own.
+
+`fcc pilot mode` accepts eco (1 local / 1 cloud launch, extra 2 GiB reserve),
+balanced (3/3), turbo (6/6), cloud-first (1/6, cloud first), night (2/2,
+no active session boost), or emergency (0/1). Use `pause` to hold both routes.
+These are launch limits, not a budget for remote sessions. **Only** a cloud
+row submitted with explicit `--cloud` can spend subscription quota; cloud writes
+require an OWNS brief. Modes never convert a free job to a paid one. A cloud
+launch is not a completed job: check the returned FCC job separately.
+
+The scheduler checks HEAD and private copies of manifest and brief, not
+uncommitted source edits. Use isolated worktrees. It skips duplicates while
+pending, ages waiting jobs and uses observed task cost and success when
+available. Resolve an ambiguous launch only after checking the original:
+`fcc pilot resolve ID done` or `failed`. Neither retries it.
+
+* `fcc insights memory add handoff --reviewed "…"` and `memory show` share
+  reviewed notes for the current repo state. Never store secrets. Lessons can
+  outlive HEAD changes; use `--file PATH` to tie them to file contents.
+* `fcc insights report` shows observed outcomes. Use `record ID --peak-mib N`
+  for missing observations; missing measurements are not zero.
+* `fcc insights health` flags suspected stalls, orphans and failure loops.
+  `checkpoint ID` saves a handoff, not a process image. `heal` previews stale
+  Pilot files; only `heal --apply` removes them. No worker is killed or retried.
+
 ## Use it in Codex CLI
 
 With the free-swarm skill enabled, describe a complex investigation in plain

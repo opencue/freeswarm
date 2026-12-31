@@ -143,6 +143,7 @@ def repo_state(folder):
     common = os.fsdecode(git(top, "rev-parse", "--git-common-dir").rstrip(b"\n"))
     head = git(top, "rev-parse", "--verify", "HEAD").decode().strip()
     seen = hashlib.sha256(head.encode())
+    seen.update(git(top, "ls-files", "--stage", "-z"))
     seen.update(git(top, "diff", "HEAD", "--binary", "--no-ext-diff", "--no-textconv"))
     for name in git(top, "ls-files", "--others", "--exclude-standard", "-z").split(b"\0"):
         if name:
@@ -167,9 +168,11 @@ def memory_add(folder, kind, text, files=(), reviewed=False):
         raise ValueError("refused: looks like a secret or a raw transcript")
     top, key, mark = repo_state(folder)
     named = {}
-    for name in list(files)[:20]:
+    if len(files) > 20:
+        raise ValueError("at most 20 file dependencies")
+    for name in files:
         path = (top / name).resolve()
-        if not path.is_relative_to(top.resolve()) or not path.is_file():
+        if path != (top / name).absolute() or not path.is_relative_to(top.resolve()) or not path.is_file():
             raise ValueError("--file must name a file inside the repository")
         named[str(path.relative_to(top.resolve()))] = file_hash(path)
     entry = {"type": kind, "text": text, "files": named, "state": mark, "at": int(time.time())}
@@ -244,7 +247,11 @@ def tokens_of(folder):
     # Earlier attempts move to other files; a partial count would look like a real total.
     if any((folder / name).exists() for name in ("fcc.json", "first.json", "critic.json")):
         return None
-    for line in reversed((read(folder / "out.json", 16384, tail=True) or b"").splitlines()):
+    data = read(folder / "out.json", 65537) or b""
+    if len(data) > 65536:
+        return None
+    total = 0
+    for line in data.splitlines():
         if b'"usage"' not in line:
             continue
         try:
@@ -255,8 +262,10 @@ def tokens_of(folder):
         except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
             continue
         if all(type(n) is int and 0 <= n < 10**15 for n in counts):
-            return sum(counts) or None  # all zero means the provider did not count
-    return None
+            if event.get("type") == "result":
+                return sum(counts) or None  # Provider aggregate, not another turn.
+            total += sum(counts)
+    return total or None
 
 
 def local_row(folder):
@@ -359,7 +368,7 @@ def record(job, peak=None, tokens=None, accepted=None, duration=None, kind=None,
         known = {**data["jobs"], **disk}
         keys = [k for k, r in known.items() if r["id"] == job]
         if keys:
-            key = max(keys, key=lambda k: known[k].get("at") or 0)
+            key = max(keys, key=lambda k: (k in disk, known[k].get("at") or 0))
         elif kind and engine:
             key = digest("manual", job)
             data["jobs"][key] = {"id": job, "kind": kind, "engine": engine, "code": None, "at": time.time(),
@@ -468,7 +477,8 @@ def checkpoint(job):
         raise ValueError("no such local worker")
     meta, code, running = meta_of(folder), exit_code(folder), alive(folder)
     # Only tools known not to write; anything else (shell, MCP, unknown) may have.
-    read_only = set(meta.get("allow", "").split(",")) <= {"Read", "Glob", "Grep", "WebFetch", "WebSearch", "TodoWrite"}
+    policy = pairs(read(folder.parent / ".checks" / f"{job}.policy", 65536))
+    read_only = set(policy.get("allow", "").split(",")) <= {"Read", "Glob", "Grep", "WebFetch", "WebSearch"}
     safe = read_only and code is not None and code != 0 and running is not True
     reason = "unfinished" if code is None else "ok" if code == 0 else EXITS.get(code, "error")
     note = {"id": job, "at": int(time.time()), "reason": reason, "running": running, "resume_safe": safe,
@@ -489,7 +499,7 @@ def heal(apply=False, now=None):
     now = now or time.time()
     if not pilot().is_dir():
         return {"applied": apply, "stale": []}
-    with locked() as home:
+    with (locked() if apply else contextlib.nullcontext(pilot())) as home:
         stale = [p for d in (home, home / "memory", home / "checkpoints") for p in d.glob(".tmp-*")
                  if now - (mtime(p) or now) > 3600]
         for path in (home / "checkpoints").glob("*.json"):
