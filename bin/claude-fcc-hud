@@ -1722,8 +1722,9 @@ def server_rows():
         return
     for record in records:
         info = meta(record)
-        # One that nobody's window started is on every HUD: nothing runs unseen.
-        if info.get("session") not in (session, "") and not os.environ.get("FCC_HUD_ALL"):
+        # A window shows its own jobs only. One that no window started is in `fcc-worker top`; its state is still asked for here.
+        if info.get("session") != session and not os.environ.get("FCC_HUD_ALL"):
+            stale |= not info.get("session") and info.get("state") in ("queued", "running", "checking")
             continue
         state = info.get("state", "")
         since = int(info["since"]) if re.fullmatch(r"[0-9]{1,12}", info.get("since", "")) else int(now)
@@ -1790,7 +1791,7 @@ def test_rows():
             if "." not in record.name and now - record.stat().st_mtime < 90:
                 found.append((meta(record), True))
     for info, waiting in sorted(found, key=lambda f: number(f[0], "started")):
-        if info.get("owner") not in (session, "") and not os.environ.get("FCC_HUD_ALL"):
+        if info.get("owner") != session and not os.environ.get("FCC_HUD_ALL"):
             continue
         value = r"""(?:"[^"]*"|'[^']*'|\S+)"""
         act = re.sub(rf"(?i)([\w-]*(?:key|token|secret|passw|pwd)[\w-]*=|--[\w-]*(?:key|token|secret|passw|pwd)[\w-]*\s+){value}", r"\1…", info.get("cmd", ""))
@@ -1803,7 +1804,9 @@ def test_rows():
 
 
 def main_health():
-    """Local status only. Never count incidents as workers or shift their click targets."""
+    """Local status only, in `fcc-worker top`: it belongs to no window. Never count incidents as workers or shift their click targets."""
+    if not os.environ.get("FCC_HUD_ALL"):
+        return ""
     state = Path(os.getenv("XDG_STATE_HOME") or Path.home() / ".local/state")
     latest, message = 0, ""
     for path in (state / "gitguardex/main-health").glob("*.json"):

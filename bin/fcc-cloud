@@ -42,7 +42,7 @@ detached() { [[ -f $ROOT/$1/detach ]]; }
 active() {  # ID
   if detached "$1"; then [[ ! -s $ROOT/$1/state ]] && (( $(date +%s) <= $(get "$1" started) + $(get "$1" time) + 900 )); else alive "$1"; fi
 }
-# The window that started something, for the HUD. Without one (a timer, a plain terminal) it is empty: every HUD shows it then.
+# The window that started something, for the HUD. Without one (a timer, a plain terminal) it is empty: only `fcc-worker top` shows it then.
 owner() { local o=${FCC_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-${CODEX_THREAD_ID:-}}}; printf '%s' "${o//[[:cntrl:]]/}"; }
 shown() { printf '%s' "${1:0:300}" | LC_ALL=C tr -s '\000-\037\177' ' '; }  # COMMAND, as one line
 # A test without a place ends with 75 and its caller tries again: the HUD shows it as waiting meanwhile.

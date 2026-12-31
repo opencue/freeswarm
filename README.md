@@ -583,7 +583,8 @@ nothing. `echo hu > ~/.fcc/gallery/lang` sets its language. Needs ImageMagick.
 | 🔍 **Free code review** | `fcc-worker review -b origin/main`, ends with `VERDICT: CLEAN\|BLOCKED` |
 | 🧩 **Skills** | `$free-swarm` in Codex, *"free swarm: …"* in Claude Code |
 
-**`fcc-worker top`**: every worker of every session, live
+**`fcc-worker top`**: every worker of every session, live. Work that no window started (a timer, a plain terminal) and a
+blocked `main` are shown only here: the HUD of a window holds its own work
 
 <img src="assets/top-v2.svg" alt="fcc-worker top" width="820">
 

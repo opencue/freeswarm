@@ -66,7 +66,19 @@ fi
 [[ $(wc -l < "$tmp/launcher-calls") == 1 ]] || fail "launched more than one worker"
 printf '{"base":"%s","status":"AUTO_FIXING","kind":"docs","owner":"repair","updatedAt":%s}\n' "$wt_sha" "$(date +%s000)" > "$tmp/state/gitguardex/main-health/$wt_sha.json"
 hud=$(printf '{"session_id":"fixture"}' | "$bin/claude-fcc-hud")
-[[ $hud == *AUTO_FIXING*docs*repair* ]] || fail "missing shared incident in HUD"
+[[ $hud != *AUTO_FIXING* ]] || fail "a shared incident is on the HUD of a window"
+hud=$(printf '{"session_id":"*"}' | FCC_HUD_ALL=1 "$bin/claude-fcc-hud")
+[[ $hud == *AUTO_FIXING*docs*repair* ]] || fail "missing shared incident in the view of all sessions"
+# Work that no window started: in the view of all sessions, on the HUD of no window. Its own window still sees its work.
+jobs=$tmp/own; mkdir -p "$jobs/.server" "$jobs/.cloud/.waits"; touch "$jobs/.server/.asked"
+for who in "" mine; do
+  printf 'script=/x/fcc-cloud\nname=job%s\nsession=%s\nstate=running\nsince=%s\n' "$who" "$who" "$(date +%s)" > "$jobs/.server/job$who"
+  printf 'owner=%s\nstarted=%s\ncmd=check%s\n' "$who" "$(date +%s)" "$who" > "$jobs/.cloud/.waits/w$who"
+done
+own() { printf '{"session_id":"%s"}' "$1" | FCC_WORKER_DIR=$jobs FCC_LANG=en NO_COLOR=1 COLUMNS=160 "$bin/claude-fcc-hud"; }
+[[ -z $(own other) ]] || fail "an idle window shows work of nobody: $(own other)"
+hud=$(own mine); [[ $hud == *jobmine*checkmine* && $hud == *"1 Claude · 1 waiting"* ]] || fail "a window lost its own work, or has more: $hud"
+hud=$(FCC_HUD_ALL=1 own '*'); [[ $hud == *"2 Claude · 2 waiting"* ]] || fail "work of nobody is not in the view of all sessions: $hud"
 echo "ok: main-health stub"
 
 # A lost launch acknowledgement must not cause another attempt.
