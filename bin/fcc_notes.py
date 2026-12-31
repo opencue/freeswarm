@@ -67,7 +67,7 @@ def read_note(folder, *, verdict=False, expected=None):
     if verdict:
         return result if quality.verdict(result) != "blocked" else ""
     if (re.search(r"\b(?:blocked|needs[_ ]review)\b", result, re.I)
-            or re.search(r"\bREPAIR\b|(?i:\brepair\s*:)", result)):
+            or re.search(r"\bREPAIR\b|(?i:\brepair\s*(?::|required\b|needed\b))", result)):
         return ""
     return quality.clean_note(result)
 

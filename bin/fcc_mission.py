@@ -230,6 +230,9 @@ def main():
             raise ValueError("mission is not ready in this repository and session")
         ids = [item["id"] for item in state["jobs"].values()]
         branch = "swarm/"+ids[0].replace(".", "-")
+        if state["status"] == "ready" and subprocess.run(
+                ["git", "show-ref", "--verify", "--quiet", "refs/heads/"+branch]).returncode == 0:
+            raise ValueError("publication branch already exists: "+branch)
         def consumed():
             return (any((SNAPSHOTS/token/"gathered").exists() for token in ids) or
                     subprocess.run(["git", "show-ref", "--verify", "--quiet", "refs/heads/"+branch]).returncode != 1)
@@ -242,11 +245,14 @@ def main():
         save(folder, state)
         log = folder/"publication.log"
         try:
-            with log.open("w") as out:
+            with log.open("a") as out:
+                start = out.tell()
                 result = subprocess.run([BIN/"fcc-worker", "gather", "--codex", *ids],
                                         env={**os.environ, "FCC_PUBLISH_MISSION": args.id, "FCC_MISSION_BASE": state["base"]},
                                         stdout=out, stderr=subprocess.STDOUT, pass_fds=(lock.fileno(),))
-            report = log.read_text(errors="replace")
+            with log.open("rb") as stream:
+                stream.seek(start)
+                report = stream.read().decode(errors="replace")
             print(report, end="")
         except BaseException:
             state["status"] = "recovery" if consumed() else "ready"

@@ -185,7 +185,15 @@ if (( codex )); then
 else
   def=$(git ls-remote --symref origin HEAD | sed -n 's#^ref: refs/heads/\(.*\)\tHEAD$#\1#p')
 fi
-[[ -n $def ]] && git fetch -q --no-tags --recurse-submodules=no origin "refs/heads/$def" 9>&- && base=$(git rev-parse FETCH_HEAD) || die "the default branch of origin could not be fetched" 1
+if (( codex )); then
+  # FETCH_HEAD belongs to the checkout, not to this publication.
+  advertised=$(git ls-remote --refs --exit-code origin "refs/heads/$def") || die "cannot resolve origin/$def"
+  base=${advertised%%$'\t'*}
+  [[ $base =~ ^[a-f0-9]{40}([a-f0-9]{24})?$ && $advertised == "$base"$'\t'"refs/heads/$def" ]] || die "unexpected origin ref"
+  git fetch -q --no-tags --no-write-fetch-head --recurse-submodules=no origin "$base" 9>&- || die "cannot fetch origin/$def" 1
+else
+  [[ -n $def ]] && git fetch -q --no-tags --recurse-submodules=no origin "refs/heads/$def" 9>&- && base=$(git rev-parse FETCH_HEAD) || die "the default branch of origin could not be fetched" 1
+fi
 
 # Objects that only origin has cannot be fetched from the temporary repository.
 ! git config --get-regexp '^remote\..*\.promisor$' > /dev/null || die "this is a partial clone (--filter): run it in a full clone"
