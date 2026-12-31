@@ -610,6 +610,8 @@ drop_start() {  # ID; 1: the branch is still on GitHub, or nobody could say
     { left=$(timeout 30 git ls-remote "$url" "refs/heads/$name" 2>/dev/null) && [[ -z $left ]]; }
 }
 
+cmd__drop_start() { known "$1"; drop_start "$1"; }   # for fcc-tidy: a job that is over needs it no more, and a fix makes it anew
+
 # Start the session of a job that has a place. `claude --cloud` wants a terminal: script gives it one. The brief goes
 # through a file, not through the command line of a shell.
 # 75 from the claude program: this computer has no memory for one more just now. The job goes back into the line.
@@ -1733,7 +1735,7 @@ forget() {  # ID: what a job left on this computer
   rm -rf -- "${ROOT:?}/$1"
 }
 
-cmd_clean() {
+cmd_clean() {  # ID [COMMIT|none]
   known "$1"
   local store ref=refs/fcc-cloud/$1 sha left job d id
   if [[ $(get "$1" kind) == host && ${FCC_CLOUD_OWN:-} != "$1" ]]; then
@@ -1747,6 +1749,8 @@ cmd_clean() {
   # The clone it was started from is gone: an empty one is enough to delete the branch.
   [[ -d $store ]] || { store=$ROOT/$1/store; git init -q --bare "$store" && sed -i "s|^store=.*|store=$store|" "$ROOT/$1/job"; }
   pull "$1" || die "$1 stays: GitHub did not answer, so its branch could not be deleted" 96
+  # fcc-tidy names the commit it has judged, or none: only that may go.
+  [[ -z ${2:-} || $(git --git-dir="$store" rev-parse -q --verify "$ref" || echo none) == "$2" ]] || die "$1 stays: its branch has changed meanwhile" 1
   job=$(get "$1" job)
   if sha=$(git --git-dir="$store" rev-parse -q --verify "$ref" 2>/dev/null) &&
      # The branch of a test grew from the commit it noted before it sent it. Any other of that name belongs to another computer.
@@ -1762,7 +1766,7 @@ cmd_clean() {
 }
 
 case ${1:-} in
-  swarm|test|max|result|blocked|fetch|fix|msg|stop|clean|usage|_pump|_state|_own|_source) c=$1; shift; "cmd_$c" "$@" ;;
+  swarm|test|max|result|blocked|fetch|fix|msg|stop|clean|usage|_pump|_state|_own|_source|_drop_start) c=$1; shift; "cmd_$c" "$@" ;;
   check) cmd_check ;;
   doctor) cmd_doctor ;;
   status) cmd_status ;;
