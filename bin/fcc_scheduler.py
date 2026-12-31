@@ -36,6 +36,10 @@ class Refused(Exception):
     pass
 
 
+class ProbeTimeout(Refused):
+    pass
+
+
 def base():
     return Path(os.path.abspath(os.environ.get("FCC_HOME") or Path.home()/".fcc"))
 
@@ -205,7 +209,11 @@ def snapshot():
 
 def git(folder, *args):
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    result = subprocess.run(["git", "-C", folder, *args], capture_output=True, text=True, env=env)
+    try:
+        result = subprocess.run(["git", "-C", folder, *args], capture_output=True, text=True,
+                                env=env, stdin=subprocess.DEVNULL, timeout=2)
+    except subprocess.TimeoutExpired:
+        raise ProbeTimeout("repository check timed out") from None
     if result.returncode:
         raise Refused("the task directory needs a git repository with a commit")
     return result.stdout.strip()
@@ -407,14 +415,16 @@ def host():
     try:
         load1 = float(read_file(os.environ.get("FCC_PROC_LOADAVG") or "/proc/loadavg").split()[0])
     except (OSError, ValueError, IndexError, Refused):
-        load1 = 0.0
-    return free, load1 if math.isfinite(load1) else 0.0
+        load1 = -1
+    return free, load1 if math.isfinite(load1) and load1 >= 0 else None
 
 
 def gate(free, load1):
     """Why no local job may start now, or ''. The workers' own gates still apply afterwards."""
     cpus = number("FCC_NPROC", os.cpu_count() or 1) or 1
     limit = number("FCC_MAX_LOAD_PER_CPU", 2.5)
+    if limit and load1 is None:
+        return "load unknown"
     if limit and load1 / cpus > limit:
         return "load"
     if free is None:
@@ -446,6 +456,8 @@ def stale(job):
                 git(job["dir"], "rev-parse", "--show-toplevel") != job["repo"] or
                 git(job["dir"], "rev-parse", "HEAD") != job["head"]):
             return "repository revision changed"
+    except ProbeTimeout:
+        return "repository check timed out"
     except (Refused, OSError):
         return "reviewed input unavailable"
     return ""
@@ -485,11 +497,15 @@ def plan(state, now, free, load1):
                 -(0.5 if score is None else score), job["created"], int(job["id"]))
 
     chosen, why, needs = [], {}, {}
+    timed_out = set()
     while waiting:
         job = min(waiting, key=order)
         waiting.remove(job)
         ident, engine = job["id"], job["engine"]
-        reason = "paused" if state["paused"] else stale(job)
+        reason = "paused" if state["paused"] else (
+            "repository check timed out" if job["dir"] in timed_out else stale(job))
+        if reason == "repository check timed out":
+            timed_out.add(job["dir"])
         need = need_mb(job["kind"], observed) if engine == "free" and not reason else 0
         if not reason and slots[engine] <= 0:
             reason = "mode " + mode if not MODES[mode][engine == "cloud"] else "slots full"
@@ -605,6 +621,9 @@ def execute(ident, token):
         env["FCC_SESSION_ID"] = job["session"]
         launcher = os.environ.get("FCC_PILOT_LAUNCHER") or str(HERE/"codex-free-swarm")
         reason = stale(job)
+        if reason == "repository check timed out":
+            job.update(state="queued", token="", pid=0, born="", started=0, need=0)
+            return 75
         if reason:
             job["state"] = "ambiguous" if reason == "prior launch uncertain" else "stale"
             if job["state"] == "stale":

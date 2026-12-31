@@ -78,8 +78,11 @@ def read(path, limit=1 << 22, tail=False):
 
 
 def load(path):
+    raw = read(path)
+    if raw is None and os.path.lexists(path):
+        raise ValueError("unreadable insights file")
     try:
-        data = json.loads(read(path) or b"")
+        data = json.loads(raw or b"")
     except (ValueError, RecursionError):
         return {}
     return data if isinstance(data, dict) else {}
@@ -146,7 +149,10 @@ def repo_state(folder):
     common = os.fsdecode(git(top, "rev-parse", "--git-common-dir").rstrip(b"\n"))
     head = git(top, "rev-parse", "--verify", "HEAD").decode().strip()
     seen = hashlib.sha256(head.encode())
-    seen.update(git(top, "ls-files", "--stage", "-z"))
+    index = git(top, "ls-files", "--stage", "-z")
+    if any(entry.startswith(b"160000 ") for entry in index.split(b"\0")):
+        raise ValueError("exact shared notes require a checkout without submodules")
+    seen.update(index)
     # Do not ask Git to compare working tree bytes: that can invoke repository clean filters.
     for name in git(top, "ls-files", "--cached", "--others", "--exclude-standard", "-z").split(b"\0"):
         if name:
