@@ -167,7 +167,8 @@ with tempfile.TemporaryDirectory() as tmp:
     git("replace", git("rev-parse", "HEAD"), first)
     git("config", "core.fsmonitor", f"touch {base}/ran; false")
     os.environ["GIT_DIR"] = str(base / "clone/.git")
-    assert run("src/a.py", "deep/c.py")["files"][0]["blob"] == blob
+    result = run("src/a.py", "deep/c.py")
+    assert result["files"][0]["blob"] == blob and not result["rejected"]
     del os.environ["GIT_DIR"]
     assert not (base / "ran").exists()
     git("config", "--unset", "core.fsmonitor")
