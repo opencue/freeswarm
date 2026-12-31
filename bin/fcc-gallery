@@ -384,8 +384,8 @@ def put(root, data, meta, again=False):
         return "known"
     if not make_room(root, len(data)):
         leave_out(root, sha)
-        say(L("a tár megtelt csupa meg nem nézett képpel: nyisd meg a képoldalt",
-              "the store is full of unseen pictures: open the picture page"))
+        say(L("a tár megtelt csupa meg nem nézett képpel: `fcc-worker pictures serve`, ott jelöld látottnak",
+              "the store is full of unseen pictures: run `fcc-worker pictures serve` and mark them as seen there"))
         return "full"
     total = stored_bytes(root)
     if meta.get("label") is None and same:
