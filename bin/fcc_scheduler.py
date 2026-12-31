@@ -55,21 +55,27 @@ def private(path):
     return path
 
 
-def read_file(path, *, tail=False):
+def read_file(path):
     """Bytes of a small regular file; no symlinks, devices or pipes."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, "rb") as source:
             if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
                 raise Refused("not a regular file")
-            if tail:
-                source.seek(max(0, os.fstat(source.fileno()).st_size - LIMIT))
             data = source.read(LIMIT + 1) or b""
     except OSError as error:
         raise Refused("cannot read file: " + (error.strerror or "error")) from None
     if len(data) > LIMIT:
         raise Refused("file too large")
     return data
+
+
+def sync_dir(folder):
+    fd = os.open(folder, os.O_DIRECTORY | os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def write_private(path, data):
@@ -80,6 +86,7 @@ def write_private(path, data):
             out.flush()
             os.fsync(out.fileno())
         os.replace(name, path)
+        sync_dir(path.parent)
     finally:
         Path(name).unlink(missing_ok=True)
 
@@ -113,6 +120,16 @@ def load():
             if job["state"] == "queued" and os.path.lexists(path.parent/"jobs"/job["id"]/"attempted"):
                 job["state"] = "ambiguous"
         state.update(saved)
+    # A rollback can also omit entire jobs. Do not issue a new ID for work
+    # whose launch is no longer represented in the queue.
+    jobs = path.parent/"jobs"
+    if jobs.is_symlink():
+        raise Refused("unsafe jobs directory")
+    if jobs.is_dir():
+        known = {job["id"] for job in state["jobs"]}
+        for folder in jobs.iterdir():
+            if folder.name.isdecimal() and folder.name not in known and os.path.lexists(folder/"attempted"):
+                raise Refused("queue missing launch evidence; recover state before submitting")
     return state
 
 
@@ -140,7 +157,7 @@ def store(state):
         if folder.is_symlink() or folder.parent.is_symlink():
             continue
         with contextlib.suppress(OSError):
-            for name in ("brief", "manifest", "log", "attempted"):
+            for name in ("attempted", "brief", "manifest", "log", "receipt"):
                 (folder/name).unlink(missing_ok=True)
             folder.rmdir()
 
@@ -244,6 +261,7 @@ def submit(manifest, cloud=False, priority=0, label="task"):
             folder = root/ident
             try:
                 folder.mkdir(mode=0o700, exist_ok=False)
+                sync_dir(root)
                 break
             except FileExistsError:
                 continue  # Preserve incomplete submissions without reusing their IDs.
@@ -474,6 +492,33 @@ def dispatch():
     return children, why
 
 
+WORKER_ID = rb"\d{4}-\d{6}-[a-z0-9][a-z0-9-]{0,30}-[0-9a-f]{4}"
+
+
+def capture_receipt(folder):
+    """Scan once in bounded chunks after launcher exit; never pick between conflicting IDs."""
+    manifest = read_file(folder/"manifest").split(b"\n")
+    row = next(line for line in manifest if line.strip() and not line.lstrip().startswith(b"#"))
+    engine, name = (re.escape(part.strip()) for part in row.split(b"|", 2)[:2])
+    pattern = re.compile(engine + rb"[ \t]+" + name + rb"[ \t]+(" + WORKER_ID + rb")[ \t]*")
+    found = None
+    fd = os.open(folder/"log", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return
+        start = True
+        while chunk := stream.readline(4096):
+            match = pattern.fullmatch(chunk.rstrip(b"\r\n")) if start else None
+            start = chunk.endswith(b"\n")
+            if match:
+                if found is not None and found != match[1]:
+                    return
+                found = match[1]
+    if found:
+        write_private(folder/"receipt", found)
+    return found
+
+
 def execute(ident, token):
     """Supervisor of one claim; it records the outcome even when the scheduler is gone."""
     def mine(state):
@@ -501,17 +546,20 @@ def execute(ident, token):
         try:
             # Independent of the mutable queue: restoring an old state must not replay a launch.
             (folder/"attempted").touch(mode=0o600, exist_ok=False)
+            sync_dir(folder)
             code = subprocess.run([launcher, "--cloud" if job["engine"] == "cloud" else "--lean",
                                    str(folder/"manifest")], cwd=job["dir"], env=env).returncode
         except FileExistsError:
             outcome = "ambiguous"
         except OSError:
             outcome = "failed"  # The launcher itself did not start.
+    if code is not None and job["engine"] == "cloud":
+        if not capture_receipt(folder) and code == 0:
+            code = 96  # Submission may have succeeded but there is no unique worker ID.
     if code == 0:
         outcome = "launched" if job["engine"] == "cloud" else "done"
     elif code is not None:
-        # 2 is a refusal before any start. A cloud start that failed otherwise may run there.
-        unsure = code < 0 or code >= 128 or (job["engine"] == "cloud" and code != 2)
+        unsure = code < 0 or code >= 128 or job["engine"] == "cloud"
         outcome = "ambiguous" if unsure else "failed"
     with locked() as state:
         current = mine(state)
@@ -613,11 +661,10 @@ def main(argv=None):
             job = next((j for j in load()["jobs"] if j["id"] == args.id and j["engine"] == "cloud"), None)
             if not job:
                 raise Refused("unknown cloud submission")
-            log = read_file(base()/"pilot"/"jobs"/job["id"]/"log", tail=True)
-            ids = re.findall(rb"(?m)^cloud(?::[a-z]+)?\s+\S+\s+(\d{4}-\d{6}-[\w.-]+)[ \t]*$", log)
-            if len(ids) != 1:
+            path = base()/"pilot"/"jobs"/job["id"]/"receipt"
+            if not path.is_file() or not re.fullmatch(WORKER_ID, receipt := read_file(path)):
                 raise Refused("no unique receipt yet; check fcc-worker status before retrying")
-            print(ids[0].decode("ascii"))
+            print(receipt.decode("ascii"))
         elif args.command == "preview":
             preview()
         elif args.command == "run":

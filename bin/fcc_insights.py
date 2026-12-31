@@ -129,6 +129,7 @@ def file_hash(path):
             return "absent"
         total = hashlib.sha256()
         with path.open("rb") as stream:
+            total.update(str(os.fstat(stream.fileno()).st_mode & 0o111).encode())
             for chunk in iter(lambda: stream.read(65536), b""):
                 total.update(chunk)
         return total.hexdigest()

@@ -190,7 +190,8 @@ class Scheduler(unittest.TestCase):
     def test_lost_queue_and_ambiguous_receipt(self):
         manifest = self.manifest(kind="cloud")
         self.cli("submit", manifest, "--cloud")
-        self.drain(DOUBLE="yes")
+        self.drain(code=1, DOUBLE="yes")
+        self.assertEqual(self.states("ambiguous"), ["1"])
         self.cli("receipt", "1", code=2)
         path = self.tmp/"fcc/pilot/state.json"
         saved = path.read_text()
