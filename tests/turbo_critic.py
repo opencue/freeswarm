@@ -108,6 +108,33 @@ class Critic(TestCase):
             result = self.run_critic()
             self.assertEqual((result["verdict"], self.kinds(result)), ("unknown", ["untrusted_picture"]))
 
+    def test_bad_scanlines_are_unknown(self):
+        def build(raw, depth=8, colour=0, interlace=0, tail=b""):
+            def chunk(kind, data):
+                return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+            header = struct.pack(">IIBBBBB", 390, 4, depth, colour, 0, 0, interlace)
+            return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+                    + chunk(b"IDAT", zlib.compress(raw) + tail) + chunk(b"IEND", b""))
+
+        rows = (b"\0" + bytes(390)) * 4
+        for name, data in (("short", build(rows[:-1])), ("long", build(rows + b"\0")),
+                           ("filter", build(rows[:391] + b"\5" + rows[392:])), ("trailing", build(rows, tail=b"x")),
+                           ("depth", build(rows, depth=3)), ("colour", build(rows, colour=5)),
+                           ("no palette", build(rows, colour=3)), ("interlace", build(rows, interlace=2))):
+            with self.subTest(name):
+                self.picture("after").write_bytes(data)
+                result = self.run_critic()
+                self.assertEqual((result["verdict"], self.kinds(result)), ("unknown", ["untrusted_picture"]))
+        # Adam7: the passes of 390x4 are (width, rows) below, each row with its filter byte.
+        passes = ((49, 1), (49, 1), (97, 1), (195, 1), (195, 2), (390, 2))
+        for data in (build(b"".join((b"\4" + bytes(w)) * n for w, n in passes), interlace=1),
+                     build((b"\0" + bytes(49)) * 4, depth=1)):
+            self.picture("after").write_bytes(data)
+            self.assertEqual(self.run_critic()["verdict"], "pass")
+        with patch("fcc_turbo_critic.MAX_RAW", len(rows) - 1):
+            self.picture("after").write_bytes(png(390))
+            self.assertEqual(self.run_critic()["verdict"], "unknown")
+
     def test_picture_without_measurement_is_unknown(self):
         (self.shots / "home-dark-after-390.png").write_bytes(png(390))
         self.assertEqual(self.kinds(self.run_critic()), ["unmeasured_picture"])
@@ -123,7 +150,10 @@ class Critic(TestCase):
         self.picture("after").write_bytes(png(390, shade=255))
         self.assertEqual(self.run_critic(diff=True)["diffs"][0]["changedPixels"], 390 * 4)
         self.picture("after").write_bytes(png(390, 8))
-        self.assertNotIn("changedPixels", self.run_critic(diff=True)["diffs"][0])
+        result = self.run_critic(diff=True)
+        self.assertNotIn("changedPixels", result["diffs"][0])
+        self.assertEqual((result["verdict"], self.kinds(result)), ("unknown", ["diff_dimensions"]))
+        self.assertEqual(self.run_critic()["verdict"], "pass")
 
     def test_cli(self):
         cli = [sys.executable, str(BIN / "fcc_turbo_critic.py")]

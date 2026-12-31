@@ -26,7 +26,9 @@ printf '{"pages":[%s]}' "$(page home 390 light after true 0)" > "$tmp/bool.json"
 printf '[1]' > "$tmp/list.json"; printf 'nope' > "$tmp/broken.json"; ln -s "$tmp/good.json" "$tmp/link.json"
 { cat "$tmp/good.json"; head -c 300000 /dev/zero | tr '\0' ' '; } > "$tmp/big.json"
 python3 -I -c 'print("[" * 100000)' > "$tmp/deep.json"
-for bad in negative text bool list broken link big deep missing; do
+printf '{"pages":[%s,%s]}' "$(page home 390 light after 3 0)" "$(page home 390 light after 0 0)" > "$tmp/twice.json"
+printf '{"pages":[%s]}' "$(page home 390 light after '3,"overflowPx":0' 0)" > "$tmp/twokeys.json"
+for bad in negative text bool list broken link big deep missing twice twokeys; do
   code=0; "$gallery" add --manifest "$tmp/$bad.json" "$tmp/home-light-after-390.png" 2> "$tmp/err" || code=$?
   [ "$code" = 2 ] && ! grep -q Traceback "$tmp/err" || fail "$bad report: exit $code $(cat "$tmp/err")"
 done
@@ -93,4 +95,50 @@ sys.dont_write_bytecode = True
 l = m.SourceFileLoader("g", sys.argv[1]); g = u.module_from_spec(u.spec_from_loader("g", l)); l.exec_module(g); print(g.SCRIPT)' "$gallery" > "$tmp/app.js"
   node --check "$tmp/app.js" || fail "the script of the page"
   echo "ok: script syntax"
+  cat > "$tmp/sift.js" <<'JS'
+// sift() against a small stand-in for the page: one new job (light) and one seen job (dark).
+const src = require('fs').readFileSync(process.argv[2], 'utf8');
+const assert = require('assert');
+const sift = src.slice(src.indexOf('function sift()'), src.indexOf('/* After every new list'));
+function el(cls, data = {}, kids = [], attrs = {}) {
+  const e = {cls: new Set(cls.split(' ')), dataset: data, kids, ...attrs, getAttribute: n => attrs[n],
+    classList: {contains: c => e.cls.has(c), toggle: (c, on) => on ? e.cls.add(c) : e.cls.delete(c)}};
+  for (const k of kids) k.parentElement = e;
+  return e;
+}
+const all = e => e.kids.flatMap(k => [k, ...all(k)]);
+const match = (e, s) => ({'.task': () => e.cls.has('task'), '.task.new': () => e.cls.has('task') && e.cls.has('new'),
+  '.shot': () => e.cls.has('shot'), '.shot:not(.off)': () => e.cls.has('shot') && !e.cls.has('off'),
+  '.hero,.rest,.pairs': () => e.cls.has('hero'), 'h3.then': () => false, '.broken': () => e.cls.has('broken'),
+  'a': () => e.cls.has('a'), 'li:not(.off)': () => e.cls.has('li') && !e.cls.has('off')}[s]());
+const shot = (id, theme, fail) => el('shot', {theme, view: 'phone', fail, diff: ''}, [], {id});
+const link = id => el('li', {}, [el('a', {}, [], {href: '#' + id})]);
+const links = [link('s-1'), link('s-2')], broken = el('broken', {}, links);
+const fresh = el('task new', {job: 'A'}, [broken, el('hero', {}, [shot('s-1', 'light', '1'), shot('s-2', 'dark', '')])]);
+const seen = el('task seen', {job: 'B'}, [el('hero', {}, [shot('s-3', 'dark', '1')])]);
+const list = el('list', {}, [fresh, seen]);
+const option = {value: ''}, select = name => ({dataset: {pick: name}, options: [option], parentElement: {},
+  replaceChildren(...o) { this.offered = o.map(x => x.value); }});
+const picks = ['job', 'view', 'theme', 'show'].map(select);
+const $$ = (s, root) => s === '[data-pick]' ? picks : all(root).filter(e => match(e, s));
+const $ = (s, root) => s === '[data-pick="job"]' ? picks[0] : $$(s, root)[0];
+const document = {getElementById: id => all(list).find(e => e.id === id)};
+const Option = function (t, v) { this.value = v; };
+const picked = {job: '', view: '', theme: '', show: ''};
+const run = new Function('$', '$$', 'list', 'picked', 'document', 'Option', 'filter', sift + 'sift();');
+const go = filter => run($, $$, list, picked, document, Option, filter);
+go('new');
+assert.deepStrictEqual(picks[0].offered, ['', 'A'], 'a seen job is offered under New');
+picked.theme = 'light'; go('new');
+assert.deepStrictEqual(links.map(l => l.cls.has('off')), [false, true], 'a link to a hidden picture');
+assert(!broken.cls.has('off'));
+picked.theme = 'dark'; picked.show = 'fails'; go('new');
+assert(broken.cls.has('off') && fresh.cls.has('off'), 'only a hidden job matched');
+picked.theme = picked.show = ''; go('new');
+assert(!broken.cls.has('off') && links.every(l => !l.cls.has('off')), 'links come back');
+go('all');
+assert.deepStrictEqual(picks[0].offered, ['', 'A', 'B']);
+JS
+  node "$tmp/sift.js" "$tmp/app.js" || fail "the filters of the page"
+  echo "ok: filters and failure links"
 fi

@@ -26,6 +26,10 @@ MAX_REPORT = 256 * 1024
 MAX_PAGES = 12 * 8 * 2  # visual: states × widths × themes per phase
 MAX_PNG = 8 * 1024 * 1024
 MAX_PIXELS = 20_000_000
+MAX_RAW = 96 * 1024 * 1024  # inflated scanlines: MAX_PIXELS of 8-bit RGBA fit
+# PNG colour type: (samples a pixel, allowed bit depths); Adam7 pass: (x0, y0, dx, dy)
+COLOURS = {0: (1, (1, 2, 4, 8, 16)), 2: (3, (8, 16)), 3: (1, (1, 2, 4, 8)), 4: (2, (8, 16)), 6: (4, (8, 16))}
+ADAM7 = ((0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2))
 MAX_FILES = 1000
 DIFF_SECONDS, DIFF_TOTAL_SECONDS = 20, 60
 NAME = r"[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?"
@@ -52,11 +56,46 @@ def read_bounded(path, limit):
     return data
 
 
+def scanlines(header):
+    """[(bytes a row with its filter byte, rows)] of the IHDR data; raise ValueError if it is not allowed."""
+    width, height, depth, colour, compression, method, interlace = struct.unpack(">IIBBBBB", header)
+    if not (width and height) or width * height > MAX_PIXELS:
+        raise ValueError("picture dimensions out of bounds")
+    samples, depths = COLOURS.get(colour, (0, ()))
+    if depth not in depths or compression or method or interlace > 1:
+        raise ValueError("unsupported PNG header")
+    passes = []
+    for x, y, dx, dy in ADAM7 if interlace else ((0, 0, 1, 1),):
+        columns, rows = (width - x + dx - 1) // dx, (height - y + dy - 1) // dy
+        if columns and rows:
+            passes.append(((columns * samples * depth + 7) // 8 + 1, rows))
+    if sum(row * rows for row, rows in passes) > MAX_RAW:
+        raise ValueError("picture too large to verify")
+    return passes
+
+
+def check_pixels(compressed, passes):
+    """Inflate exactly the expected scanlines and check every filter byte."""
+    expected = sum(row * rows for row, rows in passes)
+    inflate = zlib.decompressobj()
+    try:  # never more than one byte past what the header promises
+        raw = inflate.decompress(compressed, expected + 1)
+    except zlib.error:
+        raise ValueError("damaged PNG") from None
+    if not inflate.eof or inflate.unused_data or len(raw) != expected:
+        raise ValueError("damaged PNG")
+    start = 0
+    for row, rows in passes:
+        if max(raw[start:start + row * rows:row]) > 4:
+            raise ValueError("damaged PNG")
+        start += row * rows
+
+
 def png_size(data):
     """Return (width, height) of a complete PNG; raise ValueError otherwise."""
     if data[:8] != b"\x89PNG\r\n\x1a\n":
         raise ValueError("not a PNG")
-    offset, size, pixels = 8, None, []
+    offset, size, pixels, previous, palette = 8, None, [], None, False
     while offset + 12 <= len(data):
         length, kind = struct.unpack_from(">I4s", data, offset)
         end = offset + 12 + length
@@ -65,23 +104,22 @@ def png_size(data):
         if size is None:
             if kind != b"IHDR" or length != 13:
                 break
-            size = struct.unpack_from(">II", data, offset + 8)
-            if not all(size) or size[0] * size[1] > MAX_PIXELS:
-                raise ValueError("picture dimensions out of bounds")
+            header = data[offset + 8:end - 4]
+            passes, size = scanlines(header), struct.unpack_from(">II", header)
+        elif kind == b"IHDR" or (kind == b"IDAT" and pixels and previous != b"IDAT"):
+            break
+        elif kind == b"PLTE":
+            palette = not pixels and 0 < length <= 768 and length % 3 == 0
         elif kind == b"IDAT":
+            if header[9] == 3 and not palette:
+                break
             pixels.append(data[offset + 8:end - 4])
         elif kind == b"IEND":
             if end != len(data):
                 break
-            inflate = zlib.decompressobj()
-            try:  # at most 8 bytes a pixel plus one filter byte a row (and interlace rows)
-                inflate.decompress(b"".join(pixels), size[0] * size[1] * 8 + size[1] * 2 + 64)
-            except zlib.error:
-                break
-            if not inflate.eof:
-                break
+            check_pixels(b"".join(pixels), passes)
             return size
-        offset = end
+        offset, previous = end, kind
     raise ValueError("damaged PNG")
 
 
@@ -218,6 +256,9 @@ def critique(report, shots, round_number=1, diff=False, before=None):
                         raise ValueError("no time left")
                     result["changedPixels"] = pixel_diff(old, new, new_size[0] * new_size[1],
                                                          min(left, DIFF_SECONDS))
+                else:
+                    add("unknown", "diff_dimensions",
+                        "Capture before and after at the same size, or run without --diff.", key)
                 diffs.append(result)
             except (OSError, ValueError, IndexError, subprocess.SubprocessError):
                 add("unknown", "diff_unavailable",
