@@ -37,6 +37,10 @@ def read(name, limit=None):
         return data
 
 
+def reply(code, output, notes):
+    return bytes([code]) + len(output).to_bytes(8, 'big') + output + notes
+
+
 def validate(data):
     secs, _, command = data.partition(b'\n')
     if (len(data) > LIMIT or not re.fullmatch(rb'[1-9][0-9]{0,5}', secs)
@@ -78,7 +82,9 @@ def request(args):
             time.sleep(.1)
             continue
         if answer:
-            sys.stdout.buffer.write(answer[1:])
+            size = 9 + int.from_bytes(answer[1:9], 'big')
+            sys.stdout.buffer.write(answer[9:size])
+            sys.stderr.buffer.write(answer[size:])
             return answer[0]
         break
     try:
@@ -106,14 +112,23 @@ def snapshot(index):
     head = git('rev-parse', '--verify', 'HEAD')
     # A push takes along every commit GitHub does not have, so the snapshot stands on the newest one it has. GitHub is
     # asked: refs/remotes may name a branch that is gone.
-    there = {line.split(b'\t')[0] for line in git('ls-remote', '--heads', 'origin').split(b'\n') if line}
-    here = subprocess.run(['git', 'cat-file', '--batch-check=%(objectname) %(objecttype)'], input=b'\n'.join(there) + b'\n',
-                          stdout=subprocess.PIPE, timeout=60, check=True).stdout.splitlines()
-    there = [line.split()[0] for line in here if line.endswith(b' commit')]
+    tips = {line.split(b'\t')[0] for line in git('ls-remote', '--heads', 'origin').split(b'\n')
+            if line and b'\trefs/heads/fcc-cloud/' not in line}
+
+    def beyond():
+        here = subprocess.run(['git', 'cat-file', '--batch-check=%(objectname) %(objecttype)'], input=b'\n'.join(tips) + b'\n',
+                              stdout=subprocess.PIPE, timeout=60, check=True).stdout.splitlines()
+        there = [line.split()[0] for line in here if line.endswith(b' commit')]
+        return git('rev-list', '--boundary', head, '--not', *there).split(b'\n'), tips.difference(there)
+
+    commits, missing = beyond()
+    if commits != [b''] and missing:   # others have pushed since the last fetch; only objects are fetched, no ref moves
+        subprocess.run(['git', 'fetch', '-q', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules', '--no-auto-gc',
+                        '--refmap=', 'origin', *missing], timeout=300, check=True)
+        commits, _ = beyond()
     parent = head
-    if git('rev-list', '-n', '1', head, '--not', *there):
-        known = [line[1:] for line in git('rev-list', '--boundary', head, '--not', *there).split(b'\n')
-                 if line.startswith(b'-')]
+    if any(line and not line.startswith(b'-') for line in commits):
+        known = [line[1:] for line in commits if line.startswith(b'-')]
         if not known:
             raise ValueError('push first: GitHub has no commit of this branch')
         parent = known[0]
@@ -123,20 +138,15 @@ def snapshot(index):
     for key in keys:
         if re.fullmatch(rb'filter\..+\.(clean|process|required)', key, re.S):
             disable.extend(['-c', key + (b'=false' if key.endswith(b'.required') else b'=')])
-    # Outside the worker's folder everything stays as GitHub has it.
+    # Outside the worker's folder everything stays as GitHub has it. Inside, git tracks what it tracks in the worktree.
     git(*disable, 'read-tree', parent)
+    real = subprocess.check_output(['git', 'ls-files', '-s', '-z', '--full-name', '--', '.'], timeout=60)
+    gone = [b'0 ' + b'0' * len(head) + b'\t' + path for path in git('ls-files', '-z', '--full-name', '--', '.').split(b'\0') if path]
+    subprocess.run(['git', 'update-index', '-z', '--index-info'], input=b''.join(line + b'\0' for line in gone) + real,
+                   env=env, timeout=60, check=True)
     # git add asks each submodule for its state, which runs filters from that submodule's own config: the worker can write it.
-    links = [entry.split(b'\t', 1)[1] for entry in git('ls-tree', '-r', '-z', '--full-tree', parent).split(b'\0')
-             if entry.startswith(b'160000 ')]
+    links = [entry.split(b'\t', 1)[1] for entry in real.split(b'\0') if entry.startswith(b'160000 ')]
     git(*disable, 'add', '-A', '--', '.', *(b':(exclude,top,literal)' + path for path in links))
-    # Files git tracks here although an ignore rule names them.
-    real = subprocess.check_output(['git', 'ls-files', '-s', '-z', '--', '.'], timeout=60).split(b'\0')
-    have = set(git('ls-files', '-z', '--', '.').split(b'\0'))
-    forced = [path for mode, _, path in (entry.partition(b'\t') for entry in real if entry)
-              if path not in have and not mode.startswith(b'160000') and os.path.lexists(path) and not os.path.isdir(path)]
-    if forced:
-        subprocess.run(['git', '--literal-pathspecs', *disable, 'add', '-f', '--pathspec-from-file=-', '--pathspec-file-nul'],
-                       input=b'\0'.join(forced), env=env, timeout=60, check=True)
     tree = git('write-tree')
     # Inspect the frozen tree, including new files staged in the real index.
     added = git('diff-tree', '-r', '-z', '--no-renames', '--name-only', '--diff-filter=A', parent, tree)
@@ -171,13 +181,13 @@ def cloud(secs, command):
         if ended():
             raise ValueError('attempt ended')
         args = ['bash', os.environ['FCC_BIN_DIR'] + '/fcc-cloud', 'test', '-s', sha, '-t', secs, command]
-        with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               start_new_session=True) as proc:
             deadline = time.monotonic() + int(secs) + 480
             while not ended() and time.monotonic() < deadline:
                 try:
-                    output, _ = proc.communicate(timeout=.25)
-                    return bytes([proc.returncode if proc.returncode >= 0 else 96]) + output
+                    output, notes = proc.communicate(timeout=.25)
+                    return reply(proc.returncode if proc.returncode >= 0 else 96, output, notes)
                 except subprocess.TimeoutExpired:
                     pass
             # fcc-cloud traps TERM and schedules cleanup of its own test job.
@@ -229,7 +239,7 @@ def serve():
                 busy.touch()
                 answer = cloud(secs, command)
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
-                answer = bytes([96]) + os.fsencode(f'fcc-worker test: {exc}\n')
+                answer = reply(96, b'', os.fsencode(f'fcc-worker test: {exc}\n'))
             finally:
                 if busy.exists():
                     busy.touch()

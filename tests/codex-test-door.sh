@@ -20,6 +20,7 @@ git init -q "$tmp/main"
 cd "$tmp/main"
 git remote add origin "$tmp/origin"
 echo original > tracked
+echo public > .env
 echo ignored > .gitignore
 git add .
 git update-index --add --cacheinfo 160000,1111111111111111111111111111111111111111,mod
@@ -32,8 +33,12 @@ echo private > unpushed-secret
 git add unpushed-secret
 git -c user.name=test -c user.email=t@t commit -qm 'not on GitHub'
 git rm -q unpushed-secret
+git update-index --cacheinfo 160000,2222222222222222222222222222222222222222,mod
 git -c user.name=test -c user.email=t@t commit -qm 'still not on GitHub'
 echo "$pushed" > "$tmp/pushed"
+git rm -q --cached .env
+echo .env >> .gitignore
+echo password > .env
 echo forced > ignored-but-tracked
 echo ignored-but-tracked > .git-ignore-extra
 git config core.excludesFile "$PWD/.git-ignore-extra"
@@ -62,8 +67,9 @@ set -eu
 [[ $FCC_RED == 0 && $1 == test && $2 == -s && $4 == -t && $5 == 15 && $# == 6 ]] || exit 91
 git ls-remote origin 'refs/heads/fcc-cloud/door-*' | grep -q "^$3" || exit 92
 [[ $(git show "$3:tracked") == changed && $(git show "$3:new file") == new ]] || exit 93
-[[ $(git rev-parse "$3:mod") == 1111111111111111111111111111111111111111 ]] || exit 95
+[[ $(git rev-parse "$3:mod") == 2222222222222222222222222222222222222222 ]] || exit 95
 [[ $(git rev-parse "$3^") == "$(cat "$HOME/pushed")" ]] || exit 97
+! git cat-file -e "$3:.env" 2>/dev/null || exit 99
 [[ $(git show "$3:ignored-but-tracked") == forced ]] || exit 98
 if git cat-file -e "$3:ignored" 2>/dev/null; then exit 94; fi
 echo "$6" >> "$HOME/calls"
@@ -72,7 +78,7 @@ case "$6" in
   stop) trap 'touch "$HOME/cancelled"; exit 143' TERM
         touch "$HOME/running"; sleep 60 ;;
   'literal; touch LOCAL') printf 'a\0\377b' ;;
-  *) exit "$6" ;;
+  *) echo note >&2; exit "$6" ;;
 esac
 CLOUD
 
@@ -98,12 +104,13 @@ case $(cat "$HOME/mode") in
     for code in 0 1 75 96; do check "$code" "$code"; done
     check 0 'literal; touch LOCAL' > "$HOME/output"
     cmp "$HOME/output" <(printf 'a\0\377b')
+    [[ -z $(check 0 0 2>/dev/null) && $(check 0 0 2>&1) == note ]]
     check 0 0 & first=$!
     check 1 1 & second=$!
     wait "$first"; wait "$second"
     for secret in .env.local id_ed25519 .credentials.json .npmrc .netrc; do
       touch "$secret"
-      check 96 0 | grep -F "$secret"
+      check 96 0 2>&1 | grep -F "$secret"
       rm "$secret"
     done
     for flag in -s --day --detach; do check 96 "$flag"; done
@@ -136,7 +143,7 @@ attempt() {
   [[ -z $(git --git-dir="$tmp/origin" for-each-ref refs/heads/fcc-cloud/door-\*) ]] || fail "branch left behind"
 }
 attempt write claude Write write
-[[ $(wc -l < "$tmp/calls") == 8 && ! -e LOCAL && ! -e $tmp/filter ]] || fail "unsafe command or filter"
+[[ $(wc -l < "$tmp/calls") == 10 && ! -e LOCAL && ! -e $tmp/filter ]] || fail "unsafe command or filter"
 [[ $(git rev-parse HEAD) == "$head" && $(<tracked) == changed && $(<"new file") == new && $(<ignored) == private ]] || fail "worktree changed"
 cmp "$index" "$tmp/index"
 echo "ok: snapshot, exit codes, binary output, concurrent calls, secrets and stall credit"
@@ -167,6 +174,11 @@ cd part
 attempt part claude Write part
 echo "ok: a snapshot holds only the worker's folder"
 cd ..
+calls=$(git --git-dir="$tmp/origin" rev-parse refs/heads/main)
+# Somebody else has pushed since: the parent is an ancestor of what the remote has now.
+git clone -q "$tmp/origin" "$tmp/colleague" -b main
+git -C "$tmp/colleague" -c user.name=c -c user.email=c@c commit -q --allow-empty -m later
+git -C "$tmp/colleague" push -q origin main
 calls=$(git --git-dir="$tmp/origin" rev-parse refs/heads/main)
 # A remote-tracking ref of a branch that is gone proves nothing.
 git update-ref refs/remotes/origin/gone HEAD
