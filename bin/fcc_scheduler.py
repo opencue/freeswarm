@@ -517,9 +517,10 @@ def plan(state, now, free, load1, deferred=()):
             reason = "mode " + mode if not MODES[mode][engine == "cloud"] else "slots full"
             if any(j["engine"] == engine and j["state"] == "ambiguous" for j in running):
                 reason = "unresolved launch"
+        if not reason and job.get("retry_at", 0) > now:
+            reason = "retry cooldown"
         if not reason:
-            reason = "repository check timed out" if (
-                job["dir"] in timed_out or job.get("retry_at", 0) > now) else stale(job)
+            reason = "repository check timed out" if job["dir"] in timed_out else stale(job)
         if reason == "repository check timed out":
             timed_out.add(job["dir"])
         need = need_mb(job["kind"], observed) if engine == "free" and not reason else 0
@@ -672,6 +673,14 @@ def execute(ident, token):
     with locked() as state:
         current = mine(state)
         if current:
+            # Only an explicit local launcher refusal guarantees no work began.
+            # Cloud failures and ordinary worker errors keep their launch fence.
+            if code == 75 and current["engine"] == "free":
+                (folder/"attempted").unlink()
+                sync_dir(folder)
+                current.update(state="queued", token="", pid=0, born="", started=0, need=0,
+                               retry_at=time.time() + 5)
+                return 75
             current["state"] = outcome
             if outcome in ("failed", "stale"):
                 state["failures"] = state.get("failures", 0) + 1
@@ -693,9 +702,10 @@ def drain(wait, interval):
     # Give every waiting job a first chance, but bound retries even when
     # staggered final probes outlast each other's cooldown.
     attempted = set()
+    retry_deadline = last + wait
     failures = current_state().get("failures", 0)
     while True:
-        started, why = dispatch(attempted, last + wait)
+        started, why = dispatch(attempted, retry_deadline)
         children = [c for c in children + started if c.poll() is None]
         current = current_state()
         jobs = current["jobs"]
@@ -711,7 +721,8 @@ def drain(wait, interval):
         if any(j["state"] == "running" for j in jobs):
             last = time.monotonic()
         never = queued and not busy and all(
-            why.get(j["id"]) in ("paused", "unresolved launch") or str(why.get(j["id"])).startswith("mode ") for j in queued)
+            why.get(j["id"]) in ("paused", "unresolved launch", "drain deadline reached")
+            or str(why.get(j["id"])).startswith("mode ") for j in queued)
         if never or (not busy and time.monotonic() - last >= wait):
             print(f"waiting: {len(queued)} queued ({', '.join(sorted(set(why.values()))) or 'blocked'})")
             return 1 if bad else 75
