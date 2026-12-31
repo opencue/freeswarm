@@ -20,6 +20,14 @@ echo one > file; git add -A; git commit -qm first; git remote add origin "$tmp/h
 # Claude knows and trusts the folder: an explicit cloud row is refused otherwise.
 trust() { printf '{"hasCompletedOnboarding":true,"oauthAccount":{"accountUuid":"a"},"projects":{"%s":{"hasTrustDialogAccepted":true}}}' "$repo" > "${1:-$tmp}/.claude.json"; }
 trust
+mkdir -p "$HOME/.config/freeswarm"
+echo enabled > "$HOME/.config/freeswarm/planner"
+for kind in any free claude gpt server cloud:unknown; do
+  printf 'cloud | first | %s | read | lookup\n%s | second | %s | read | lookup\n' "$repo" "$kind" "$repo" > "$tmp/mixed"
+  if "$bin/codex-free-swarm" --cloud "$tmp/mixed" > "$tmp/out" 2>&1; then fail "accepted $kind"; fi
+  grep -q 'line 2: --cloud requires' "$tmp/out" || fail "cloud validation: $(cat "$tmp/out")"
+  [[ ! -e $tmp/briefs && ! -e $tmp/jobs/.server ]] || fail "started a mixed batch"
+done
 cat > "$tmp/claude" <<'STUB'
 #!/usr/bin/env bash
 if [ "$1" = -p ]; then echo "$*" >> "$FAKE/messages"; echo '{"ok": true}'; exit; fi
@@ -67,7 +75,7 @@ rm -f "$tmp/briefs" "$tmp/accounts" "$tmp/trees" "$tmp/messages"; trust
 echo "ok: opus writes only with a reason"
 
 printf 'cloud:opus | Big Look | %s | read | what is "in" it, $HOME and `id`?\ncloud | edit | %s | write | change it\n' "$repo" "$repo" > "$tmp/tasks"
-out=$("$worker" swarm -f "$tmp/tasks" -t 1200 2>&1) || fail "start: $out"
+out=$("$bin/codex-free-swarm" --cloud "$tmp/tasks" 2>&1) || fail "start: $out"
 a=$(grep -oE '[0-9]{4}-[0-9]{6}-big-look-[0-9a-f]{4}' <<< "$out") b=$(grep -oE '[0-9]{4}-[0-9]{6}-edit-[0-9a-f]{4}' <<< "$out")
 grep -q -- '--model opus --cloud You are a headless worker' "$tmp/briefs" && grep -q -- '--model sonnet --cloud' "$tmp/briefs" || fail "models"
 grep -qF 'what is "in" it, $HOME and `id`?' "$tmp/briefs" || fail "the task did not arrive as written"
