@@ -640,6 +640,42 @@ def keep_plan(limits, session):
 keep_plan(status.get("rate_limits"), session)
 
 
+def redrawn_at_rest():
+    """Whether Claude redraws the status line of a resting window too: only with a refreshInterval in its settings."""
+    home = os.getenv("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+    with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+        return 0 < float(json.loads(Path(home, "settings.json").read_text())["statusLine"]["refreshInterval"]) <= 120
+    return False
+
+
+def heartbeat(session):
+    """A status line drawn for a window says that it is open: the other fcc commands read how old its file is."""
+    windows = ROOT / ".windows"
+    with contextlib.suppress(OSError, ValueError):
+        mine = windows / hashlib.sha256(session.encode()).hexdigest()[:32]
+        if not redrawn_at_rest():
+            # Silence would not mean that the window is closed: without a file nobody can tell, and its jobs stay its own.
+            mine.unlink(missing_ok=True)
+            return
+        windows.mkdir(mode=0o700, parents=True, exist_ok=True)
+        mine.touch(mode=0o600)
+        swept, now = windows / ".swept", time.time()
+        if swept.exists() and now - swept.stat().st_mtime < 86400:
+            return
+        swept.touch(mode=0o600)
+        for path in windows.iterdir():
+            # Another window may sweep at the same time: one vanished file must not end the sweep.
+            with contextlib.suppress(OSError):
+                if re.fullmatch(r"[a-f0-9]{32}", path.name) and now - path.lstat().st_mtime > 14 * 86400:
+                    path.unlink()
+
+
+# Only the status line itself, which names its folder: not the view of all sessions, no argument mode, and not `fcc-worker hud`,
+# whose session (Codex, a terminal) would look closed ten minutes later.
+if not sys.argv[1:] and session != "*" and not os.environ.get("FCC_HUD_ALL") and (status.get("workspace") or status.get("cwd")):
+    heartbeat(session)
+
+
 def meta(path):
     out = {}
     try:
@@ -867,7 +903,7 @@ def open_question(folder):
     return (at if number(at) else got[2], text) if text else None
 
 
-def notes(folder):
+def worker_notes(folder):
     return {"ask": open_question(folder), "mark": last_mark(folder)}
 
 
@@ -1781,7 +1817,7 @@ for worker, info, done, _ in found_workers:
     label = part_label(part, bool(allow) and not re.search(r"\b(Edit|Write)\b", allow))
     # With one row per worker the model moves to the header, and the row keeps the account.
     short = L("Claude átvette", "Claude took over") if why else info.get("account") or "Claude"
-    note = notes(worker) if not done and not (worker / "exit").exists() else {}
+    note = worker_notes(worker) if not done and not (worker / "exit").exists() else {}
     rows.append((shown_name(info.get("name") or worker.name, info.get("dir", "")), model, phase, act, label, quiet,
                  (done[1] if done else time.time()) - started, diag_label(info), think, text, model_raw, sent, info.get("endpoint", "local"),
                  {**note, "id": worker.name,
@@ -1885,7 +1921,15 @@ def waits_for(job):
     return clean(", ".join(names), 80)
 
 
-def server_rows():
+def started_by(owner, source):
+    """Who started work of nobody, for the view of all sessions; empty for work of a window and for older records."""
+    source = clean(source)
+    if owner or not source or not os.environ.get("FCC_HUD_ALL"):
+        return ""
+    return L("terminál", "terminal") if source == "terminal" else L("időzítő: ", "timer: ") + source
+
+
+def server_rows(batches=None):
     """Jobs on the project's own machine: their last known state, from the records fcc-worker keeps in .server."""
     folder, now, stale = ROOT / ".server", time.time(), False
     try:
@@ -1894,9 +1938,14 @@ def server_rows():
         return
     for record in records:
         info = meta(record)
-        # A window shows its own jobs only. One that no window started is in `fcc-worker top`; its state is still asked for here.
-        if info.get("session") != session and not os.environ.get("FCC_HUD_ALL"):
-            stale |= not info.get("session") and info.get("state") in ("queued", "running", "checking")
+        if batches is not None and info.get("hud_wave") not in batches:
+            continue
+        # A window shows its own jobs, and another window's that it sent back to work. One that no window started is in
+        # `fcc-worker top`; its state is still asked for here.
+        owner = info.get("session")
+        asked = bool(owner) and owner != session and info.get("asked") == session
+        if owner != session and not asked and not os.environ.get("FCC_HUD_ALL"):
+            stale |= not owner and info.get("state") in ("queued", "running", "checking")
             continue
         state = info.get("state", "")
         since = int(info["since"]) if re.fullmatch(r"[0-9]{1,12}", info.get("since", "")) else int(now)
@@ -1914,6 +1963,9 @@ def server_rows():
             act, part = L("a módosítás ellenőrzése", "checking the change"), part_label("check", False)
         else:
             act = L("dolgozik a felhőben", "working in the cloud") if cloud else L("dolgozik a szerveren", "working on the server")
+        whose = L("javítást kértél · más ablak munkája", "you asked for the fix · job of another window") if asked else started_by(owner, info.get("source", ""))
+        if whose:
+            act = whose + " · " + act
         seen = info.get("seen", "")
         if is_open and seen.isdigit() and now - int(seen) >= 300:
             act += L(f" · {timer(now - int(seen))} óta nincs válasz", f" · no answer for {timer(now - int(seen))}")
@@ -1921,14 +1973,19 @@ def server_rows():
         started = meta(ROOT / ".cloud" / record.name / "job").get("started", "") if cloud and not is_open else ""
         took = max(0, since - int(started)) if re.fullmatch(r"[0-9]{1,12}", started) else 0
         model = "Claude " + clean(info.get("model", "") or "sonnet", 20).capitalize() + (" · ☁️" if cloud else L(" · szerver", " · server"))
-        note = notes(ROOT / ".cloud" / record.name) if cloud and is_open else {}
+        note = worker_notes(ROOT / ".cloud" / record.name) if cloud and is_open else {}
         if cloud and state == "running" and not note.get("ask") and not note.get("mark"):
             far = unusual(record.name, info, now - since)
             if far:
                 note["mark"] = (far, "33")
+        # Remote jobs have no local PID, task log or local retry/priority controls.
+        pane = {"worker": record, "batch": info.get("hud_wave"), "started": since - took,
+                "provider": "cloud" if cloud else "server", "route": model, "part": "check" if state == "checking" else "",
+                "queued": state == "queued", "priority": False, "controls": False, "read_only": False,
+                "file": "", "task": "", "answer": "", "blocked": False, "retry": False} if batches is not None else {}
         yield (clean(info.get("name", "") or record.name), model, "claude", [act], part, 0.0, now - since if is_open else took, "", "", "", "", "", "",
-               {**note, "id": record.name, "done": None if is_open else "0" if state == "done" else clean(state, 12), "claude": "", "short": "", "stuck": False,
-                "server": True, "waits": state == "queued", "cloud": cloud, "ago": 0 if is_open else now - since,
+               {**pane, **note, "id": record.name, "done": None if is_open else "0" if state == "done" else clean(state, 12), "claude": "", "short": "", "stuck": False,
+                "server": True, "whose": whose, "waits": state == "queued", "cloud": cloud, "ago": 0 if is_open else now - since,
                 "tokens": cloud_tokens(record.name) if cloud and not is_open else ""})
     # The question takes seconds: asked in the background, at most once a minute for all sessions together.
     try:
@@ -1971,16 +2028,33 @@ def test_rows():
         act = clean(act, 200) or L("teszt", "test")
         if waiting:
             act = L("⏳ szabad tesztgépre vár · ", "⏳ waiting for a test machine · ") + act
+        whose = started_by(info.get("owner"), info.get("source", ""))
+        if whose:
+            act = whose + " · " + act
         yield (L("teszt", "test"), "Claude · ☁️", "claude", [act], "", 0.0, now - number(info, "started"), "", "", "", "", "", "",
                {"done": None, "claude": "", "short": "", "stuck": False, "server": True, "waits": waiting, "cloud": True, "ago": 0, "tokens": ""})
 
 
+def has_commit(folder, commit):
+    """Whether the repository of the folder has the commit; raises when git cannot be asked."""
+    # No lazy fetch: a partial clone must not go to the network for a status line.
+    return not subprocess.run(["git", "-C", folder, "cat-file", "-e", commit + "^{commit}"],
+                              env={**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_NO_LAZY_FETCH": "1"}, timeout=2,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+
+
 def main_health():
-    """Local status only, in `fcc-worker top`: it belongs to no window. Never count incidents as workers or shift their click targets."""
-    if not os.environ.get("FCC_HUD_ALL"):
-        return ""
+    """Local status only: on windows of the repository concerned and in `fcc-worker top`. Never count incidents as workers or shift their click targets."""
+    every, folder = os.environ.get("FCC_HUD_ALL"), ""
+    if not every:
+        place = status.get("workspace")
+        folder = place.get("current_dir") if isinstance(place, dict) else ""
+        folder = folder or status.get("cwd")
+        # An empty folder would make git look at its own.
+        if wave or not isinstance(folder, str) or not folder:
+            return ""
     state = Path(os.getenv("XDG_STATE_HOME") or Path.home() / ".local/state")
-    latest, message = 0, ""
+    found = []
     for path in (state / "gitguardex/main-health").glob("*.json"):
         with contextlib.suppress(OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
             info = path.lstat()
@@ -1989,16 +2063,87 @@ def main_health():
             data = json.loads(path.read_text())
             if data["base"] != path.stem or not 0 <= time.time() - data["updatedAt"] / 1000 < 7200:
                 continue
-            if data["updatedAt"] > latest and data["status"] in ("AUTO_FIXING", "MAIN_BLOCKED", "RECHECK"):
-                message = " · ".join([data["status"], path.stem[:8], clean(data["kind"], 24), clean(data["owner"], 36)])
-                latest = data["updatedAt"]
-    return message
+            # A recheck is no fault: windows are not told. A main that is good again ends the faults before it.
+            if data["status"] in ("AUTO_FIXING", "MAIN_BLOCKED", "RECHECK" if every else "READY"):
+                found.append((data["updatedAt"], path.stem, data["status"], clean(data["kind"], 24), clean(data["owner"], 36)))
+    for _, base, phase, kind, owner in sorted(found, reverse=True):
+        if every:
+            return " · ".join([phase, base[:8], kind, owner])
+        try:
+            if not has_commit(folder, base):
+                continue
+        except (OSError, ValueError, subprocess.SubprocessError):
+            break  # git is missing or stuck: asking again for the next record would only stall the line
+        if phase == "READY":
+            break
+        head = (L("🔧 a main javítása folyik", "🔧 main is being repaired") if phase == "AUTO_FIXING"
+                else L("⚠ a main hibás", "⚠ main is broken"))
+        kind = {"tests": L("tesztek", "tests"), "typecheck": L("típusellenőrzés", "typecheck")}.get(kind, kind)
+        columns = os.environ.get("COLUMNS", "")
+        width = max(30, int(columns) - 4) if re.fullmatch(r"[0-9]{1,5}", columns) else 100
+        return fit_cells(" · ".join(part for part in (head, kind, base[:8], owner) if part), width)
+    return ""
+
+
+def git_store(folder):
+    """The common .git folder of a checkout, as `git rev-parse --git-common-dir` names it, but without a process."""
+    here = Path(os.path.realpath(folder))
+    if not here.is_dir():
+        return ""  # a worktree that is gone must not count to the repository around it
+    for top in (here, *here.parents):
+        git = top / ".git"
+        if git.is_dir():
+            return os.path.realpath(git)
+        if git.is_file():
+            real = top / git.read_text().removeprefix("gitdir:").strip()
+            common = real / "commondir"
+            return os.path.realpath(real / common.read_text().strip() if common.is_file() else real)
+    return ""
+
+
+def left_jobs():
+    """One line about the jobs of closed windows that `fcc-worker adopt --here` would take over: the same rules as `own` in fcc-cloud."""
+    place = status.get("workspace")
+    folder = (place.get("current_dir") if isinstance(place, dict) else "") or status.get("cwd")
+    if wave or session == "*" or os.environ.get("FCC_HUD_ALL") or not isinstance(folder, str) or not folder:
+        return ""
+    here, count = None, 0
+    for record in (ROOT / ".server").glob("[0-9]*"):
+        with contextlib.suppress(OSError, ValueError):
+            info = meta(record)
+            owner = info.get("session")
+            if not owner or owner == session or not re.fullmatch(r"[0-9]{4}-[0-9]{6}-[a-z0-9][a-z0-9-]{0,30}-[0-9a-f]{4}", record.name):
+                continue
+            job = ROOT / ".cloud" / record.name
+            ended = job / "state"  # the launcher may know the end before the record does
+            state = (ended.read_text().strip() if ended.is_file() else "") or info.get("state")
+            if state not in ("queued", "running", "checking", "lost"):
+                continue
+            # No heartbeat file: nobody knows whether that window is open.
+            if time.time() - (ROOT / ".windows" / hashlib.sha256(owner.encode()).hexdigest()[:32]).stat().st_mtime < 600:
+                continue
+            here = git_store(folder) if here is None else here
+            if not here:
+                return ""
+            store = meta(job / "job").get("store") or (info.get("dir") and git_store(info["dir"]))
+            count += bool(store) and os.path.realpath(store) == here
+    if not count:
+        return ""
+    columns = os.environ.get("COLUMNS", "")
+    width = max(30, int(columns) - 4) if re.fullmatch(r"[0-9]{1,5}", columns) else 100
+    said = L(f"{count} munka gazdája bezárt", f"{count} job{'s' if count > 1 else ''} whose window closed")
+    return paint(fit_cells(said + " · fcc-worker adopt --here", width), "2")
 
 
 incident = main_health()
-if not wave:
+if wave:
+    rows += server_rows(waves)
+else:
     if incident:
         print(incident)
+    left = left_jobs()
+    if left:
+        print(left)
     rows += server_rows()
     rows += test_rows()
 if not rows:
@@ -2114,6 +2259,8 @@ def state_mark(paid, claude, x):
 def now_text(act, quiet, x):
     """What the worker does right now, in one line; while it thinks, also what it did before that."""
     used = " · " + x["tokens"] if x.get("tokens") else ""
+    if x.get("whose") and x["done"] is not None:  # while it is open, its activity says so
+        return x["whose"] + " · " + now_text(act, quiet, {**x, "whose": ""})
     if x.get("server") and x["done"] not in (None, "0"):
         return (L("leállítva", "stopped") if x["done"] == "stopped" else L("nem sikerült", "did not succeed")) + used
     if x.get("held"):
@@ -2150,9 +2297,18 @@ if wave:
     rows.sort(key=asked_first)
     total, finished = len(rows), ended + broken + held
     percent = 100 * finished // total
-    elapsed = max(r[-1]["started"] + r[6] for r in rows) - min(r[-1]["started"] for r in rows)
+    # Remote "since" moves at each state transition. Anchor the wave clock
+    # to the launch epoch even when its last queued job starts or finishes.
+    def wave_start(row):
+        info = row[-1]
+        batch = info.get("batch") or ""
+        if info.get("server") and re.fullmatch(r"\d+-\d{1,12}", batch):
+            return min(info["started"], int(batch.split("-")[1]))
+        return info["started"]
+
+    elapsed = max(r[-1]["started"] + r[6] for r in rows) - min(map(wave_start, rows))
     bar = "█" * (percent // 10) + "░" * (10 - percent // 10)
-    usage = [hud_usage(r[-1]["worker"]) for r in rows]
+    usage = [None if r[-1].get("server") else hud_usage(r[-1]["worker"]) for r in rows]
     measured = [pair for pair in usage if pair is not None]
     stats = ""
     if measured:
@@ -2197,7 +2353,7 @@ if wave:
         summary = summary.replace(f"{percent}%", f"{bar} {percent}%", 1)
     lines = [paint(fit(summary, width), "1;31" if broken else "1;33" if stuck or held else "1;32" if ended == total else "1;35")]
     card = {}
-    rss = worker_rss([r[-1]["worker"] for r in running if not r[-1]["queued"]]
+    rss = worker_rss([r[-1]["worker"] for r in running if not r[-1]["queued"] and not r[-1].get("server")]
                      if width >= 76 and os.getenv("FCC_HUD_COMPACT") != "1" else [])
     rss = {name: f"{mib}MiB" for name, mib in rss.items() if mib}
     rss_w = max(map(len, rss.values()), default=0)
@@ -2225,6 +2381,8 @@ if wave:
                 status, style = L("▲ VISSZATARTVA", "▲ HELD BACK"), "1;33"
             elif code is not None:
                 status, style = L("✗ HIBA ", "✗ FAILED ") + clean(code, 8), "1;31"
+            elif details["queued"]:
+                status, style = L("◷ SORBAN ÁLL", "◷ QUEUED"), "1;33"
             elif details["stuck"]:
                 status, style = L("▲ ELAKADT", "▲ STALLED"), "1;33"
             else:
@@ -2282,11 +2440,14 @@ if wave:
         lines.append(paint(fit_cells(incident, width), "33"))
     if answer_hint:
         lines.append(paint(fit_cells(answer_hint, width), "33"))
-    counts = {}
+    # Remote jobs waiting for capacity are not in running. Local queued rows are.
+    counts = {"queued": waits} if waits else {}
     if os.getenv("FCC_HUD_SAMPLE_CLOUD"):
         counts["cloud"] = sum(1 for source in (server_rows(), test_rows()) for row in source
                               if row[-1]["cloud"] and not row[-1]["waits"] and row[-1]["done"] is None)
     for row in running:
+        if row[-1].get("cloud") and os.getenv("FCC_HUD_SAMPLE_CLOUD"):
+            continue  # included in the session-wide sample above
         provider = "queued" if row[-1]["queued"] else row[-1]["provider"]
         counts[provider] = counts.get(provider, 0) + 1
     print(json.dumps({"lines": lines, "counts": counts, "card": card, "ids": [r[-1]["worker"].name for r in rows],

@@ -78,6 +78,9 @@
 #                                # t takeover, r retry (keeps free-only policy), m msg, ? help, q quit
 #   fcc-worker stop ID|all       # stop worker(s) — no Claude takeover
 #   fcc-worker takeover ID|all   # hand running free worker(s) to Claude now
+#   fcc-worker adopt ID|NAME [--force]  # this window becomes the owner of a cloud or server job that nobody owns or whose window is
+#                                # closed; --force: also of one whose window is open or unknown. Workers of this machine stay where they are
+#   fcc-worker adopt [--here]    # all such jobs of this repository that are not over; without --here they are only listed
 #   fcc-worker msg TARGET "text"  # send a message to a running worker, here or in the cloud. TARGET: an id, the name of a
 #                                # running worker of this session, or `all` running workers of this machine
 #   fcc-worker msg --swarm WORD "text"  # to every running worker that is called WORD or WORD-…
@@ -2708,7 +2711,7 @@ server_launcher() {  # ID
 server_open() { case $1 in queued|running|checking|unknown) return 0 ;; *) return 1 ;; esac; }
 
 server_start() {  # NAME DIR ACCESS TIMEOUT MODEL [LAUNCHER [ID+ID that it waits for]] < task → id
-  local name dir=$2 access=read script tmp out id
+  local name dir=$2 access=read script tmp out id who from=""
   script=${6:-$(server_script "$dir")}
   [[ -n $script ]] || { echo "fcc-worker: no scripts/server-worker.sh in $dir" >&2; return 1; }
   if [[ $3 == write || $3 == full ]] || can_edit "$3"; then access=write; fi
@@ -2720,8 +2723,13 @@ server_start() {  # NAME DIR ACCESS TIMEOUT MODEL [LAUNCHER [ID+ID that it waits
   out=$(cd "$dir" && bash "$script" swarm -f "$tmp/tasks.txt" < /dev/null) || out=""
   rm -rf -- "$tmp"
   id=$(printf '%s\n' "$out" | grep -E "$SERVER_ID" | tail -n 1) || return 1
-  printf 'script=%s\ndir=%s\nname=%s\nsession=%s\nmodel=%s\naccess=%s\nstate=queued\nsince=%s\n' "$script" "$dir" "$1" \
-    "$(session_id 2>/dev/null || true)" "$5" "$access" "$(date +%s)" > "$ROOT/.server/$id"
+  who=$(session_id 2>/dev/null || true)
+  [[ -n $who ]] || from=$(bash "$HELPERS/fcc-cloud" _source) || true
+  {
+    printf 'script=%s\ndir=%s\nname=%s\nsession=%s\nmodel=%s\naccess=%s\nstate=queued\nsince=%s\n%s' "$script" "$dir" "$1" \
+      "$who" "$5" "$access" "$(date +%s)" "${from:+source=$from$'\n'}"
+    if [[ ${FCC_HUD_WAVE:-} =~ ^[0-9]+-[0-9]+$ ]]; then printf 'hud_wave=%s\n' "$FCC_HUD_WAVE"; fi
+  } > "$ROOT/.server/$id"
   printf '%s\n' "$id"
 }
 
@@ -2848,7 +2856,7 @@ task_head() {
 }
 
 cmd_status() {
-  local any=0 st w line f why ask
+  local any=0 st w line f why ask place name reason
   if adaptive_ram; then
     local summary
     summary=$(ram_guard status)
@@ -2890,7 +2898,20 @@ cmd_status() {
   done
   for f in "$ROOT"/.server/*; do
     is_server_job "${f##*/}" || continue; any=1
-    st=$(server_get "${f##*/}" state) why=""
+    # Finished jobs are kept for weeks. Builtins only: a dozen processes for each of a thousand jobs held up the whole computer.
+    st="" why="" place=server name="" reason=""
+    while IFS= read -r line || [[ -n $line ]]; do
+      case $line in
+        state=*) st=${line#*=} ;;
+        name=*) name=${line#*=} ;;
+        reason=*) reason=${line#*=} ;;
+        script=*) line=${line#*=}; [[ ${line##*/} == fcc-cloud ]] && place=cloud || place=server ;;
+      esac
+    done 2>/dev/null < "$f" || true
+    if [[ $st != lost ]] && ! server_open "$st"; then
+      printf '%-34s %-11s[%s] %s%s\n' "${f##*/}" "$st" "$place" "$name" "${reason:+ (opus: $reason)}"
+      continue
+    fi
     if server_open "$st"; then
       [[ $st != queued || -z $(server_get "${f##*/}" ahead) ]] || why=" ($(server_get "${f##*/}" ahead) before it)"
       if [[ $st == queued ]] && grep -qs '^after=' "$ROOT/.cloud/${f##*/}/job"; then
@@ -3276,6 +3297,66 @@ cmd_takeover() {
   [ $n -gt 0 ] || die "no running free worker matches '${1:-}'"
 }
 
+adoptable() { case $(server_get "$1" state) in queued|running|checking|lost) return 0 ;; *) return 1 ;; esac; }  # by its record; _own decides
+# The calling window becomes the owner of jobs in the cloud or on the server. Not of workers of this machine: their session also stands
+# in the launch record that valid_policy compares, and the queue counts by it while they run.
+cmd_adopt() {  # [ID|NAME [--force] | --here]
+  local usage="usage: fcc-worker adopt [ID|NAME [--force] | --here]" target="" here=0 force=0 scope f id n=0 rc common store dir ids=() live=()
+  while (( $# )); do
+    case $1 in --here) here=1 ;; --force) force=1 ;; -*|"") die "$usage" ;; *) [[ -z $target ]] || die "$usage"; target=$1 ;; esac; shift
+  done
+  if [[ -n $target ]]; then (( ! here )); else (( ! force )); fi || die "$usage"
+  scope=$(session_id) || return 2
+  [[ -n $scope ]] || die "$(t "nincs munkamenet: csak egy Claude- vagy Codex-ablak vehet át munkát" "no session: only a window of Claude or Codex can take over jobs")"
+  one() {  # ID WHEN → what became of it
+    local rc=0 label; label=$(server_get "$1" name); label="$1 (${label//[^[:alnum:] ._-]/})"
+    bash "$HELPERS/fcc-cloud" _own "$1" "$2" || rc=$?
+    case $rc in
+      0) if [[ $2 == look ]]; then echo "$(t "átvehető" "can be taken") → $label"; else echo "$(t "átvéve" "taken") → $label"; fi ;;
+      3) [[ $2 == open || $2 == look ]] || echo "$(t "már ezé az ablaké" "already of this window"): $label" ;;
+      4) echo "fcc-worker: $label: $(t "egy nyitott ablaké; --force így is átveszi" "it belongs to a window that is open; --force takes it all the same")" >&2 ;;
+      5) echo "fcc-worker: $label: $(t "olyan ablaké, amelyről nem tudni, nyitva van-e; --force így is átveszi" "it belongs to a window that may still be open, nobody can tell; --force takes it all the same")" >&2 ;;
+      6) ;;
+      *) echo "fcc-worker: $label: $(t "nem sikerült átvenni" "could not be taken")" >&2 ;;
+    esac
+    return "$rc"
+  }
+  if [[ -n $target ]]; then
+    if is_server_job "$target"; then ids=("$target")
+    else
+      for f in "$ROOT"/.server/*; do
+        id=${f##*/}; is_server_job "$id" && [[ $(server_get "$id" name) == "$target" ]] && ids+=("$id") || true
+      done
+    fi
+    # A name that was used before: the job that is not over is meant.
+    if (( ${#ids[@]} > 1 )); then
+      for id in "${ids[@]}"; do ! adoptable "$id" || live+=("$id"); done
+      (( ${#live[@]} == 0 )) || ids=("${live[@]}")
+    fi
+    target=${target//[^[:alnum:] ._-]/}
+    (( ${#ids[@]} )) || die "$(t "nincs ilyen felhős vagy szerveres munka" "no cloud or server job has this name or id"): '$target'"
+    (( ${#ids[@]} == 1 )) || die "'$target': $(t "több munka neve, add meg az azonosítót" "several jobs have this name, give the id"):$(printf '\n  %s' "${ids[@]}")"
+    rc=0; one "${ids[0]}" "$( (( force )) && echo force || echo closed)" || rc=$?
+    case $rc in 0|3) return 0 ;; 4|5) return 2 ;; *) return 1 ;; esac
+  fi
+  common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || die "$(t "ez a mappa nem git-tároló" "this folder is no git repository")"
+  local failed=0
+  for f in "$ROOT"/.server/*; do
+    id=${f##*/}; is_server_job "$id" && adoptable "$id" || continue   # most records are over: no launcher is started for them
+    # The worktree of a cloud job may be gone; its launcher noted the repository.
+    store=$(sed -n 's/^store=//p' "$ROOT/.cloud/$id/job" 2>/dev/null | tail -n 1) || true
+    dir=$(server_get "$id" dir)
+    [[ -n $store || -z $dir ]] || store=$(git -C "$dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || continue
+    [[ $store == "$common" ]] || continue
+    # Those of open and unknown windows are not meant: no word about each.
+    rc=0; one "$id" "$( (( here )) && echo open || echo look)" 2>/dev/null || rc=$?
+    case $rc in 0) n=$((n + 1)) ;; 3|4|5|6|7) ;; *) failed=1; echo "fcc-worker: $id: $(t "nem sikerült átvenni" "could not be taken")" >&2 ;; esac
+  done
+  if (( ! n && ! failed )); then echo "$(t "nincs átvehető munka ebben a tárolóban" "no job of this repository can be taken")"
+  elif (( n && ! here )); then echo "$(t "átvétel" "take them"): fcc-worker adopt --here"; fi
+  return "$failed"
+}
+
 hud_control() {
   local action=$1 id=$2 w="$ROOT/$2" scope other
   scope=$(session_id) || return 2
@@ -3496,10 +3577,11 @@ cmd_help() {  # short cheatsheet; the long version is the comment at the top of 
   help_row 'red on|off' "$(t "másodszor is piros teszt: felhős munkás javítja" "a test that is red again: a cloud worker repairs it")"
   help_row 'usage-cloud' "$(t "a mai felhős feladatok tokenjei modellenként" "tokens of today's cloud jobs, by model")"
   help_row 'takeover <id|all>' "$(t "futó ingyenes workert most átad Claude-nak" "hand a running free worker to Claude now")"
+  help_row 'adopt [<id|name>|--here]' "$(t "gazdátlan vagy bezárt ablakhoz tartozó munkák átvétele ebbe az ablakba" "take over jobs of nobody or of a closed window")"
   help_row 'stop <id|all>' "$(t "leállítás, Claude-átvétel nélkül" "stop without takeover")"
   help_row 'retry <id> [-m claude|MODEL]' "$(t "egy befejezett worker feladatának újrafuttatása" "re-run a finished worker's task")"
   help_row 'accounts' "$(t "authmux-fiókok és a megmaradt keretük" "authmux accounts and the usage they have left")"
-  help_row 'pictures [show|page]' "$(t "a felhős és böngészős képek egy helyi weboldalon" "cloud and browser pictures on one local page")"
+  help_row 'pictures [list|publish]' "$(t "a felhős és böngészős képek: lista, feltöltés a Haszno Artifactsba" "cloud and browser pictures: list, upload to Haszno Artifacts")"
   help_row 'page ID...|auto on' "$(t "egy raj eredménye egy privát Haszno-oldalon, saját linkkel" "a swarm's results as one private Haszno page with its own link")"
   help_row 'diag [--auto]' "$(t "modellek állapota; --auto újrarangsorol (indításkor 15 percenként magától is)" "model health; --auto re-ranks routing (also runs every 15 min on launch)")"
   help_row 'clean [--days N]' "$(t "régi, befejezett workerek törlése" "delete old finished workers")"
@@ -3778,11 +3860,13 @@ after_swarm() {  # ID...
 swarm_page() {  # ID...
   local id ids=()
   for id in "$@"; do [[ -z $id ]] || ids+=("$id"); done
-  [[ -f $ROOT/.swarm-page && ${FCC_SWARM_PAGE:-1} != 0 ]] && (( ${#ids[@]} > 1 )) || return 0
-  local scope=()
+  [[ -f $ROOT/.swarm-page && ${FCC_SWARM_PAGE:-1} != 0 ]] && (( ${#ids[@]} )) || return 0
+  local scope=() only=()
+  (( ${#ids[@]} > 1 )) || only=(--if-pictures)
   # A scope of its own, like a worker: a killed caller must not take the waiter with it.
   ! systemd-run --user --scope --quiet --collect true > /dev/null 2>&1 || scope=(systemd-run --user --scope --quiet --collect)
-  setsid -f "${scope[@]}" "$HELPERS/fcc-swarm-page" "${ids[@]}" > "$ROOT/.swarm-page.log" 2>&1 < /dev/null 6>&- 7>&- 8>&- || true
+  setsid -f "${scope[@]}" "$HELPERS/fcc-swarm-page" "${only[@]}" "${ids[@]}" > "$ROOT/.swarm-page.log" 2>&1 < /dev/null 6>&- 7>&- 8>&- || true
+  (( ${#ids[@]} > 1 )) || return 0
   t "az eredményoldal a raj végén kerül fel a Hasznóba" "the page of this swarm goes to Haszno when it is over" >&2; echo >&2
 }
 
@@ -4128,6 +4212,7 @@ cmd_swarm() {
     done
   }
 
+  local -A no_site=()
   # A cloud worker reaches only the sites on the list of its environment: see to those its task names before it starts.
   {
     local i cloud_text=
@@ -4145,7 +4230,13 @@ cmd_swarm() {
       [[ ${FCC_CLOUD_SITES:-} == off || ( $cloud_text != *SITES:* && $cloud_text != *http?(s)://* ) ]] ||
         why=$("$HELPERS/fcc-sites" check <<< "$cloud_text" 2>/dev/null) || echo "note: sites that the start would first have to add for the cloud: ${why//$'\n'/, }" >&2
     elif [[ $cloud_text == *SITES:* || $cloud_text == *http?(s)://* ]]; then
-      FCC_LANG=$(ui_lang) "$HELPERS/fcc-sites" _swarm <<< "$cloud_text" || die "$(t "a felhős munkások nem érnék el a feladat oldalait, ezért nem indult el semmi" "the cloud workers could not open the sites of their tasks, so nothing was started")"
+      # One site that cannot be opened holds back the rows that name it, not the others.
+      if ! FCC_LANG=$(ui_lang) "$HELPERS/fcc-sites" _swarm <<< "$cloud_text"; then
+        for i in "${!tasks[@]}"; do
+          [[ ${kinds[$i]} != cloud* ]] || "$HELPERS/fcc-sites" _row <<< "${tasks[$i]}" || no_site[$i]=1
+        done
+        (( ${#no_site[@]} > 0 && ${#no_site[@]} < ${#tasks[@]} )) || die "$(t "a felhős munkások nem érnék el a feladat oldalait, ezért nem indult el semmi" "the cloud workers could not open the sites of their tasks, so nothing was started")"
+      fi
     fi
   }
 
@@ -4171,6 +4262,7 @@ ${tasks[$i]}"
   local id extra failed=0 ids=() labels=() after
   unset deps; local deps
   for i in "${order[@]}"; do
+    [[ -z ${no_site[$i]:-} ]] || { failed=1; echo "${kinds[$i]} ${names[$i]} FAILED-TO-START (it cannot open a site of its SITES: line)" >&2; continue; }
     if [[ ${kinds[$i]} == server* || ${kinds[$i]} == cloud* ]]; then
       local model=${FCC_SERVER_MODEL:-sonnet} launcher="" hint="scripts/server-worker.sh status"
       [[ ${kinds[$i]} != cloud* ]] || { model=${FCC_CLOUD_MODEL:-sonnet}; launcher=$HELPERS/fcc-cloud; hint=https://claude.ai/code; }
@@ -4303,6 +4395,7 @@ case "${1:-}" in
   _hud_control) shift; hud_control "$@" ;;
   stop) shift; cmd_stop "$@" ;;
   takeover) shift; cmd_takeover "$@" ;;
+  adopt) shift; cmd_adopt "$@" ;;
   msg) shift; cmd_msg "$@" ;;
   gather) shift; exec bash "$HELPERS/fcc-gather" "$@" ;;
   fix) shift; exec bash "$HELPERS/fcc-cloud" fix "$@" ;;

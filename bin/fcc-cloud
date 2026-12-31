@@ -33,7 +33,14 @@ ROOT=${FCC_WORKER_DIR:-${FCC_HOME:-$HOME/.fcc}/workers}/.cloud
 CLAUDE=${FCC_CLAUDE_BIN:-$HOME/.local/bin/claude}
 ID='^[0-9]{4}-[0-9]{6}-[a-z0-9][a-z0-9-]{0,30}-[0-9a-f]{4}$'
 die() { echo "fcc-cloud: $1" >&2; exit "${NO_RESULT:-${2:-2}}"; }
-get() { sed -n "s/^$2=//p" "$ROOT/$1/job" 2>/dev/null | tail -n 1; }
+# Without a program of its own: this runs several times for each job there ever was, for every window.
+look_up() {  # ID KEY → REPLY: its last value. Also without a subshell, for the loops over all jobs.
+  local line
+  REPLY=""
+  [[ -r $ROOT/$1/job ]] || return 0
+  while IFS= read -r line || [[ -n $line ]]; do [[ $line != "$2="* ]] || REPLY=${line#*=}; done < "$ROOT/$1/job"
+}
+get() { look_up "$1" "$2"; [[ -z $REPLY ]] || printf '%s\n' "$REPLY"; }  # ID KEY
 # Does the caller of a test still wait? By number and start, for the number may belong to another program by now.
 since() { awk '{ print $22 }' "/proc/$1/stat" 2>/dev/null; }
 alive() { [[ $(get "$1" kind) == host ]] || { kill -0 "$(get "$1" caller)" 2>/dev/null && [[ $(since "$(get "$1" caller)") == "$(get "$1" since)" ]]; }; }
@@ -44,6 +51,18 @@ active() {  # ID
 }
 # The window that started something, for the HUD. Without one (a timer, a plain terminal) it is empty: only `fcc-worker top` shows it then.
 owner() { local o=${FCC_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-${CODEX_THREAD_ID:-}}}; printf '%s' "${o//[[:cntrl:]]/}"; }
+# Who started what has no owner: FCC_SOURCE, else the systemd unit it runs in, else a terminal.
+unit_of() { tr / '\n' | grep '\.service$' | grep -vE '^user@[0-9]+\.service$' | tail -n 1 | sed 's/\.service$//'; }  # < /proc/PID/cgroup
+source_of() {
+  local LC_ALL=C.UTF-8 s   # a timer often has no language: a cut must not split a letter
+  for s in "${FCC_SOURCE:-}" "$(unit_of 2>/dev/null < /proc/self/cgroup)" terminal; do
+    s=$(printf '%s' "$s" | iconv -c -f UTF-8 -t UTF-8 2>/dev/null | tr -s '\000-\037\177' ' '); s=${s//[[:cntrl:]]/}
+    read -r s <<< "$s"; [[ -z $s ]] || break
+  done
+  printf '%s' "${s:0:60}"
+}
+cmd__source() { source_of; }
+source_line() { [[ -n $(owner) ]] || printf 'source=%s\n' "$(source_of)"; }  # for a record; nothing when a window owns it
 shown() { printf '%s' "${1:0:300}" | LC_ALL=C tr -s '\000-\037\177' ' '; }  # COMMAND, as one line
 # A test without a place ends with 75 and its caller tries again: the HUD shows it as waiting meanwhile.
 waits() {  # 0|1 COMMAND
@@ -51,7 +70,7 @@ waits() {  # 0|1 COMMAND
   (( $1 )) || { rm -f -- "$f"; return 0; }
   mkdir -p "$ROOT/.waits" && find "$ROOT/.waits" -type f -mmin +5 -delete
   since=$(sed -n 's/^started=//p' "$f" 2>/dev/null)
-  printf 'owner=%s\nstarted=%s\ncmd=%s\n' "$(owner)" "${since:-$(date +%s)}" "$(shown "$2")" > "$f.$$" && mv -f "$f.$$" "$f" || true
+  { printf 'owner=%s\nstarted=%s\ncmd=%s\n' "$(owner)" "${since:-$(date +%s)}" "$(shown "$2")"; source_line; } > "$f.$$" && mv -f "$f.$$" "$f" || true
 }
 known() { [[ ${1:-} =~ $ID && -f $ROOT/$1/job ]] || die "unknown job: ${1:-}"; }
 # Sets `as`, the start of a claude command on the account the job was queued with. The window that wakes the line may be on
@@ -116,8 +135,30 @@ export GIT_TERMINAL_PROMPT=0
 umask 077   # an address of a repository can hold a token
 
 # Bring the job's branch here, when it has one. 96: GitHub, or the clone the job was started from, did not answer.
+# One question to GitHub for all open jobs of a round, not one or two for each. It only saves work: a job whose branch is not as
+# this computer knows it is asked about by itself, as before.
+declare -A HEADS=()
+look_around() {  # ID...
+  local id url out sha ref
+  HEADS=()
+  while IFS= read -r url; do
+    [[ -n $url ]] && out=$(timeout 30 git ls-remote "$url" 'refs/heads/fcc-cloud/*' 2>/dev/null) || continue
+    HEADS[$url]=asked
+    while read -r sha ref; do [[ -z $ref ]] || HEADS["$url ${ref#refs/heads/fcc-cloud/}"]=$sha; done <<< "$out"
+  done < <(for id in "$@"; do get "$id" url; done | sort -u)
+}
+unchanged() {  # ID → 0: the last look around says that there is nothing new. Whether a job is lost is never told from it.
+  local url sha
+  (( $(date +%s) - $(get "$1" started) <= $(get "$1" time) + 900 )) || return 1
+  url=$(get "$1" url)
+  [[ -n $url && -n ${HEADS[$url]:-} && $(get "$1" kind) != test ]] || return 1
+  sha=${HEADS["$url $1"]:-}
+  [[ -z $sha || $sha == "$(git --git-dir="$(get "$1" store)" rev-parse -q --verify "refs/fcc-cloud/$1" 2>/dev/null)" ]]
+}
 pull() {  # ID
-  local head store; store=$(get "$1" store)
+  local head store
+  ! unchanged "$1" || return 0
+  store=$(get "$1" store)
   head=$(timeout 30 git ls-remote "$(get "$1" url)" "refs/heads/fcc-cloud/$1" 2>/dev/null) || return 96
   # A test with a session had its branch. Now that it is gone, no result can come.
   [[ -n $head || $(get "$1" kind) != test || -z $(get "$1" session) ]] || echo lost > "$ROOT/$1/state"
@@ -365,7 +406,7 @@ next_round() (  # ID TIP → queued | failed | nothing (another caller has done 
   requeue "$1" "$2" && : > "$dir/more-$2" && touch "$dir/queued" && echo queued
 ) 9>> "$ROOT/$1/.more"
 
-to_page() {  # ID: its pictures go to the picture page, each once; in the background and without the locks of this process
+to_page() {  # ID: its pictures go to the picture store, each once; in the background and without the locks of this process
   [[ $(get "$1" kind) == test ]] || ! git --git-dir="$(get "$1" store)" rev-parse -q --verify "refs/fcc-cloud/$1" > /dev/null 2>&1 ||
     setsid -f "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/fcc-gallery" cloud "$1" > /dev/null 2>&1 < /dev/null 7>&- 8>&- 9>&-
 }
@@ -408,27 +449,35 @@ refresh() {  # ID → state; 96: no answer
 
 # 96 only when no open job could be asked: one unreachable repository does not hide the others.
 cmd_status() {
-  local d id state out="" asked=0 answered=0 rc open names
+  local d id state out="" asked=0 answered=0 rc open names now kind started
+  now=$(date +%s)
+  # shellcheck disable=SC2046  # ids hold no spaces
+  look_around $(open_jobs)
   for d in "$ROOT"/*/; do
-    id=$(basename "$d"); [[ $id =~ $ID && -f $d/job ]] || continue
-    [[ $(get "$id" kind) != host ]] || continue
-    rc=0 open=1; [[ ! -s $d/state ]] && { [[ $(get "$id" kind) != test ]] || detached "$id"; } || open=0   # GitHub is asked about the open jobs only
+    d=${d%/} id=${d##*/}; [[ $id =~ $ID && -f $d/job ]] || continue
+    look_up "$id" kind; kind=$REPLY; [[ $kind != host ]] || continue
+    rc=0 open=1; [[ ! -s $d/state ]] && { [[ $kind != test ]] || detached "$id"; } || open=0   # GitHub is asked about the open jobs only
     asked=$((asked + open))
-    state=$(refresh "$id") || rc=$?
+    if (( open )) || [[ ! -s $d/state ]]; then state=$(refresh "$id") || rc=$?; else read -r state < "$d/state" || true; fi
     (( rc )) || answered=$((answered + open))
     names=""; [[ $state != queued ]] || names=$(waits_for "$id")
-    out+=$(printf '%s\t%s\t%s\tcloud\t%s%s' "$id" "$state" "$(($(date +%s) - $(get "$id" started)))" "$(get "$id" name)" "${names:+$'\t'after $names}")$'\n'
+    look_up "$id" started; started=$REPLY; look_up "$id" name
+    out+=$id$'\t'$state$'\t'$((now - started))$'\tcloud\t'$REPLY${names:+$'\t'after $names}$'\n'
   done
   wake
   (( ! asked || answered )) || return 96
   printf '%s' "$out"
 }
 
+open_jobs() {  # those GitHub is asked about
+  local d
+  for d in "$ROOT"/*/; do d=${d%/}; [[ ! -f $d/job || -s $d/state || -e $d/queued ]] || echo "${d##*/}"; done
+}
 running_jobs() {  # [test]
   local d n=0
   for d in "$ROOT"/*/; do
     d=${d%/}
-    [[ -f $d/job && ! -s $d/state && ! -e $d/queued && $(get "$(basename "$d")" kind) == "${1:-}" ]] || continue
+    [[ -f $d/job && ! -s $d/state && ! -e $d/queued && $(get "${d##*/}" kind) == "${1:-}" ]] || continue
     [[ ${1:-} != test ]] || active "${d##*/}" || continue   # nobody waits for it any more
     n=$((n + 1))
   done
@@ -438,7 +487,7 @@ next_job() {  # the one that has waited longest, those that only read (reviews) 
   # What has waited two hours goes with them, so that it is not passed for ever. A test does not wait here, and one that waits for others (AFTER:) is passed over.
   local d id since other=""
   for d in "$ROOT"/*/; do
-    id=$(basename "$d")
+    d=${d%/} id=${d##*/}
     [[ ! -e $d/queued || -s $d/state || ! -f $d/job || -n $(get "$id" kind) ]] || waiting "$id" || {
       since=$(get "$id" queued_at); since=${since:-$(get "$id" started)}
       [[ $(get "$id" access) != read ]] && (( $(date +%s) - ${since:-0} < 7200 )) || { echo "$id"; return 0; }
@@ -540,6 +589,7 @@ start_commit() {  # ID
     "${g[@]}" commit-tree -m "FCC-CLOUD $1 start" "$tree"
 }
 
+# Two starts in one clone must not add or remove a folder together: git now and then fails then, and the job with it.
 # The branch and the folder a lean session is started from. All through the job's own clone: the caller may stand anywhere.
 publish_start() {  # ID
   local store name=fcc-cloud/$1-start sha
@@ -547,13 +597,13 @@ publish_start() {  # ID
   sha=$(start_commit "$1") && echo "start=$sha" >> "$ROOT/$1/job" &&
     timeout 60 git --git-dir="$store" push -q --no-verify "$(get "$1" url)" "+$sha:refs/heads/$name" &&
     git --git-dir="$store" update-ref "refs/remotes/origin/$name" "$sha" &&
-    git --git-dir="$store" -c core.hooksPath=/dev/null worktree add -q -b "$name" "$store/$name" "$sha"
+    flock -o -w 120 "$ROOT/.trees" git --git-dir="$store" -c core.hooksPath=/dev/null worktree add -q -b "$name" "$store/$name" "$sha"
 }
 drop_start() {  # ID; 1: the branch is still on GitHub, or nobody could say
   local store url name=fcc-cloud/$1-start left
   [[ -n $(get "$1" start) ]] || return 0
   store=$(get "$1" store) url=$(get "$1" url)
-  git --git-dir="$store" worktree remove --force "$store/$name" 2>/dev/null
+  flock -o -w 120 "$ROOT/.trees" git --git-dir="$store" worktree remove --force "$store/$name" 2>/dev/null
   git --git-dir="$store" update-ref -d "refs/heads/$name" 2>/dev/null
   git --git-dir="$store" update-ref -d "refs/remotes/origin/$name" 2>/dev/null
   timeout 30 git --git-dir="$store" push -q --no-verify "$url" ":refs/heads/$name" 2>/dev/null ||
@@ -631,8 +681,20 @@ wake() {
   # The loop serves every window, so it goes by the kept number, not by that of one command.
   setsid -f env -u FCC_CLOUD_MAX bash "$0" _pump > /dev/null 2>&1 < /dev/null || true
 }
+start_some() {  # → 0 something was started or refused, 75 there is no place now, 76 one has to come again later. Three at a time: a start is mostly waiting.
+  local id n rc=75 one
+  local -a pids=()
+  for n in 1 2 3; do
+    id=$(next_job) && [[ -n $id ]] && take "$id" || break
+    ( one=0; launch "$id" || one=$?; [[ $one == 0 || $one == 75 ]] || echo failed > "$ROOT/$id/state"; exit "$one" ) 8>&- &
+    pids+=($!)
+  done
+  (( ! ${#pids[@]} )) || rc=0
+  for n in "${pids[@]}"; do one=0; wait "$n" || one=$?; [[ $one != 75 ]] || rc=76; done
+  return "$rc"
+}
 cmd__pump() {
-  local id d rc made now moved; made=$(stat -Lc '%i %Y' "$0")
+  local id d rc made now moved looked=-999; made=$(stat -Lc '%i %Y' "$0")
   case $0 in /*) cd / ;; esac   # the caller's folder may be gone long before the line is empty
   # Not the name `.pump`: a loop from before this version may hold that for hours, with its old limit.
   exec 8>> "$ROOT/.pump2"; flock -n 8 || return 0
@@ -640,16 +702,22 @@ cmd__pump() {
     # After an update the new version goes on with the line.
     now=$(stat -Lc '%i %Y' "$0" 2>/dev/null) || now=$made   # just being replaced: look again next time
     [[ $now == "$made" ]] || { exec 8>&-; exec bash "$0" _pump; }
-    for d in "$ROOT"/*/; do [[ ! -f $d/job || -s $d/state || -e $d/queued ]] || refresh "$(basename "$d")" > /dev/null 8>&-; done
-    moved=0; for d in $(waiting_jobs); do ! settle "$d" 8>&- || moved=1; done
-    [[ -n $id ]] || (( ! moved )) || continue
+    # A free place is filled first. The running ones are looked at when none is free, and every half a minute.
     rc=75
-    if [[ -n $id ]] && take "$id"; then rc=0; ( launch "$id" ) 8>&- || rc=$?; fi
-    case $rc in
-      0) ;;
-      75) sleep "${FCC_CLOUD_PUMP:-30}" 8>&-; [[ -z $id ]] || refresh "$id" > /dev/null 8>&- ;;
-      *) echo failed > "$ROOT/$id/state" ;;
-    esac
+    if [[ -n $id ]]; then rc=0; start_some || rc=$?; fi
+    (( rc )) || (( SECONDS - looked >= ${FCC_CLOUD_PUMP:-30} )) || continue
+    # shellcheck disable=SC2046  # ids hold no spaces
+    look_around $(open_jobs) 8>&-
+    for d in $(open_jobs); do refresh "$d" > /dev/null 8>&-; done
+    looked=$SECONDS
+    moved=0; for d in $(waiting_jobs); do ! settle "$d" 8>&- || moved=1; done
+    HEADS=()   # what it says is old after the sleep
+    (( rc )) || continue
+    [[ -n $id ]] || (( ! moved )) || continue
+    # A place that has just become free is not left empty for half a minute.
+    if [[ -n $id && $rc == 75 ]] && now=$(job_limit "$id") && (( $(running_jobs) < ${now%% *} )); then continue; fi
+    sleep "${FCC_CLOUD_PUMP:-30}" 8>&-
+    [[ -z $id ]] || refresh "$id" > /dev/null 8>&-
   done
   # A job that came after the last look could not start a loop of its own while this one held the lock.
   exec 8>&-; wake
@@ -840,9 +908,45 @@ cmd_swarm() {
 # The record by which the HUD and `fcc-worker status` know a job, also when nobody went through fcc-worker (which writes its own over it).
 on_hud() {  # ID
   local list; list=$(dirname "$ROOT")/.server
-  mkdir -p "$list" && printf 'script=%s\ndir=%s\nname=%s\nsession=%s\nmodel=%s\naccess=%s\nstate=queued\nsince=%s\n' "$(realpath "$0")" "$PWD" \
-    "$(get "$1" name)" "$(owner)" "$(get "$1" model)" "$(get "$1" access)" "$(date +%s)" > "$list/$1" || true
+  mkdir -p "$list" && { printf 'script=%s\ndir=%s\nname=%s\nsession=%s\nmodel=%s\naccess=%s\nstate=queued\nsince=%s\n' "$(realpath "$0")" "$PWD" \
+    "$(get "$1" name)" "$(owner)" "$(get "$1" model)" "$(get "$1" access)" "$(date +%s)"; source_line; } > "$list/$1" || true
 }
+
+# Makes the calling window the owner of a job. Whether it may and the write are one step under the lock, so of two windows one wins.
+# WHEN: nobody (only a job without an owner), closed (or one whose window is closed), open (the same, but only a job that is not over),
+# look (like open, but writes nothing), force (anybody's). With QUEUED the job is put back in the line too, whoever keeps it,
+# and `asked` names the window that did so when the job is another's: its HUD shows the job as well. Nothing else goes by `asked`.
+# 0 taken, 1 not written, 2 no session, 3 mine already, 4 of an open window, 5 of a window nobody knows about, 6 over, 7 no record
+own() {  # ID WHEN [queued]
+  local list; list=$(dirname "$ROOT")/.server
+  (
+    flock 8 && [[ $1 =~ $ID && -f $list/$1 ]] || exit 7
+    me=$(owner) was=$(sed -n 's/^session=//p' "$list/$1" | tail -n 1) rc=0
+    beat() { printf '%s/../.windows/%s' "$list" "$(printf %s "$1" | sha256sum | cut -c1-32)"; }   # touched by the HUD of that window
+    if [[ $2 == open || $2 == look ]]; then
+      state=$(cat "$ROOT/$1/state" 2>/dev/null)   # the launcher may know the end before the record does
+      [[ ${state:-$(sed -n 's/^state=//p' "$list/$1" | tail -n 1)} =~ ^(queued|running|checking|lost)$ ]] || rc=6
+    fi
+    if (( rc )); then :
+    elif [[ -z $me ]]; then rc=2
+    elif [[ $was == "$me" ]]; then rc=3
+    elif [[ -n $was && $2 != force ]]; then
+      if ! seen=$(stat -c %Y "$(beat "$was")" 2>/dev/null); then rc=5
+      elif [[ $2 == nobody ]] || (( $(date +%s) - seen < 600 )); then rc=4; fi
+    fi
+    [[ $2 != look ]] && { (( ! rc )) || [[ -n ${3:-} ]]; } || exit "$rc"
+    (( rc )) || was=$me
+    drop="session${3:+|state|since|ahead|seen}" asked=""
+    if [[ -n ${3:-} && $rc == [45] ]]; then asked=$me drop+='|asked'
+    elif [[ -n $me && $was == "$me" ]] && { [[ -n ${3:-} ]] || [[ $(sed -n 's/^asked=//p' "$list/$1" | tail -n 1) == "$me" ]]; }; then drop+='|asked'; fi
+    { sed -E "/^($drop)=/d" "$list/$1" && printf 'session=%s\n' "$was" && { [[ -z $asked ]] || printf 'asked=%s\n' "$asked"; } &&
+      { [[ -z ${3:-} ]] || printf 'state=queued\nsince=%s\n' "$(date +%s)"; }; } > "$list/.put" && mv -f "$list/.put" "$list/$1" || exit 1
+    # A window that takes a job is open, however long ago its HUD was drawn. No new file: without a HUD it would soon count as closed.
+    (( rc )) || touch -c "$(beat "$me")" 2>/dev/null
+    exit "$rc"
+  ) 8>> "$list/.write"
+}
+cmd__own() { own "$1" "$2"; }
 
 # ── A test for a caller who waits ───────────────────────────────────────────────────────────────
 # Its result must not depend on what a model writes: a script runs the command and pushes the exit code, the commit and the
@@ -1123,12 +1227,12 @@ look() {
   local d id h now
   now=$(date +%s) open=0 tests=0 mine=0
   for d in "$ROOT"/*-test-*/; do
-    id=$(basename "$d"); [[ $id =~ $ID && $(get "$id" kind) == test ]] && active "$id" || continue
+    d=${d%/} id=${d##*/}; [[ $id =~ $ID && $(get "$id" kind) == test ]] && active "$id" || continue
     h=$(get "$id" host); [[ -z $h ]] || load[$h]=$(( ${load[$h]:-0} + 1 ))
     [[ -s $d/state ]] || tests=$((tests + 1))
   done
   for d in "$ROOT"/*-host-*/; do
-    id=$(basename "$d"); [[ $id =~ $ID && $(get "$id" kind) == host ]] || continue
+    d=${d%/} id=${d##*/}; [[ $id =~ $ID && $(get "$id" kind) == host ]] || continue
     if (( now - $(get "$id" started) >= $(door "$(get "$id" life)") )) || { [[ -z $(get "$id" session) ]] && ! arriving "$id"; } ||
       (( ! ${load[$id]:-0} && now - $(stat -c %Y "$d/last" 2>/dev/null || get "$id" started) >= $(door "$(get "$id" idle)") )); then echo lost > "$d/state"; fi
     [[ -s $d/state ]] || machines+=("$id")
@@ -1143,7 +1247,7 @@ share() { (( limit < 2 )) || [[ ${FCC_CLOUD_MACHINES_ALL:-} == 1 ]] && echo "$li
 sweep_tests() {
   local d id
   for d in "$ROOT"/*/; do
-    id=$(basename "$d"); [[ $id =~ $ID ]] || continue
+    d=${d%/} id=${d##*/}; [[ $id =~ $ID ]] || continue
     case $(get "$id" kind) in
       test)
         if detached "$id"; then
@@ -1224,7 +1328,7 @@ take_test() (  # attempt → test host new
   mkdir "$ROOT/$id" &&
     printf 'kind=test\nname=test\ncaller=%s\nsince=%s\nurl=%s\nstore=%s\nbase=%s\ntime=%s\nstarted=%s\nhost=%s\n' \
       "$$" "$(since "$$")" "$url" "$store" "$sha" "$secs" "$(date +%s)" "$host" > "$ROOT/$id/job" || exit 96
-  printf 'owner=%s\ncmd=%s\n' "$(owner)" "$(shown "$2")" >> "$ROOT/$id/job"
+  { printf 'owner=%s\ncmd=%s\n' "$(owner)" "$(shown "$2")"; source_line; } >> "$ROOT/$id/job"
   find "$ROOT" -maxdepth 1 \( -name '.tests-20*' -o -name '.tokens-20*' \) -mtime +30 -delete
   [[ ! -d $ROOT/.plan ]] || find "$ROOT/.plan" -name '.seen-*' -mtime +8 -delete
   echo "$id $host $new"
@@ -1242,7 +1346,7 @@ publish() {  # ID [SHA COMMAND SECONDS]
 start_host() (
   local dir=$ROOT/$host rc=0 FCC_CLOUD_OWN=$host
   { publish "$host" && git update-ref "refs/remotes/origin/fcc-cloud/$host" "$job" &&
-    git -c core.hooksPath=/dev/null worktree add -q -b "fcc-cloud/$host" "$store/fcc-cloud/$host" "$job"; } > "$dir/start.log" 2>&1 &&
+    flock -o -w 120 "$ROOT/.trees" git -c core.hooksPath=/dev/null worktree add -q -b "fcc-cloud/$host" "$store/fcc-cloud/$host" "$job"; } > "$dir/start.log" 2>&1 &&
     test_brief > "$dir/brief" &&
     ( flock 7; echo "started=$(date +%s)" >> "$dir/job"; launch "$host" 7>&- ) 7>> "$ROOT/.start$((RANDOM % 3))" || rc=$?
   (( rc )) || exit 0
@@ -1523,11 +1627,8 @@ cmd_fix() {  # ID [--again] [--log] < findings
     mv -f "$new" "$dir/findings" && { if (( never )); then printf 'reason=\nqueued_at=%s\nstarted=%s\n' "$(date +%s)" "$(date +%s)" >> "$dir/job"; else requeue "$id" "$tip" fix; fi; } && touch "$dir/queued" || die "the job could not be opened again in $dir" 1
     rm -f "$dir/gathered" "$dir/state" "$dir/tries"
     if [[ -f $list/$id ]]; then
-      ( flock 8
-        # A job that no window started belongs to the one that sends it back to work: its HUD shows it from now on.
-        { sed -E '/^(state|since|ahead|seen)=|^session=$/d' "$list/$id"; grep -q '^session=.' "$list/$id" || printf 'session=%s\n' "$(owner)"
-          printf 'state=queued\nsince=%s\n' "$(date +%s)"; } > "$list/.put" && mv -f "$list/.put" "$list/$id"
-      ) 8>> "$list/.write"
+      # A job that no window started belongs to the one that sends it back to work: its HUD shows it from now on. Another window's stays there, and is on both.
+      own "$id" nobody queued || (( $? != 1 ))
     else on_hud "$id"; fi
   ) 4>> "$list/.asking" 5>> "$ROOT/.gather.lock" 6>> "$dir/.loop" || { rc=$?; rm -f "$new"; exit "$rc"; }
   wake
@@ -1600,6 +1701,13 @@ cmd_stop() {
   case $(refresh "$1") in done|failed|stopped) return 0 ;; queued) cmd_stop "$1"; return ;; esac   # it has just handed over
   # Lost without a session, so it waited too long in the line: nothing can push for it.
   if ( flock 9; [[ $(cat "$ROOT/$1/state" 2>/dev/null) == lost && -z $(get "$1" session) ]] && echo stopped > "$ROOT/$1/state" ) 9>> "$ROOT/$1/.more"; then drop_start "$1" || true; return 0; fi
+  # Its start is under way: most take a few seconds, and it may also go back into the line or fail.
+  local n
+  for ((n = 0; n < 40; n++)); do
+    [[ -z $(get "$1" session) ]] || break
+    [[ ! -e $ROOT/$1/queued && ! -s $ROOT/$1/state ]] || { cmd_stop "$1"; return; }
+    sleep .5
+  done
   [[ -n $(get "$1" session) ]] || die "$1 is just starting, try again in a minute" 1
   local as was; was=$(get "$1" session); account_of "$1" >&2 || die "stop it at https://claude.ai/code/$was" 1
   say "$was" "Stop now: start nothing more, push nothing more." "$ROOT/$1/stop.json" ||
@@ -1616,7 +1724,7 @@ forget() {  # ID: what a job left on this computer
   if [[ -n $(get "$1" kind) ]]; then
     git --git-dir="$store" update-ref -d "refs/fcc-cloud/$1" 2>/dev/null
     if [[ -n $(get "$1" tree) ]]; then
-      git --git-dir="$store" worktree remove --force "$store/fcc-cloud/$1" 2>/dev/null
+      flock -o -w 120 "$ROOT/.trees" git --git-dir="$store" worktree remove --force "$store/fcc-cloud/$1" 2>/dev/null
       git --git-dir="$store" update-ref -d "refs/heads/fcc-cloud/$1" "$(get "$1" job)" 2>/dev/null
     fi
   fi
@@ -1654,7 +1762,7 @@ cmd_clean() {
 }
 
 case ${1:-} in
-  swarm|test|max|result|blocked|fetch|fix|msg|stop|clean|usage|_pump|_state) c=$1; shift; "cmd_$c" "$@" ;;
+  swarm|test|max|result|blocked|fetch|fix|msg|stop|clean|usage|_pump|_state|_own|_source) c=$1; shift; "cmd_$c" "$@" ;;
   check) cmd_check ;;
   doctor) cmd_doctor ;;
   status) cmd_status ;;

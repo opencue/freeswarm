@@ -96,17 +96,50 @@ echo "ok: rows start sessions"
 grep -q "^$a .*running.*\[cloud\] Big Look" "$tmp/out" || fail "status: $(cat "$tmp/out")"
 [[ $("$worker" result "$a") == *"running in the cloud"* ]] || fail "result while running"
 printf 'cloud | third | %s | read | q\n' "$repo" > "$tmp/one"
-q=$("$worker" swarm -f "$tmp/one" | grep -oE '[0-9]{4}-[0-9]{6}-third-[0-9a-f]{4}') || fail "a third job must wait"
+q=$("$bin/codex-free-swarm" --cloud "$tmp/one" | grep -oE '[0-9]{4}-[0-9]{6}-third-[0-9a-f]{4}') || fail "a third job must wait"
 sleep 3; "$worker" _server_refresh; "$worker" status > "$tmp/out"
 grep -q "^$q .*queued .*third (0 before it)" "$tmp/out" && [[ $(ls "$FCC_WORKER_DIR/.cloud"/*/start.log | wc -l) == 2 ]] || fail "queue: $(cat "$tmp/out")"
 [[ -z $(git ls-remote origin "refs/heads/fcc-cloud/$q-start") ]] || fail "a waiting job has a start branch already"
 echo '{"session_id":"test"}' | FCC_LANG=hu NO_COLOR=1 COLUMNS=140 "$bin/claude-fcc-hud" > "$tmp/out"
+# The Codex pane is scoped to a launch, unlike Claude's whole-session HUD.
+wave=$(sed -n 's/^hud_wave=//p' "$FCC_WORKER_DIR/.server/$a")
+next=$(sed -n 's/^hud_wave=//p' "$FCC_WORKER_DIR/.server/$q")
+[[ -n $wave && -n $next && $wave != "$next" ]] || fail "missing cloud wave"
+frame() { FCC_HUD_FOCUS="$q" FCC_LANG=en COLUMNS=140 "$bin/claude-fcc-hud" --frame "$1" <<< "{\"session_id\":\"$2\"}"; }
+frame "$wave" test | python3 -c 'import json,sys; d=json.load(sys.stdin); assert sorted(d["ids"]) == sorted(sys.argv[1:]) and d["running"] == 2, d' "$a" "$b"
+frame "$wave+$next" test | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+assert len(d["ids"]) == 3 and not d["finished"] and d["card"]["queued"], d
+assert "waiting for the cloud" in " ".join(d["lines"]), d'
+FCC_HUD_SAMPLE_CLOUD=1 frame "$wave+$next" test | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+assert d["counts"] == {"cloud": 2, "queued": 1}, d'
+frame "$wave" other | python3 -c 'import json,sys; assert not json.load(sys.stdin)["ids"]'
+for local_job in local-active local-waiting; do
+  dir="$FCC_WORKER_DIR/$local_job"
+  mkdir "$dir"
+  printf 'session=test\nname=%s\nkind=lean\nstarted=%s\nhud_wave=%s\n' "$local_job" "$(date +%s)" "$wave" > "$dir/meta"
+  echo $$ > "$dir/pid"
+done
+date +%s > "$FCC_WORKER_DIR/local-waiting/queued"
+FCC_HUD_SAMPLE_CLOUD=1 frame "$wave+$next" test | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+assert sorted(d["ids"]) == sorted(sys.argv[1:]) and not d["finished"], d
+assert d["counts"] == {"cloud": 2, "queued": 2, "FCC": 1}, d' "$a" "$b" "$q" local-active local-waiting
+rm -r "$FCC_WORKER_DIR/local-active" "$FCC_WORKER_DIR/local-waiting"
 grep -q 'Opus · ☁️' "$tmp/out" && grep -q 'dolgozik a felhőben' "$tmp/out" && grep -q '2 Claude · 1 sorban vár' "$tmp/out" && grep -q 'sorban vár a felhőre' "$tmp/out" || fail "hud: $(cat "$tmp/out")"
 echo "ok: status, limit and HUD"
 
 answer "$a" done
 for _ in $(seq 20); do "$worker" _server_refresh; seen "^$q .*running" && break; sleep .5; done
 seen "^$q .*running" || fail "the waiting job did not start when a place was free"
+frame "$wave+$next" test | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+assert d["counts"] == {"cloud": 2} and not d["card"]["queued"] and not d["finished"], d'
 answer "$q" done
 echo "ok: the third waits and starts by itself"
 answer "$b" half file two
@@ -115,6 +148,11 @@ out=$("$worker" result "$a")
 [[ $("$worker" result "$b") == *"running in the cloud"* ]] || fail "a push without the last commit is not an answer"
 convert -size 8x8 xc:red "$tmp/look-390.png"; SHOT="$tmp/look-390.png" answer "$b" done file two
 out=$("$worker" result "$b")
+"$worker" _server_refresh
+frame "$wave+$next" test | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+assert len(d["ids"]) == 3 and d["finished"] and d["success"] and not d["counts"], d'
 patch=$(sed -n 's/^patch:  //p' <<< "$out"); [[ -s $patch ]] || fail "patch: $out"
 git apply --3way "$patch" && [[ $(cat file) == two ]] || fail "the patch does not apply"
 [[ $(git status --porcelain) == "M  file" ]] || fail "state after the patch"
@@ -210,7 +248,8 @@ mkdir "$tmp/acc-a" "$tmp/acc-b"; trust "$tmp/acc-a"; trust "$tmp/acc-b"; : > "$t
 sleep 1.1; CLAUDE_CONFIG_DIR=$tmp/acc-a "$worker" swarm -f "$tmp/one" > "$tmp/o2" 2>/dev/null
 pkill -f "$bin/fcc-cloud _pump" || true; rm "$tmp/full"; sleep 1.2
 for _ in $(seq 20); do CLAUDE_CONFIG_DIR=$tmp/acc-b "$worker" _server_refresh; [[ $(wc -l < "$tmp/accounts") == 2 ]] && break; sleep .5; done
-[[ $(cat "$tmp/accounts") == "default"$'\n'"$tmp/acc-a" ]] || fail "accounts: $(cat "$tmp/accounts")"
+# Both start together: each on its own account, in either order.
+[[ $(sort "$tmp/accounts") == "$(printf '%s\n' default "$tmp/acc-a" | sort)" ]] || fail "accounts: $(cat "$tmp/accounts")"
 for f in o1 o2; do answer "$(grep -oE '[0-9]{4}-[0-9]{6}-third-[0-9a-f]{4}' "$tmp/$f")" done; done; "$worker" _server_refresh
 ! CLAUDE_CONFIG_DIR=$tmp/nowhere "$worker" swarm -f "$tmp/one" > /dev/null 2> "$tmp/err" || fail "an account that is gone"
 grep -q 'account folder of this job is gone' "$tmp/err" || fail "gone: $(cat "$tmp/err")"
@@ -319,10 +358,12 @@ sleep 1; seen "^$h3 .*stopped" || fail "a stopped job goes on: $(cat "$tmp/seen"
 # No memory for the start, then there is some: the waiting job starts, though its start folder was removed in between.
 touch "$tmp/full"; h4=$(job); seen "^$h4 .*queued" || fail "no memory: $(cat "$tmp/seen")"; rm "$tmp/full"
 for _ in $(seq 20); do "$worker" _server_refresh; seen "^$h4 .*running" && break; sleep .5; done
-seen "^$h4 .*running" || fail "a job that waited for memory: $(cat "$tmp/seen")"; answer "$h4" done; "$worker" _server_refresh
+seen "^$h4 .*running" || fail "a job that waited for memory: $(cat "$tmp/seen")"
+# It counts as running from the moment it has its place; its session comes a little later.
+for _ in $(seq 20); do ! grep -q '^session=' "$FCC_WORKER_DIR/.cloud/$h4/job" || break; sleep .5; done; answer "$h4" done; "$worker" _server_refresh
 p=$(FCC_CLOUD_LEAN=0 job)
 grep -qF "git checkout -B fcc-cloud/$p $(git rev-parse HEAD)" "$tmp/briefs" && [[ $(tail -n 1 "$tmp/trees") == *file* &&
-  -z $(git ls-remote origin "refs/heads/fcc-cloud/$p-start") ]] || fail "FCC_CLOUD_LEAN=0"
+  -z $(git ls-remote origin "refs/heads/fcc-cloud/$p-start") ]] || fail "FCC_CLOUD_LEAN=0 ($p): $(tail -n 3 "$tmp/trees"; grep -c "checkout -B fcc-cloud/$p " "$tmp/briefs"; git ls-remote origin "refs/heads/fcc-cloud/$p*"; ls "$FCC_WORKER_DIR/.cloud/$p"; cat "$FCC_WORKER_DIR/.cloud/$p/job")"
 s=$(FCC_CLOUD_STEPS=3 job)
 git show "refs/remotes/origin/fcc-cloud/$s-start:.claude/steps.sh" > "$tmp/steps.sh"
 for n in $(seq 8); do

@@ -36,6 +36,7 @@ for tree in "$(get "$id" tree)" "${store%/.git}" ""; do
 done
 cd -- "$tree" || exit 2
 exec 6>> "$dir/.loop" && flock -n 6 || die "another loop or fix is at work on $id"
+bash "$here/fcc-cloud" _own "$id" nobody 6>&-   # a job of nobody is on the HUD of this window from now on, not only after a fix
 
 review_task() {
   local mark; mark=$(printf '%04x%04x' "$RANDOM" "$RANDOM")   # the texts cannot know where they end
