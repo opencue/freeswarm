@@ -164,7 +164,8 @@ with patch("time.monotonic") as clock:
         mem(20000)
         for bad in ("407 -100", "407 0", "junk"):
             (home / ".ram-starts-mib").write_text(bad)
-            assert "1G booked" in budget(home, "status", 3072)
+            with patch("shutil.disk_usage", slow):
+                assert "1G booked" in budget(home, "status", 3072)
     # An extra reserve can only raise the floor.
     home = fresh("reserve")
     mem(9000)

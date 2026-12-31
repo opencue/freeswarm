@@ -506,7 +506,8 @@ All local FCC windows sharing that home recheck memory under one lock before lau
 Each start books memory for 20 seconds to cover startup lag. The estimate starts
 at 1 GiB per engine (free, Claude, Codex). It uses the highest of the last 20
 sampled process-group RSS peaks plus 25%, with a 256 MiB minimum; it can only
-drop below 1 GiB after five samples. Shared pages may count more than once.
+drop below 1 GiB after five successful samples. History expires after an hour
+without a successful sample. Shared pages may count more than once.
 After bookings, keep
 at least 6 GiB (or a higher `FCC_MIN_FREE_MB`); zero still disables the gate.
 Below 4 GiB the guard reports critical. From 6–8 GiB starts are at least 20 s

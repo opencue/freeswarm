@@ -17,20 +17,26 @@ def reserve_mib(home):
             fcntl.flock(cache, fcntl.LOCK_EX)
             saved = cache.read(96).split()
             now = int(time.monotonic())
+            fallback = 0
             if len(saved) == 2 and all(s.isdecimal() for s in saved):
                 if 0 <= now - int(saved[0]) < 30:
                     return int(saved[1])
+                if 0 <= now - int(saved[0]) < 300:
+                    fallback = int(saved[1])
             value = 0
             try:
                 report = json.loads(subprocess.check_output(
                     ["gx", "mem-doctor", "--json"], cwd=home, timeout=4,
                     stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
-                if isinstance(report, dict) and report.get("enabled") is True:
-                    amounts = [report.get(k, 0) for k in ("reserveBytes", "activeNeedBytes")]
-                    if all(type(n) is int and n >= 0 for n in amounts):
-                        value = (sum(amounts) + 1048575) // 1048576
+                if not isinstance(report, dict) or type(report.get("enabled")) is not bool:
+                    return fallback
+                if report["enabled"]:
+                    amounts = [report.get(k) for k in ("reserveBytes", "activeNeedBytes")]
+                    if not all(type(n) is int and n >= 0 for n in amounts):
+                        return fallback
+                    value = (sum(amounts) + 1048575) // 1048576
             except (OSError, ValueError, subprocess.SubprocessError):
-                pass  # GX is optional; the independent FCC guard stays in force.
+                return fallback
             cache.seek(0)
             cache.truncate()
             cache.write(f"{now} {value}\n")

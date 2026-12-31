@@ -77,6 +77,7 @@ def falling(home, now, free):
 
 def budget(home, action, minimum, planned=0):
     need = estimated(home)  # Before the lock, so a slow estimator holds up no other session.
+    disk = disk_free()
     reserve = os.getenv("FCC_GX_RESERVE_MB", "")
     floor = max(6144, minimum, int(reserve) if re.fullmatch(r"[0-9]{1,9}", reserve) else 0)
     # Keep one lock across the final measurement and the reservation, even across worker roots.
@@ -86,7 +87,13 @@ def budget(home, action, minimum, planned=0):
         now = time.monotonic()
         # Sizes live beside the ledger, which older copies of this file read as bare timestamps.
         ledger, sizes = home / ".ram-starts", home / ".ram-starts-mib"
-        booked_mib = {float(t): int(mib) for t, mib in rows(sizes)}
+        booked_mib = {}
+        try:
+            for entry in rows(sizes):
+                if len(entry) == 2 and entry[1].isdecimal() and 0 < int(entry[1]) <= 1310720:
+                    booked_mib[float(entry[0])] = int(entry[1])
+        except (OSError, ValueError):
+            pass  # The timestamp ledger still charges 1 GiB for missing sizes.
         starts = [(t, booked_mib.get(t, 1024)) for t in (float(stamp) for stamp, in rows(ledger))
                   if 0 <= now - t < 20]
         booked = sum(mib for _, mib in starts)
@@ -97,7 +104,6 @@ def budget(home, action, minimum, planned=0):
         free = int(match[1]) // 1024
         available = free - booked - need * planned
         drop = falling(home, time.monotonic(), free)
-        disk = disk_free()
         psi = pressure()
         stall = psi or 0
         gap = 20 if available < 8192 or stall >= 2 or disk < 10240 else 5 if available < 12288 else 0

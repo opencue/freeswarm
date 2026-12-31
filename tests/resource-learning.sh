@@ -1,8 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+record_attempt() {
+  local peak=500 ATTEMPT_CODE=$1 ATTEMPT_REASON=$2 HELPERS=$PWD/bin FCC_HOME=$tmp ram_kind=free
+  adaptive_ram() { return 0; }
+  source <(sed -n '/^  if (( peak > 0 /,/^  fi$/p' bin/fcc-worker)
+}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+record_attempt 1 failed
+record_attempt 0 denied
+[[ ! -e $tmp/.ram-peaks-free ]]
+record_attempt 0 ""
+[[ $(cat "$tmp/.ram-peaks-free") == 500 ]]
+rm "$tmp/.ram-peaks-free"
 export FCC_PROC=$tmp/proc
 run() { python3 -I bin/fcc_resources.py "$@"; }
 estimate() {

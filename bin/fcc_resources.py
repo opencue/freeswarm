@@ -4,6 +4,7 @@ import fcntl
 import os
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 KINDS = ("claude", "codex", "free")
@@ -63,6 +64,9 @@ def peaks(home, kind):
     try:
         fd = os.open(Path(home) / f".ram-peaks-{kind}", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, "rb") as data:
+            # A peak too large to admit a successor cannot age out by count alone.
+            if not 0 <= time.time() - os.fstat(fd).st_mtime < 3600:
+                return []
             lines = (data.read(65536) or b"").split()
     except OSError:
         return []

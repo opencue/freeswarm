@@ -39,6 +39,8 @@ with patch("time.monotonic", return_value=140), patch("subprocess.check_output",
     assert floor(home) == 8192
     (home / ".gx-budget").write_text("1 8192\n")
     assert floor(home) == 8192
+    with patch("time.monotonic", return_value=302):
+        assert floor(home) == 0
 (home / ".gx-budget").unlink()
 with patch("subprocess.check_output", side_effect=FileNotFoundError):
     assert floor(home) == 0

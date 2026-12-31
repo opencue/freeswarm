@@ -1906,9 +1906,6 @@ print(o+i, 1 if hit else 0, 1 if think else 0)' "$w/out.json" "$off" "$fast" 2>/
     fi
   done
   wait "$child" 2>/dev/null; ATTEMPT_CODE=$?
-  if (( peak > 0 )) && adaptive_ram; then
-    timeout 2 python3 -I "$HELPERS/fcc_resources.py" record "$FCC_HOME" "$ram_kind" "$peak" 2>/dev/null || :
-  fi
   if [[ -n $server ]]; then
     kill -TERM "$server" 2>/dev/null
     wait "$server" 2>/dev/null
@@ -1952,6 +1949,9 @@ print(o+i, 1 if hit else 0, 1 if think else 0)' "$w/out.json" "$off" "$fast" 2>/
         ATTEMPT_REASON=nowrites
       fi
     fi
+  fi
+  if (( peak > 0 && ATTEMPT_CODE == 0 )) && [[ -z $ATTEMPT_REASON ]] && adaptive_ram; then
+    timeout 2 python3 -I "$HELPERS/fcc_resources.py" record "$FCC_HOME" "$ram_kind" "$peak" 2>/dev/null || :
   fi
   printf '%s lane=%s reason=%s code=%s\n' "$(date +%T)" "$lane" "${ATTEMPT_REASON:-ok}" "$ATTEMPT_CODE" >> "$w/attempts.log"
 }
