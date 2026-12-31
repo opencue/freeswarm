@@ -1,0 +1,253 @@
+#!/usr/bin/env python3
+"""Offline tests for fcc_turbo_matrix: the dispatcher is a fake, no command of a manifest ever runs."""
+import json
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+BIN = Path(__file__).resolve().parent.parent / "bin"
+sys.path.insert(0, str(BIN))
+import fcc_turbo_matrix as matrix  # noqa: E402
+
+SHA = "0123456789ab"
+# It notes its exact arguments and when it ran, then answers as answers.json says: [exit, stderr, seconds].
+FAKE = """#!/usr/bin/env python3
+import json, os, sys, time, signal
+from pathlib import Path
+here = Path(__file__).parent
+def note(kind):
+    with open(here / "calls", "a") as f:
+        f.write(json.dumps([kind, sys.argv[1:]]) + "\\n")
+def term(*_):
+    note("term"); sys.exit(143)
+signal.signal(signal.SIGTERM, term)
+note("start")
+code, notes, seconds = json.loads((here / "answers.json").read_text()).get(sys.argv[-1], [0, None, 0])
+time.sleep(seconds)
+print("output of", sys.argv[-1])
+print(f"[fcc-cloud] SHA exit={code} (1 s in the cloud, test 1)" if notes is None else notes, file=sys.stderr)
+note("end")
+sys.exit(code)
+""".replace("SHA", SHA)
+
+
+def entry(name, after=(), **more):
+    return {"name": name, "command": "run " + name, "paths": ["src/" + name], "after": list(after), **more}
+
+
+def tests_of(*entries):
+    return matrix.parse(json.dumps({"tests": entries}))
+
+
+class Parse(unittest.TestCase):
+    def test_example_is_valid_and_complete(self):
+        tests = matrix.parse(json.dumps(matrix.EXAMPLE))
+        self.assertEqual(set(tests), {"unit", "api", "database", "build", "type", "e2e-chromium", "e2e-firefox",
+                                      "e2e-webkit", "accessibility"})
+        self.assertEqual(set(matrix.select(tests)[0]), set(tests))
+
+    def test_wrong_input_is_refused(self):
+        good = entry("a")
+        for bad in (
+            [], {}, {"tests": []}, {"tests": [good], "more": 1}, {"tests": [1]}, {"tests": [good, good]},
+            {"tests": [{"name": "a", "command": "x"}]},
+            *({"tests": [{**good, **change}]} for change in (
+                {"extra": 1}, {"name": "../a"}, {"name": "-a"}, {"name": 1}, {"name": "a\n"}, {"command": ""}, {"command": " "},
+                {"command": "--day 9"}, {"command": ["ls"]}, {"command": "a\0b"}, {"command": "\ud800"}, {"command": "x" * 65001},
+                {"paths": []}, {"paths": "src"}, {"paths": ["/etc"]}, {"paths": ["../x"]}, {"paths": ["./x"]}, {"paths": [""]},
+                {"paths": [1]}, {"after": ["b"]}, {"after": "a"}, {"after": [[]]}, {"after": ["a"]}, {"required": "no"})),
+            {"tests": [entry("a", ["b"]), entry("b", ["a"])]},
+        ):
+            with self.subTest(bad=str(bad)[:100]), self.assertRaises(ValueError):
+                matrix.parse(json.dumps(bad))
+        for text in ("", "{", '{"tests": [], "tests": [1]}'):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                matrix.parse(text)
+
+    def test_secret_is_refused_and_not_repeated(self):
+        with self.assertRaises(ValueError) as caught:
+            tests_of({**entry("a"), "command": "API_KEY=hunter2 test"})
+        self.assertNotIn("hunter2", str(caught.exception))
+
+
+class Select(unittest.TestCase):
+    def test_patterns(self):
+        for pattern, path, expected in (
+            ("src", "src/a/b.ts", True), ("src", "src2/a.ts", False), ("src/a.ts", "src/a.ts", True),
+            ("src/*.ts", "src/a.ts", True), ("src/**/*.ts", "src/a.ts", True), ("src/**/*.ts", "src/x/y/a.ts", True),
+            ("**/a.ts", "a.ts", True), ("**/a.ts", "x/a.ts", True), ("**/a.ts", "xa.ts", False), ("**", "x/y", True),
+            ("app/[id]/p.tsx", "app/[id]/p.tsx", True), ("a?c", "abc", True), ("a.c", "abc", False), ("*.sql", "a.sqlx", False),
+        ):
+            with self.subTest(pattern=pattern, path=path):
+                self.assertEqual(matrix._matches(pattern, path), expected)
+
+    def test_changed_takes_dependencies_along(self):
+        tests = tests_of(entry("a", required=False), entry("b", ["a"]), entry("c", ["b"]), entry("d"))
+        chosen, uncovered = matrix.select(tests, ["src/c/x", "README.md"])
+        self.assertEqual(list(chosen), ["a", "b", "c"])
+        self.assertEqual(chosen["c"], "changed: src/c/x")
+        self.assertEqual(uncovered, ["README.md"])
+        self.assertEqual(matrix.select(tests, []), ({}, []))
+
+    def test_final_takes_required_and_their_dependencies(self):
+        tests = tests_of(entry("a", required=False), entry("b", ["a"]), entry("c", required=False))
+        self.assertEqual(list(matrix.select(tests)[0]), ["a", "b"])
+
+    def test_changed_path_that_could_match_nothing_is_refused(self):
+        for path in ("/src/a", "../a", "./src/a", "", "src//a"):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                matrix.select(tests_of(entry("a")), [path])
+
+
+class Judge(unittest.TestCase):
+    def test_only_a_matching_line_of_the_dispatcher_counts(self):
+        line = f"[fcc-cloud] {SHA} exit=%d (3 s in the cloud)\n"
+        for code, notes, expected in (
+            (0, line % 0, "passed"), (1, line % 1, "failed"), (75, line % 75, "failed"), (75, "", "no-place"),
+            (96, "", "no-result"), (0, "", "unknown"), (1, "", "unknown"), (0, line % 1, "unknown"), (1, line % 0, "unknown"),
+            (96, line % 0, "unknown"), (0, line % 0 * 2, "unknown"), (0, "x " + line % 0, "unknown"), (-9, "", "unknown"),
+        ):
+            with self.subTest(code=code, notes=notes):
+                self.assertEqual(matrix.judge(code, notes)[0], expected)
+
+
+class Cli(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.tmp = Path(folder.name).resolve()
+        self.root = self.tmp / "repo with space"
+        (self.root / ".git").mkdir(parents=True)
+        (self.tmp / "logs").mkdir()
+        # The real program next to a fake fcc-worker: the way it finds its dispatcher is tested too.
+        for name in ("fcc_turbo_matrix.py", "fcc_quality.py"):
+            (self.tmp / name).write_bytes((BIN / name).read_bytes())
+        (self.tmp / "fcc-worker").write_text(FAKE)
+        (self.tmp / "fcc-worker").chmod(0o755)
+        self.manifest = self.tmp / "matrix.json"
+        self.answers()
+
+    def answers(self, **answers):
+        (self.tmp / "answers.json").write_text(json.dumps({"run " + name: answer for name, answer in answers.items()}))
+
+    def command(self, *args):
+        return [sys.executable, str(self.tmp / "fcc_turbo_matrix.py"), str(self.manifest), "-d", str(self.root), *args]
+
+    def environment(self, **more):
+        env = {key: value for key, value in os.environ.items() if key != "FCC_TEST_DOOR"}
+        return {**env, "TMPDIR": str(self.tmp / "logs"), **more}
+
+    def go(self, entries, *args, stdin=b"", env=None):
+        self.manifest.write_text(json.dumps({"tests": entries}))
+        done = subprocess.run(self.command(*args), input=stdin, capture_output=True, env=self.environment(**(env or {})), timeout=60)
+        report = json.loads(done.stdout) if done.stdout else None
+        return done.returncode, report, done.stderr.decode()
+
+    def calls(self, kind="start"):
+        path = self.tmp / "calls"
+        lines = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+        return [args for got, args in lines if got == kind]
+
+    def statuses(self, report):
+        return {test["name"]: test["status"] for test in report["tests"]}
+
+    def test_plan_is_the_default_and_starts_nothing(self):
+        code, report, _ = self.go([entry("a"), entry("b")], "--changed", "src/b")
+        self.assertEqual((code, report["mode"], [test["name"] for test in report["tests"]]), (0, "plan", ["b"]))
+        self.assertEqual(report["tests"][0]["argv"], [str(self.tmp / "fcc-worker"), "test", "-d", str(self.root), "run b"])
+        self.assertEqual(self.calls(), [])
+
+    def test_run_forwards_the_exact_command_and_never_runs_it(self):
+        mark = self.tmp / "ran-here"
+        command = f"touch '{mark}'; echo \"$HOME\" $(touch {mark}) *\n # ünï"
+        code, report, _ = self.go([{**entry("a"), "command": command}], "--final", "--run")
+        self.assertEqual((code, report["exit"], self.statuses(report)), (0, 0, {"a": "passed"}))
+        self.assertEqual(self.calls(), [["test", "-d", str(self.root), command]])
+        self.assertFalse(mark.exists())
+        self.assertIn("output of touch", (Path(report["logs"]) / "a.out").read_text())
+
+    def test_a_failure_blocks_what_waits_and_nothing_else(self):
+        self.answers(a=[1, None, 0])
+        code, report, _ = self.go([entry("c", ["b"]), entry("b", ["a"]), entry("a"), entry("d")], "--final", "--run", "-j", "1")
+        self.assertEqual(code, 1)
+        self.assertEqual(self.statuses(report), {"a": "failed", "b": "blocked", "c": "blocked", "d": "passed"})
+
+    def test_without_a_trustworthy_answer_nothing_new_starts(self):
+        for answer, status, expected in (([75, "no place", 0], "no-place", 75), ([96, "no result", 0], "no-result", 96),
+                                         ([0, "looks good", 0], "unknown", 96), ([7, "", 0], "unknown", 96)):
+            with self.subTest(status=status, answer=answer):
+                (self.tmp / "calls").unlink(missing_ok=True)
+                self.answers(a=answer)
+                code, report, _ = self.go([entry("a"), entry("b", ["a"]), entry("c")], "--final", "--run", "-j", "1")
+                self.assertEqual(code, expected)
+                self.assertEqual(self.statuses(report), {"a": status, "b": "blocked", "c": "not-started"})
+                self.assertEqual(len(self.calls()), 1)
+
+    def test_missing_dispatcher_is_no_result(self):
+        (self.tmp / "fcc-worker").unlink()
+        code, report, _ = self.go([entry("a"), entry("b")], "--final", "--run")
+        self.assertEqual((code, self.statuses(report)), (96, {"a": "unknown", "b": "not-started"}))
+
+    def test_parallel_up_to_the_bound_and_dependencies_first(self):
+        self.answers(**{name: [0, None, .5] for name in "abcd"})
+        code, _, _ = self.go([entry("e", list("abcd")), *map(entry, "abcd")], "--final", "--run", "-j", "2")
+        self.assertEqual(code, 0)
+        now = most = 0
+        order = [json.loads(line) for line in (self.tmp / "calls").read_text().splitlines()]
+        for kind, _args in order:
+            now += 1 if kind == "start" else -1
+            most = max(most, now)
+        self.assertEqual(most, 2)
+        self.assertEqual([args[-1] for _, args in order[-2:]], ["run e", "run e"])
+
+    def test_results_of_different_commits_do_not_pass_together(self):
+        self.answers(b=[0, "[fcc-cloud] ba9876543210 exit=0 (1 s in the cloud)", 0])
+        self.assertEqual(self.go([entry("a"), entry("b")], "--final", "--run")[0], 96)
+        self.assertEqual(self.go([entry("a"), entry("b")], "--final", "--run", env={"FCC_TEST_DOOR": "x"})[0], 0)
+
+    def test_stop_reaches_the_dispatcher(self):
+        self.answers(a=[0, None, 50])
+        self.manifest.write_text(json.dumps({"tests": [entry("a"), entry("b", ["a"])]}))
+        with subprocess.Popen(self.command("--final", "--run"), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              env=self.environment()) as process:
+            end = time.monotonic() + 20
+            while not self.calls() and time.monotonic() < end:
+                time.sleep(.05)
+            process.send_signal(signal.SIGTERM)
+            report = json.loads(process.communicate(timeout=40)[0])
+        self.assertEqual(process.returncode, 130)
+        self.assertEqual(self.statuses(report), {"a": "interrupted", "b": "not-started"})
+        self.assertEqual(len(self.calls("term")), 1)
+
+    def test_manifest_from_a_git_tree_is_refused(self):
+        inside = self.root / "deep" / "matrix.json"
+        inside.parent.mkdir()
+        inside.write_text(json.dumps({"tests": [entry("a")]}))
+        link = self.tmp / "link.json"
+        link.symlink_to(inside)
+        for self.manifest in (inside, link):
+            done = subprocess.run(self.command("--final", "--run"), capture_output=True, text=True, env=self.environment())
+            self.assertEqual((done.returncode, done.stdout), (2, ""))
+            self.assertIn("git working tree", done.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_changed_paths_from_stdin(self):
+        code, report, _ = self.go([entry("a"), entry("b")], "--changed0", stdin=b"src/a/x y\n\xc3\xa9\0other\xff\0")
+        self.assertEqual((code, [test["name"] for test in report["tests"]], len(report["uncovered"])), (0, ["a"], 1))
+        self.assertEqual(self.go([entry("a")], "--changed0", stdin=b"src/a\n")[0], 2)
+
+    def test_wrong_use(self):
+        for args in ((), ("--final", "--changed", "x"), ("--final", "-j", "0"), ("--final", "-j", "17"),
+                     ("--final", "-d", str(self.tmp / "none")), ("--changed", "other", "--run"), ("--example",)):
+            with self.subTest(args=args):
+                self.assertEqual(self.go([entry("a")], *args)[:2], (2, None))
+        self.assertEqual(self.calls(), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
