@@ -30,6 +30,7 @@ TASKS = (*ROLES, *("mission-" + r for r in ROLES), "translation", "debug", "revi
 STATUSES = {"done": "done", "failed": "failed", "blocked": "failed", "stopped": "stopped",
             "running": "unfinished", "queued": "unfinished", "unfinished": "unfinished"}
 AMOUNTS = ("tokens", "cost_usd")
+METRICS = ("attempts", *AMOUNTS, "accepted_commits")
 
 
 def number(value, whole=True):
@@ -117,7 +118,11 @@ def job_record(job):
     if status != "unfinished" and len(lanes) == 1:
         raw["tokens"], cost = final_usage(tail(job / "out.json"))
         # The CLI prices a free model's tokens as a paid one; that is no charge.
-        raw["cost_usd"] = None if route == "free" else cost
+        raw["cost_usd"] = cost
+    # The CLI prices a free model's tokens as a paid one; that is no charge. Known free only when
+    # the job has ended and no attempt left the free lane, however many attempts it took.
+    if status != "unfinished" and route == "free" and set(lanes) <= {"fcc"}:
+        raw["cost_usd"] = 0
     return clean(raw)
 
 
@@ -144,7 +149,12 @@ def collect(roots, files):
         for raw in data:
             key = raw.get("id")
             if isinstance(key, str) and key:
-                jobs.setdefault(key, {}).update(clean(raw))
+                row, new = jobs.setdefault(key, {}), clean(raw)
+                for metric in METRICS:
+                    # An explicit null or invalid measurement makes the older value unknown.
+                    if metric in raw and metric not in new:
+                        row.pop(metric, None)
+                row.update(new)
             else:
                 loose.append(clean(raw))
     return [*jobs.values(), *loose]
@@ -180,7 +190,8 @@ def headroom(rows, limits, complete):
             if key in limits:
                 raise ValueError("invalid limit")
             continue
-        spent = measure(rows, key)["total"] if complete else None
+        # With every job classified, a day or project without jobs has spent nothing.
+        spent = (measure(rows, key)["total"] if rows else 0) if complete else None
         result[key] = dict(limit=limit, spent=spent,
                            headroom=None if spent is None else round(limit - spent, 6))
     return result
