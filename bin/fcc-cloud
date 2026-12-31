@@ -34,12 +34,13 @@ CLAUDE=${FCC_CLAUDE_BIN:-$HOME/.local/bin/claude}
 ID='^[0-9]{4}-[0-9]{6}-[a-z0-9][a-z0-9-]{0,30}-[0-9a-f]{4}$'
 die() { echo "fcc-cloud: $1" >&2; exit "${NO_RESULT:-${2:-2}}"; }
 # Without a program of its own: this runs several times for each job there ever was, for every window.
-get() {  # ID KEY → its last value
-  local line out="" found=""
+look_up() {  # ID KEY → REPLY: its last value. Also without a subshell, for the loops over all jobs.
+  local line
+  REPLY=""
   [[ -r $ROOT/$1/job ]] || return 0
-  while IFS= read -r line || [[ -n $line ]]; do [[ $line != "$2="* ]] || { out=${line#*=} found=1; }; done < "$ROOT/$1/job"
-  [[ -z $found ]] || printf '%s\n' "$out"
+  while IFS= read -r line || [[ -n $line ]]; do [[ $line != "$2="* ]] || REPLY=${line#*=}; done < "$ROOT/$1/job"
 }
+get() { look_up "$1" "$2"; [[ -z $REPLY ]] || printf '%s\n' "$REPLY"; }  # ID KEY
 # Does the caller of a test still wait? By number and start, for the number may belong to another program by now.
 since() { awk '{ print $22 }' "/proc/$1/stat" 2>/dev/null; }
 alive() { [[ $(get "$1" kind) == host ]] || { kill -0 "$(get "$1" caller)" 2>/dev/null && [[ $(since "$(get "$1" caller)") == "$(get "$1" since)" ]]; }; }
@@ -134,8 +135,9 @@ look_around() {  # ID...
     while read -r sha ref; do [[ -z $ref ]] || HEADS["$url ${ref#refs/heads/fcc-cloud/}"]=$sha; done <<< "$out"
   done < <(for id in "$@"; do get "$id" url; done | sort -u)
 }
-unchanged() {  # ID → 0: the last look around says that there is nothing new. Whether a test is lost is never told from it.
+unchanged() {  # ID → 0: the last look around says that there is nothing new. Whether a job is lost is never told from it.
   local url sha
+  (( $(date +%s) - $(get "$1" started) <= $(get "$1" time) + 900 )) || return 1
   url=$(get "$1" url)
   [[ -n $url && -n ${HEADS[$url]:-} && $(get "$1" kind) != test ]] || return 1
   sha=${HEADS["$url $1"]:-}
@@ -435,19 +437,20 @@ refresh() {  # ID → state; 96: no answer
 
 # 96 only when no open job could be asked: one unreachable repository does not hide the others.
 cmd_status() {
-  local d id state out="" asked=0 answered=0 rc open names now
+  local d id state out="" asked=0 answered=0 rc open names now kind started
   now=$(date +%s)
   # shellcheck disable=SC2046  # ids hold no spaces
   look_around $(open_jobs)
   for d in "$ROOT"/*/; do
     d=${d%/} id=${d##*/}; [[ $id =~ $ID && -f $d/job ]] || continue
-    [[ $(get "$id" kind) != host ]] || continue
-    rc=0 open=1; [[ ! -s $d/state ]] && { [[ $(get "$id" kind) != test ]] || detached "$id"; } || open=0   # GitHub is asked about the open jobs only
+    look_up "$id" kind; kind=$REPLY; [[ $kind != host ]] || continue
+    rc=0 open=1; [[ ! -s $d/state ]] && { [[ $kind != test ]] || detached "$id"; } || open=0   # GitHub is asked about the open jobs only
     asked=$((asked + open))
-    if (( open )) || [[ ! -s $d/state ]]; then state=$(refresh "$id") || rc=$?; else state=$(< "$d/state"); fi
+    if (( open )) || [[ ! -s $d/state ]]; then state=$(refresh "$id") || rc=$?; else read -r state < "$d/state" || true; fi
     (( rc )) || answered=$((answered + open))
     names=""; [[ $state != queued ]] || names=$(waits_for "$id")
-    out+=$(printf '%s\t%s\t%s\tcloud\t%s%s' "$id" "$state" "$((now - $(get "$id" started)))" "$(get "$id" name)" "${names:+$'\t'after $names}")$'\n'
+    look_up "$id" started; started=$REPLY; look_up "$id" name
+    out+=$id$'\t'$state$'\t'$((now - started))$'\tcloud\t'$REPLY${names:+$'\t'after $names}$'\n'
   done
   wake
   (( ! asked || answered )) || return 96
@@ -574,6 +577,7 @@ start_commit() {  # ID
     "${g[@]}" commit-tree -m "FCC-CLOUD $1 start" "$tree"
 }
 
+# Two starts in one clone must not add or remove a folder together: git now and then fails then, and the job with it.
 # The branch and the folder a lean session is started from. All through the job's own clone: the caller may stand anywhere.
 publish_start() {  # ID
   local store name=fcc-cloud/$1-start sha
@@ -581,13 +585,13 @@ publish_start() {  # ID
   sha=$(start_commit "$1") && echo "start=$sha" >> "$ROOT/$1/job" &&
     timeout 60 git --git-dir="$store" push -q --no-verify "$(get "$1" url)" "+$sha:refs/heads/$name" &&
     git --git-dir="$store" update-ref "refs/remotes/origin/$name" "$sha" &&
-    git --git-dir="$store" -c core.hooksPath=/dev/null worktree add -q -b "$name" "$store/$name" "$sha"
+    flock "$ROOT/.trees" git --git-dir="$store" -c core.hooksPath=/dev/null worktree add -q -b "$name" "$store/$name" "$sha"
 }
 drop_start() {  # ID; 1: the branch is still on GitHub, or nobody could say
   local store url name=fcc-cloud/$1-start left
   [[ -n $(get "$1" start) ]] || return 0
   store=$(get "$1" store) url=$(get "$1" url)
-  git --git-dir="$store" worktree remove --force "$store/$name" 2>/dev/null
+  flock "$ROOT/.trees" git --git-dir="$store" worktree remove --force "$store/$name" 2>/dev/null
   git --git-dir="$store" update-ref -d "refs/heads/$name" 2>/dev/null
   git --git-dir="$store" update-ref -d "refs/remotes/origin/$name" 2>/dev/null
   timeout 30 git --git-dir="$store" push -q --no-verify "$url" ":refs/heads/$name" 2>/dev/null ||
@@ -689,7 +693,7 @@ cmd__pump() {
     # A free place is filled first. The running ones are looked at when none is free, and every half a minute.
     rc=75
     if [[ -n $id ]]; then rc=0; start_some || rc=$?; fi
-    (( rc || SECONDS - looked >= ${FCC_CLOUD_PUMP:-30} )) || continue
+    (( rc )) || (( SECONDS - looked >= ${FCC_CLOUD_PUMP:-30} )) || continue
     # shellcheck disable=SC2046  # ids hold no spaces
     look_around $(open_jobs) 8>&-
     for d in $(open_jobs); do refresh "$d" > /dev/null 8>&-; done
@@ -1294,7 +1298,7 @@ publish() {  # ID [SHA COMMAND SECONDS]
 start_host() (
   local dir=$ROOT/$host rc=0 FCC_CLOUD_OWN=$host
   { publish "$host" && git update-ref "refs/remotes/origin/fcc-cloud/$host" "$job" &&
-    git -c core.hooksPath=/dev/null worktree add -q -b "fcc-cloud/$host" "$store/fcc-cloud/$host" "$job"; } > "$dir/start.log" 2>&1 &&
+    flock "$ROOT/.trees" git -c core.hooksPath=/dev/null worktree add -q -b "fcc-cloud/$host" "$store/fcc-cloud/$host" "$job"; } > "$dir/start.log" 2>&1 &&
     test_brief > "$dir/brief" &&
     ( flock 7; echo "started=$(date +%s)" >> "$dir/job"; launch "$host" 7>&- ) 7>> "$ROOT/.start$((RANDOM % 3))" || rc=$?
   (( rc )) || exit 0
@@ -1675,7 +1679,7 @@ forget() {  # ID: what a job left on this computer
   if [[ -n $(get "$1" kind) ]]; then
     git --git-dir="$store" update-ref -d "refs/fcc-cloud/$1" 2>/dev/null
     if [[ -n $(get "$1" tree) ]]; then
-      git --git-dir="$store" worktree remove --force "$store/fcc-cloud/$1" 2>/dev/null
+      flock "$ROOT/.trees" git --git-dir="$store" worktree remove --force "$store/fcc-cloud/$1" 2>/dev/null
       git --git-dir="$store" update-ref -d "refs/heads/fcc-cloud/$1" "$(get "$1" job)" 2>/dev/null
     fi
   fi
