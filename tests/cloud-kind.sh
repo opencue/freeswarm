@@ -322,7 +322,7 @@ for _ in $(seq 20); do "$worker" _server_refresh; seen "^$h4 .*running" && break
 seen "^$h4 .*running" || fail "a job that waited for memory: $(cat "$tmp/seen")"; answer "$h4" done; "$worker" _server_refresh
 p=$(FCC_CLOUD_LEAN=0 job)
 grep -qF "git checkout -B fcc-cloud/$p $(git rev-parse HEAD)" "$tmp/briefs" && [[ $(tail -n 1 "$tmp/trees") == *file* &&
-  -z $(git ls-remote origin "refs/heads/fcc-cloud/$p-start") ]] || fail "FCC_CLOUD_LEAN=0"
+  -z $(git ls-remote origin "refs/heads/fcc-cloud/$p-start") ]] || fail "FCC_CLOUD_LEAN=0 ($p): $(tail -n 3 "$tmp/trees"; grep -c "checkout -B fcc-cloud/$p " "$tmp/briefs"; git ls-remote origin "refs/heads/fcc-cloud/$p*"; ls "$FCC_WORKER_DIR/.cloud/$p"; cat "$FCC_WORKER_DIR/.cloud/$p/job")"
 s=$(FCC_CLOUD_STEPS=3 job)
 git show "refs/remotes/origin/fcc-cloud/$s-start:.claude/steps.sh" > "$tmp/steps.sh"
 for n in $(seq 8); do
