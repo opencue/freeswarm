@@ -20,6 +20,7 @@ _TAIL = 64 * 1024
 def reviewed_result(stream, expected):
     """Bind the final result to the complete staged diff in that same attempt."""
     matched = False
+    invalid = False
     result = None
     for line in stream:
         if not line.strip():
@@ -30,11 +31,11 @@ def reviewed_result(stream, expected):
         result = None
         kind = event.get("type")
         if kind == "result":
-            if matched and len(line.rstrip(b"\r\n")) <= _TAIL:
+            if matched and not invalid and len(line.rstrip(b"\r\n")) <= _TAIL:
                 result = event
-            matched = False
+            invalid = matched = False
         elif kind in ("thread.started", "turn.started", "turn.failed", "error"):
-            matched = False
+            invalid = matched = False
         elif kind == "item.completed":
             item = event.get("item")
             if not isinstance(item, dict):
@@ -42,15 +43,19 @@ def reviewed_result(stream, expected):
             if item.get("type") in ("agent_message", "reasoning"):
                 continue
             if matched or item.get("type") != "command_execution":
-                return None
+                invalid = True
+                continue
             output = item.get("aggregated_output")
             if not isinstance(output, str) or item.get("exit_code") != 0 or item.get("status") != "completed":
-                return None
+                invalid = True
+                continue
             args = shlex.split(str(item.get("command", "")))
             if len(args) == 3 and Path(args[0]).name in ("sh", "bash", "zsh", "dash") and args[1] in ("-c", "-lc"):
                 args = shlex.split(args[2])
             matched = (args == shlex.split(quality.REVIEW_DIFF)
                        and hashlib.sha256(output.encode()).digest() == expected)
+            if not matched:
+                invalid = True
     return result
 
 

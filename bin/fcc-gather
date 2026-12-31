@@ -220,6 +220,7 @@ trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
 tmp=$(mktemp -d) && tmp=$(cd "$tmp" && pwd -P) || die "no temporary folder" 1
 isolate "$tmp/git" || die "no temporary repository" 1
 tip=$base
+remote_base=$base
 if (( codex && ! pr )) && [[ -n ${FCC_PUBLISH_MISSION:-} && -n ${FCC_APPEND_TIP:-} ]]; then
   [[ $FCC_APPEND_TIP =~ ^[a-f0-9]{40}([a-f0-9]{24})?$ ]] || die "invalid prior tip"
   git merge-base --is-ancestor "$(get "${ids[0]}" head)" "$FCC_APPEND_TIP" || die "unrelated draft"
@@ -237,6 +238,11 @@ fi
 own read-tree "$tip" || die "the default branch could not be read" 1
 if (( codex )); then
   start=$(get "${ids[0]}" head)
+  for tree in "$remote_base" "$tip"; do
+    own ls-tree -rz --name-only "$tree" |
+      python3 -I "$here/fcc_conflicts.py" "${!owner[@]}" || die "cannot approve tracked paths"
+    [[ $tip != "$remote_base" ]] || break
+  done
   if [[ $start != "$base" ]]; then
     own diff --quiet --no-ext-diff --no-textconv --no-renames "$start" "$base" -- "${!owner[@]}" ||
       die "publication base changed an owned path; collect again on the current base"

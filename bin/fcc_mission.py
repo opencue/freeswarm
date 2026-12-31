@@ -20,7 +20,7 @@ import fcc_living as living
 import fcc_queue as queue
 from fcc_team import classify, direct, scores
 from fcc_capacity import choose
-from fcc_conflicts import predict
+from fcc_conflicts import check_tree, predict
 from fcc_lessons import recommend
 from fcc_visual import design, visual
 from fcc_control import render
@@ -250,6 +250,11 @@ def capacity():
     return choose(16, board.capacity(), len(active()), os.environ)
 
 
+def check_tracked(jobs, ref):
+    tree = subprocess.check_output(["git", "ls-tree", "-rz", "--full-tree", "--name-only", ref])
+    check_tree([path for job in jobs for path in job["files"]], os.fsdecode(tree).split("\0")[:-1])
+
+
 def preflight(jobs, repo):
     busy = []
     for path in active():
@@ -287,9 +292,7 @@ def preflight(jobs, repo):
     hits = predict(jobs, changed, busy)
     # Unchanged tracked paths are absent from every diff. Only an exact
     # existing filename may be edited, never a case alias or file/directory clash.
-    tree = subprocess.check_output([*inspect, "ls-tree", "-rz", "--name-only", base], cwd=top)
-    tracked = set(os.fsdecode(tree).split("\0")[:-1])
-    hits.extend(predict(jobs, tracked.difference(paths), []))
+    check_tracked(jobs, base)
     if hits:
         raise ValueError("conflicts: "+json.dumps(hits[:20]))
 
@@ -494,6 +497,7 @@ def main():
         if args.follow:
             _, (_, tip, _) = prior(args.follow, identity)
             git("merge-base", "--is-ancestor", identity["head"], tip)
+            check_tracked(manifest["jobs"], tip)
         folder.mkdir(parents=True, mode=0o700)
     with (folder/"lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -507,6 +511,7 @@ def main():
             if follow:
                 _, (_, tip, _) = prior(follow, identity)
                 git("merge-base", "--is-ancestor", identity["head"], tip)
+                check_tracked(manifest["jobs"], tip)
                 identity.update(leader=identity["head"], head=tip, follow=follow)
                 os.environ["FCC_MISSION_HEAD"] = tip
             if args.action == "start":

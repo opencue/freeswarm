@@ -9,7 +9,31 @@ between distinct job paths). No filesystem access.
 
 from __future__ import annotations
 
-__all__ = ["predict"]
+__all__ = ["predict", "check_tree"]
+
+
+def check_tree(paths, tracked):
+    """Compare file and directory spellings, permitting exact edits."""
+    claims = {}
+    for path in paths:
+        for prefix, leaf in _prefixes(path):
+            entry = (prefix, leaf)
+            if claims.setdefault(prefix.casefold(), entry) != entry:
+                raise ValueError(f"tracked path collision: {prefix!r}")
+    for path in tracked:
+        for prefix, leaf in _prefixes(path):
+            match = claims.get(prefix.casefold())
+            if match is None:
+                break
+            if match != (prefix, leaf):
+                raise ValueError(f"tracked path collision: {prefix!r}")
+
+
+def _prefixes(path):
+    for i, char in enumerate(path):
+        if char == "/":
+            yield path[:i], False
+    yield path, True
 
 
 def _norm(path: str) -> str:
@@ -56,3 +80,13 @@ def predict(jobs, changed, busy):
                 hits.add((name_j, path_j, "case"))
 
     return sorted(hits)
+
+
+if __name__ == "__main__":
+    import os
+    import sys
+
+    try:
+        check_tree(sys.argv[1:], os.fsdecode(sys.stdin.buffer.read()).split("\0")[:-1])
+    except ValueError as exc:
+        sys.exit(str(exc))
