@@ -41,9 +41,9 @@ def predict(jobs, changed, busy):
         name = job["name"]
         for raw in job.get("files", []):
             file = _norm(raw)
-            if any(_overlaps(file, c) for c in changed):
+            if any(_overlaps(file.casefold(), c.casefold()) for c in changed):
                 hits.add((name, file, "base"))
-            if any(_overlaps(file, b) for b in busy):
+            if any(_overlaps(file.casefold(), b.casefold()) for b in busy):
                 hits.add((name, file, "writer"))
 
     entries = [(job["name"], _norm(f)) for job in jobs for f in job.get("files", [])]

@@ -20,7 +20,13 @@ await taskSpaces.run('FCC visual preview', async () => {
   try {
     for (const [width,height] of [[375,812],[1440,900]]) {
       await cdp('Emulation.setDeviceMetricsOverride',{width,height,mobile:false,deviceScaleFactor:1})
-      await page.goto(PREVIEW,{waitUntil:'load'})
+      const target = PREVIEW
+      await page.goto(target,{waitUntil:'load'})
+      const checkOrigin = async () => {
+        if (await page.evaluate(() => location.origin) !== new URL(target).origin)
+          throw new Error('Preview left the requested origin')
+      }
+      await checkOrigin()
       await page.evaluate(async () => {
         await new Promise(resolve => setTimeout(resolve, 500))
         const images = [...document.images]
@@ -33,6 +39,7 @@ await taskSpaces.run('FCC visual preview', async () => {
         overflow: Math.max(0,document.documentElement.scrollWidth-innerWidth),
         broken: [...document.images].filter(i => !i.complete || !i.naturalWidth).length
       }))
+      await checkOrigin()
       console.log(JSON.stringify({width,...metrics,path:await page.screenshot()}))
       if (metrics.viewport !== width || metrics.overflow || metrics.broken) failed = true
     }

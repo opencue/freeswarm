@@ -30,8 +30,11 @@ cat > "$tmp/gh" <<'STUB'
 printf '%s\n' "$@" >> "$HOME/argv"
 [[ ! -f $HOME/fail-gh ]] || exit 1
 if [[ $4 == view ]]; then
-  git rev-parse "refs/heads/$(awk '/^--head$/{getline; head=$0} END{print head}' "$HOME/argv")"
+  git --git-dir="$HOME/o/r.git" rev-parse "refs/heads/$(awk '/^--head$/{getline; head=$0} END{print head}' "$HOME/argv")"
   exit
+fi
+if [[ -f $HOME/move-draft ]]; then
+  git --git-dir="$HOME/o/r.git" update-ref "refs/heads/$6" refs/heads/topic
 fi
 echo https://github.com/o/r/pull/42
 STUB
@@ -224,7 +227,7 @@ if "$bin/fcc-worker" gather --codex "$bad"; then exit 1; fi
 [[ $(grep -cx create "$tmp/argv") == 2 ]]
 echo 'ok: mission dependencies, repair, handoff, dashboard and one draft PR'
 echo '{"jobs":[{"name":"fix","task":"write fix","files":["fix.txt"]}]}' > "$tmp/single"
-for failure in push moved gh; do
+for failure in push moved draft gh; do
   mission start "$failure" "$tmp/single"
   "$bin/fcc-worker" clean --days 0
   if [[ $failure == push ]]; then
@@ -234,18 +237,25 @@ for failure in push moved gh; do
     rm "$tmp/o/r.git/hooks/pre-receive"
     printf '#!/bin/sh\nread old new ref\ngit update-ref "$ref" refs/heads/topic "$new"\n' > "$tmp/o/r.git/hooks/post-receive"
     chmod +x "$tmp/o/r.git/hooks/post-receive"
-  else
+  elif [[ $failure == draft ]]; then
     rm "$tmp/o/r.git/hooks/post-receive"
+    touch "$tmp/move-draft"
+  else
+    rm "$tmp/move-draft"
     touch "$tmp/fail-gh"
   fi
   if mission publish "$failure"; then exit 1; fi
   mission status "$failure" > "$tmp/status"
   grep -q 'Mission: recovery' "$tmp/status"
-  grep -q 'go on with:' "$FCC_WORKER_DIR/.missions/$failure/publication.log"
+  if [[ $failure == draft ]]; then
+    grep -q 'draft created but head not verified' "$FCC_WORKER_DIR/.missions/$failure/publication.log"
+  else
+    grep -q 'go on with:' "$FCC_WORKER_DIR/.missions/$failure/publication.log"
+  fi
   token=$(sed -n 's/^  fix: done id=\([^ ]*\).*/\1/p' "$tmp/status")
   "$bin/fcc-worker" clean --days 0
   [[ -s $FCC_WORKER_DIR/.codex-missions/$token/gathered ]]
   if mission publish "$failure"; then exit 1; fi
 done
-[[ $(grep -cx create "$tmp/argv") == 3 ]]
+[[ $(grep -cx create "$tmp/argv") == 4 ]]
 echo 'ok: push and PR failure retain receipts and block duplicate publication'

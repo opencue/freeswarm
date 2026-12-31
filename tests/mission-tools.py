@@ -26,7 +26,8 @@ class Tools(unittest.TestCase):
         jobs = [dict(name="a", files=["src/a.ts"]), dict(name="b", files=["src/A.ts"])]
         self.assertEqual(predict(jobs, ["src", "src2"], ["src/a.ts"]), [
             ("a", "src/a.ts", "base"), ("a", "src/a.ts", "case"), ("a", "src/a.ts", "writer"),
-            ("b", "src/A.ts", "base"), ("b", "src/A.ts", "case")])
+            ("b", "src/A.ts", "base"), ("b", "src/A.ts", "case"), ("b", "src/A.ts", "writer")])
+        self.assertEqual(predict(jobs[:1], ["SRC/A.ts"], []), [("a", "src/a.ts", "base")])
         self.assertFalse(predict(jobs[:1], ["src2"], []))
         jobs[1]["files"] = ["src/A.ts/helper.ts"]
         self.assertEqual(len(predict(jobs, [], [])), 2)

@@ -162,7 +162,10 @@ def run_wave(folder, state, wave, notes, repair):
 
 
 def active():
-    return [p for p in board.latest(ROOT, 256) if board.status(p) in ("queued", "running")]
+    if not ROOT.is_dir():
+        return []
+    return [p for p in ROOT.iterdir() if not p.name.startswith(".") and not p.is_symlink()
+            and (p/"pid").is_file() and board.status(p) in ("queued", "running")]
 
 
 def capacity():
