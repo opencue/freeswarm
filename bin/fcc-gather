@@ -57,6 +57,7 @@ flock -w 120 9 || die "another gather is still at work, try again" 75  # two at 
 scope=${FCC_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-${CODEX_THREAD_ID:-}}}
 declare -A seen=() whole=()
 ids=()
+declare -A approved=()
 for target in "${targets[@]}"; do
   if (( codex )); then
     [[ $target =~ $ID && -f $ROOT/$target/job ]] || die "give a collected Codex job id: $target"
@@ -65,13 +66,19 @@ for target in "${targets[@]}"; do
       mission=$(cat "$ROOT/$target/mission")
       [[ $mission =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,47}$ && $mission == "${FCC_PUBLISH_MISSION:-}" ]] ||
         die "use mission publish for mission snapshots"
-      python3 -I - "$W/.missions/$mission/state.json" "${targets[@]}" <<'PY' || die "unapproved mission snapshots"
+      approved[$target]=$(python3 -I - "$W/.missions/$mission/state.json" "$target" "${targets[@]}" <<'PY'
 import json, sys
 with open(sys.argv[1]) as stream:
     state = json.load(stream)
-if state["status"] != "publishing" or [job["id"] for job in state["jobs"].values()] != sys.argv[2:]:
+jobs = {job["id"]: job["checksum"] for job in state["jobs"].values()}
+if state["status"] != "publishing" or list(jobs) != sys.argv[3:]:
     sys.exit(1)
+print(jobs[sys.argv[2]])
 PY
+      ) || die "unapproved mission snapshots"
+      [[ ${approved[$target]} =~ ^[0-9a-f]{64}$ ]] || die "missing mission checksum"
+    elif [[ -n ${FCC_PUBLISH_MISSION:-} ]]; then
+      die "missing mission binding"
     fi
     [[ -n $scope && $(get "$target" session) == "$scope" ]] || die "another session: $target"
     [[ $(get "$target" common) == "$(git rev-parse --path-format=absolute --git-common-dir)" &&
@@ -207,7 +214,13 @@ taken=() lines=()
 undo() { own read-tree --reset "$tip" || die "the temporary index could not be reset" 1; }
 for id in "${got[@]}"; do
   name=$(get "$id" name | clean) report=$(clean < "$ROOT/$id/answer.md")
-  if ! own apply --3way --cached --whitespace=nowarn "$ROOT/$id/patch" > "$tmp/apply" 2>&1; then
+  patch=$ROOT/$id/patch
+  if [[ -n ${approved[$id]:-} ]]; then
+    cp -- "$patch" "$tmp/selected.patch"
+    patch=$tmp/selected.patch
+    [[ $(sha256sum < "$patch") == "${approved[$id]}  -" ]] || die "mission patch changed: $id"
+  fi
+  if ! own apply --3way --cached --whitespace=nowarn "$patch" > "$tmp/apply" 2>&1; then
     files=$(git apply --numstat -z "$ROOT/$id/patch" 2>/dev/null | tr '\n\0' ' \n' | cut -f3- | paste -sd' ' | clean | tr '`' "'")
     undo; leave "$id" "the patch does not apply: \`$files\`" clash; continue
   fi

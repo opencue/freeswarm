@@ -160,6 +160,13 @@ grep -q 'ready' "$tmp/status"
 grep -q 'repairs=1' "$tmp/status"
 [[ $(grep -cx create "$tmp/argv") == 1 ]]
 if FCC_SESSION_ID=other mission publish release; then exit 1; fi
+selected=$(sed -n 's/^  api: done id=\([^ ]*\).*/\1/p' "$tmp/status")
+selected_patch=$FCC_WORKER_DIR/.codex/$selected/patch
+cp "$selected_patch" "$tmp/reviewed"
+sed -i 's|/retry/api|/other/api|' "$selected_patch"
+if mission publish release; then exit 1; fi
+[[ $(grep -cx create "$tmp/argv") == 1 ]]
+mv "$tmp/reviewed" "$selected_patch"
 mission publish release > "$tmp/pub"
 topic=$(sed -n 's/^branch: //p' "$tmp/pub")
 [[ $(git log -2 --format=%s "$topic") == $'web\napi' ]]

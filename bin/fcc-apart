@@ -127,6 +127,7 @@ snapshot_codex() {
   echo done > "$tmp/record/state"
   if [[ -n ${FCC_MISSION_ID:-} ]]; then
     printf '%s\n' "$FCC_MISSION_ID" > "$tmp/record/mission"
+    sha256sum < "$tmp/record/patch" > "$tmp/record/checksum"
   fi
   printf 'Codex FCC: %s file(s)\n' "${#changed[@]}" > "$tmp/record/answer.md"
 }

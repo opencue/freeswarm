@@ -23,8 +23,11 @@ def read_note(folder, *, verdict=False):
     try:
         folder = Path(folder)
         with (folder / "out.json").open("rb") as stream:
-            stream.seek(max(0, os.fstat(stream.fileno()).st_size - _TAIL))
-            data = stream.read(_TAIL)
+            offset = max(0, os.fstat(stream.fileno()).st_size - _TAIL - 1)
+            stream.seek(offset)
+            data = stream.read(_TAIL + 1)
+            if offset or len(data) > _TAIL:
+                data = data.partition(b"\n")[2]
         lines = data.rstrip().splitlines()
         event = json.loads(lines[-1]) if lines else None
     except (OSError, ValueError, UnicodeDecodeError, IndexError):

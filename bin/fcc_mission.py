@@ -2,6 +2,7 @@
 """Coordinate bounded Codex waves. Only publish explicitly reviewed missions."""
 import argparse
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -66,6 +67,8 @@ def run_wave(folder, state, wave, notes, repair):
         rows = []
         for job in pending:
             name = job["name"]
+            if any(not notes.get(dep) for dep in job.get("after", [])):
+                raise ValueError("missing dependency evidence: "+name)
             item = state["jobs"][name]
             item.update(status="writing", repairs=int(name in findings))
             tree = folder/("retry" if name in findings else "work")/name
@@ -81,20 +84,27 @@ def run_wave(folder, state, wave, notes, repair):
         ids = batch(folder, rows)
         for job, token in zip(pending, ids):
             name = job["name"]
-            state["jobs"][name].update(id=token, status="reviewing" if repair else "done")
+            checksum = (ROOT/".codex"/token/"checksum").read_text().split()[0]
+            state["jobs"][name].update(id=token, checksum=checksum, status="reviewing" if repair else "done")
             notes[name] = read_note(ROOT/token)
         save(folder, state)
         if not repair:
             return
         checks = []
-        for job, token in zip(pending, ids):
-            name = job["name"]
-            tree = folder/"review"/token
-            git("-c", "core.hooksPath=/dev/null", "worktree", "add", "-q", "--detach", str(tree), state["head"])
-            git("-C", str(tree), "apply", "--index", str(ROOT/".codex"/token/"patch"))
-            checks.append((name, tree, quality.review_prompt(job["task"], staged=True)))
+        with tempfile.TemporaryDirectory(dir=folder) as temp:
+            for job, token in zip(pending, ids):
+                name = job["name"]
+                tree = Path(temp)/token
+                patch = (ROOT/".codex"/token/"patch").read_bytes()
+                if hashlib.sha256(patch).hexdigest() != state["jobs"][name]["checksum"]:
+                    raise ValueError("snapshot changed before review")
+                git("clone", "--shared", "--no-checkout", "--template=", "-q", state["repo"], str(tree))
+                git("-C", str(tree), "-c", "core.hooksPath=/dev/null", "checkout", "-q", "--detach", state["head"])
+                subprocess.run(["git", "-C", tree, "apply", "--index", "-"], input=patch, check=True)
+                checks.append((name, tree, quality.review_prompt(job["task"], staged=True)))
+            reviews = batch(folder, checks, review=True)
         retry = []
-        for job, token in zip(pending, batch(folder, checks, review=True)):
+        for job, token in zip(pending, reviews):
             name = job["name"]
             feedback = read_note(ROOT/token, verdict=True).strip()
             verdict = quality.verdict(feedback)
@@ -182,14 +192,21 @@ def main():
         state["status"] = "publishing"
         save(folder, state)
         log = folder/"publication.log"
-        with log.open("w") as out:
-            result = subprocess.run([BIN/"fcc-worker", "gather", "--codex", *ids],
-                                    env={**os.environ, "FCC_PUBLISH_MISSION": args.id},
-                                    stdout=out, stderr=subprocess.STDOUT)
-        report = log.read_text(errors="replace")
-        print(report, end="")
-        if result.returncode:
+        try:
+            with log.open("w") as out:
+                result = subprocess.run([BIN/"fcc-worker", "gather", "--codex", *ids],
+                                        env={**os.environ, "FCC_PUBLISH_MISSION": args.id},
+                                        stdout=out, stderr=subprocess.STDOUT)
+            report = log.read_text(errors="replace")
+            print(report, end="")
+        except BaseException:
             state["status"] = "recovery"
+            save(folder, state)
+            raise
+        if result.returncode:
+            # Gather marks consumed IDs before push; never retry a partial publication.
+            consumed = any((ROOT/".codex"/token/"gathered").exists() for token in ids)
+            state["status"] = "recovery" if consumed else "ready"
             save(folder, state)
             raise ValueError(f"inspect publication progress before retrying: {log}")
         state.update(status="published", pr=report.split("pull request: ")[-1].strip())
