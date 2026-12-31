@@ -609,7 +609,8 @@ design | landing  | ~/wt/d | write | @brief-d.md
 Writing `gpt` workers run targeted tests, typechecks and builds in the Claude cloud with
 `fcc-worker test [-t SECONDS] "COMMAND"` (up to 20 per attempt). Each call temporarily
 pushes a snapshot to GitHub including uncommitted changes and non-ignored untracked files.
-It covers the worker's own folder only. Submodules stay at their committed state, and a new file that looks like a secret or a changed file with a git filter (git-crypt, LFS) is refused.
+It covers the worker's own folder only. Submodules stay at their committed state, and a new file that looks like a secret is refused. So is a file with a git filter: with
+unlocked git-crypt or LFS files in the worker's folder no test starts from there.
 The worker's own deadline still applies.
 
 **Design work.** `design` is for layout, styling, component looks, landing pages and visual polish. It runs on real

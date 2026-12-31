@@ -160,11 +160,13 @@ def snapshot(index):
     # Without its filter a file goes up as it lies here: git-crypt in plain text, LFS in full.
     changed = git('diff-tree', '-r', '-z', '--no-renames', '--name-only', '--diff-filter=d', parent, tree)
     top = git('rev-parse', '--show-toplevel')
-    attrs = subprocess.run(['git', '-C', top, 'check-attr', '-z', '--stdin', 'filter'], input=changed,
-                           stdout=subprocess.PIPE, timeout=60, check=True).stdout.split(b'\0')
-    for path, value in zip(attrs[::3], attrs[2::3]):
-        if value not in (b'unspecified', b'unset'):
-            raise ValueError('refusing a file with a git filter: ' + os.fsdecode(path))
+    # The rules of the parent count too: a rule taken out here has protected the file until now.
+    for source in ([], ['--source=' + parent.decode()]):
+        attrs = subprocess.run(['git', '-C', top, 'check-attr', *source, '-z', '--stdin', 'filter'], input=changed,
+                               stdout=subprocess.PIPE, timeout=60, check=True).stdout.split(b'\0')
+        for path, value in zip(attrs[::3], attrs[2::3]):
+            if value not in (b'unspecified', b'unset'):
+                raise ValueError('refusing a file with a git filter: ' + os.fsdecode(path))
     # Inspect the frozen tree, including new files staged in the real index.
     added = git('diff-tree', '-r', '-z', '--no-renames', '--name-only', '--diff-filter=A', parent, tree)
     for path in added.split(b'\0'):

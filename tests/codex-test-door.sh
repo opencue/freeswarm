@@ -20,6 +20,8 @@ git init -q "$tmp/main"
 cd "$tmp/main"
 git remote add origin "$tmp/origin"
 echo original > tracked
+echo 'locked filter=probe' > .gitattributes
+echo cipher > locked
 echo public > .env
 echo ignored > .gitignore
 git add .
@@ -167,7 +169,12 @@ git -c user.name=test -c user.email=t@t commit -qm 'beside it, not on GitHub'
 echo 'tracked filter=probe' > .gitattributes
 attempt filter claude Write refused
 [[ ! -e $tmp/filter ]] || fail "a filter ran"
-rm .gitattributes
+git checkout -q "$pushed" -- .gitattributes
+: > .gitattributes
+echo plain > locked
+attempt unlocked claude Write refused
+git checkout -q "$pushed" -- .gitattributes
+echo cipher > locked
 mkdir part
 echo mine > part/mine
 cat > "$tmp/fcc-cloud" <<'CLOUD'

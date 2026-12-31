@@ -1,0 +1,19 @@
+name: Codex test door
+on:
+  pull_request:
+    paths:
+      - bin/fcc-testdoor
+      - bin/fcc-worker
+      - tests/codex-test-door.sh
+      - .github/workflows/codex-test-door.yml
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash tests/codex-test-door.sh
