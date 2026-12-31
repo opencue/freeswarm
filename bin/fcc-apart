@@ -31,7 +31,20 @@ check_codex_index() {
   local flags
   flags=$(git -C "$1" ls-files -v | cut -c1 | sort -u) || die "cannot inspect index"
   [[ $flags != *[S[:lower:]]* ]] || die "sparse or assume-unchanged worktree: $1"
-  git -C "$1" diff --cached --quiet --no-ext-diff "$gather_head" -- || die "unexpected staged changes: $1"
+  git -C "$1" diff --cached --ignore-submodules=none --quiet --no-ext-diff "$gather_head" -- || die "unexpected staged changes: $1"
+}
+# Even a name-only diff can run a clean filter selected by edited attributes.
+writer_git() {
+  local dir=$1 key keys
+  local -a opts=(-c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.splitIndex=false)
+  shift
+  keys=$(git -C "$dir" config --name-only --get-regexp '^filter\..*\.(clean|process)$') || [[ $? == 1 ]] || die "cannot inspect filters"
+  while IFS= read -r key; do
+    [[ -n $key ]] || continue
+    [[ $key =~ ^filter\.[a-zA-Z0-9._-]+\.(clean|process)$ ]] || die "unsupported filter name"
+    opts+=(-c "$key=")
+  done <<< "$keys"
+  git -C "$dir" "${opts[@]}" "$@"
 }
 # Called in a subshell by the coordinator after the whole Codex wave succeeds.
 # Stage in a throwaway index, never in the writer's or coordinator's checkout.
@@ -54,7 +67,7 @@ snapshot_codex() {
   done
   # Only the writer checkout knows its local and global excludes. Never scan
   # the entire directory with the temporary repository's ignore rules.
-  git -C "$dir" diff --ignore-submodules=none --no-ext-diff --no-textconv --no-renames --name-only -z "$gather_head" > "$tmp/files"
+  writer_git "$dir" diff --ignore-submodules=none --no-ext-diff --no-textconv --no-renames --name-only -z "$gather_head" > "$tmp/files"
   git -C "$dir" ls-files --others --exclude-standard -z >> "$tmp/files"
   while IFS= read -r -d '' path; do
     [[ -n ${allowed[$path]:-} ]] || die "$id changed a file outside OWNS: $path"
@@ -77,8 +90,7 @@ snapshot_codex() {
   own read-tree "$gather_head"
   # Use the writer's encoding/EOL settings, but only temporary objects and index.
   GIT_INDEX_FILE="$apart/.git/index" GIT_OBJECT_DIRECTORY="$apart/.git/objects" \
-    git -C "$dir" -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.splitIndex=false \
-      --literal-pathspecs add -A -- "${changed[@]}"
+    writer_git "$dir" --literal-pathspecs add -A -- "${changed[@]}"
   mkdir "$tmp/record"
   own diff --cached --binary --full-index --no-renames "$gather_head" > "$tmp/record/patch"
   [[ -s $tmp/record/patch ]] || die "empty snapshot: $id"

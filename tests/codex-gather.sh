@@ -70,7 +70,10 @@ git -C "$tmp/one" update-index --assume-unchanged one.txt
 if "$bin/codex-free-swarm" --codex --collect "$tmp/tasks"; then exit 1; fi
 git -C "$tmp/one" update-index --no-assume-unchanged one.txt
 echo 'one.txt filter=custom' > .git/info/attributes
+git config filter.custom.clean 'touch "$HOME/filter-ran"; cat'
 if "$bin/codex-free-swarm" --codex --collect "$tmp/tasks"; then exit 1; fi
+[[ ! -e $tmp/filter-ran ]]
+git config --unset filter.custom.clean
 [[ $(cat "$tmp/one/one.txt") == changed && -z $(ls -A "$FCC_WORKER_DIR/.codex") ]]
 rm .git/info/attributes
 echo original > "$tmp/one/one.txt"
