@@ -65,4 +65,5 @@ trap - EXIT
 id=$("$worker" run -F off -k lean -d "$claim/source" -n main-health -a Read,Glob,Grep,Edit "$prompt") ||
   die "fcc-worker run failed for $dir"
 
+[[ $id =~ [^[:space:]] ]] || die "fcc-worker returned no job ID"
 printf '%s\n' "$id" | tee "$claim/id"

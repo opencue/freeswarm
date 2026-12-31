@@ -18,6 +18,7 @@ cat > "$tmp/bin/fcc-worker" <<'STUB'
 #!/usr/bin/env bash
 [[ $6 == -d && -s $7/api/src/a.ts && ! -e $7/.git ]] || exit 1
 printf '%s\n' "$*" >> "$tmp/launcher-calls"
+[[ ${EMPTY_ID:-0} != 1 ]] || exit 0
 echo "stub-id"
 STUB
 chmod +x "$tmp/bin/fcc-worker"
@@ -67,3 +68,9 @@ printf '{"base":"%s","status":"AUTO_FIXING","kind":"docs","owner":"repair","upda
 hud=$(printf '{"session_id":"fixture"}' | "$bin/claude-fcc-hud")
 [[ $hud == *AUTO_FIXING*docs*repair* ]] || fail "missing shared incident in HUD"
 echo "ok: main-health stub"
+
+# A lost launch acknowledgement must not cause another attempt.
+export XDG_STATE_HOME="$tmp/empty-id-state" EMPTY_ID=1
+refuse "$wt_sha" typecheck "$tmp/wt" api/src/a.ts
+refuse "$wt_sha" typecheck "$tmp/wt" api/src/a.ts
+[[ $(wc -l < "$tmp/launcher-calls") == 2 ]] || fail "replayed an unacknowledged launch"
