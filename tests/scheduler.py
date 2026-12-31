@@ -96,6 +96,17 @@ class Scheduler(unittest.TestCase):
     def drain(self, code=0, **env):
         return self.cli("drain", "--wait", "0", "--interval", "0.05", code=code, **env)
 
+    def test_local_admission_refusal_can_retry_but_not_cloud(self):
+        ident = self.add()
+        self.drain(code=75, RC="75")
+        self.assertEqual(self.states("queued"), [ident])
+        self.assertEqual(len(self.calls()), 1)
+        self.cli("drain", "--wait", "10", "--interval", "0.1")
+        self.assertEqual(self.states("done"), [ident])
+        cloud = self.add("--cloud", kind="cloud")
+        self.drain(code=1, RC="75")
+        self.assertEqual(self.states("ambiguous"), [cloud])
+
     def test_refuses_unsafe_and_unconsented_input(self):
         for args, kw in (((), dict(kind="cloud")), ((), dict(kind="claude")), ((), dict(kind="codex")),
                          (("--cloud",), dict(kind="free")), (("--cloud",), dict(kind="cloud", access="write")),
