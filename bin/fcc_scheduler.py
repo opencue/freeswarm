@@ -1,0 +1,575 @@
+#!/usr/bin/env python3
+"""Opt-in scheduler for explicitly submitted standalone tasks, started through codex-free-swarm.
+
+A task is a reviewed manifest with one row: KIND | name | /abs/dir | access | TASK or @/abs/brief.
+KIND free runs with --lean. KIND cloud[:model] is paid and needs --cloud on that submit. The row's
+engine is never changed, and a launch that may have happened is never repeated.
+"""
+import argparse
+import contextlib
+import fcntl
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import re
+import runpy
+import secrets
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = Path(__file__).resolve().parent
+# mode: free jobs at once, cloud launches at once, extra MiB kept free
+MODES = {"eco": (1, 1, 2048), "balanced": (3, 3, 0), "turbo": (6, 6, 0),
+         "cloud-first": (1, 6, 0), "night": (2, 2, 0), "emergency": (0, 1, 0)}
+ACTIVE = ("launching", "running")
+PENDING = ("queued",) + ACTIVE + ("ambiguous",)
+LIMIT, KEEP, HISTORY = 65536, 100, 240
+
+
+class Refused(Exception):
+    pass
+
+
+def base():
+    return Path(os.path.abspath(os.environ.get("FCC_HOME") or Path.home()/".fcc"))
+
+
+def session():
+    value = next((os.environ[k] for k in ("CODEX_THREAD_ID", "FCC_SESSION_ID", "CLAUDE_CODE_SESSION_ID")
+                  if os.environ.get(k)), "")
+    return value if value.isprintable() else ""
+
+
+def private(path):
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = os.lstat(path)
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+        raise Refused("unsafe state directory")
+    os.chmod(path, 0o700)
+    return path
+
+
+def read_file(path):
+    """Bytes of a small regular file; no symlinks, devices or pipes."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as source:
+            if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                raise Refused("not a regular file")
+            data = source.read(LIMIT + 1) or b""
+    except OSError as error:
+        raise Refused("cannot read file: " + (error.strerror or "error")) from None
+    if len(data) > LIMIT:
+        raise Refused("file too large")
+    return data
+
+
+def write_private(path, data):
+    fd, name = tempfile.mkstemp(dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as out:
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(name, path)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+def load():
+    state = dict(mode="balanced", paused=False, next=1, jobs=[], history=[], served={})
+    path = base()/"pilot"/"state.json"
+    if os.path.lexists(path):
+        # Damaged state stops everything: an empty queue in its place could launch twice.
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as source:
+            if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                raise Refused("unsafe scheduler state")
+            saved = json.load(source)
+        if not isinstance(saved, dict) or not state.keys() <= saved.keys():
+            raise Refused("incomplete scheduler state")
+        for job in saved["jobs"]:
+            if not re.fullmatch(r"[1-9][0-9]*", job["id"]):
+                raise Refused("invalid job id")
+        state.update(saved)
+    return state
+
+
+@contextlib.contextmanager
+def locked(save=True):
+    root = private(base()/"pilot")
+    fd = os.open(root/"lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "r+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        state = load()
+        yield state
+        if save:
+            store(state)
+
+
+def store(state):
+    done = [j for j in state["jobs"] if j["state"] not in PENDING]
+    for job in done[:-KEEP]:
+        state["jobs"].remove(job)
+        shutil.rmtree(private(base()/"pilot"/"jobs")/job["id"], ignore_errors=True)
+    state["history"] = state["history"][-HISTORY:]
+    write_private(base()/"pilot"/"state.json", json.dumps(state).encode())
+
+
+def snapshot():
+    """Counters only: never prompts, paths or session names."""
+    state = load()
+    return dict(mode=state["mode"], paused=bool(state["paused"]),
+                queue=[{k: j[k] for k in ("id", "priority", "state", "kind")} for j in state["jobs"]],
+                history=state["history"][-HISTORY:])
+
+
+def git(folder, *args):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    result = subprocess.run(["git", "-C", folder, *args], capture_output=True, text=True, env=env)
+    if result.returncode:
+        raise Refused("the task directory needs a git repository with a commit")
+    return result.stdout.strip()
+
+
+def parse(data, cloud):
+    """Validate the reviewed bytes. Returns the launch facts of the single row."""
+    try:
+        text = data.decode()
+    except UnicodeDecodeError:
+        raise Refused("manifest is not UTF-8") from None
+    if any(c < " " and c not in "\t\n" for c in text):
+        raise Refused("control character in manifest")
+    lines = text.split("\n")
+    rows = [i for i, line in enumerate(lines) if line.strip(" \t") and not line.strip(" \t").startswith("#")]
+    if len(rows) != 1:
+        raise Refused("a standalone task needs exactly one manifest row")
+    fields = [f.strip(" \t") for f in lines[rows[0]].split("|", 4)]
+    if len(fields) != 5 or not all(fields):
+        raise Refused("row must be KIND | name | dir | access | TASK")
+    kind, name, folder, access, task = fields
+    if cloud:
+        if not re.fullmatch(r"cloud(:(haiku|sonnet|opus))?", kind):
+            raise Refused("--cloud accepts only cloud, cloud:haiku, cloud:sonnet or cloud:opus")
+    elif kind != "free":
+        raise Refused("only free rows run without --cloud (cloud rows are paid and need it)")
+    if not re.fullmatch(r"[A-Za-z0-9_.-]{1,48}", name):
+        raise Refused("bad task name")
+    if not (access in ("read", "write")
+            or re.fullmatch(r"(Read|Glob|Grep|Edit|Write)(,(Read|Glob|Grep|Edit|Write))*", access)):
+        raise Refused("access must be read, write or a lean tool list")
+    if not os.path.isabs(folder) or not os.path.isdir(folder):
+        raise Refused("dir must be an existing absolute directory")
+    brief = None
+    if task.startswith("@"):
+        if not os.path.isabs(task[1:]):
+            raise Refused("brief path must be absolute")
+        brief = read_file(task[1:])
+        try:
+            task = brief.decode()
+        except UnicodeDecodeError:
+            raise Refused("brief is not UTF-8") from None
+        if "\0" in task or not task.strip():
+            raise Refused("empty or binary brief")
+    if re.search(r"(?m)^[ \t]*AFTER:", task) or (cloud and task.startswith("AFTER:")):
+        raise Refused("AFTER: is not a standalone task")
+    if cloud and (access == "write" or re.search(r"Edit|Write", access)):
+        owned = [p for line in re.findall(r"(?m)^[ \t]*OWNS:(.*)$", task)
+                 for p in re.split(r"[, \t]+", line.strip()) if p]
+        if not owned or any(p.startswith(("/", "~")) or ".." in p.split("/")
+                            or not re.fullmatch(r"[\w./@+-]+", p) or not re.search(r"[/.]", p)
+                            or p.strip("./") == "" for p in owned):
+            raise Refused("a cloud write task needs OWNS: lines with relative files only")
+    return dict(row=rows[0], lines=lines, kind=kind, access=access, dir=os.path.realpath(folder),
+                task=task, brief=brief)
+
+
+def digest(folder):
+    return {p.name: hashlib.sha256(read_file(p)).hexdigest()
+            for p in (folder/"manifest", folder/"brief") if os.path.lexists(p)}
+
+
+def submit(manifest, cloud=False, priority=0, label="task"):
+    if not session():
+        raise Refused("set FCC_SESSION_ID or run inside Codex or Claude Code")
+    if not re.fullmatch(r"[a-z0-9_-]{1,32}", label):
+        raise Refused("kind label: 1-32 of a-z 0-9 _ -")
+    data = read_file(manifest)
+    facts = parse(data, cloud)
+    repo = git(facts["dir"], "rev-parse", "--show-toplevel")
+    head = git(facts["dir"], "rev-parse", "HEAD")
+    engine = "cloud" if cloud else "free"
+    key = hashlib.sha256(json.dumps([engine, facts["kind"], facts["access"], facts["dir"], head,
+                                     facts["task"]]).encode()).hexdigest()
+    with locked() as state:
+        for job in state["jobs"]:
+            if job["key"] == key and job["state"] in PENDING:
+                return job["id"], False
+        ident = str(state["next"])
+        state["next"] += 1
+        folder = private(private(base()/"pilot"/"jobs")/ident)
+        if facts["brief"] is not None:
+            # The row points at a private copy of the reviewed brief; nothing else changes.
+            write_private(folder/"brief", facts["brief"])
+            lines = facts["lines"]
+            head_part = lines[facts["row"]].split("|", 4)[:4]
+            lines[facts["row"]] = "|".join(head_part) + "| @" + str(folder.resolve()/"brief")
+            data = "\n".join(lines).encode()
+        write_private(folder/"manifest", data)
+        state["jobs"].append(dict(id=ident, state="queued", priority=clamp(priority), kind=label,
+                                  engine=engine, key=key, session=session(), dir=facts["dir"], repo=repo,
+                                  head=head, sha=digest(folder), created=time.time(), started=0,
+                                  need=0, pid=0, born="", token=""))
+    return ident, True
+
+
+def clamp(number):
+    return max(-100, min(100, number))
+
+
+def born(pid):
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
+    except (OSError, IndexError):
+        return ""
+
+
+def reconcile(state):
+    """A claim whose supervisor is gone may or may not have launched: keep it for a person."""
+    for job in state["jobs"]:
+        if job["state"] in ACTIVE and not (job["pid"] and job["born"] and born(job["pid"]) == job["born"]):
+            job["state"] = "ambiguous"
+
+
+def observations():
+    """Scan worker records once per planning pass, not twice per queued job."""
+    try:
+        module = runpy.run_path(str(HERE/"fcc_insights.py"))
+        options = {"samples": module["groups"]()} if "groups" in module else {}
+        return module, options
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}, {}
+
+
+def insight(observed, function, kind, engine):
+    module, options = observed
+    try:
+        value = module[function](kind, engine, **options)
+        return value if isinstance(value, (int, float)) and math.isfinite(value) else None
+    except Exception:
+        return None
+
+
+def need_mb(kind, observed):
+    value = insight(observed, "estimate", kind, "free")
+    if not value or value <= 0:
+        try:
+            value = runpy.run_path(str(HERE/"fcc_resources.py"))["estimate"](base(), "free")
+        except Exception:
+            value = 1024
+    return math.ceil(value) if value and value > 0 else 1024
+
+
+def number(name, default):
+    try:
+        value = float(os.environ.get(name) or default)
+        return value if value >= 0 and math.isfinite(value) else default
+    except ValueError:
+        return default
+
+
+def host():
+    """(MemAvailable MiB or None, 1-minute load)."""
+    try:
+        text = read_file(os.environ.get("FCC_PROC_MEMINFO") or "/proc/meminfo").decode()
+        free = int(re.search(r"(?m)^MemAvailable:\s+(\d+)", text)[1]) // 1024
+    except (OSError, TypeError, ValueError, Refused):
+        free = None
+    try:
+        load1 = float(read_file(os.environ.get("FCC_PROC_LOADAVG") or "/proc/loadavg").split()[0])
+    except (OSError, ValueError, IndexError, Refused):
+        load1 = 0.0
+    return free, load1 if math.isfinite(load1) else 0.0
+
+
+def gate(free, load1):
+    """Why no local job may start now, or ''. The workers' own gates still apply afterwards."""
+    cpus = number("FCC_NPROC", os.cpu_count() or 1) or 1
+    limit = number("FCC_MAX_LOAD_PER_CPU", 2.5)
+    if limit and load1 / cpus > limit:
+        return "load"
+    if free is None:
+        return "memory unknown"
+    if (base()/"adaptive-memory").is_file():
+        try:
+            budget = runpy.run_path(str(HERE/"fcc_ram.py"))["budget"]
+            if budget(base(), "check", int(number("FCC_MIN_FREE_MB", 3072))):
+                return "memory guard"
+        except Exception:
+            return "memory guard unavailable"
+    return ""
+
+
+def stale(job):
+    """Why the reviewed job may no longer start, or ''."""
+    try:
+        if digest(base()/"pilot"/"jobs"/job["id"]) != job["sha"]:
+            return "reviewed bytes changed"
+        if git(job["dir"], "rev-parse", "HEAD") != job["head"]:
+            return "repository revision changed"
+    except (Refused, OSError):
+        return "reviewed input unavailable"
+    return ""
+
+
+def plan(state, now, free, load1):
+    """Choose what starts now. Returns (chosen ids in order, {id: why not}, {id: MiB})."""
+    mode = state["mode"]
+    free_slots, cloud_slots, extra = MODES.get(mode, MODES["emergency"])
+    running = [j for j in state["jobs"] if j["state"] in ACTIVE]
+    slots = {"free": free_slots - sum(j["engine"] == "free" for j in running),
+             "cloud": cloud_slots - sum(j["engine"] == "cloud" for j in running)}
+    served, load_by = dict(state["served"]), {}
+    for job in running:
+        load_by[job["session"]] = load_by.get(job["session"], 0) + 1
+    # A falling trend is projected once more; jobs started just now are not in MemAvailable yet.
+    recent = [h["free_mb"] for h in state["history"] if 0 <= now - h["time"] <= 60]
+    room = None
+    if free is not None:
+        booked = sum(j["need"] for j in running if j["engine"] == "free" and now - j["started"] < 20)
+        drop = max(0, max(recent, default=free) - free)
+        room = free - booked - drop - extra - int(number("FCC_MIN_FREE_MB", 3072))
+    blocked = gate(free, load1)
+    active = session() if mode != "night" else ""
+    waiting = [j for j in state["jobs"] if j["state"] == "queued"]
+    observed = observations() if waiting and not state["paused"] else ({}, {})
+    scores = {j["id"]: insight(observed, "score", j["kind"], j["engine"]) for j in waiting}
+
+    def order(job):
+        boost = 2 if active and job["session"] == active else 0
+        score = scores[job["id"]]
+        return (mode == "cloud-first" and job["engine"] != "cloud",
+                -(job["priority"] + int(max(0, now - job["created"]) // 600) + boost),
+                load_by.get(job["session"], 0), served.get(job["session"], 0),
+                -(0.5 if score is None else score), job["created"], int(job["id"]))
+
+    chosen, why, needs, held = [], {}, {}, False
+    while waiting:
+        job = min(waiting, key=order)
+        waiting.remove(job)
+        ident, engine = job["id"], job["engine"]
+        reason = "paused" if state["paused"] else stale(job)
+        need = need_mb(job["kind"], observed) if engine == "free" and not reason else 0
+        if not reason and slots[engine] <= 0:
+            reason = "mode " + mode if not MODES[mode][engine == "cloud"] else "slots full"
+        if not reason and engine == "free":
+            reason = blocked or ("held for an older job" if held else "")
+            if not reason and (room is None or need > room):
+                reason = "does not fit"
+                held = now - job["created"] > 1800  # Stop smaller jobs from starving it.
+        if reason:
+            why[ident] = reason
+            continue
+        chosen.append(ident)
+        needs[ident] = need
+        slots[engine] -= 1
+        if engine == "free":
+            room -= need
+        load_by[job["session"]] = load_by.get(job["session"], 0) + 1
+        served[job["session"]] = now + len(chosen) / 1000
+    return chosen, why, needs
+
+
+def dispatch():
+    """One pass: claim under the lock, then start one detached supervisor per claim."""
+    children = []
+    with locked() as state:
+        reconcile(state)
+        now = time.time()
+        free, load1 = host()
+        chosen, why, needs = plan(state, now, free, load1)
+        if free is not None:
+            state["history"].append(dict(time=now, free_mb=free, load=load1))
+        jobs = {j["id"]: j for j in state["jobs"]}
+        for ident, reason in why.items():
+            if reason in ("reviewed bytes changed", "repository revision changed", "reviewed input unavailable"):
+                jobs[ident]["state"] = "stale"
+        for ident in chosen:
+            job = jobs[ident]
+            job.update(state="launching", token=secrets.token_hex(16), started=now, need=needs[ident])
+            state["served"][job["session"]] = now + len(children) / 1000
+            store(state)  # The claim is on disk before anything can start.
+            log = os.open(base()/"pilot"/"jobs"/ident/"log", os.O_WRONLY | os.O_CREAT | os.O_APPEND
+                          | os.O_NOFOLLOW, 0o600)
+            try:
+                child = subprocess.Popen(
+                    [sys.executable, "-I", str(HERE/"fcc_scheduler.py"), "_exec", ident, job["token"]],
+                    stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+            except OSError:
+                job["state"] = "queued"  # Nothing was started.
+                continue
+            finally:
+                os.close(log)
+            job.update(pid=child.pid, born=born(child.pid))
+            children.append(child)
+    return children, why
+
+
+def execute(ident, token):
+    """Supervisor of one claim; it records the outcome even when the scheduler is gone."""
+    def mine(state):
+        return next((j for j in state["jobs"]
+                     if j["id"] == ident and j["token"] == token and j["state"] in ACTIVE), None)
+
+    with locked() as state:
+        job = mine(state)
+        if not job or job["state"] != "launching":
+            return 1
+        job.update(state="running", pid=os.getpid(), born=born(os.getpid()))
+        job = dict(job)
+    folder = base()/"pilot"/"jobs"/ident
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("CODEX_THREAD_ID", "TMUX", "TMUX_PANE", "FCC_OWNS", "FCC_CLOUD_MODEL")
+           and not k.startswith("GIT_")}
+    env["FCC_SESSION_ID"] = job["session"]
+    outcome, code = "stale", None
+    if not stale(job):
+        launcher = os.environ.get("FCC_PILOT_LAUNCHER") or str(HERE/"codex-free-swarm")
+        try:
+            code = subprocess.run([launcher, "--cloud" if job["engine"] == "cloud" else "--lean",
+                                   str(folder/"manifest")], cwd=job["dir"], env=env).returncode
+        except OSError:
+            outcome = "failed"  # The launcher itself did not start.
+    if code == 0:
+        outcome = "launched" if job["engine"] == "cloud" else "done"
+    elif code is not None:
+        # 2 is a refusal before any start. A cloud start that failed otherwise may run there.
+        unsure = code < 0 or code >= 128 or (job["engine"] == "cloud" and code != 2)
+        outcome = "ambiguous" if unsure else "failed"
+    with locked() as state:
+        current = mine(state)
+        if current:
+            current["state"] = outcome
+    return 0
+
+
+def preview():
+    with locked(save=False) as state:
+        reconcile(state)
+        chosen, why, _ = plan(state, time.time(), *host())
+    jobs = {j["id"]: j for j in state["jobs"]}
+    for ident in chosen + list(why):
+        job = jobs[ident]
+        print(f"{ident}\t{job['engine']}\tpriority={job['priority']}\t{why.get(ident) or 'would start'}")
+
+
+def drain(wait, interval):
+    children, last, seen = [], time.monotonic(), set()
+    while True:
+        seen.update(j["id"] for j in load()["jobs"] if j["state"] in PENDING[:-1])
+        started, why = dispatch()
+        children = [c for c in children + started if c.poll() is None]
+        jobs = load()["jobs"]
+        queued = [j for j in jobs if j["state"] == "queued"]
+        busy = any(j["state"] in ACTIVE for j in jobs)
+        if not queued and not busy:
+            # Outcomes of this drain, plus anything still waiting for a person.
+            bad = sum(j["state"] == "ambiguous" or (j["id"] in seen and j["state"] in ("failed", "stale"))
+                      for j in jobs)
+            print(f"drained; needs attention: {bad}")
+            return 1 if bad else 0
+        if started or busy:
+            last = time.monotonic()
+        never = queued and not busy and all(
+            why.get(j["id"]) == "paused" or str(why.get(j["id"])).startswith("mode ") for j in queued)
+        if never or (not busy and time.monotonic() - last >= wait):
+            print(f"waiting: {len(queued)} queued ({', '.join(sorted(set(why.values()))) or 'blocked'})")
+            return 75
+        time.sleep(interval)
+
+
+def resolve(ident, outcome):
+    with locked() as state:
+        reconcile(state)
+        job = next((j for j in state["jobs"] if j["id"] == ident), None)
+        if not job or job["state"] != "ambiguous":
+            raise Refused("only an ambiguous job can be resolved")
+        job["state"] = outcome
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        prog="fcc_scheduler.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="examples:\n  fcc_scheduler.py submit task.txt --priority 3\n"
+               "  fcc_scheduler.py submit paid.txt --cloud     # consent for this job only\n"
+               "  fcc_scheduler.py preview\n  fcc_scheduler.py drain\n  fcc_scheduler.py mode eco\n"
+               "  fcc_scheduler.py priority 4 10\n  fcc_scheduler.py resolve 4 done\n\n"
+               "modes (free at once / cloud launches at once): eco 1/1 and 2 GiB more kept free,\n"
+               "balanced 3/3, turbo 6/6, cloud-first 1/6 with cloud first, night 2/2 without the\n"
+               "active-session boost, emergency 0/1 (no new local jobs)")
+    sub = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
+    add = sub.add_parser("submit", help="queue one reviewed one-row manifest")
+    add.add_argument("manifest")
+    add.add_argument("--cloud", action="store_true", help="explicit consent to run this paid cloud row")
+    add.add_argument("--priority", type=int, default=0)
+    add.add_argument("--kind", default="task", help="label for estimates, e.g. tests")
+    for name, text in (("preview", "show what would start"), ("run", "one dispatch pass"),
+                       ("pause", "start nothing new"), ("resume", "undo pause"),
+                       ("snapshot", "queue and resource counters as JSON")):
+        sub.add_parser(name, help=text)
+    loop = sub.add_parser("drain", help="dispatch until the queue is empty (exit 75: blocked)")
+    loop.add_argument("--wait", type=float, default=3600, help="seconds to stay blocked (default 3600)")
+    loop.add_argument("--interval", type=float, default=2)
+    item = sub.add_parser("priority", help="set a job's priority (-100..100)")
+    item.add_argument("id")
+    item.add_argument("priority", type=int)
+    sub.add_parser("mode", help="set the dispatch mode").add_argument("mode", choices=MODES)
+    item = sub.add_parser("resolve", help="close an ambiguous job after checking it yourself")
+    item.add_argument("id")
+    item.add_argument("outcome", choices=("done", "failed"))
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["_exec"] and len(argv) == 3:
+        return execute(argv[1], argv[2])
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "submit":
+            ident, new = submit(args.manifest, args.cloud, args.priority, args.kind)
+            print(ident if new else f"{ident} (identical work is already pending)")
+        elif args.command == "preview":
+            preview()
+        elif args.command == "run":
+            started, why = dispatch()
+            print(f"started {len(started)}; waiting {len(why)}")
+        elif args.command == "drain":
+            return drain(args.wait, max(0.05, args.interval))
+        elif args.command == "snapshot":
+            print(json.dumps(snapshot()))
+        elif args.command == "resolve":
+            resolve(args.id, args.outcome)
+        else:
+            with locked() as state:
+                if args.command == "mode":
+                    state["mode"] = args.mode
+                elif args.command == "priority":
+                    job = next((j for j in state["jobs"] if j["id"] == args.id), None)
+                    if not job:
+                        raise Refused("no such job")
+                    job["priority"] = clamp(args.priority)
+                else:
+                    state["paused"] = args.command == "pause"
+    except Refused as error:
+        print(f"fcc pilot: {error}", file=sys.stderr)
+        return 2
+    except (OSError, ValueError, KeyError) as error:
+        print(f"fcc pilot: state or system error ({type(error).__name__})", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

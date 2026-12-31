@@ -402,16 +402,17 @@ def report():
     return result
 
 
-def estimate(kind, engine):
+def estimate(kind, engine, *, samples=None):
     """Highest of the recent observed peaks plus a quarter, in MiB; None when never observed."""
-    peaks = [r["peak_mib"] for r in groups().get((kind, engine), []) if r.get("peak_mib")][-RECENT:]
+    rows = (groups() if samples is None else samples).get((kind, engine), [])
+    peaks = [r["peak_mib"] for r in rows if r.get("peak_mib")][-RECENT:]
     return (max(peaks) * 5 + 3) // 4 if peaks else None
 
 
-def score(kind, engine):
+def score(kind, engine, *, samples=None):
     """0..1 over recent jobs: clean success 1, success after rework 0.5; None under three jobs."""
     values = []
-    for row in groups().get((kind, engine), []):
+    for row in (groups() if samples is None else samples).get((kind, engine), []):
         if row.get("code") in (75, 130) or (row.get("code") is None and row.get("accepted") is None):
             continue
         good = row.get("accepted") is not False and row.get("code") in (0, None)
