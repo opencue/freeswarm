@@ -125,9 +125,9 @@ snapshot_codex() {
   printf 'name=%s\naccess=write\nsession=%s\nbase=%s\nhead=%s\nrepo=%s\ncommon=%s\n' \
     "$name" "$gather_session" "$gather_base" "$gather_head" "$(repo_of "$gather_url")" "$gather_common" > "$tmp/record/job"
   echo done > "$tmp/record/state"
+  sha256sum < "$tmp/record/patch" > "$tmp/record/checksum"
   if [[ -n ${FCC_MISSION_ID:-} ]]; then
     printf '%s\n' "$FCC_MISSION_ID" > "$tmp/record/mission"
-    sha256sum < "$tmp/record/patch" > "$tmp/record/checksum"
   fi
   printf 'Codex FCC: %s file(s)\n' "${#changed[@]}" > "$tmp/record/answer.md"
 }

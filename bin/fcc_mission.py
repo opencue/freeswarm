@@ -27,6 +27,13 @@ def git(*args):
     return subprocess.check_output(["git", *args], text=True).strip()
 
 
+def leader_base():
+    branch = git("symbolic-ref", "HEAD").removeprefix("refs/heads/")
+    if branch.startswith("agent/"):
+        return git("config", "--get", f"branch.{branch}.guardexBase")
+    return branch
+
+
 def save(folder, state):
     with tempfile.NamedTemporaryFile(mode="w", dir=folder, delete=False) as out:
         json.dump(state, out)
@@ -81,10 +88,15 @@ def run_wave(folder, state, wave, notes, repair):
                 prompt += quality.repair_prompt(job["task"], findings[name])
             rows.append((name, tree, prompt))
         save(folder, state)
+        if git("rev-parse", "HEAD") != state["head"] or leader_base() != state["base"]:
+            raise ValueError("leader moved")
         ids = batch(folder, rows)
         for job, token in zip(pending, ids):
             name = job["name"]
             checksum = (ROOT/".codex"/token/"checksum").read_text().split()[0]
+            receipt = (ROOT/".codex"/token/"job").read_text().splitlines()
+            if "head="+state["head"] not in receipt or "base="+state["base"] not in receipt:
+                raise ValueError("snapshot base changed")
             state["jobs"][name].update(id=token, checksum=checksum, status="reviewing" if repair else "done")
             notes[name] = read_note(ROOT/token)
         save(folder, state)
@@ -159,18 +171,19 @@ def main():
         raise ValueError("need a Codex session and safe FCC worker directory")
     os.environ["FCC_SESSION_ID"] = SESSION
     os.environ["CODEX_THREAD_ID"] = SESSION
+    # Git hooks can export an index and worktree overriding even git -C.
+    for key in git("rev-parse", "--local-env-vars").splitlines():
+        os.environ.pop(key, None)
     repo = git("rev-parse", "--path-format=absolute", "--git-common-dir")
     if args.action == "start":
         os.environ["FCC_MISSION_ID"] = args.id
         folder.mkdir(parents=True, mode=0o700)
-        state = dict(status="running", wave=0, head=git("rev-parse", "HEAD"), repo=repo, session=SESSION,
+        state = dict(status="running", wave=0, head=git("rev-parse", "HEAD"), base=leader_base(), repo=repo, session=SESSION,
                      jobs={j["name"]: dict(status="queued") for wave in waves for j in wave})
         notes = {}
         try:
             for i, wave in enumerate(waves, 1):
                 state["wave"] = i
-                if git("rev-parse", "HEAD") != state["head"]:
-                    raise ValueError("leader moved")
                 run_wave(folder, state, wave, notes, args.repair)
             state["status"] = "ready"
         except BaseException:

@@ -3299,6 +3299,7 @@ cmd_clean() {
     w=${w%/}
     [ -f "$w/exit" ] || continue
     if [ -n "$(find "$w/exit" -mtime +"$((days - 1))" -print 2>/dev/null)" ] || [ "$days" = 0 ]; then
+      if [[ -f $ROOT/.codex/${w##*/}/mission && ! -f $ROOT/.codex/${w##*/}/gathered ]]; then continue; fi
       rm -rf -- "$w"
       [[ -L $ROOT/.codex ]] || rm -rf -- "$ROOT/.codex/${w##*/}"
       [[ -L $ROOT/.checks ]] || rm -f -- "$ROOT/.checks/${w##*/}" "$ROOT/.checks/${w##*/}.policy"{,.selection}

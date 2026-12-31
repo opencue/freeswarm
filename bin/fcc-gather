@@ -79,6 +79,10 @@ PY
       [[ ${approved[$target]} =~ ^[0-9a-f]{64}$ ]] || die "missing mission checksum"
     elif [[ -n ${FCC_PUBLISH_MISSION:-} ]]; then
       die "missing mission binding"
+    else
+      read -r digest _ < "$ROOT/$target/checksum" && [[ $digest =~ ^[0-9a-f]{64}$ ]] ||
+        die "missing snapshot checksum: $target"
+      approved[$target]=$digest
     fi
     [[ -n $scope && $(get "$target" session) == "$scope" ]] || die "another session: $target"
     [[ $(get "$target" common) == "$(git rev-parse --path-format=absolute --git-common-dir)" &&
@@ -216,9 +220,9 @@ for id in "${got[@]}"; do
   name=$(get "$id" name | clean) report=$(clean < "$ROOT/$id/answer.md")
   patch=$ROOT/$id/patch
   if [[ -n ${approved[$id]:-} ]]; then
-    cp -- "$patch" "$tmp/selected.patch"
+    cp -- "$patch" "$tmp/selected.patch" || die "cannot read snapshot: $id"
     patch=$tmp/selected.patch
-    [[ $(sha256sum < "$patch") == "${approved[$id]}  -" ]] || die "mission patch changed: $id"
+    [[ $(sha256sum < "$patch") == "${approved[$id]}  -" ]] || die "snapshot patch changed: $id"
   fi
   if ! own apply --3way --cached --whitespace=nowarn "$patch" > "$tmp/apply" 2>&1; then
     files=$(git apply --numstat -z "$ROOT/$id/patch" 2>/dev/null | tr '\n\0' ' \n' | cut -f3- | paste -sd' ' | clean | tr '`' "'")

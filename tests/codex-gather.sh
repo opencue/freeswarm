@@ -154,7 +154,8 @@ cat > "$tmp/mission.json" <<'JSON'
 JSON
 mission() { "$bin/codex-free-swarm" mission "$@"; }
 mission plan "$tmp/mission.json" | grep -q '^wave 1 api$'
-mission start release "$tmp/mission.json" --repair
+GIT_INDEX_FILE="$tmp/not-the-writer-index" GIT_WORK_TREE="$tmp/leader" mission start release "$tmp/mission.json" --repair
+[[ ! -e $tmp/not-the-writer-index ]]
 mission status release > "$tmp/status"
 grep -q 'ready' "$tmp/status"
 grep -q 'repairs=1' "$tmp/status"
