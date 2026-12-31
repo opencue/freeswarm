@@ -215,6 +215,17 @@ def build(root, limit=256, now=None):
                 missions=list(missions(root, limit)), warnings=warnings, warnings_truncated=truncated)
 
 
+def output_path(out, root):
+    """out with its folder resolved. Raises ValueError inside a subfolder of root, where the records are."""
+    out, root = Path(out), Path(root).resolve()
+    target = Path(os.path.realpath(out.parent), out.name)
+    # Both the entry that gets replaced and what it may point to.
+    for path in (target, Path(os.path.realpath(out))):
+        if any(os.path.exists(p) and os.path.samefile(p, root) for p in path.parent.parents):
+            raise ValueError("--out must not be inside a job or mission record folder")
+    return target
+
+
 def write_private(path, text):
     """Replace path atomically with a file only this user can read."""
     path = Path(path)
@@ -241,7 +252,7 @@ def main(argv=None):
     try:
         text = json.dumps(build(args.root, args.limit)) + "\n"
         if args.out:
-            write_private(args.out, text)
+            write_private(output_path(args.out, args.root), text)
         else:
             sys.stdout.write(text)
     except (OSError, ValueError) as error:

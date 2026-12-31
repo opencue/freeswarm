@@ -145,6 +145,16 @@ class StorageTests(unittest.TestCase):
         self.proc = self.tmp / "no-proc"
         self.assertIn("activity-unknown", self.reasons(fresh))
 
+    def test_reporting_cwd_protects_although_own_pid_is_skipped(self):
+        path = self.add("here")
+        (path / "sub").mkdir()
+        self.process(str(os.getpid()), path)
+        self.addCleanup(os.chdir, os.getcwd())
+        self.assertNotIn("active-process", self.reasons(path))
+        os.chdir(path / "sub")
+        self.assertIn("active-process", self.reasons(path))
+        self.assertEqual(self.candidates(), [])
+
     def test_nested_worktree_protects_its_parent(self):
         outer = self.add("outer")
         git(self.repo, "worktree", "add", "-q", "-b", "inner", str(outer / "inner"))

@@ -255,6 +255,23 @@ def write(path, text):
             os.unlink(temp)
 
 
+def overwrites(out, source):
+    """Whether writing into out replaces source, a link on the way to it, or another name of the same file."""
+    folder = os.path.realpath(out)
+    targets = [os.path.join(folder, name) for name in ("snapshot.json", "index.html")]
+    if any(os.path.exists(t) and os.path.exists(source) and os.path.samefile(t, source) for t in targets):
+        return True
+    path = os.fspath(source)
+    for _ in range(40):  # as many links as the kernel follows
+        entry = os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
+        if entry in targets:
+            return True
+        if not os.path.islink(entry):
+            break
+        path = os.path.join(os.path.dirname(entry), os.readlink(entry))
+    return False
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="fcc_turbo_control.py", description="Read-only snapshot of cloud jobs, "
                                      "tests and gallery pictures on this computer. No network, no server.")
@@ -269,6 +286,8 @@ def main(argv=None):
         out = args.out.resolve()
         if any(out == root.resolve() or root.resolve() in out.parents for root in roots()):
             parser.error("--out must not be inside the folders that are read")
+        if args.geometry and overwrites(out, args.geometry):
+            parser.error("--out must not overwrite the --geometry file")
     try:
         while True:
             data = snapshot(args.geometry)

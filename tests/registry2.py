@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+import contextlib
+import io
 import json
 import os
 import stat
@@ -105,6 +107,26 @@ class Registry(unittest.TestCase):
         other.mkdir()
         (other/"meta").symlink_to(folder/"meta")
         self.assertEqual([j["id"] for j in registry.build(self.root)["jobs"]], ["real"])
+
+    def test_out_inside_records_refused(self):
+        job = self.job("one")
+        mission = self.root/".missions"/"m"
+        mission.mkdir(parents=True)
+        (mission/"state.json").write_text("{}")
+        outside = self.root.parent
+        (outside/"alias").symlink_to(job)
+        (outside/"file-alias").symlink_to(job/"meta")
+        (job/"link-out").symlink_to(outside/"elsewhere")
+        before = (job/"meta").read_text()
+        for out in (job/"meta", mission/"state.json", self.root/".server"/"new", self.root/"new"/"r.json",
+                    outside/"alias"/"r.json", outside/"file-alias", job/"link-out"):
+            with self.subTest(str(out)), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(registry.main(["--root", str(self.root), "--out", str(out)]), 1)
+        self.assertEqual((job/"meta").read_text(), before)
+        self.assertEqual((mission/"state.json").read_text(), "{}")
+        self.assertTrue((job/"link-out").is_symlink())
+        self.assertFalse((job/"r.json").exists() or (self.root/"new").exists())
+        self.assertEqual(registry.main(["--root", str(self.root), "--out", str(self.root/"registry.json")]), 0)
 
     def test_cli(self):
         self.job("one")

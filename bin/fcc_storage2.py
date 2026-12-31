@@ -212,6 +212,10 @@ def inventory(repo, base=None, sizes=False, idle_hours=24.0, max_entries=20000,
     records = parse_worktrees(git(repo, "worktree", "list", "--porcelain", "-z")[1])
     evidence_base = resolve_base(repo, base) if base else None
     used, unreadable, scanned = process_paths(proc)
+    try:
+        used.append(os.getcwd())  # the scan leaves out this process, not where it reports from
+    except FileNotFoundError:
+        pass  # a removed folder is no worktree
     paths = [os.path.realpath(r.get("worktree", "")) for r in records]
     deadline = time.monotonic() + max_seconds
     worktrees, candidates = [], []
