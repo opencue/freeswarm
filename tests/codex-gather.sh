@@ -162,7 +162,7 @@ grep -q 'repairs=1' "$tmp/status"
 [[ $(grep -cx create "$tmp/argv") == 1 ]]
 if FCC_SESSION_ID=other mission publish release; then exit 1; fi
 selected=$(sed -n 's/^  api: done id=\([^ ]*\).*/\1/p' "$tmp/status")
-selected_patch=$FCC_WORKER_DIR/.codex/$selected/patch
+selected_patch=$FCC_WORKER_DIR/.codex-missions/$selected/patch
 cp "$selected_patch" "$tmp/reviewed"
 sed -i 's|/retry/api|/other/api|' "$selected_patch"
 if mission publish release; then exit 1; fi
@@ -184,8 +184,7 @@ if mission publish blocked; then exit 1; fi
 bad=$(sed -n 's/^  api: blocked id=\([^ ]*\).*/\1/p' "$tmp/status")
 [[ -n $bad ]]
 if "$bin/fcc-worker" gather --codex "$bad"; then exit 1; fi
-mv "$FCC_WORKER_DIR/.codex/$bad/mission" "$tmp/binding"
+echo :manual > "$FCC_WORKER_DIR/.codex-missions/$bad/mission"
 if "$bin/fcc-worker" gather --codex "$bad"; then exit 1; fi
-mv "$tmp/binding" "$FCC_WORKER_DIR/.codex/$bad/mission"
 [[ $(grep -cx create "$tmp/argv") == 2 ]]
 echo 'ok: mission dependencies, repair, handoff, dashboard and one draft PR'

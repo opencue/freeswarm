@@ -28,7 +28,7 @@ def read_note(folder, *, verdict=False):
             data = stream.read(_TAIL + 1)
             if offset or len(data) > _TAIL:
                 data = data.partition(b"\n")[2]
-        lines = data.rstrip().splitlines()
+        lines = data.rstrip().split(b"\n")
         event = json.loads(lines[-1]) if lines else None
     except (OSError, ValueError, UnicodeDecodeError, IndexError):
         return ""

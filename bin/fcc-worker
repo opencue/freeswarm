@@ -3299,9 +3299,9 @@ cmd_clean() {
     w=${w%/}
     [ -f "$w/exit" ] || continue
     if [ -n "$(find "$w/exit" -mtime +"$((days - 1))" -print 2>/dev/null)" ] || [ "$days" = 0 ]; then
-      if [[ -f $ROOT/.codex/${w##*/}/mission && ! -f $ROOT/.codex/${w##*/}/gathered ]]; then
+      if [[ -f $ROOT/.codex-missions/${w##*/}/mission && ! -f $ROOT/.codex-missions/${w##*/}/gathered ]]; then
         local binding
-        binding=$(cat "$ROOT/.codex/${w##*/}/mission") || continue
+        binding=$(cat "$ROOT/.codex-missions/${w##*/}/mission") || continue
         if [[ $binding =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,47}$ ]]; then
           # Only superseded or terminal jobs can be dropped safely.
           python3 -I - "$ROOT/.missions/$binding/state.json" "${w##*/}" <<'PY' || continue
@@ -3317,6 +3317,7 @@ PY
       fi
       rm -rf -- "$w"
       [[ -L $ROOT/.codex ]] || rm -rf -- "$ROOT/.codex/${w##*/}"
+      [[ -L $ROOT/.codex-missions ]] || rm -rf -- "$ROOT/.codex-missions/${w##*/}"
       [[ -L $ROOT/.checks ]] || rm -f -- "$ROOT/.checks/${w##*/}" "$ROOT/.checks/${w##*/}.policy"{,.selection}
       n=$((n + 1))
     fi
@@ -3710,6 +3711,11 @@ cmd_swarm() {
   shift "$((OPTIND - 1))"
   [[ $# == 0 ]] || die "unexpected swarm argument: $1"
   [[ -z $collect || $codex_only == 1 ]] || die "--$collect requires --codex"
+  if [[ -n $collect ]]; then
+    local git_vars
+    git_vars=$(git rev-parse --local-env-vars) || die "cannot isolate Git environment"
+    while IFS= read -r var; do unset "$var"; done <<< "$git_vars"
+  fi
   (( ! codex_only || ! plan )) || die "--codex conflicts with --plan"
   # The planner refuses rows of paid Claude, so with one in the file --plan means: show what would start.
   if (( plan )) && [[ -f $file ]] && grep -qE '^[[:space:]]*(any|server|cloud)(:[^|]*)?[[:space:]]*\|' -- "$file"; then plan=0 dry=1; fi
@@ -4132,10 +4138,12 @@ ${tasks[$i]}"
   done
   if [[ -n $collect && $failed == 0 ]]; then (
     umask 077
-    [[ ! -L $ROOT/.codex ]] || die "unsafe collection directory"
-    mkdir -p "$ROOT/.codex"
+    local collection=$ROOT/.codex
+    [[ -z ${FCC_MISSION_ID:-} ]] || collection=$ROOT/.codex-missions
+    [[ ! -L $collection ]] || die "unsafe collection directory"
+    mkdir -p "$collection"
     local wave
-    wave=$(mktemp -d "$ROOT/.codex/.wave.XXXXXXXX")
+    wave=$(mktemp -d "$collection/.wave.XXXXXXXX")
     trap 'rm -rf -- "$wave"' EXIT
     for i in "${gather_rows[@]}"; do
       id=${ids[$i]}
@@ -4146,7 +4154,7 @@ ${tasks[$i]}"
     : > "$wave/ready"
     for id in "${collected[@]}"; do
       ln "$wave/ready" "$wave/$id/record/ready"
-      mv -T "$wave/$id/record" "$ROOT/.codex/$id"
+      mv -T "$wave/$id/record" "$collection/$id"
     done
     echo done > "$wave/ready"
     printf 'collected: fcc-worker gather --codex %s\n' "${collected[*]}"

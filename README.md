@@ -167,6 +167,7 @@ failures block publication. This does not replace tests or independent PR review
 
 Run status in another terminal for progress and selected snapshot IDs.
 Worktrees stay under `$FCC_WORKER_DIR/.missions/ID/{work,retry}` for inspection.
+Mission patches live separately in `$FCC_WORKER_DIR/.codex-missions/JOB_ID/patch`.
 Use a new ID per run. Only publish opens a draft PR, in the original repository
 and session, with one commit per selected result. No automatic merge.
 

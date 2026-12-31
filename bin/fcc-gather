@@ -42,6 +42,9 @@ done
 if (( codex )); then
   [[ -z $record && $partial == 0 ]] || die "$usage"
   ROOT=$W/.codex
+  if [[ -n ${FCC_PUBLISH_MISSION:-} ]]; then ROOT=$W/.codex-missions; fi
+  git_vars=$(git rev-parse --local-env-vars) || die "cannot isolate Git environment"
+  while IFS= read -r var; do unset "$var"; done <<< "$git_vars"
   ID='^[0-9]{4}-[0-9]{6}-[[:alnum:]_.-]{1,48}-[0-9]+$'
 fi
 top=$(git rev-parse --show-toplevel 2>/dev/null) || die "run it in a clone or worktree of the repository"
@@ -66,12 +69,13 @@ for target in "${targets[@]}"; do
     if [[ $mission != :manual ]]; then
       [[ $mission =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,47}$ && $mission == "${FCC_PUBLISH_MISSION:-}" ]] ||
         die "use mission publish for mission snapshots"
-      approved[$target]=$(python3 -I - "$W/.missions/$mission/state.json" "$target" "${targets[@]}" <<'PY'
+      approved[$target]=$(python3 -I - "$W/.missions/$mission/state.json" "$target" "$(get "$target" base)" "$(get "$target" head)" "${targets[@]}" <<'PY'
 import json, sys
 with open(sys.argv[1]) as stream:
     state = json.load(stream)
 jobs = {job["id"]: job["checksum"] for job in state["jobs"].values()}
-if state["status"] != "publishing" or list(jobs) != sys.argv[3:]:
+if (state["status"] != "publishing" or list(jobs) != sys.argv[5:]
+        or state["base"] != sys.argv[3] or state["head"] != sys.argv[4]):
     sys.exit(1)
 print(jobs[sys.argv[2]])
 PY
@@ -168,6 +172,7 @@ free() {  # on origin
 free
 if (( codex )); then
   def=$(get "${ids[0]}" base)
+  [[ -z ${FCC_PUBLISH_MISSION:-} || $def == "${FCC_MISSION_BASE:-}" ]] || die "mission base changed"
   git check-ref-format "refs/heads/$def" || die "invalid base"
   for id in "${ids[@]}"; do
     [[ $(get "$id" base) == "$def" ]] || die "mixed base branches"

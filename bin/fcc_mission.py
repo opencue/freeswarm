@@ -20,6 +20,7 @@ from fcc_waves import plan
 
 ROOT = Path(os.getenv("FCC_WORKER_DIR") or Path(os.getenv("FCC_HOME") or Path.home()/".fcc")/"workers").resolve()
 SESSION = os.getenv("FCC_SESSION_ID") or os.getenv("CLAUDE_CODE_SESSION_ID") or os.getenv("CODEX_THREAD_ID")
+SNAPSHOTS = ROOT/".codex-missions"
 ID = r"[0-9]{4}-[0-9]{6}-[a-zA-Z0-9_.-]+-[0-9]+"
 
 
@@ -93,8 +94,8 @@ def run_wave(folder, state, wave, notes, repair):
         ids = batch(folder, rows)
         for job, token in zip(pending, ids):
             name = job["name"]
-            checksum = (ROOT/".codex"/token/"checksum").read_text().split()[0]
-            receipt = (ROOT/".codex"/token/"job").read_text().splitlines()
+            checksum = (SNAPSHOTS/token/"checksum").read_text().split()[0]
+            receipt = (SNAPSHOTS/token/"job").read_text().splitlines()
             if "head="+state["head"] not in receipt or "base="+state["base"] not in receipt:
                 raise ValueError("snapshot base changed")
             state["jobs"][name].update(id=token, checksum=checksum, status="reviewing" if repair else "done")
@@ -107,7 +108,7 @@ def run_wave(folder, state, wave, notes, repair):
             for job, token in zip(pending, ids):
                 name = job["name"]
                 tree = Path(temp)/token
-                patch = (ROOT/".codex"/token/"patch").read_bytes()
+                patch = (SNAPSHOTS/token/"patch").read_bytes()
                 if hashlib.sha256(patch).hexdigest() != state["jobs"][name]["checksum"]:
                     raise ValueError("snapshot changed before review")
                 git("clone", "--shared", "--no-checkout", "--template=", "-q", state["repo"], str(tree))
@@ -202,7 +203,10 @@ def main():
         if state["status"] not in ("ready", "publishing") or state["repo"] != repo or state["session"] != SESSION:
             raise ValueError("mission is not ready in this repository and session")
         ids = [item["id"] for item in state["jobs"].values()]
-        if any((ROOT/".codex"/token/"gathered").exists() for token in ids):
+        def consumed():
+            return any((SNAPSHOTS/token/"gathered").exists() for token in ids)
+
+        if consumed():
             state["status"] = "recovery"
             save(folder, state)
             raise ValueError("partial publication: inspect publication.log and gathered records")
@@ -212,18 +216,17 @@ def main():
         try:
             with log.open("w") as out:
                 result = subprocess.run([BIN/"fcc-worker", "gather", "--codex", *ids],
-                                        env={**os.environ, "FCC_PUBLISH_MISSION": args.id},
+                                        env={**os.environ, "FCC_PUBLISH_MISSION": args.id, "FCC_MISSION_BASE": state["base"]},
                                         stdout=out, stderr=subprocess.STDOUT, pass_fds=(lock.fileno(),))
             report = log.read_text(errors="replace")
             print(report, end="")
         except BaseException:
-            state["status"] = "recovery"
+            state["status"] = "recovery" if consumed() else "ready"
             save(folder, state)
             raise
         if result.returncode:
             # Gather marks consumed IDs before push; never retry a partial publication.
-            consumed = any((ROOT/".codex"/token/"gathered").exists() for token in ids)
-            state["status"] = "recovery" if consumed else "ready"
+            state["status"] = "recovery" if consumed() else "ready"
             save(folder, state)
             raise ValueError(f"inspect publication progress before retrying: {log}")
         state.update(status="published", pr=report.split("pull request: ")[-1].strip())
