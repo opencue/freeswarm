@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# fcc-main-health — one main-health repair worker for a clean git worktree.
+#
+# Usage: fcc-main-health SHA (typecheck|tests) DIR source-path...
+set -euo pipefail
+umask 077
+
+die() { printf 'fcc-main-health: %s\n' "$*" >&2; exit 2; }
+
+[ "$#" -ge 4 ] || die "usage: fcc-main-health SHA KIND DIR source-path..."
+
+sha=$1 kind=$2 dir=$3
+shift 3
+for file; do
+  [[ $file =~ ^(api|web)/src/[a-zA-Z0-9_./-]+\.tsx?$ && $file != *..* && $file != *.test.* && $file != *.spec.* && $file != */__tests__/* ]] || die "unexpected source path"
+done
+
+[[ $sha =~ ^[a-f0-9]{40}$ ]] || die "SHA must be 40 lowercase hex"
+[[ $kind == typecheck || $kind == tests ]] || die "KIND must be typecheck or tests"
+
+[[ -d $dir ]] || die "no such directory: $dir"
+dir=$(cd -P -- "$dir" && pwd -P) || die "cannot resolve DIR: $dir"
+
+[[ -f $dir/.git && $(git -C "$dir" rev-parse --show-toplevel) == "$dir" ]] ||
+  die "DIR is not a git worktree: $dir"
+branch=$(git -C "$dir" symbolic-ref --short HEAD 2>/dev/null) ||
+  die "DIR is not on a branch: $dir"
+[[ $branch == agent/*main-health* ]] ||
+  die "DIR branch must match agent/*main-health* (got: $branch)"
+head=$(git -C "$dir" rev-parse --verify --quiet HEAD) ||
+  die "cannot read HEAD of DIR: $dir"
+[[ $head == "$sha" ]] ||
+  die "DIR HEAD ($head) does not equal SHA ($sha)"
+changes=$(git -C "$dir" status --porcelain) || die "cannot read worktree"
+[[ -z $changes ]] ||
+  die "DIR is not clean: $dir"
+
+here=$(dirname "$(realpath -e -- "$0")")
+worker=$here/fcc-worker
+[[ -x $worker ]] || die "fcc-worker not found at $worker"
+for file; do
+  [[ $(git -C "$dir" ls-tree HEAD -- "$file") == "100644 blob "* ]] || die "not an ordinary tracked source file"
+done
+
+# Atomic claim with private permissions; never replay, even after failure.
+state=${XDG_STATE_HOME:-$HOME/.local/state}/gitguardex/main-health
+claim=$state/$sha.worker
+mkdir -p -- "$state" || die "cannot create state directory $state"
+if ! mkdir -m 700 -- "$claim" 2>/dev/null; then
+  [[ -e $claim ]] && die "a main-health worker for $sha already exists ($claim): not replaying"
+  die "cannot create claim directory $claim"
+fi
+
+# Roll back only our own incomplete staging. From the first launch attempt on,
+# delivery is uncertain even on failure, so never remove that claim.
+trap 'rm -rf -- "$claim/source"; rmdir -- "$claim"' EXIT
+mkdir "$claim/source"
+for file; do
+  mkdir -p "$claim/source/$(dirname "$file")"
+  git -C "$dir" show "$sha:$file" > "$claim/source/$file"
+done
+
+prompt="Propose the smallest fix to the shared $kind failure. Inspect only the reported source locations and necessary references. OWNS: $*. Do not edit outside those paths. If no path is provided or the cause cannot be established, report blocked. Do not edit tests, use a shell, run checks, commit, push or delegate. Return changed files and evidence."
+trap - EXIT
+id=$("$worker" run -F off -k lean -d "$claim/source" -n main-health -a Read,Glob,Grep,Edit "$prompt") ||
+  die "fcc-worker run failed for $dir"
+
+[[ $id =~ [^[:space:]] ]] || die "fcc-worker returned no job ID"
+printf '%s\n' "$id" | tee "$claim/id"
