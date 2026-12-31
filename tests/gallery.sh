@@ -81,7 +81,7 @@ many=(); for i in $(seq 61); do cp "$tmp/pics/home.png" "$tmp/pics/n$i.png"; man
 [ "$(ls "$tmp/many/items"/*.json | wc -l)" = 60 ] || fail "the limit of one call"
 pic more.png yellow
 ! FCC_GALLERY_MAX_BYTES=10 "$gallery" add "$tmp/pics/more.png" 2>/dev/null || fail "a full store took more"
-status 'owner  4 new, 0 seen' "an unseen picture went for space"
+status 'owner  4 new, 0 seen' "a picture went for one that never fits"
 [ "$(wc -l < "$tmp/store/full" 2>/dev/null)" = 0 ] && [ -s "$tmp/store/full" ] || fail "no mark of the picture left out"
 touch -d '2 hours ago' "$tmp/store/items/orphan.png"; rm "$tmp/store/.pruned"
 echo "ok: symlinks, formats and limits"
@@ -273,10 +273,23 @@ for path in glob.glob(sys.argv[1] + "/*.json"):
         json.dump(item, open(path, "w"))
 PY
 }
-age added 29; age seen 8; rm "$tmp/store/.pruned"
+age added 6; age seen 6; rm "$tmp/store/.pruned"
 pic last.png cyan; "$gallery" add "$tmp/pics/last.png"
-status 'owner  2 new, 0 seen' "seen for a week goes, unseen stays"
-echo "ok: seen and kept"
+status 'owner  2 new, 4 seen' "a picture went before its week was over"
+age added 8; rm "$tmp/store/.pruned"
+pic newest.png purple; "$gallery" add "$tmp/pics/newest.png"
+status 'owner  1 new, 0 seen' "after a week a picture goes, seen or not"
+(
+  export FCC_GALLERY_DIR="$tmp/short"
+  for n in 1 2 3; do convert -size 60x60 plasma:fractal "$tmp/pics/room$n.png"; done
+  "$gallery" add "$tmp/pics/room1.png"; "$gallery" add "$tmp/pics/room2.png"
+  room=$(($(stat -c %s "$tmp/pics/room2.png") + $(stat -c %s "$tmp/pics/room3.png")))
+  FCC_GALLERY_MAX_BYTES=$room "$gallery" add "$tmp/pics/room3.png" || fail "a full store refused a new picture"
+  "$gallery" list > "$tmp/list"; ! grep -q room1 "$tmp/list" && grep -q room2 "$tmp/list" && grep -q room3 "$tmp/list" || fail "not the oldest went: $(cat "$tmp/list")"
+  ! FCC_GALLERY_MAX_BYTES=10 "$gallery" add "$tmp/pics/last.png" 2>/dev/null || fail "larger than the store"
+  "$gallery" list | grep -q room2 || fail "pictures went for one that never fits"
+)
+echo "ok: a week, then the oldest first"
 
 "$gallery" add --title '<script>alert(1)</script>' --group '"><b>' --url 'javascript:alert(2)' "$tmp/pics/other.png" 2>/dev/null
 ! "$gallery" add --url 'file:///etc/passwd' 2>/dev/null || fail "a file address was taken"

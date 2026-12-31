@@ -9,6 +9,8 @@ export PATH="$tmp:$(getconf PATH)" HOME=$tmp FCC_WORKER_DIR="$tmp/jobs" FCC_BIN_
 export FCC_PROC_MEMINFO="$tmp/meminfo" GIT_CONFIG_GLOBAL=/dev/null
 unset TMUX TMUX_PANE FCC_MIN_FREE_MB FCC_SERVER_WORKER FCC_SERVER_MODEL CODEX_THREAD_ID
 ln -s /bin/true "$tmp/systemctl"
+# The launcher validates the CLI path, but these jobs must never run locally.
+export FCC_CLAUDE_BIN=/bin/false
 echo "MemAvailable: $((500 * 1024)) kB" > "$tmp/meminfo"
 fail() { echo "FAIL: $*"; exit 1; }
 
@@ -32,7 +34,8 @@ STUB
 git -C "$repo" init -q && git -C "$repo" add -A && git -C "$repo" -c user.name=t -c user.email=t@t commit -qm x
 
 printf 'server:opus | Big Review | %s | read | look at it\nserver | edit | %s | write | change it\n' "$repo" "$repo" > "$tmp/tasks"
-out=$("$worker" swarm -f "$tmp/tasks" -t 1200)
+wave=777-$(($(date +%s) - 120))
+out=$(FCC_HUD_WAVE="$wave" "$worker" swarm -f "$tmp/tasks" -t 1200)
 a=1224-190001-big-review-00a1 b=1224-190002-edit-00a2
 [[ $out == *"$a"* && $out == *"$b"* ]] || fail "ids: $out"
 grep -q '^big-review | read,model=opus,time=1200 | @task.md$' "$tmp/rows" || fail "first row: $(cat "$tmp/rows")"
@@ -65,11 +68,14 @@ grep -q '0 fut · 1 vár a szerveren · 1 kész' "$tmp/out" && grep -q 'edit .*S
   grep -q 'sorban vár a szerveren · 0 van előtte' "$tmp/out" && grep -q 'Big Review .*Opus · szerver' "$tmp/out" || fail "hud: $(cat "$tmp/out")"
 [[ -z $(hud other) ]] || fail "another session sees the job"
 echo "ok: status, result and HUD"
+frame() { "${worker%/*}/claude-fcc-hud" --frame "$wave" <<< '{"session_id":"test"}'; }
+frame | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["ids"]) == 2 and not d["finished"] and d["counts"] == {"queued": 1}, d'
 
 "$worker" stop all > /dev/null 2>&1 && fail "stop all has nothing local to stop"
 ! grep -q '^stop' "$tmp/calls" || fail "stop all reached the server"
 "$worker" stop "$b" | grep -q "stop → $b" || fail "stop"
 grep -q "^stop $b$" "$tmp/calls" || fail "stop did not reach the server"
+frame | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["ids"]) == 2 and d["finished"] and d["failed"] and "2m " in d["lines"][0], d'
 "$worker" clean --days 0 > /dev/null
 [[ $("$worker" status) == "no workers" ]] || fail "clean"
 echo "ok: stop and clean"
