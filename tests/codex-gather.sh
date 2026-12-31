@@ -161,6 +161,9 @@ grep -q 'ready' "$tmp/status"
 grep -q 'repairs=1' "$tmp/status"
 [[ $(grep -cx create "$tmp/argv") == 1 ]]
 if FCC_SESSION_ID=other mission publish release; then exit 1; fi
+git remote set-url --push origin "$tmp/another.git"
+if mission publish release; then exit 1; fi
+git config --unset remote.origin.pushurl
 selected=$(sed -n 's/^  api: done id=\([^ ]*\).*/\1/p' "$tmp/status")
 selected_patch=$FCC_WORKER_DIR/.codex-missions/$selected/patch
 cp "$selected_patch" "$tmp/reviewed"
@@ -185,6 +188,7 @@ bad=$(sed -n 's/^  api: blocked id=\([^ ]*\).*/\1/p' "$tmp/status")
 [[ -n $bad ]]
 if "$bin/fcc-worker" gather --codex "$bad"; then exit 1; fi
 echo :manual > "$FCC_WORKER_DIR/.codex-missions/$bad/mission"
+cp -r "$FCC_WORKER_DIR/.codex-missions/$bad" "$FCC_WORKER_DIR/.codex/$bad"
 if "$bin/fcc-worker" gather --codex "$bad"; then exit 1; fi
 [[ $(grep -cx create "$tmp/argv") == 2 ]]
 echo 'ok: mission dependencies, repair, handoff, dashboard and one draft PR'

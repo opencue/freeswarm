@@ -35,6 +35,12 @@ def leader_base():
     return branch
 
 
+def origin_key():
+    fetch = subprocess.check_output(["git", "remote", "get-url", "--all", "origin"])
+    push = subprocess.check_output(["git", "remote", "get-url", "--push", "--all", "origin"])
+    return hashlib.sha256(fetch + push).hexdigest()
+
+
 def save(folder, state):
     with tempfile.NamedTemporaryFile(mode="w", dir=folder, delete=False) as out:
         json.dump(state, out)
@@ -113,7 +119,7 @@ def run_wave(folder, state, wave, notes, repair):
                     raise ValueError("snapshot changed before review")
                 git("clone", "--shared", "--no-checkout", "--template=", "-q", state["repo"], str(tree))
                 git("-C", str(tree), "-c", "core.hooksPath=/dev/null", "checkout", "-q", "--detach", state["head"])
-                subprocess.run(["git", "-C", tree, "apply", "--index", "-"], input=patch, check=True)
+                subprocess.run(["git", "-C", tree, "apply", "--index", "--whitespace=nowarn", "-"], input=patch, check=True)
                 checks.append((name, tree, quality.review_prompt(job["task"] + handoff(job, notes), staged=True)))
             reviews = batch(folder, checks, review=True)
         retry = []
@@ -176,10 +182,12 @@ def main():
     for key in git("rev-parse", "--local-env-vars").splitlines():
         os.environ.pop(key, None)
     repo = git("rev-parse", "--path-format=absolute", "--git-common-dir")
+    origin = origin_key()
     if args.action == "start":
         os.environ["FCC_MISSION_ID"] = args.id
+        os.environ["FCC_MISSION_ORIGIN"] = origin
         folder.mkdir(parents=True, mode=0o700)
-        state = dict(status="running", wave=0, head=git("rev-parse", "HEAD"), base=leader_base(), repo=repo, session=SESSION,
+        state = dict(status="running", wave=0, head=git("rev-parse", "HEAD"), base=leader_base(), repo=repo, origin=origin, session=SESSION,
                      jobs={j["name"]: dict(status="queued") for wave in waves for j in wave})
         notes = {}
         try:
@@ -200,6 +208,8 @@ def main():
     with (folder/"lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         state = json.loads((folder/"state.json").read_text())
+        if state["origin"] != origin:
+            raise ValueError("mission origin changed")
         if state["status"] not in ("ready", "publishing") or state["repo"] != repo or state["session"] != SESSION:
             raise ValueError("mission is not ready in this repository and session")
         ids = [item["id"] for item in state["jobs"].values()]

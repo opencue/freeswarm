@@ -49,6 +49,14 @@ for path in sys.stdin.buffer.read().split(b"\0"):
         sys.exit("unsupported ignored entry")
 print(digest.hexdigest())' "$1"
 }
+origin_key() {
+  { git remote get-url --all origin && git remote get-url --push --all origin; } | sha256sum | cut -d' ' -f1
+}
+
+snapshot_key() {
+  (cd "$1" && sha256sum job patch mission checksum)
+}
+
 check_codex_index() {
   local flags
   # Never recurse into another repository with its own executable drivers.
@@ -128,5 +136,8 @@ snapshot_codex() {
   sha256sum < "$tmp/record/patch" > "$tmp/record/checksum"
   # Require an explicit binding even for manual collection. Missing is never manual.
   printf '%s\n' "${FCC_MISSION_ID:-:manual}" > "$tmp/record/mission"
+  # Independent receipt in the worker's own folder, not in the movable snapshot.
+  snapshot_key "$tmp/record" > "$ROOT/$id/collection"
+  printf 'origin=%s\n' "$gather_origin" >> "$ROOT/$id/collection"
   printf 'Codex FCC: %s file(s)\n' "${#changed[@]}" > "$tmp/record/answer.md"
 }

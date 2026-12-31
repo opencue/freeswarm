@@ -3299,7 +3299,7 @@ cmd_clean() {
     w=${w%/}
     [ -f "$w/exit" ] || continue
     if [ -n "$(find "$w/exit" -mtime +"$((days - 1))" -print 2>/dev/null)" ] || [ "$days" = 0 ]; then
-      if [[ -f $ROOT/.codex-missions/${w##*/}/mission && ! -f $ROOT/.codex-missions/${w##*/}/gathered ]]; then
+      if [[ -f $ROOT/.codex-missions/${w##*/}/mission ]]; then
         local binding
         binding=$(cat "$ROOT/.codex-missions/${w##*/}/mission") || continue
         if [[ $binding =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,47}$ ]]; then
@@ -3939,6 +3939,9 @@ cmd_swarm() {
     fi
     git check-ref-format "refs/heads/$gather_base" || die "invalid base"
     . "${worker_path%/*}/fcc-apart"
+    local gather_origin
+    gather_origin=$(origin_key) || die "cannot resolve origin"
+    [[ -z ${FCC_MISSION_ORIGIN:-} || $gather_origin == "$FCC_MISSION_ORIGIN" ]] || die "mission origin changed"
     local -A used_dirs=() used_files=()
     for i in "${!dirs[@]}"; do
       [[ ${access[$i]} != read ]] || continue
