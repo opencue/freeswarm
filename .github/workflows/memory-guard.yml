@@ -7,6 +7,7 @@ on:
       - bin/fcc_gx.py
       - bin/fcc_resources.py
       - tests/resource-learning.sh
+      - tests/resource-hud.sh
       - tests/resource-routing.sh
       - bin/claude-fcc-hud
       - tests/adaptive-memory.sh
@@ -26,5 +27,6 @@ jobs:
       - run: bash tests/adaptive-memory.sh
       - run: bash tests/resource-routing.sh
       - run: bash tests/resource-learning.sh
+      - run: bash tests/resource-hud.sh
       - run: bash tests/memory-gate.sh
       - run: bash tests/live-hud.sh
