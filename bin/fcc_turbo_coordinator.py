@@ -150,19 +150,34 @@ def sync(folder):
         os.close(fd)
 
 
+def write(path, text):
+    """A new private file in the place of the old one: a link there is replaced, not followed, and no old mode stays."""
+    out = tempfile.NamedTemporaryFile("w", dir=path.parent, prefix=f".{path.name}.", delete=False)
+    try:
+        with out:
+            out.write(text)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(out.name, path)
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(out.name)
+
+
 def save(folder, state):
-    with tempfile.NamedTemporaryFile("w", dir=folder, prefix=".state.", delete=False) as out:
-        json.dump(state, out, indent=1)
-        out.flush()
-        os.fsync(out.fileno())
-    os.replace(out.name, folder / "state.json")
+    write(folder / "state.json", json.dumps(state, indent=1))
     sync(folder)
 
 
 @contextlib.contextmanager
 def locked(folder, wait):
     need(not folder.is_symlink() and not folder.parent.is_symlink(), "unsafe pipeline folder")
-    with open(folder / "lock", "a") as lock:
+    os.chmod(folder, 0o700)
+    fd = os.open(folder / "lock", os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    with open(fd, "a") as lock:
+        info = os.fstat(fd)
+        need(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and info.st_nlink == 1, "unsafe pipeline lock")
+        os.fchmod(fd, 0o600)
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
         except BlockingIOError:
@@ -182,47 +197,57 @@ def write_rows(folder, state, jobs):
         head.append("OWNS: " + ", ".join("./" + name for name in job["files"]))  # a bare name is no path to the dispatcher
         if job["model"] == "opus":
             head.append(f"MODEL: opus, because {job['reason']}")
-        brief.write_text("\n".join([*head, mark(state, job["name"]), "", job["task"], ""]))
+        write(brief, "\n".join([*head, mark(state, job["name"]), "", job["task"], ""]))
         rows.append(f"cloud:{job['model']} | {job['name']} | {state['repo']} | write | @{brief}\n")
-    (folder / "tasks").write_text("".join(rows))
+    write(folder / "tasks", "".join(rows))
     return str(folder / "tasks")
 
 
 def receipt(cloud_id):
-    """First value of each key: `base` is given again when a job starts from the work of others."""
+    """First value of each key: `base` is given again when a job starts from the work of others.
+    None while the receipt is not whole: a line counts only with its end."""
+    text = (ROOT / ".cloud" / cloud_id / "job").read_text()
     fields = {}
-    for line in (ROOT / ".cloud" / cloud_id / "job").read_text().splitlines():
+    for line in text[:text.rfind("\n") + 1].splitlines():
         key, _, value = line.partition("=")
         fields.setdefault(key, value)
-    return fields
+    return fields if {"name", "tree", "base", "access", "model"} <= set(fields) else None
 
 
 def reconcile(state):
-    """Take over the ids of our jobs from the receipts of fcc-cloud, found by the mark in their task. Starts nothing."""
+    """Take over the ids of our jobs from the receipts of fcc-cloud, found by the mark in their task. Starts nothing.
+    Also a job that has its id is looked for again: a second receipt means that it was sent twice."""
     jobs = state["jobs"]
-    found = {job["name"]: [] for job in jobs if not job["id"]}
-    for folder in sorted((ROOT / ".cloud").glob("*")) if found else ():
+    found = {job["name"]: [] for job in jobs}
+    for folder in sorted((ROOT / ".cloud").glob("*")):
         match = CLOUD_ID.fullmatch(folder.name)
         if not match or match[1] not in found:
             continue
         with contextlib.suppress(OSError, UnicodeError):  # gone, or not whole yet
             if mark(state, match[1]) in (folder / "task").read_text().splitlines():
-                found[match[1]].append((folder.name, receipt(folder.name)))
-    ids = {job["name"]: job["id"] for job in jobs}
-    ids.update((name, hits[0][0]) for name, hits in found.items() if hits)
+                told = receipt(folder.name)
+                if told is not None:
+                    found[match[1]].append((folder.name, told))
+    ids = {job["name"]: job["id"] or next((name for name, _ in found[job["name"]]), None) for job in jobs}
     for job in jobs:
-        hits = found.get(job["name"])
-        if not hits:
-            continue
-        job["id"], told = hits[0]
-        expected = {"name": job["name"], "tree": state["repo"], "base": state["commit"], "access": "write", "model": job["model"]}
-        wrong = [key for key, value in expected.items() if told.get(key) != value]
-        if set(told.get("after", "").split()) != {ids[name] for name in job["after"]}:
-            wrong.append("after")
-        if len(hits) > 1:
-            wrong.append("sent more than once: " + " ".join(name for name, _ in hits))
-        if wrong:
-            job["problem"] = "receipt differs from the manifest: " + ", ".join(wrong)
+        hits = found[job["name"]]
+        # A job that waits is judged only when the ids it waits for are known: a problem stays for good.
+        if not job["id"] and hits and all(ids[name] for name in job["after"]):
+            job["id"], told = hits[0]
+            expected = {"name": job["name"], "tree": state["repo"], "base": state["commit"], "access": "write", "model": job["model"]}
+            wrong = [key for key, value in expected.items() if told.get(key) != value]
+            if set(told.get("after", "").split()) != {ids[name] for name in job["after"]}:
+                wrong.append("after")
+            if wrong:
+                job["problem"] = "receipt differs from the manifest: " + ", ".join(wrong)
+        # Kept in the checkpoint: a receipt that is cleaned later does not undo that it was there.
+        sent = sorted({*job.get("seen", ()), *(name for name, _ in hits), *([job["id"]] if job["id"] else ())})
+        if sent:
+            job["seen"] = sent
+        if len(sent) > 1:
+            head = job.get("problem", "receipt differs from the manifest: ").split("sent more than once")[0]
+            head += "" if head.endswith((": ", ", ")) else ", "
+            job["problem"] = head + "sent more than once: " + " ".join(sent)
 
 
 def submit(data, digest):
@@ -232,7 +257,7 @@ def submit(data, digest):
     folder = folder_of(data["id"])
     folder.mkdir(parents=True, exist_ok=True)
     with locked(folder, wait=False):
-        need(not (folder / "state.json").exists(), f"{data['id']} was dispatched before and is never sent again: use --monitor {data['id']}")
+        need(not os.path.lexists(folder / "state.json"), f"{data['id']} was dispatched before and is never sent again: use --monitor {data['id']}")
         state = {"id": data["id"], "digest": digest, "repo": data["repo"], "commit": data["commit"], "provider": data["provider"],
                  "phase": "dispatching", "jobs": [{**{key: job[key] for key in ("name", "files", "after", "model")}, "id": None, "state": None}
                                                     for job in data["jobs"]]}
