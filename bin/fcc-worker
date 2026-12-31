@@ -2851,7 +2851,7 @@ task_head() {
 }
 
 cmd_status() {
-  local any=0 st w line f why ask
+  local any=0 st w line f why ask place name reason
   if adaptive_ram; then
     local summary
     summary=$(ram_guard status)
@@ -2893,7 +2893,20 @@ cmd_status() {
   done
   for f in "$ROOT"/.server/*; do
     is_server_job "${f##*/}" || continue; any=1
-    st=$(server_get "${f##*/}" state) why=""
+    # Finished jobs are kept for weeks. Builtins only: a dozen processes for each of a thousand jobs held up the whole computer.
+    st="" why="" place=server name="" reason=""
+    while IFS= read -r line || [[ -n $line ]]; do
+      case $line in
+        state=*) st=${line#*=} ;;
+        name=*) name=${line#*=} ;;
+        reason=*) reason=${line#*=} ;;
+        script=*) line=${line#*=}; [[ ${line##*/} == fcc-cloud ]] && place=cloud || place=server ;;
+      esac
+    done 2>/dev/null < "$f" || true
+    if [[ $st != lost ]] && ! server_open "$st"; then
+      printf '%-34s %-11s[%s] %s%s\n' "${f##*/}" "$st" "$place" "$name" "${reason:+ (opus: $reason)}"
+      continue
+    fi
     if server_open "$st"; then
       [[ $st != queued || -z $(server_get "${f##*/}" ahead) ]] || why=" ($(server_get "${f##*/}" ahead) before it)"
       if [[ $st == queued ]] && grep -qs '^after=' "$ROOT/.cloud/${f##*/}/job"; then
