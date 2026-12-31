@@ -4151,7 +4151,7 @@ cmd_swarm() {
         for i in "${!tasks[@]}"; do
           [[ ${kinds[$i]} != cloud* ]] || "$HELPERS/fcc-sites" _row <<< "${tasks[$i]}" || no_site[$i]=1
         done
-        (( ${#no_site[@]} < ${#tasks[@]} )) || die "$(t "a felhős munkások nem érnék el a feladat oldalait, ezért nem indult el semmi" "the cloud workers could not open the sites of their tasks, so nothing was started")"
+        (( ${#no_site[@]} > 0 && ${#no_site[@]} < ${#tasks[@]} )) || die "$(t "a felhős munkások nem érnék el a feladat oldalait, ezért nem indult el semmi" "the cloud workers could not open the sites of their tasks, so nothing was started")"
       fi
     fi
   }

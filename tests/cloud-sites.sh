@@ -80,6 +80,12 @@ printf 'cloud | %s | %s | read | %s\n' blocked "$repo" 'SITES: later.com' free "
 ! swarm || fail "a row that did not start is no success"
 grep -q '^cloud blocked FAILED-TO-START' "$tmp/out" && grep -qE '^cloud +free +[0-9]' "$tmp/out" && grep -qE '^cloud +plain +[0-9]' "$tmp/out" ||
   fail "one blocked site held back the others: $(cat "$tmp/out")"
+# The check itself broke and no row is to blame: nothing starts.
+mv "$tmp/.fcc/cloud-sites.lock" "$tmp/lock"; mkdir "$tmp/.fcc/cloud-sites.lock"; before=$(ls "$tmp/jobs" | wc -l)
+printf 'cloud | %s | %s | read | %s\n' one "$repo" 'SITES: a.com' two "$repo" 'read the file' > "$tmp/tasks"
+! swarm || fail "started after a broken check"
+grep -q 'nothing was started' "$tmp/out" && [ "$(ls "$tmp/jobs" | wc -l)" = "$before" ] || fail "a worker after a broken check: $(cat "$tmp/out")"
+rmdir "$tmp/.fcc/cloud-sites.lock"; mv "$tmp/lock" "$tmp/.fcc/cloud-sites.lock"
 FCC_CLOUD_SITES=off swarm || fail "the switch"
 row 'see https://later.com/x'; swarm || fail "an address stopped the swarm: $(cat "$tmp/out")"
 grep -q 'SITES: later.com' "$tmp/out" || fail "no warning"
