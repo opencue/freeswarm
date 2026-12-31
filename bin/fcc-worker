@@ -769,6 +769,11 @@ lean_access() {
 can_edit() { [[ ,$1, =~ ,(Write|Edit|MultiEdit|NotebookEdit)[,\(] ]]; }
 
 task_class() {
+  local role_pattern=$'\nFCC role: (design|backend|docs|test|code)($|\n)'
+  if [[ $1 =~ $role_pattern ]]; then
+    echo "mission-${BASH_REMATCH[1]}"
+    return
+  fi
   if grep -qiE '^[[:space:]]*(translate (the )?(labels|strings|messages|text|captions|copy)|fordíts(d)? (le )?((a|az) )?(szöveg(ek)?et|címkéket|üzeneteket))\b' <<< "$1"; then echo translation
   elif grep -qiE '\b(debug(ging)?|root causes?|hibakeresés|race conditions?)\b' <<< "$1"; then echo debug
   elif grep -qiE '\b(review|audit|ellenőrzés)\b' <<< "$1"; then echo review
@@ -958,6 +963,7 @@ PY
   fi
   local id; id="$(date +%m%d-%H%M%S)-${name}-$$"
   local w="$ROOT/$id"; mkdir -m 700 -- "$w"
+  if [[ -n ${FCC_MISSION_ID:-} ]]; then printf '%s\n' "$FCC_MISSION_ID" > "$w/mission"; fi
   printf '%s\n' "$prompt" > "$w/prompt.txt"
   [ -n "$diff_file" ] && cp -P -- "$diff_file" "$w/diff.patch"
 
@@ -1648,7 +1654,7 @@ run_attempt() {
   local w=$1 lane=$2 timeout=$3 model=$4 allow=$5 adddir=$6
   local stall=${FCC_STALL:-150} preamble lean_prompt=""
   if [[ $(meta_get "$w" kind) =~ ^(lean|planned)$ ]]; then
-    lean_prompt="Only the assigned task in $PWD. No delegation, commits, pushes or secrets. Use only granted tools; respect denials. The file tools see only this folder${adddir:+ and $adddir}. Create a requested new file with Write; Edit needs an existing file. Return one line (160 characters): files or finding, evidence, blocker."
+    lean_prompt="Only the assigned task in $PWD. No delegation, commits, pushes or secrets. Do not run tests, typechecks or builds, even to verify your edits. The coordinator runs them remotely. Use only granted tools; respect denials. The file tools see only this folder${adddir:+ and $adddir}. Create a requested new file with Write; Edit needs an existing file. Return the requested verdict or one line (160 characters): files or finding, evidence, blocker."
   fi
   preamble="You are a headless worker. Do exactly the task below inside $(pwd) and nothing else. \
 Do not spawn agents, subagents, workflows or other workers. Do not commit or push. \
@@ -3316,11 +3322,31 @@ cmd_retry() {
 cmd_clean() {
   local days=1 w n=0
   [ "${1:-}" = --days ] && days=${2:?N}
+  local cleanup_fd
+  exec {cleanup_fd}>>"$ROOT/.cleanup.lock" && flock -n "$cleanup_fd" || die "collection or publication in progress"
   for w in "$ROOT"/*/; do
     w=${w%/}
     [ -f "$w/exit" ] || continue
     if [ -n "$(find "$w/exit" -mtime +"$((days - 1))" -print 2>/dev/null)" ] || [ "$days" = 0 ]; then
+      if [[ -f $w/mission ]]; then
+        local binding
+        binding=$(cat "$w/mission") || continue
+        if [[ $binding =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,47}$ ]]; then
+          # Only superseded or terminal jobs can be dropped safely.
+          python3 -I - "$ROOT/.missions/$binding/state.json" "${w##*/}" <<'PY' || continue
+import json, sys
+with open(sys.argv[1]) as stream:
+    state = json.load(stream)
+if state["status"] not in ("blocked", "published") and (
+    state["status"] == "running" or any(j.get("id") == sys.argv[2] for j in state["jobs"].values())
+):
+    sys.exit(1)
+PY
+        fi
+      fi
       rm -rf -- "$w"
+      [[ -L $ROOT/.codex ]] || rm -rf -- "$ROOT/.codex/${w##*/}"
+      [[ -L $ROOT/.codex-missions ]] || rm -rf -- "$ROOT/.codex-missions/${w##*/}"
       [[ -L $ROOT/.checks ]] || rm -f -- "$ROOT/.checks/${w##*/}" "$ROOT/.checks/${w##*/}.policy"{,.selection}
       n=$((n + 1))
     fi
@@ -3387,7 +3413,7 @@ cmd_help() {  # short cheatsheet; the long version is the comment at the top of 
   help_row 'result <id>' "$(t "egy worker válasza" "a worker's answer")"
   help_row 'msg <id|name|all> "text"' "$(t "üzenet egy futó workernek, a felhőben is" "message a running worker, in the cloud too")"
   help_row 'msg --swarm WORD "text"' "$(t "üzenet minden WORD vagy WORD-… nevű workernek" "message all workers called WORD or WORD-…")"
-  help_row 'gather <id|name|word>…' "$(t "kész felhős munkák egy ágra és egy PR-be" "finished cloud jobs into one branch and one PR")"
+  help_row 'gather <id|name|word>…' "$(t "felhős munkák egy PR-be; --codex ID… az FCC Codex rajhoz" "cloud jobs into one PR; --codex ID… for collected FCC Codex jobs")"
   help_row 'fix <id> < report' "$(t "kész felhős munka folytatja a hibajelentéssel" "a finished cloud job goes on with this report")"
   help_row 'loop <id> [-c CMD]…' "$(t "teszt, átnézés, javítás körben, amíg jó nem lesz" "test, review and fix in turn until it is good")"
   help_row 'questions [--all]' "$(t "a workerek nyitott kérdései (--all: minden munkamenetből)" "open questions of the workers (--all: of every session)")"
@@ -3692,7 +3718,7 @@ swarm_page() {  # ID...
 WEB_WORK='\b(search|browse|crawl|scrape|research)\b[^.]{0,40}\b(the (web|internet)|online|websites|web ?pages)\b|WebSearch|WebFetch|\bweb search\b|\bcite\b[^.]{0,20}\bsources?\b|\b(primary|official) sources?\b|\bofficial (home ?)?(page|site)s?\b|\b(interneten|neten|weben|weboldalak|honlapok|források)\b'
 
 cmd_swarm() {
-  local plan=0 dry=0
+  local plan=0 dry=0 codex_only=0 collect=""
   local OPTIND=1 file="" timeout=900 wait_flag=0 check="" opt lean=0 takeover="" rules=1 strict_owns=0
   while getopts "f:t:wc:F:-:" opt; do
     case $opt in
@@ -3702,6 +3728,8 @@ cmd_swarm() {
          [[ -z $takeover || $takeover == "$OPTARG" ]] || die "conflicting -F options"
          takeover=$OPTARG ;;
       -) case $OPTARG in
+           codex) codex_only=1; lean=1; wait_flag=1 ;;
+           collect|gather) [[ -z $collect ]] || die "choose --collect or --gather"; collect=$OPTARG; strict_owns=1 ;;
            lean) lean=1; wait_flag=1 ;;
            plan) plan=1; wait_flag=1 ;;
            wait) wait_flag=1 ;;
@@ -3714,6 +3742,16 @@ cmd_swarm() {
   done
   shift "$((OPTIND - 1))"
   [[ $# == 0 ]] || die "unexpected swarm argument: $1"
+  [[ -z $collect || $codex_only == 1 ]] || die "--$collect requires --codex"
+  if [[ -n $collect ]]; then
+    # Protect even the gap between a writer exiting and its snapshot being recorded.
+    local cleanup_fd
+    exec {cleanup_fd}>>"$ROOT/.cleanup.lock" && flock -sn "$cleanup_fd" || die "cleanup in progress"
+    local git_vars
+    git_vars=$(git rev-parse --local-env-vars) || die "cannot isolate Git environment"
+    while IFS= read -r var; do unset "$var"; done <<< "$git_vars"
+  fi
+  (( ! codex_only || ! plan )) || die "--codex conflicts with --plan"
   # The planner refuses rows of paid Claude, so with one in the file --plan means: show what would start.
   if (( plan )) && [[ -f $file ]] && grep -qE '^[[:space:]]*(any|server|cloud)(:[^|]*)?[[:space:]]*\|' -- "$file"; then plan=0 dry=1; fi
   if (( plan )); then
@@ -3742,6 +3780,9 @@ cmd_swarm() {
     [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
     IFS='|' read -r kind name d acc task <<< "$line"
     kind=$(trim "$kind"); name=$(trim "$name"); d=$(trim "$d"); acc=$(trim "$acc"); task=$(trim "$task")
+    if (( codex_only )); then
+      [[ $kind == codex ]] || die "line $n: --codex requires KIND codex (FCC only)"
+    fi
     # What people call it. `codex` was already the free one.
     [[ $kind != gpt ]] || kind=codex:auto
     local paid=0
@@ -3916,6 +3957,58 @@ cmd_swarm() {
     owns_record[$i]+=$'\n'"owns=$owns_path"
     owns_new+="$repo"$'\t'"$owns_path"$'\t'"$owns_line"$'\t'"${names[$i]}"$'\n'
   done <<< "$owns_rows"
+  # Capture the leader's base and ownership before any writer runs. Never infer
+  # the batch from a job name or from a worker's report.
+  local gather_base gather_head gather_url gather_top gather_common gather_session
+  local -a gather_rows=() collected=() ignored_before=()
+  if [[ -n $collect ]]; then
+    gather_session=$(session_id); [[ -n $gather_session ]] || die "collection needs a session"
+    gather_top=$(git rev-parse --show-toplevel) || die "collection needs a repository"
+    gather_common=$(git rev-parse --path-format=absolute --git-common-dir)
+    gather_head=$(git rev-parse --verify HEAD)
+    if [[ -n ${FCC_MISSION_ID:-} && -n ${FCC_MISSION_HEAD:-} ]]; then
+      [[ $FCC_MISSION_HEAD =~ ^[a-f0-9]{40}([a-f0-9]{24})?$ ]] &&
+        git merge-base --is-ancestor "$gather_head" "$FCC_MISSION_HEAD" || die "unrelated draft"
+      gather_head=$FCC_MISSION_HEAD
+    fi
+    gather_url=$(git remote get-url origin) || die "collection needs origin"
+    gather_base=$(git symbolic-ref HEAD) || die "collection needs a base branch"
+    gather_base=${gather_base#refs/heads/}
+    if [[ $gather_base == agent/* ]]; then
+      gather_base=$(git config --get "branch.$gather_base.guardexBase") || die "missing guardexBase"
+    fi
+    git check-ref-format "refs/heads/$gather_base" || die "invalid base"
+    . "${worker_path%/*}/fcc-apart"
+    local gather_origin
+    gather_origin=$(origin_key) || die "cannot resolve origin"
+    [[ -z ${FCC_MISSION_ORIGIN:-} || $gather_origin == "$FCC_MISSION_ORIGIN" ]] || die "mission origin changed"
+    local -A used_dirs=() used_files=()
+    for i in "${!dirs[@]}"; do
+      [[ ${access[$i]} != read ]] || continue
+      d=${dirs[$i]}
+      [[ ${access[$i]} == write && -n ${owns_record[$i]:-} ]] || die "line ${linenos[$i]}: use write and OWNS: files"
+      [[ $d != "$gather_top" && -z ${used_dirs[$d]:-} && $(git -C "$d" rev-parse --show-toplevel) == "$d" &&
+         $(git -C "$d" rev-parse --path-format=absolute --git-common-dir) == "$gather_common" &&
+         $(git -C "$d" rev-parse HEAD) == "$gather_head" ]] || die "use separate worktrees of this HEAD"
+      used_dirs[$d]=1
+      local dirty
+      check_codex_index "$d"
+      ignored_before[$i]=$(ignored_digest "$d") || die "cannot inspect ignored files"
+      dirty=$(writer_git "$d" status --ignore-submodules=none --porcelain --untracked-files=normal) || die "cannot inspect $d"
+      [[ -z $dirty ]] || die "dirty worktree: $d"
+      while IFS= read -r line; do
+        [[ $line == owns=* ]] || continue
+        owns_path=${line#owns=}
+        if [[ -e $d/$owns_path || -L $d/$owns_path ]]; then
+          git -C "$d" --literal-pathspecs ls-files --error-unmatch -- "$owns_path" >/dev/null 2>&1 || die "untracked OWNS file: $owns_path"
+        fi
+        [[ ! -d $d/$owns_path && -z ${used_files[$owns_path]:-} ]] || die "use disjoint OWNS files: $owns_path"
+        used_files[$owns_path]=1
+      done <<< "${owns_record[$i]}"
+      gather_rows+=("$i")
+    done
+    (( ${#gather_rows[@]} )) || die "no write jobs to collect"
+  fi
   if [[ -n $owns_new ]]; then
     # Two swarms at once: the second looks after the first has written its records.
     exec 6>> "$ROOT/.owns.lock"
@@ -4086,6 +4179,33 @@ ${tasks[$i]}"
     fi
     [ "$st" = done ] || failed=1
   done
+  if [[ -n $collect && $failed == 0 ]]; then (
+    umask 077
+    local collection=$ROOT/.codex
+    [[ -z ${FCC_MISSION_ID:-} ]] || collection=$ROOT/.codex-missions
+    [[ ! -L $collection ]] || die "unsafe collection directory"
+    mkdir -p "$collection"
+    local wave
+    wave=$(mktemp -d "$collection/.wave.XXXXXXXX")
+    trap 'rm -rf -- "$wave"' EXIT
+    for i in "${gather_rows[@]}"; do
+      id=${ids[$i]}
+      python3 -I "${worker_path%/*}/fcc_notes.py" "$ROOT/$id" || die "unsafe, missing or blocked writer result: $id"
+      snapshot_codex "$id" "${names[$i]}" "${dirs[$i]}" "${owns_record[$i]}" "${ignored_before[$i]}"
+      collected+=("$id")
+    done
+    # One shared inode makes the wave visible only after every move succeeds.
+    : > "$wave/ready"
+    for id in "${collected[@]}"; do
+      ln "$wave/ready" "$wave/$id/record/ready"
+      mv -T "$wave/$id/record" "$collection/$id"
+    done
+    echo done > "$wave/ready"
+    printf 'collected: fcc-worker gather --codex %s\n' "${collected[*]}"
+    if [[ $collect == gather ]]; then
+      bash "${worker_path%/*}/fcc-gather" --codex "${collected[@]}"
+    fi
+  ); fi
   return "$failed"
 }
 

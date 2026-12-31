@@ -137,6 +137,127 @@ Claude Code CLI with an FCC model. A `codex` row uses `fcc-codex exec`
 with an FCC model and a separate Codex home. Install Codex CLI for that engine.
 In Claude Code, ask for **free swarm** or use the same batch command below.
 
+### One PR for an FCC Codex swarm
+
+For a related set of approved tasks, save a private JSON manifest:
+
+```json
+{"jobs":[
+  {"name":"menu","task":"Simplify the mobile menu","files":["src/menu.ts"]},
+  {"name":"cards","task":"Add mobile covers","files":["src/cards.ts"]},
+  {"name":"guide","task":"Document both changes","files":["docs/mobile.md"],"after":["menu","cards"]}
+]}
+```
+
+```sh
+codex-free-swarm mission plan jobs.json --jobs 3
+codex-free-swarm mission start mobile jobs.json --jobs 3 --repair
+codex-free-swarm mission status mobile
+# Inspect the selected patches and run your repository's required checks.
+codex-free-swarm mission publish mobile
+```
+
+Plain plan is offline. Start creates isolated worktrees from the same leader HEAD
+and schedules independent jobs in parallel (default 4, maximum 16).
+Use disjoint exact file lists. A dependency passes only a short sanitized
+evidence note, **not** the other writer's files. With `--repair`, read-only
+Codex workers check the changes. A concrete in-scope finding gets one fresh
+attempt from the original base and another check. Ambiguous or repeated
+failures block publication. This does not replace tests or independent PR review.
+
+* `mission capacity` shows available slots and cached quota separately.
+  `--jobs auto` chooses an initial limit from active workers, load and free RAM.
+  Zero slots stops before launch. No paid fallback.
+* `mission check FILE` checks against the cached origin base (fetch first),
+  local changes, recent active writer claims in this checkout and case collisions.
+  Start and resume also run this preflight; it does not replace locks.
+* Start with `--step` to pause after a complete wave. Use `mission resume ID FILE`
+  in the same session and checkout, optionally with `--step` again. Keep the
+  manifest, base, patches and evidence unchanged. No replay of interrupted writers.
+* `mission visual http://localhost:3000/preview` captures 375 and 1440 px views
+  via ego-browser; review the screenshots and check overflow and broken images.
+  Use only a trusted local preview without credentials, query or fragment.
+* `mission lessons` reports repeated issues in this checkout among the latest
+  100 mission directories. It never changes settings or replays prompts.
+
+Run status in another terminal for progress and selected snapshot IDs.
+Worktrees stay under `$FCC_WORKER_DIR/.missions/ID/{work,retry}` for inspection.
+Mission patches live separately in `$FCC_WORKER_DIR/.codex-missions/JOB_ID/patch`.
+Use a new ID per run. Only publish opens a draft PR, in the original repository
+and session, with one commit per selected result. No automatic merge.
+
+#### Coordinating a longer change
+
+Run these commands with the same FCC session in an authorized checkout.
+Direct groups only approved paths by role; inspect the JSON before starting.
+The existing free model router learns separately for each mission role.
+There is no automatic switch to a paid account.
+
+```sh
+plan=$(mktemp)
+codex-free-swarm mission direct "Fix navigation" src/Menu.tsx tests/Menu.test.tsx > "$plan"
+codex-free-swarm mission start menu "$plan" --jobs auto --discuss --max-repairs 2
+codex-free-swarm mission score menu --agents
+# Review snapshots and run the repository checks before each publication.
+codex-free-swarm mission publish menu
+codex-free-swarm mission start polish polish.json --follow menu --repair
+codex-free-swarm mission publish polish
+```
+
+* `--discuss` adds a read-only contract proposal per parallel job before
+  writing. Peers receive bounded, deduplicated notes, not a live shell or
+  transcripts. `--max-repairs 1..3` retries just the named job on a new,
+  scoped finding. Repeated findings stop. `score ID` aggregates by role;
+  success is job completion, not a test verdict. Seconds include wave wait.
+  Tokens and cost are reported only when available; null means unknown.
+* `--follow ID` starts on the verified draft commit. Use the latest successful
+  ID next time. `publish ID --onto PREVIOUS` can instead append independent
+  work made on the original base. The draft must be open, unchanged, in
+  this repository and session. A moved head stops publication. Inspect
+  publication.log and the actual remote before recovering; never force a retry.
+* `design BEFORE_URL AFTER_URL src/Menu.tsx` prints a proposed repair manifest
+  based on two local previews at both widths. Screenshot paths go to stderr.
+  Images stay local. Review small-target hints manually, then start the approved
+  manifest and recapture. This is layout measurement, not an aesthetic verdict.
+* `enqueue ID FILE --priority 9` snapshots a plan. `queue` lists pending jobs;
+  `dequeue ID` removes a pending plan. `drain` dispatches the current snapshot
+  of the session queue across checkouts, highest priority first (0..9, FIFO
+  ties), with automatic wave sizing and repair. Busy returns 75. Failure or
+  checkout drift stops the queue for inspection. No automatic publication.
+* `drain --detach` starts the dispatcher on the current host and prints its
+  PID and log, not completion. For laptop-off operation, enqueue and dispatch
+  on an already provisioned persistent FCC host. Nothing migrates local jobs.
+  `background ID "CHECK"` explicitly starts a detached Claude Cloud test
+  of an unchanged published draft. This uses the cloud allowance; use only
+  approved, secret-free commands. It does not hand writers to Claude.
+
+`codex-free-swarm --codex tasks.txt` accepts only `codex` rows, even with the
+planner enabled. It never switches to Claude or paid workers. For a change
+spread across writers, start in the leader checkout on the intended base
+(or a GitGuardex lane with a recorded base). Give every writer a separate
+clean Git worktree without submodules at the leader's HEAD and list exact files in its brief:
+
+```text
+codex | menu | /work/menu | write | @/briefs/menu
+codex | cards | /work/cards | write | @/briefs/cards
+```
+
+In each brief put e.g. `OWNS: src/menu.ts, tests/menu.ts` on its own line.
+Use disjoint files, not folders. Read rows produce no commit.
+
+* `codex-free-swarm --codex --gather tasks.txt` captures the successful wave
+  and opens **one draft PR**, one commit per writer. No automatic merge.
+* For several waves use `--collect` instead. Review the saved patches under
+  `$FCC_WORKER_DIR/.codex/ID/patch` (default `~/.fcc/workers/.codex`), then
+  run `fcc-worker gather --codex ID1 ID2 ... -b swarm/topic -t "Title"`
+  once in the same session, before cleaning jobs. IDs set commit order.
+  Add `--no-pr` for a local branch only; this also marks the jobs gathered.
+
+Only collect from dedicated worktrees with no unrelated edits. Failed workers,
+out-of-scope changes, empty patches or conflicts stop publication. Changes in
+the writer checkouts remain for inspection. The recorded starting commit must
+be on the remote base. Keep the project's checks, review and merge policy.
+
 For a separate FCC server set `FCC_URL` and use `free` rows. The Codex
 worker engine uses local FCC settings and rejects custom endpoints. The
 default server keeps `~/.fcc`; other servers use `~/.fcc/endpoints/<id>`,

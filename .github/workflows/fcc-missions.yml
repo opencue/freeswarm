@@ -1,0 +1,41 @@
+name: FCC missions
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/fcc-missions.yml'
+      - 'bin/codex-free-swarm'
+      - 'bin/fcc-*'
+      - 'bin/fcc_*.py'
+      - 'scripts/commands.sh'
+      - 'tests/*.py'
+      - 'tests/*gather.sh'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fcc-missions-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  missions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check coordinator and worker scripts
+        run: |
+          for file in bin/codex-free-swarm bin/fcc-worker bin/fcc-apart bin/fcc-gather scripts/commands.sh; do
+            bash -n "$file"
+          done
+      - name: Check planning, evidence and mission controls
+        run: |
+          for suite in team mission-tools quality waves notes control; do
+            python3 "tests/$suite.py"
+          done
+      - name: Exercise Git publication with local provider and PR fixtures
+        run: |
+          bash tests/codex-gather.sh
+          bash tests/gather.sh

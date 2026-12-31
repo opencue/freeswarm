@@ -2,11 +2,18 @@
 # One persistent HUD per Codex pane and thread. Batch lifetime is independent.
 set -euo pipefail
 usage() {
+  echo '       codex-free-swarm mission --help (direct, design, plan, check, start, resume, status, publish, queue, drain, background, score)' >&2
+  echo '       codex-free-swarm --codex [--collect|--gather] [-c CMD] TASKS_FILE' >&2
   echo '       codex-free-swarm [--lean|--turbo-max] auto [--preview] "goal" (read-only)' >&2
   echo 'usage: codex-free-swarm [--plan|--lean] [-c CMD] TASKS_FILE | [--turbo-max] flow start|resume ID FILE [--jobs N] | doctor | planner status | hud [open|status|close|history|stats|usage]' >&2
   exit 2
 }
 action=batch
+if [[ ${1:-} == mission ]]; then
+  shift
+  script=$(realpath -e -- "$0")
+  exec python3 -I "${script%/*}/fcc_mission.py" "$@"
+fi
 policy=--lean
 extra=()
 if [[ $# == 1 && $1 == doctor ]]; then
@@ -19,6 +26,9 @@ if [[ ${1:-} == hud ]]; then
   case $action in open|status|close|history|stats|usage) ;; *) usage ;; esac
 else
   case ${1:-} in
+    --codex)
+      policy=--codex; shift
+      case ${1:-} in --collect|--gather) extra+=("$1"); shift ;; esac ;;
     --turbo-max) [[ ${2:-} == auto || ( ${2:-} == flow && $# -ge 5 ) ]] || usage; policy=$1; shift ;;
     --plan|--lean) policy=$1; shift ;;
     *)
@@ -40,7 +50,11 @@ else
     echo 'free / codex: FCC only · account availability checked at launch'
     exit 0
   fi
-  if [[ ${1:-} == auto && ( $# -gt 1 || $policy == --turbo-max ) ]]; then
+  if [[ $policy == --codex ]]; then
+    if [[ ${1:-} == -c && -n ${2:-} ]]; then extra+=(-c "$2"); shift 2; fi
+    [[ $# == 1 && -f $1 ]] || usage
+    batch=(swarm --codex -f "$1" "${extra[@]}")
+  elif [[ ${1:-} == auto && ( $# -gt 1 || $policy == --turbo-max ) ]]; then
     (( $# >= 2 )) || usage
     shift
     mode=economy
