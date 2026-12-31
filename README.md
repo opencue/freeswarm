@@ -488,7 +488,11 @@ SIZE: <one goal; a task that needs more than about 40 steps or touches unrelated
 
 **Host load gate** — In `claim_slot`, new free workers wait (re-queue with `waiting_reason=host-load`)
 while the 1-minute load average / CPU count > `FCC_MAX_LOAD_PER_CPU` (default `2.5`, `0` = off).
-A worker waits at most `FCC_LOAD_WAIT_MAX` seconds (default `600`, `0` = no limit), then starts anyway.
+Normally a worker waits at most `FCC_LOAD_WAIT_MAX` seconds (default `600`, `0` = no limit),
+then starts anyway. With the adaptive guard, all local FCC workers (including account
+workers and takeovers) wait instead of starting under sustained overload. On timeout
+they exit with code 75. Polls back off from 3 to 6, 12 and then 15 seconds, with a
+stop check every second. Running jobs are not interrupted.
 
 **Memory gate** — No new worker of any kind (free, Codex, Claude, account, design and its review,
 takeover) starts while MemAvailable < `FCC_MIN_FREE_MB` (MiB, default `3072`, `0` = off). `status`
@@ -502,7 +506,11 @@ memory: nothing failed, and it can be retried.
 
 **Adaptive RAM guard (Linux, opt in):** create an empty `$FCC_HOME/adaptive-memory`
 (default `touch ~/.fcc/adaptive-memory`); remove the marker to restore the normal gate.
-All local FCC windows sharing that home recheck memory under one lock before launch.
+All local FCC windows sharing that home recheck memory, CPU load and swap traffic
+under one lock before launch. The guard pauses starts when swap reads and writes
+total at least 1 MiB/s over a recent 2–30 second interval. Occupied but idle swap
+does not block a start. The HUD shares status snapshots for 3 seconds across windows
+with matching settings and filesystem; these snapshots never authorize a start.
 Each start books memory for 20 seconds to cover startup lag. The estimate starts
 at 1 GiB per engine (free, Claude, Codex). It uses the highest of the last 20
 sampled process-group RSS peaks plus 25%, with a 256 MiB minimum; it can only
