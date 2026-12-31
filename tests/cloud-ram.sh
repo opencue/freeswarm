@@ -34,9 +34,13 @@ says() {  # 0|1 REASON WHAT
 
 # Nothing is known: the old rule, more than 4500 MiB free.
 fresh; key[new]=n; free_mb 100; says 0 alone "the first test always runs"
-running a 100 x; free_mb 4500; says 1 held-memory "exactly the reserve"
-free_mb 4501; says 0 reserve "more than the reserve"
-[[ $note == "headroom_mb=4501 need_mb=4500 psi=0 slots=5 reason=reserve" ]] || fail "note: $note"
+# Beside an unmeasured one that is still small (2 MiB), half a reserve is kept for its growth: 4500 + 2248.
+running a 100 x; free_mb 4501; says 1 held-memory "an unmeasured one will still grow"
+free_mb 6748; says 1 held-memory "exactly the reserve and that growth"
+free_mb 6749; says 0 reserve "more than the reserve and that growth"
+[[ $note == "headroom_mb=6749 need_mb=6748 psi=0 slots=5 reason=reserve" ]] || fail "note: $note"
+process 100 1 3000 3000; free_mb 4500; says 1 held-memory "exactly the reserve"
+free_mb 4501; says 0 reserve "a big one has grown already"
 rm "$proc/meminfo"; says 1 held-unknown "no meminfo"
 echo "MemAvailable: lots" > "$proc/meminfo"; says 1 held-unknown "a broken meminfo"
 
@@ -48,6 +52,11 @@ free_mb 3224; says 0 measured "enough for both"
 running b 200 unseen; free_mb 4500; says 1 held-memory "an unknown one runs"
 unset 'jobs[b]'; rm -r "$proc/200"; peak[n]=8000; free_mb 11000; says 1 held-memory "a big one needs more than the reserve"
 unset 'peak[n]'; free_mb 5900; says 1 held-memory "the unknown one beside one that still grows"
+
+# A small measured peak may have missed short processes: never taken as less than the floor.
+fresh; key[new]=n; running a 100 x; peak[n]=10 peak[x]=10
+free_mb 2046; says 1 held-memory "exactly two floors"
+free_mb 2047; says 0 measured "more than two floors"; [[ $note == *" need_mb=2046 "* ]] || fail "floor: $note"
 
 # Learned from the whole tree of processes, by the highest use of each.
 fresh; running a 100 x 10; process 101 100 200 900; process 102 101 50 50; process 300 1 7000 7000
@@ -65,8 +74,8 @@ echo max > "$cgroups/s/t/memory.max"; echo 5 > "$cgroups/s/t/memory.current"; ec
 says 0 reserve "no limit"; [[ $note == "headroom_mb=16000 "*" slots=5 "* ]] || fail "unlimited: $note"
 echo $((8 * G)) > "$cgroups/s/memory.max"; echo $((6 * G)) > "$cgroups/s/memory.current"
 says 1 held-memory "the limit of the group above"; [[ $note == "headroom_mb=2048 "* ]] || fail "limit: $note"
-printf 'anon 1\ninactive_file %s\n' $((3 * G)) > "$cgroups/s/memory.stat"
-says 0 reserve "with the files"; [[ $note == "headroom_mb=5120 "* ]] || fail "files: $note"
+printf 'anon 1\ninactive_file %s\n' $((5 * G)) > "$cgroups/s/memory.stat"
+says 0 reserve "with the files"; [[ $note == "headroom_mb=7168 "* ]] || fail "files: $note"
 free_mb 4000; says 1 held-memory "the machine has less than the group"
 free_mb 16000; echo 4096 > "$cgroups/s/t/memory.max"; echo 9999999 > "$cgroups/s/t/memory.current"
 says 1 held-memory "a tiny limit"; [[ $note == "headroom_mb=0 "* ]] || fail "tiny: $note"
@@ -76,6 +85,9 @@ rm -r "$cgroups/s/"*; rm -f "$cgroups"/s/t/*; mkdir -p "$cgroups/s/t"; peak[n]=1
 says 0 measured "both small"
 echo $((8 * G)) > "$cgroups/s/memory.max"; says 1 held-memory "use unknown"
 echo garbage > "$cgroups/s/memory.max"; says 1 held-memory "limit unknown"
+: > "$cgroups/s/memory.max"; says 1 held-memory "an empty limit"
+rm "$cgroups/s/memory.max"; mkdir "$cgroups/s/memory.max"; says 1 held-memory "a limit that cannot be read"
+rmdir "$cgroups/s/memory.max"; says 0 measured "no limit file at all"
 
 # Processors: only ever fewer tests than the cap.
 fresh; key[new]=n; running a 100 x
@@ -88,6 +100,12 @@ echo "100000 0" > "$cgroups/cpu.max"; says 0 reserve "a broken cpu.max"
 fresh; processors=4; running a 100 x; running b 200 y; running c 300 z
 says 0 reserve "fourth slot on a 16 GB machine with no cgroup files"
 running d 400 w; says 1 held-cpu "no fifth test on four processors"
+
+# Each limit by itself: plenty of memory for the processors, plenty of processors for the reserve.
+fresh; processors=4; free_mb 64000; for n in 1 2 3; do running "j$n" "${n}00" x; done
+says 0 reserve "three on four processors"; running j4 400 x; says 1 held-cpu "processors alone"
+fresh; processors=64; per=9; running a 100 x; running b 200 y; free_mb 8996; says 1 held-memory "reserve alone"
+free_mb 8997; says 0 reserve "reserve met"
 
 # Pressure, of the machine or the group.
 fresh; key[new]=n; running a 100 x

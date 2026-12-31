@@ -72,6 +72,11 @@ class Governor(unittest.TestCase):
                 result = self.run_(**changes)
                 self.assertEqual(result["slots"], 0)
                 self.assertTrue(result["reasons"])
+        off = {"FCC_MAX_LOAD_PER_CPU": "0", "FCC_MIN_FREE_MB": "0"}
+        for key in STATS:
+            with self.subTest(missing=key):
+                result = self.run_(stats={k: v for k, v in STATS.items() if k != key}, env=off)
+                self.assertEqual((result["slots"], result["reasons"]), (0, ["capacity unavailable"]))
         # A caller's gap is not machine pressure, so it leaves no hold behind.
         self.assertEqual(self.run_()["slots"], 4)
 
@@ -117,6 +122,22 @@ class Governor(unittest.TestCase):
         self.now += 100
         self.assertEqual(self.run_()["slots"], 0)
         self.now += 100
+        self.assertEqual(self.run_()["slots"], 4)
+
+    def test_swap_burst_is_not_averaged_away(self):
+        self.burst = 21
+        self.run_()
+        self.burst = 0
+        for _ in range(5):
+            self.now += 9
+            self.assertEqual(self.run_()["slots"], 0)
+        self.swapped += 100  # 10 MiB/s since the last check, under 2 MiB/s over the whole stretch
+        self.write()
+        self.now += 9
+        self.assertEqual(self.run_()["slots"], 0)
+        self.now += 58
+        self.assertEqual(self.run_()["slots"], 0)
+        self.now += 1
         self.assertEqual(self.run_()["slots"], 4)
 
     def test_status_writes_nothing(self):

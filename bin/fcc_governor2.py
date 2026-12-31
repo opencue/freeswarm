@@ -64,7 +64,8 @@ def rate(before, after):
 def step(state, disk, swap_rate, point, limits):
     """Return (reasons to hold, next state). point is the (time, swap MiB) of this measurement.
 
-    state is None before the first check. since is where the current quiet stretch began.
+    state is None before the first check. since is where the current quiet stretch began, last is the
+    previous measurement in it.
     """
     reasons = []
     if disk is None:
@@ -83,15 +84,17 @@ def step(state, disk, swap_rate, point, limits):
         return ["recovering"], dict(held=True, since=None)
     since = state["since"]
     if since:
-        # The counters also cover what happened between two checks.
-        between = rate(since, point)
+        # The counters also cover what happened between two checks. Each such interval counts on its own:
+        # an average over the whole stretch would hide a burst.
+        last = state.get("last")
+        between = rate(last, point) if last else None
         if between is None or between > limits["resume_swap_mb_s"]:
             since = None
         elif point[0] - since[0] >= limits["quiet_seconds"]:
             return [], dict(held=False, since=None)
     if not since and not limits["quiet_seconds"]:
         return [], dict(held=False, since=None)
-    return ["recovering"], dict(held=True, since=since or list(point))
+    return ["recovering"], dict(held=True, since=since or list(point), last=list(point))
 
 
 def load_state(path):
@@ -99,10 +102,10 @@ def load_state(path):
     try:
         with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)) as file:
             state = json.load(file)
-        since = state["since"]
-        if type(state["held"]) is bool and (since is None or (
-                type(since) is list and len(since) == 2 and None not in map(number, since))):
-            return dict(held=state["held"], since=since)
+        since, last = state["since"], state.get("last")
+        if type(state["held"]) is bool and all(point is None or (
+                type(point) is list and len(point) == 2 and None not in map(number, point)) for point in (since, last)):
+            return dict(held=state["held"], since=since, last=last)
     except FileNotFoundError:
         return None
     except (OSError, ValueError, TypeError, KeyError, RecursionError):
@@ -138,8 +141,9 @@ def ceiling(requested, active, stats, ram_budget_mb, worker_mb, env):
     if type(active) is not int or active < 0:
         reasons.append("active unavailable")
     # choose compares without checking: NaN or None would pass as "no load" or raise.
+    # A missing metric holds too, also when its limit is switched off.
     if not isinstance(stats, dict) or any(
-            key in stats and number(stats[key]) is None for key in ("load_1m", "cpus", "available_mb")):
+            number(stats.get(key)) is None for key in ("load_1m", "cpus", "available_mb")):
         reasons.append("capacity unavailable")
     if not reasons:
         try:

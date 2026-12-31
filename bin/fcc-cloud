@@ -1035,6 +1035,7 @@ prepare() (
 # MEMORY: whether one more test fits beside those that run. The caps stay as they are; all this can do is to say no, or to let a
 # test in below the usual reserve when what it and all others need has been seen on this machine before.
 proc=/proc cgroups=/sys/fs/cgroup reserve=4500   # MiB, for a command nobody has measured
+floor=1024   # MiB, the least a measured one is taken to need: a process too short to be seen is in no sample
 processors=$(nproc 2>/dev/null)  # includes CPU affinity even where cpu.max is hidden
 declare -A key peak now top looks hit   # key: test → hash of its command; peak: that hash → MiB; the others: test → MiB, or a count
 note="" killed="" free="" sure=1 psi=0 width=$per
@@ -1065,7 +1066,7 @@ measure() {  # → free (MiB, empty: unknown), sure (0: a limit whose use cannot
         left=$(((10#$max - 10#$used + 10#$cache) / 1048576)); (( left >= 0 )) || left=0
       else sure=0; fi
       [[ -z $free ]] || (( left >= free )) || free=$left
-    elif [[ -n $max && $max != max ]]; then sure=0; fi
+    elif [[ -e $dir/memory.max && $max != max ]]; then sure=0; fi   # there, but empty or unreadable: not "no limit"
     stalled "$dir/memory.pressure"
     read -r quota period <<< "$(cat "$dir/cpu.max" 2>/dev/null)"
     if num "$quota" && num "$period" && (( 10#$period > 0 )); then
@@ -1109,7 +1110,10 @@ learn() {  # TEST 0|1: it is over, and passed (0)
   [[ -z $k ]] || (( seen <= ${peak[$k]:-0} )) || peak[$k]=$seen
   unset 'now[$1]' 'top[$1]' 'looks[$1]' 'hit[$1]'
 }
-need() { local n=${peak[${key[$1]:-none}]:-}; [[ -z $n ]] || echo $((n + n / 4 + 512)); }   # TEST → MiB, nothing: not known
+need() {  # TEST → MiB, nothing: not known
+  local n=${peak[${key[$1]:-none}]:-}
+  [[ -z $n ]] || { n=$((n + n / 4 + 512)); echo $((n > floor ? n : floor)); }
+}
 admit() {  # TEST → 0: it may start now. `note` says why, in numbers alone: it goes to GitHub.
   local want known=1 other n why=measured
   watch_jobs; measure
@@ -1119,7 +1123,8 @@ admit() {  # TEST → 0: it may start now. `note` says why, in numbers alone: it
   done
   (( known && sure )) || { why=reserve; (( want >= reserve )) || want=$reserve; }
   for other in "${!jobs[@]}"; do   # what those that run will still take
-    n=$(need "$other"); [[ -z $n ]] || (( n <= ${now[$other]:-0} )) || want=$((want + n - ${now[$other]:-0}))
+    n=$(need "$other"); [[ -n $n ]] || n=$((reserve / 2))   # not measured: it may still be small and grow
+    (( n <= ${now[$other]:-0} )) || want=$((want + n - ${now[$other]:-0}))
   done
   if (( ! ${#jobs[@]} )); then why=alone
   elif (( ${#hit[@]} )); then why=held-oom
