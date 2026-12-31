@@ -126,6 +126,23 @@ class Scheduler(unittest.TestCase):
         folder.mkdir(parents=True)
         self.assertEqual(self.add(), "2")
         self.assertFalse((folder/"manifest").exists())
+        self.drain()
+        self.assertEqual(len(self.calls()), 1)
+        self.assertTrue(folder.is_dir())
+
+    def test_bad_state_does_not_run_or_discard(self):
+        self.add()
+        path = self.tmp/"fcc/pilot/state.json"
+        saved = path.read_text()
+        try:
+            state = json.loads(saved)
+            state["jobs"][0]["state"] = "runing"
+            path.write_text(json.dumps(state))
+            self.cli("run", code=2)
+            self.assertTrue((path.parent/"jobs/1/manifest").is_file())
+            self.assertFalse(self.calls())
+        finally:
+            path.write_text(saved)
 
     def test_corrupt_route_and_replay(self):
         self.add()
