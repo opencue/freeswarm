@@ -28,6 +28,7 @@ STUB
 cat > "$tmp/gh" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$@" >> "$HOME/argv"
+[[ ! -f $HOME/fail-gh ]] || exit 1
 echo https://github.com/o/r/pull/42
 STUB
 chmod +x "$tmp/fcc-codex" "$tmp/gh"
@@ -193,3 +194,24 @@ cp -r "$FCC_WORKER_DIR/.codex-missions/$bad" "$FCC_WORKER_DIR/.codex/$bad"
 if "$bin/fcc-worker" gather --codex "$bad"; then exit 1; fi
 [[ $(grep -cx create "$tmp/argv") == 2 ]]
 echo 'ok: mission dependencies, repair, handoff, dashboard and one draft PR'
+echo '{"jobs":[{"name":"fix","task":"write fix","files":["fix.txt"]}]}' > "$tmp/single"
+for failure in push gh; do
+  mission start "$failure" "$tmp/single"
+  if [[ $failure == push ]]; then
+    printf '#!/bin/sh\nexit 1\n' > "$tmp/o/r.git/hooks/pre-receive"
+    chmod +x "$tmp/o/r.git/hooks/pre-receive"
+  else
+    rm "$tmp/o/r.git/hooks/pre-receive"
+    touch "$tmp/fail-gh"
+  fi
+  if mission publish "$failure"; then exit 1; fi
+  mission status "$failure" > "$tmp/status"
+  grep -q 'Mission: recovery' "$tmp/status"
+  grep -q 'go on with:' "$FCC_WORKER_DIR/.missions/$failure/publication.log"
+  token=$(sed -n 's/^  fix: done id=\([^ ]*\).*/\1/p' "$tmp/status")
+  "$bin/fcc-worker" clean --days 0
+  [[ -s $FCC_WORKER_DIR/.codex-missions/$token/gathered ]]
+  if mission publish "$failure"; then exit 1; fi
+done
+[[ $(grep -cx create "$tmp/argv") == 3 ]]
+echo 'ok: push and PR failure retain receipts and block duplicate publication'

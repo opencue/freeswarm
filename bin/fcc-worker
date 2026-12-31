@@ -958,6 +958,7 @@ PY
   fi
   local id; id="$(date +%m%d-%H%M%S)-${name}-$$"
   local w="$ROOT/$id"; mkdir -m 700 -- "$w"
+  if [[ -n ${FCC_MISSION_ID:-} ]]; then printf '%s\n' "$FCC_MISSION_ID" > "$w/mission"; fi
   printf '%s\n' "$prompt" > "$w/prompt.txt"
   [ -n "$diff_file" ] && cp -P -- "$diff_file" "$w/diff.patch"
 
@@ -3299,9 +3300,9 @@ cmd_clean() {
     w=${w%/}
     [ -f "$w/exit" ] || continue
     if [ -n "$(find "$w/exit" -mtime +"$((days - 1))" -print 2>/dev/null)" ] || [ "$days" = 0 ]; then
-      if [[ -f $ROOT/.codex-missions/${w##*/}/mission ]]; then
+      if [[ -f $w/mission ]]; then
         local binding
-        binding=$(cat "$ROOT/.codex-missions/${w##*/}/mission") || continue
+        binding=$(cat "$w/mission") || continue
         if [[ $binding =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,47}$ ]]; then
           # Only superseded or terminal jobs can be dropped safely.
           python3 -I - "$ROOT/.missions/$binding/state.json" "${w##*/}" <<'PY' || continue

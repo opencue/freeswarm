@@ -110,6 +110,8 @@ def run_wave(folder, state, wave, notes, repair):
                 raise ValueError("snapshot base changed")
             state["jobs"][name].update(id=token, checksum=checksum, status="reviewing" if repair else "done")
             notes[name] = read_note(ROOT/token)
+            if re.search(r"\b(?:BLOCKED|REPAIR|NEEDS_REVIEW)\b", notes[name]):
+                raise ValueError("writer reported a blocker: "+name)
         save(folder, state)
         if not repair:
             return
@@ -243,7 +245,12 @@ def main():
             state["status"] = "recovery" if consumed() else "ready"
             save(folder, state)
             raise ValueError(f"inspect publication progress before retrying: {log}")
-        state.update(status="published", pr=report.split("pull request: ")[-1].strip())
+        links = re.findall(r"^pull request: (https://[\w.-]+/[\w.-]+/[\w.-]+/pull/[0-9]+)$", report, re.M)
+        if len(links) != 1:
+            state["status"] = "recovery"
+            save(folder, state)
+            raise ValueError("missing PR receipt; inspect publication.log")
+        state.update(status="published", pr=links[0])
         save(folder, state)
 
 
