@@ -169,9 +169,11 @@ def snapshot(index):
     changed = git('diff-tree', '-r', '-z', '--no-renames', '--name-only', '--diff-filter=d', parent, tree)
     top = git('rev-parse', '--show-toplevel')
     # Earlier rules count too, on GitHub, in HEAD and in the index: one taken out here has protected the file until now.
-    for source in ([], ['--cached'], ['--source=' + head.decode()], ['--source=' + parent.decode()]):
+    # The frozen tree itself comes first: the files here may change meanwhile.
+    for source, where in (([], None), (['--cached'], env), (['--cached'], None), (['--source=' + head.decode()], None),
+                          (['--source=' + parent.decode()], None)):
         attrs = subprocess.run(['git', '-C', top, 'check-attr', *source, '-z', '--stdin', 'filter'], input=changed,
-                               stdout=subprocess.PIPE, timeout=60)
+                               env=where, stdout=subprocess.PIPE, timeout=60)
         if attrs.returncode:
             raise ValueError('git check-attr failed (Git 2.40 or newer is needed)')
         attrs = attrs.stdout.split(b'\0')
@@ -197,6 +199,11 @@ def snapshot(index):
 
 def cloud(secs, command):
     global preparing
+    # What runs out here, and the state of all workers, must not lie where this worker writes and its snapshot looks.
+    here = Path.cwd().resolve()
+    for path in (Path(os.environ['FCC_BIN_DIR']), Path(os.environ['FCC_BIN_DIR'], 'fcc-cloud'), folder):
+        if path.resolve().is_relative_to(here):
+            raise ValueError(f'no tests from here: {path} lies in the folder of this worker')
     repos = set()
     for option in ([], ['--push']):
         urls = subprocess.check_output(['git', 'remote', 'get-url', *option, '--all', 'origin'],
@@ -309,7 +316,7 @@ def serve():
                     os.unlink(name, dir_fd=door)
                 secs, command = validate(data)
                 if age > 5:
-                    continue  # its caller has given up
+                    raise ValueError('nobody waited for this test any more')
                 if count >= 20:
                     raise ValueError('20 tests per attempt')
                 count += 1

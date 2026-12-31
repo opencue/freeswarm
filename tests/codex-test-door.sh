@@ -206,6 +206,13 @@ attempt swept claude Write part
 git remote set-url origin "$tmp/origin"
 [[ -z $(doors) && -z $(ls "$ROOT/.testdoor") ]] || fail "leftover not swept"
 echo "ok: a branch that could not be deleted is deleted later"
+# A worker that can write the program which starts its tests gets none.
+mkdir helpers
+cp "$tmp/fcc-cloud" helpers/
+ln -sf "$PWD/helpers/fcc-cloud" "$tmp/fcc-cloud"
+attempt helper claude Write refused
+rm -r helpers "$tmp/fcc-cloud"
+echo 'exit 0' > "$tmp/fcc-cloud"
 # A tracked .env with a real password in it.
 git add -f .env
 attempt env claude Write refused
