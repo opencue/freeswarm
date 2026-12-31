@@ -24,8 +24,16 @@ echo ignored > .gitignore
 git add .
 git update-index --add --cacheinfo 160000,1111111111111111111111111111111111111111,mod
 git -c user.name=test -c user.email=t@t commit -qm base
+git push -q origin HEAD:refs/heads/main
+pushed=$(git rev-parse HEAD)
 git worktree add -q --detach "$tmp/work tree" HEAD
 cd "$tmp/work tree"
+echo private > unpushed-secret
+git add unpushed-secret
+git -c user.name=test -c user.email=t@t commit -qm 'not on GitHub'
+git rm -q unpushed-secret
+git -c user.name=test -c user.email=t@t commit -qm 'still not on GitHub'
+echo "$pushed" > "$tmp/pushed"
 echo staged > tracked
 git add tracked
 echo changed > tracked
@@ -51,6 +59,7 @@ set -eu
 git ls-remote origin 'refs/heads/fcc-cloud/door-*' | grep -q "^$3" || exit 92
 [[ $(git show "$3:tracked") == changed && $(git show "$3:new file") == new ]] || exit 93
 [[ $(git rev-parse "$3:mod") == 1111111111111111111111111111111111111111 ]] || exit 95
+[[ $(git rev-parse "$3^") == "$(cat "$HOME/pushed")" ]] || exit 97
 if git cat-file -e "$3:ignored" 2>/dev/null; then exit 94; fi
 echo "$6" >> "$HOME/calls"
 case "$6" in
@@ -75,6 +84,7 @@ check() {
 case $(cat "$HOME/mode") in
   none) [[ -z ${FCC_TEST_DOOR+x} && $prompt != *'fcc-worker test'* ]] ;;
   stop) check 0 stop ;;
+  part) check 0 0 ;;
   write)
     [[ $prompt == *'fcc-worker test "COMMAND"'* && $* == *"--add-dir $FCC_TEST_DOOR"* ]]
     [[ $(stat -c %a "$FCC_TEST_DOOR") == 700 ]]
@@ -85,9 +95,11 @@ case $(cat "$HOME/mode") in
     check 0 0 & first=$!
     check 1 1 & second=$!
     wait "$first"; wait "$second"
-    touch .env.local
-    check 96 0 | grep -F .env.local
-    rm .env.local
+    for secret in .env.local id_ed25519 .credentials.json .npmrc .netrc; do
+      touch "$secret"
+      check 96 0 | grep -F "$secret"
+      rm "$secret"
+    done
     for flag in -s --day --detach; do check 96 "$flag"; done
     check 96 -d / 0
     ;;
@@ -100,6 +112,7 @@ chmod +x "$tmp/codex"
 ln -s codex "$tmp/fcc-codex"
 
 accounts() { echo "$HOME"; }
+grep -qw fcc-testdoor "${worker%/*}/../scripts/commands.sh" || fail 'not installed'
 trusted_prompt=fixture handoff_note="" kind=run
 attempt() {
   local job="$ROOT/$1" lane=$2 allow=$3 account=codex:fake
@@ -135,3 +148,13 @@ attempt stop claude Write stop stopped
 wait "$stopper"
 [[ -e $tmp/cancelled ]] || fail "cloud not cancelled"
 echo "ok: stop cancels the test and deletes the branch"
+
+# A worker in a subfolder: what others change beside it stays here.
+mkdir part
+echo mine > part/mine
+cat > "$tmp/fcc-cloud" <<'CLOUD'
+git cat-file -e "$3:part/mine" && ! git cat-file -e "$3:new file" 2>/dev/null
+CLOUD
+cd part
+attempt part claude Write part
+echo "ok: a snapshot holds only the worker's folder"

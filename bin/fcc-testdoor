@@ -14,7 +14,7 @@ from pathlib import Path
 
 LIMIT = 65536
 GITHUB = re.compile(r'(?:(?:https?|ssh|git)://(?:[\w.-]+@)?github\.com(?::[0-9]+)?/|ssh://git@ssh\.github\.com:443/|git@github\.com:)[\w-]+/[\w.-]+/?', re.ASCII)
-SECRET = re.compile(rb'(?:\.env.*|.*\.(?:pem|key)|id_rsa.*|credentials.*\.json)', re.I | re.S)
+SECRET = re.compile(rb'(?:\.env.*|.*\.(?:pem|key|p12|pfx|jks|keystore)|id_(?:rsa|dsa|ecdsa|ed25519).*|\.?credentials.*|service[-_]?account.*\.json|\.npmrc|\.netrc|\.pgpass|\.pypirc|\.git-credentials)', re.I | re.S)
 stopping = False
 
 
@@ -81,6 +81,10 @@ def request(args):
             sys.stdout.buffer.write(answer[1:])
             return answer[0]
         break
+    try:
+        os.unlink(key + '.req', dir_fd=door)  # nobody waits for it any more
+    except FileNotFoundError:
+        pass
     raise ValueError('no answer from test supervisor')
 
 
@@ -100,6 +104,14 @@ def snapshot(index):
         return subprocess.check_output(['git', *args], env=env, timeout=60).rstrip(b'\n')
 
     head = git('rev-parse', '--verify', 'HEAD')
+    # A push takes along every commit GitHub does not have. The snapshot stands on the newest one it has.
+    parent = head
+    if git('rev-list', '-n', '1', head, '--not', '--remotes=origin'):
+        known = [line[1:] for line in git('rev-list', '--boundary', head, '--not', '--remotes=origin').split(b'\n')
+                 if line.startswith(b'-')]
+        if not known:
+            raise ValueError('push first: GitHub has no commit of this branch')
+        parent = known[0]
     # A worker can select any configured clean/process driver via .gitattributes.
     keys = git('config', '-z', '--name-only', '--list').split(b'\0')
     disable = []
@@ -110,16 +122,16 @@ def snapshot(index):
     # git add asks each submodule for its state, which runs filters from that submodule's own config: the worker can write it.
     links = [entry.split(b'\t', 1)[1] for entry in git('ls-tree', '-r', '-z', '--full-tree', head).split(b'\0')
              if entry.startswith(b'160000 ')]
-    git(*disable, 'add', '-A', '--', ':/', *(b':(exclude,top,literal)' + path for path in links))
+    git(*disable, 'add', '-A', '--', '.', *(b':(exclude,top,literal)' + path for path in links))
     tree = git('write-tree')
     # Inspect the frozen tree, including new files staged in the real index.
-    added = git('diff-tree', '-r', '-z', '--no-renames', '--name-only', '--diff-filter=A', head, tree)
+    added = git('diff-tree', '-r', '-z', '--no-renames', '--name-only', '--diff-filter=A', parent, tree)
     for path in added.split(b'\0'):
         name = os.path.basename(path)
         if SECRET.fullmatch(name) and name != b'.env.example':
             raise ValueError('refusing possible secret ' + os.fsdecode(path))
     return git('-c', 'user.name=fcc-worker', '-c', 'user.email=fcc@localhost',
-               'commit-tree', tree, '-p', head, '-m', 'Temporary cloud test').decode()
+               'commit-tree', tree, '-p', parent, '-m', 'Temporary cloud test').decode()
 
 
 def cloud(secs, command):
@@ -186,9 +198,12 @@ def serve():
             try:
                 try:
                     data = read(name, LIMIT)
+                    age = time.time() - os.stat(name, dir_fd=door, follow_symlinks=False).st_mtime
                 finally:
                     os.unlink(name, dir_fd=door)
                 secs, command = validate(data)
+                if age > int(secs) + 600:
+                    continue  # its caller has given up
                 if count >= 20:
                     raise ValueError('20 tests per attempt')
                 count += 1

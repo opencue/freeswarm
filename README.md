@@ -609,7 +609,7 @@ design | landing  | ~/wt/d | write | @brief-d.md
 Writing `gpt` workers run targeted tests, typechecks and builds in the Claude cloud with
 `fcc-worker test [-t SECONDS] "COMMAND"` (up to 20 per attempt). Each call temporarily
 pushes a snapshot to GitHub including uncommitted changes and non-ignored untracked files.
-Submodules stay at their committed state, and a new file that looks like a secret is refused.
+It covers the worker's own folder only. Submodules stay at their committed state, and a new file that looks like a secret is refused.
 The worker's own deadline still applies.
 
 **Design work.** `design` is for layout, styling, component looks, landing pages and visual polish. It runs on real
