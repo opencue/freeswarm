@@ -101,7 +101,7 @@ case $(cat "$HOME/mode") in
   stop) check 0 stop ;;
   part) check 0 0 ;;
   refused) check 96 0 ;;
-  token) check 96 0 2> "$HOME/said"; grep -q 'git ls-remote failed' "$HOME/said"
+  token) check 96 0 2> "$HOME/said"; grep -q 'origin holds a name or token' "$HOME/said"
          if grep -q sometoken "$HOME/said"; then exit 1; fi ;;
   write)
     [[ $prompt == *'fcc-worker test "COMMAND"'* && $* == *"--add-dir $FCC_TEST_DOOR"* ]]

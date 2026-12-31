@@ -213,7 +213,7 @@ def snapshot(index):
         found = subprocess.run(['git', '-C', top, 'grep', '-l', '-z', '-a', '-E', '-e', KEYS, tree], env=env, stdout=subprocess.PIPE, timeout=120)
         if found.returncode > 1:
             raise ValueError('the search for keys failed')
-        held = {path.partition(b':')[2] for path in found.stdout.split(b'\0')}.intersection(keys.split(b'\0'))
+        held = {path.partition(b':')[2] for path in found.stdout.split(b'\0')}.intersection(keys.split(b'\0')) - {b''}
         if held:
             raise ValueError('refusing a possible key or password in ' + os.fsdecode(min(held)))
     sha = git('-c', 'user.name=fcc-worker', '-c', 'user.email=fcc@localhost',
@@ -236,6 +236,8 @@ def cloud(secs, command):
                                        timeout=10).decode().splitlines()
         if len(urls) != 1 or not (GITHUB.fullmatch(urls[0]) or os.getenv('FCC_CLOUD_ANY_REMOTE')):
             raise ValueError('cloud tests need a GitHub origin')
+        if re.match('https?://[^/]*@', urls[0]):
+            raise ValueError('the address of origin holds a name or token: take it out, git asks its credential helper')
         name = re.split('[/:]', urls[0].rstrip('/').lower())[-2:]
         repos.add((name[0], name[-1].removesuffix('.git')))
     if len(repos) != 1:
