@@ -137,7 +137,10 @@ class Scheduler(unittest.TestCase):
         try:
             state = json.loads(saved)
             state["jobs"][0]["state"] = "runing"
+            state["jobs"].extend(dict(state["jobs"][0], id=str(n), state="done") for n in range(2, 102))
+            state["next"] = 102
             path.write_text(json.dumps(state))
+            self.cli("pause", code=2)
             self.cli("run", code=2)
             self.assertTrue((path.parent/"jobs/1/manifest").is_file())
             self.assertFalse(self.calls())
@@ -160,6 +163,23 @@ class Scheduler(unittest.TestCase):
         path.write_text(saved)
         self.drain(code=1)
         self.assertEqual(len(self.calls()), 1)
+        self.assertEqual(self.states("ambiguous"), ["1"])
+        self.assertIn("already pending", self.cli("submit", self.tmp/"m1"))
+
+    def test_cloud_receipt_survives_retention_until_resolved(self):
+        manifest = self.manifest(kind="cloud")
+        self.cli("submit", manifest, "--cloud")
+        self.drain()
+        path = self.tmp/"fcc/pilot/state.json"
+        state = json.loads(path.read_text())
+        state["jobs"].extend(dict(state["jobs"][0], id=str(n), state="done") for n in range(2, 102))
+        state["next"] = 102
+        path.write_text(json.dumps(state))
+        self.cli("pause")
+        self.assertEqual(self.states("launched"), ["1"])
+        self.assertTrue((path.parent/"jobs/1/log").exists())
+        self.assertIn("already pending", self.cli("submit", manifest, "--cloud"))
+        self.cli("resolve", "1", "done")
 
     def test_pin_directory(self):
         link = self.tmp/"work"
