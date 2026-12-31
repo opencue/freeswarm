@@ -16,6 +16,7 @@ on:
       - tests/tidy.sh
       - tests/main-owner.sh
       - tests/adopt-local.sh
+      - tests/cloud-stuck.sh
       - .github/workflows/main-health.yml
 permissions:
   contents: read
@@ -33,3 +34,4 @@ jobs:
       - run: bash tests/tidy.sh
       - run: bash tests/main-owner.sh
       - run: bash tests/adopt-local.sh
+      - run: bash tests/cloud-stuck.sh

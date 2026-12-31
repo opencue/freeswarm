@@ -1840,6 +1840,13 @@ def unusual(job, info, secs):
     return L(f"{int(times)}× a szokásos idő", f"{int(times)}× the usual time") if times >= 3 else ""
 
 
+def no_progress(job):
+    """The note of a running cloud job whose session gives no sign of life: fcc-cloud keeps the seconds in .cloud/ID/beat."""
+    secs = meta(ROOT / ".cloud" / job / "beat").get("stuck", "")
+    mins = int(secs) // 60 if re.fullmatch(r"[1-9][0-9]{0,8}", secs) else 0
+    return L(f"⚠ {mins} perce nem halad", f"⚠ no progress for {mins} min") if mins else ""
+
+
 def waits_for(job):
     """The names of the jobs that a queued cloud job waits for (fcc-cloud keeps their ids in its record)."""
     folder = ROOT / ".cloud"
@@ -1918,7 +1925,10 @@ def server_rows(batches=None):
         took = max(0, since - int(started)) if re.fullmatch(r"[0-9]{1,12}", started) else 0
         model = "Claude " + clean(info.get("model", "") or "sonnet", 20).capitalize() + (" · ☁️" if cloud else L(" · szerver", " · server"))
         note = worker_notes(ROOT / ".cloud" / record.name) if cloud and is_open else {}
-        if cloud and state == "running" and not note.get("ask") and not note.get("mark"):
+        still = no_progress(record.name) if cloud and state == "running" and not note.get("ask") else ""
+        if still:
+            note["mark"] = (still, "1;33")
+        elif cloud and state == "running" and not note.get("ask") and not note.get("mark"):
             far = unusual(record.name, info, now - since)
             if far:
                 note["mark"] = (far, "33")

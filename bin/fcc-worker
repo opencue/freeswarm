@@ -117,6 +117,8 @@
 #   FCC_BIG_TASK       a cloud task that writes and is longer than this many characters gets a hint to split it (default 6000)
 #   FCC_OPUS_REASON    0: a cloud:opus row that writes needs no `MODEL: opus, because <reason>` in its task
 #   FCC_CLOUD_MODEL    the model of `cloud` rows that name none (default sonnet); FCC_CLOUD_MAX: how many run at a time (default 15, or `cloud-max N|auto`; the variable only decides whether a new row starts at once)
+#   FCC_CLOUD_STUCK    seconds without a sign of life after which a cloud job is marked `no progress` (default 1200, 0 = never);
+#                      FCC_CLOUD_RESTART=0: one that only reads is then not started again (else once, five minutes later)
 #   FCC_MAX_ACTIVE   free attempts across providers and sessions in one FCC_WORKER_DIR (default 6);
 #                    the rest wait as `queued`. Claude workers do not count.
 #   FCC_CLAUDE_MAX_USE  an account this % used (5-hour or weekly window) counts as out of usage (default 90)
@@ -2896,6 +2898,14 @@ task_head() {
   awk '/^\[[a-z ]+ rules\]$/ { rules = 1 } /^$/ && !task { rules = 0; next } rules { next } { task = 1; print }' "$1" 2>/dev/null | head -c 70 | tr '\n' ' '
 }
 
+cloud_still() {  # ID; sets STILL: the minutes a running cloud job has given no sign of life, once that is too long. Builtins only
+  local line; STILL=""
+  while IFS= read -r line; do
+    [[ ! $line =~ ^stuck=([1-9][0-9]{0,8})$ ]] || STILL=$((BASH_REMATCH[1] / 60))
+  done 2>/dev/null < "$ROOT/.cloud/$1/beat"
+  (( ${STILL:-0} > 0 ))
+}
+
 cmd_status() {
   local any=0 st w line f why ask place name reason
   if adaptive_ram; then
@@ -2961,6 +2971,7 @@ cmd_status() {
       server_silent "${f##*/}" 300 && why+=" (no answer from the $(server_place "${f##*/}") for $(( SILENT / 60 )) min)"
       [[ ! -f $ROOT/.cloud/${f##*/}/question || $(server_place "${f##*/}") != cloud ]] ||
         ! msg_tool question "$ROOT/.cloud/${f##*/}" >/dev/null 2>&1 || why+=" ❓"
+      [[ $st != running || $why == *❓ ]] || ! cloud_still "${f##*/}" || why+=" $(t "⚠ $STILL perce nem halad" "⚠ no progress for $STILL min")"
     fi
     if [[ $st == lost && $(server_place "${f##*/}") == cloud ]] && bash "$HELPERS/fcc-cloud" partial "${f##*/}" 2>/dev/null; then
       why=" ($(t "részmunka van az ágon" "partial work is on the branch"): git fetch origin fcc-cloud/${f##*/})"
