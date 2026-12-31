@@ -220,6 +220,7 @@ count_usage() {  # ID COMMIT
   line=$(git --git-dir="$store" log -1 --no-show-signature --format=%b "$sha" 2>/dev/null | grep -xE 'USAGE( [a-z_]+=[0-9]{1,12})+' | tail -n 1)
   [[ -n $line ]] && ( set -C; : > "$dir/used-$sha" ) 2>/dev/null || return 0
   echo "$line" >> "$dir/usage"
+  printf '%s %s\n' "$(get "$1" session)" "$line" >> "$dir/usage-sessions"
   echo "$(get "$1" model) $1 ${line#USAGE }" >> "$ROOT/.usage-$(date +%F)"
   find "$ROOT" -maxdepth 1 -name '.usage-20*' -mtime +30 -delete
 }
@@ -1131,6 +1132,7 @@ watch_jobs() {  # what the running tests use, and whether the kernel had to kill
   num "$kills" || kills=0
   if [[ -n $killed ]] && (( kills > killed )); then for id in "${!jobs[@]}"; do hit[$id]=1; done; fi
   killed=$kills
+  now=()   # a missing root in this scan cannot be credited with its old RSS
   (( ${#jobs[@]} )) || return 0
   while read -r pid rss high children; do
     for id in "${!jobs[@]}"; do
@@ -1156,7 +1158,16 @@ watch_jobs() {  # what the running tests use, and whether the kernel had to kill
     }')
 }
 learn() {  # TEST 0|1: it is over, and passed (0)
-  local k=${key[$1]:-} seen=${top[$1]:-0}
+  local k=${key[$1]:-} seen=${top[$1]:-0} high=
+  if [[ -f $home/rss-$1 ]]; then
+    read -r high < "$home/rss-$1" || high=
+    rm -f -- "$home/rss-$1"
+  fi
+  if [[ $high =~ ^[1-9][0-9]{0,9}$ ]]; then
+    (( high <= seen )) || seen=$high
+  elif (( seen < reserve )); then
+    seen=$reserve   # no kernel peak: never discount the reservation
+  fi
   if [[ -n ${hit[$1]:-} ]]; then (( seen >= reserve )) || seen=$reserve   # it was cut short, so it needs more than was seen
   elif (( $2 || ${looks[$1]:-0} < 3 )) && (( seen < reserve )) && [[ -z ${peak[$k]:-} ]]; then k=; fi   # too little to go by
   [[ -z $k ]] || (( seen <= ${peak[$k]:-0} )) || peak[$k]=$seen
@@ -1216,7 +1227,18 @@ while :; do
       admit "$id" || { rm -rf -- "$work"; break; }
       seen[$id]=1 start=$SECONDS
       ((++count))
-      ( cd "$work" && bash run.sh "$count" "$apart" "$tip" "$repo" "$note" > log 2>&1; rc=$?; rm -rf -- "$work"; exit "$rc" ) &
+      # Linux wait4 includes the largest reaped descendant even between two /proc scans.
+      ( cd "$work" && python3 -I - "$home/rss-$id" "$count" "$apart" "$tip" "$repo" "$note" > log 2>&1 <<'WAIT_RSS'
+import os, sys
+pid = os.fork()
+if not pid:
+    os.execvp("bash", ["bash", "run.sh", *sys.argv[2:]])
+_, status, usage = os.wait4(pid, 0)
+with open(sys.argv[1], "w") as out:
+    print(usage.ru_maxrss // 1024 + 1, file=out)
+sys.exit(os.waitstatus_to_exitcode(status))
+WAIT_RSS
+        rc=$?; rm -rf -- "$work"; exit "$rc" ) &
       jobs[$id]=$!
       break
     else

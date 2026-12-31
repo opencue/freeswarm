@@ -72,7 +72,13 @@ def read_job(folder):
     # One line per report: two attempts may well have used the same numbers.
     used = Counter(usage(line[6:]) for line in lines(folder / "usage") if line.startswith("USAGE "))
     del used[None]
+    reports = {}
+    for line in lines(folder / "usage-sessions"):
+        session, _, text = line.partition(" USAGE ")
+        if session in sessions and (counts := usage(text)) is not None:
+            reports[session] = counts
     return {"model": model_name(record.get("model")), "state": state if state in STATES else "unknown",
+            "matched": Counter(reports.values()),
             "attempts": len(sessions), "waits": waits, "usage": used}
 
 
@@ -115,7 +121,10 @@ def total(records):
 
 def complete(job):
     """Has every session of this job reported? Unknown for a cleaned job."""
-    return bool(job["attempts"]) and sum(job["usage"].values()) >= job["attempts"]
+    if not job["attempts"] or sum(job["usage"].values()) != job["attempts"]:
+        return False
+    # Legacy reports have no identity. Only a sole attempt can be attributed unambiguously.
+    return job["attempts"] == 1 or job["matched"] == job["usage"]
 
 
 def aggregate(jobs):

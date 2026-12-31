@@ -59,15 +59,25 @@ free_mb 2046; says 1 held-memory "exactly two floors"
 free_mb 2047; says 0 measured "more than two floors"; [[ $note == *" need_mb=2046 "* ]] || fail "floor: $note"
 
 fresh; running a 100 x; mkdir -p "$base/a"; echo yes > "$base/a/ready"
+echo 10 > "$home/rss-a"
 watch_jobs; watch_jobs; watch_jobs; learn a 0; [[ -z ${peak[x]:-} ]] || fail "learned from a wrapper alone"
 # Learned from the whole tree of processes, by the highest use of each.
 fresh; running a 100 x 10; process 101 100 200 900; process 102 101 50 50; process 300 1 7000 7000
 watch_jobs; watch_jobs; watch_jobs
 (( now[a] == 261 && top[a] == 961 )) || fail "tree: ${now[a]} ${top[a]}"
+mv "$proc/100" "$tmp/missing"; watch_jobs
+[[ -z ${now[a]:-} ]] || fail "credited stale RSS"
+mv "$tmp/missing" "$proc/100"
+echo 900 > "$home/rss-a"
 learn a 1; [[ -z ${peak[x]:-} ]] || fail "learned from a test that failed"
+echo 900 > "$home/rss-a"
 watch_jobs; learn a 0; [[ -z ${peak[x]:-} ]] || fail "learned from one look"
+echo 900 > "$home/rss-a"
 watch_jobs; watch_jobs; watch_jobs; learn a 0; [[ ${peak[x]} == 961 ]] || fail "not learned: ${peak[x]:-}"
+echo 10 > "$home/rss-a"
 process 101 100 10 10; watch_jobs; watch_jobs; watch_jobs; learn a 0; [[ ${peak[x]} == 961 ]] || fail "a smaller run lowered it"
+echo 5400 > "$home/rss-a"
+watch_jobs; watch_jobs; watch_jobs; learn a 0; [[ ${peak[x]} == 5400 ]] || fail "missed a short-lived child"
 process 101 100 6000 6000; watch_jobs; learn a 1; [[ ${peak[x]} == 6061 ]] || fail "a big failed run was not kept: ${peak[x]}"
 
 # cgroup v2: each group above limits too, files read once count as free, `max` is no limit.

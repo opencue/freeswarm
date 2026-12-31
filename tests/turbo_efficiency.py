@@ -42,6 +42,7 @@ with tempfile.TemporaryDirectory() as temp:
     done = "1231-000000-a-0001"
     job(root, done, head + "started=105\nstarted=110\nsession=SECRET-S1\nround=2\nsession=\nqueued_at=200\nstarted=200\n"
         "started=230\nsession=SECRET-S2\n", "done", [FIRST, SECOND])
+    (root / done / "usage-sessions").write_text(f"SECRET-S1 {FIRST}\nSECRET-S2 {SECOND}\n")
     job(root, "1231-000000-b-0002", head + "started=120\nsession=x\n", "failed")
     job(root, "1231-000000-c-0003", head.replace("sonnet", "someone@example.com"), queued=True)
     job(root, "1231-000000-host-0004", "kind=host\nmodel=haiku\n")
@@ -92,6 +93,10 @@ with tempfile.TemporaryDirectory() as temp:
     (root / ".usage-2026-12-30").write_text(f"sonnet {same} {FIRST[6:]}\n")
     (root / ".usage-2026-12-31").write_text("".join(f"sonnet {name} {FIRST[6:]}\n" for name in (
         same, host, check, "1231-000000-host-0009")))
+    identities = root / same / "usage-sessions"
+    identities.write_text(f"x {FIRST}\nx {FIRST}\n")
+    assert summarize(root)["usage_complete_jobs"] == 0
+    identities.write_text(f"x {FIRST}\ny {FIRST}\n")
     report = summarize(root)
     assert report["jobs"] == 1 and report["test_records_skipped"] == 1
     assert report["tokens"]["total"] == 200 and report["usage_complete_jobs"] == 1
