@@ -80,7 +80,7 @@ class ReadNoteTests(unittest.TestCase):
         folder.mkdir()
         write_out(folder, [json.dumps({"type": "result", "result": "x"*600+" BLOCKED"})])
         self.assertEqual(fcc_notes.read_note(folder), "")
-        for text in ("Blocked by missing credentials", "Needs_review because offline"):
+        for text in ("Blocked by missing credentials", "Needs_review because offline", "Updated api.txt, but blocked by permissions"):
             write_out(folder, [json.dumps({"type": "result", "result": text})])
             self.assertEqual(fcc_notes.read_note(folder), "")
 

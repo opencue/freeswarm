@@ -4151,6 +4151,7 @@ ${tasks[$i]}"
     trap 'rm -rf -- "$wave"' EXIT
     for i in "${gather_rows[@]}"; do
       id=${ids[$i]}
+      python3 -I "${worker_path%/*}/fcc_notes.py" "$ROOT/$id" || die "unsafe, missing or blocked writer result: $id"
       snapshot_codex "$id" "${names[$i]}" "${dirs[$i]}" "${owns_record[$i]}" "${ignored_before[$i]}"
       collected+=("$id")
     done

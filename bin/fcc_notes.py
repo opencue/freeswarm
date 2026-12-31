@@ -66,8 +66,8 @@ def read_note(folder, *, verdict=False, expected=None):
         return ""
     if verdict:
         return result if quality.verdict(result) != "blocked" else ""
-    if (re.search(r"\b(?:BLOCKED|REPAIR|NEEDS_REVIEW)\b", result)
-            or re.search(r"^\s*(?:blocked|repair|needs[_ ]review)\b", result, re.I | re.M)):
+    if (re.search(r"\b(?:blocked|needs[_ ]review)\b", result, re.I)
+            or re.search(r"\bREPAIR\b|(?i:\brepair\s*:)", result)):
         return ""
     return quality.clean_note(result)
 
@@ -80,3 +80,7 @@ def handoff(job, notes):
     after = job.get("after", []) or []
     subset = {key: notes[key] for key in after if key in notes}
     return quality.context(subset)
+
+
+if __name__ == "__main__":
+    sys.exit(0 if read_note(sys.argv[1]) else 1)

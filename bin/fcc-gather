@@ -301,7 +301,10 @@ free   # again: it may have appeared meanwhile
 again=$(printf '%q ' "${create[@]}")
 lease=()
 if (( codex )); then lease=("--force-with-lease=refs/heads/$branch:"); fi
-push=$(printf '%q ' git push --no-follow-tags --recurse-submodules=no "${lease[@]}" origin "refs/heads/$branch:refs/heads/$branch")
+push="git push --no-follow-tags --recurse-submodules=no origin $(printf '%q' "$branch")"
+if (( codex )); then
+  push=$(printf '%q ' git push --no-follow-tags --recurse-submodules=no "${lease[@]}" origin "refs/heads/$branch:refs/heads/$branch")
+fi
 if (( codex )); then
   [[ $(tail -1 "$W/${ids[0]}/collection") == "origin=$(origin_key)" ]] || die "origin changed before push"
 fi
