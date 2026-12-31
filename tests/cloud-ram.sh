@@ -3,7 +3,7 @@
 # /sys/fs/cgroup, and the loop around it with a made-up GitHub. No network, no model, no cloud.
 set -uo pipefail
 bin=$(realpath "$(dirname "$0")/../bin/fcc-cloud")
-tmp=$(mktemp -d)
+tmp=$(mktemp -d) || exit 1
 trap 'rm -rf -- "$tmp"' EXIT
 fail() { echo "FAIL: $*"; exit 1; }
 sed -n '/^# MEMORY:/,/^# END OF MEMORY$/p' "$bin" > "$tmp/memory"
@@ -131,7 +131,7 @@ JOB
 cat() { if [[ $* == *status* ]]; then command cat /proc/[0-9]*/status; else command cat "$@"; fi; }
 . "$tmp/loop"
 RUN
-timeout 90 bash "$tmp/run" "$tmp" > "$tmp/out" 2>&1 || true
+timeout 90 bash "$tmp/run" "$tmp" > "$tmp/out" 2>&1 || fail "scheduler loop failed: $(cat "$tmp/out")"
 [[ $(cut -c1 "$tmp/starts" | tr -d '\n') == 1234 ]] || fail "starts: $(cat "$tmp/starts" "$tmp/out")"
 [[ $(head -n 3 "$tmp/steps" | tr -d '\n') == +-+ ]] || fail "a second test without the reserve: $(cat "$tmp/starts" "$tmp/steps")"
 most=$(awk '{ n += $1 == "+" ? 1 : -1; if (n > m) m = n } END { print m }' "$tmp/steps")
