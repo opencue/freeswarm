@@ -190,6 +190,20 @@ calls=$(git --git-dir="$tmp/origin" rev-parse refs/heads/main)
 git clone -q "$tmp/origin" "$tmp/colleague" -b main
 git -C "$tmp/colleague" -c user.name=c -c user.email=c@c commit -q --allow-empty -m later
 git -C "$tmp/colleague" push -q origin main
+# The remote refuses to delete: the result still counts, and the next worker's helper takes the branch away.
+doors() { git --git-dir="$tmp/origin" for-each-ref refs/heads/fcc-cloud/door-\*; }
+cat > "$tmp/fcc-cloud" <<< 'exit 0'
+git --git-dir="$tmp/origin" config receive.denyDeletes true
+left=$( (attempt left claude Write part) 2>&1 ) && fail "the branch should be left"
+[[ $left == *'branch left behind'* && -n $(doors) ]] || fail "leftover: $left"
+git --git-dir="$tmp/origin" config receive.denyDeletes false
+attempt swept claude Write part
+[[ -z $(doors) && -z $(ls "$ROOT/.testdoor") ]] || fail "leftover not swept"
+echo "ok: a branch that could not be deleted is deleted later"
+# A tracked .env with a real password in it.
+git add -f .env
+attempt env claude Write refused
+git rm -q --cached .env
 calls=$(git --git-dir="$tmp/origin" rev-parse refs/heads/main)
 # A remote-tracking ref of a branch that is gone proves nothing.
 git update-ref refs/remotes/origin/gone HEAD

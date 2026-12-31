@@ -16,6 +16,8 @@ from pathlib import Path
 LIMIT = 65536
 GITHUB = re.compile(r'(?:(?:https?|ssh|git)://(?:[\w.-]+@)?github\.com(?::[0-9]+)?/|ssh://git@ssh\.github\.com:443/|git@github\.com:)[\w-]+/[\w.-]+/?', re.ASCII)
 SECRET = re.compile(rb'(?:\.env.*|.*\.(?:pem|key|p12|pfx|jks|keystore)|id_(?:rsa|dsa|ecdsa|ed25519).*|\.?credentials.*|service[-_]?account.*\.json|\.npmrc|\.netrc|\.pgpass|\.pypirc|\.git-credentials)', re.I | re.S)
+PUSH = ['push', '-q', '--no-verify', '--no-follow-tags', '--no-recurse-submodules']
+RECORDS = Path(os.getenv('FCC_WORKER_DIR', '/nonexistent')) / '.testdoor'
 stopping = preparing = False
 
 
@@ -163,13 +165,15 @@ def snapshot(index):
     # The rules of the parent count too: a rule taken out here has protected the file until now.
     for source in ([], ['--source=' + parent.decode()]):
         attrs = subprocess.run(['git', '-C', top, 'check-attr', *source, '-z', '--stdin', 'filter'], input=changed,
-                               stdout=subprocess.PIPE, timeout=60, check=True).stdout.split(b'\0')
+                               stdout=subprocess.PIPE, timeout=60)
+        if attrs.returncode:
+            raise ValueError('git check-attr failed (Git 2.40 or newer is needed)')
+        attrs = attrs.stdout.split(b'\0')
         for path, value in zip(attrs[::3], attrs[2::3]):
             if value not in (b'unspecified', b'unset'):
                 raise ValueError('refusing a file with a git filter: ' + os.fsdecode(path))
-    # Inspect the frozen tree, including new files staged in the real index.
-    added = git('diff-tree', '-r', '-z', '--no-renames', '--name-only', '--diff-filter=A', parent, tree)
-    for path in added.split(b'\0'):
+    # The frozen tree, not the worktree. A changed file counts too: its new content may be the real key.
+    for path in changed.split(b'\0'):
         name = os.path.basename(path)
         if SECRET.fullmatch(name) and name != b'.env.example':
             raise ValueError('refusing possible secret ' + os.fsdecode(path))
@@ -201,11 +205,15 @@ def cloud(secs, command):
     if prefix:  # the cloud starts at the top of the repository, this worker does not
         command = f'cd -- {shlex.quote(prefix)} || exit 96; {command}'
     ref = 'refs/heads/fcc-cloud/door-' + secrets.token_hex(16)
-    push = ['git', 'push', '-q', '--no-verify', '--no-follow-tags']
     if ended():
         raise ValueError('attempt ended')
+    # Written before the push: after a crash or without a network the next worker's helper deletes the branch.
+    where = subprocess.check_output(['git', 'rev-parse', '--path-format=absolute', '--git-common-dir'], timeout=10)
+    RECORDS.mkdir(mode=0o700, exist_ok=True)
+    record = RECORDS / ref.rsplit('-', 1)[1]
+    record.write_text('\n'.join([os.fsdecode(where[:-1]), ref, sha, str(os.getpid())]))
     try:
-        subprocess.run(push + ['--force-with-lease=' + ref + ':', 'origin', sha + ':' + ref],
+        subprocess.run(['git', *PUSH, '--force-with-lease=' + ref + ':', 'origin', sha + ':' + ref],
                        timeout=60, check=True)
         if ended():
             raise ValueError('attempt ended')
@@ -228,13 +236,35 @@ def cloud(secs, command):
                 proc.communicate()
             raise ValueError('cloud test interrupted')
     finally:
-        delete = push + ['--force-with-lease=' + ref + ':' + sha, 'origin', ':' + ref]
+        remove(record)
+
+
+def remove(record):
+    """Delete the branch of a record. The record stays until the branch is known to be gone."""
+    ref = record.name
+    try:
+        where, ref, sha, _ = record.read_text().split('\n')
+        git = ['git', '--git-dir=' + where]
+        gone = subprocess.run([*git, *PUSH, '--force-with-lease=' + ref + ':' + sha, 'origin', ':' + ref], timeout=30).returncode == 0
+        # The push may have landed even if its acknowledgement was lost, or never have.
+        if gone or not subprocess.check_output([*git, 'ls-remote', 'origin', ref], timeout=15):
+            record.unlink()
+    except FileNotFoundError:
+        pass  # another helper has done it
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        print('fcc-testdoor: branch left for the next worker to delete:', ref, exc, file=sys.stderr)
+
+
+def leftovers():
+    for record in RECORDS.glob('*'):
+        if ended():
+            return
         try:
-            subprocess.run(delete, timeout=30, check=True)
-        except subprocess.SubprocessError:
-            # The push may have landed even if its acknowledgement was lost.
-            if subprocess.check_output(['git', 'ls-remote', 'origin', ref], timeout=15):
-                subprocess.run(delete, timeout=30, check=True)
+            os.kill(int(record.read_text().split('\n')[3]), 0)
+        except ProcessLookupError:
+            remove(record)
+        except (OSError, ValueError, IndexError):
+            pass
 
 
 def serve():
@@ -246,6 +276,7 @@ def serve():
         n = int(os.getenv('GIT_CONFIG_COUNT', '0'))
         os.environ.update({f'GIT_CONFIG_KEY_{n}': key, f'GIT_CONFIG_VALUE_{n}': value,
                            'GIT_CONFIG_COUNT': str(n + 1)})
+    leftovers()
     busy = Path(str(folder) + '.busy')
     done = Path(str(folder) + '.done')
     count = 0
