@@ -41,6 +41,7 @@ done
 (( ${#targets[@]} )) || die "$usage"
 if (( codex )); then
   [[ -z $record && $partial == 0 ]] || die "$usage"
+  exec {cleanup_fd}<"$W" && flock -sn "$cleanup_fd" || die "cleanup in progress" 75
   ROOT=$W/.codex
   if [[ -n ${FCC_PUBLISH_MISSION:-} ]]; then ROOT=$W/.codex-missions; fi
   git_vars=$(git rev-parse --local-env-vars) || die "cannot isolate Git environment"

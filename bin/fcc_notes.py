@@ -34,8 +34,10 @@ def reviewed_result(stream, expected):
             if matched and not invalid and len(line.rstrip(b"\r\n")) <= _TAIL:
                 result = event
             invalid = matched = False
-        elif kind in ("thread.started", "turn.started", "turn.failed", "error"):
+        elif kind in ("thread.started", "turn.started"):
             invalid = matched = False
+        elif kind in ("turn.failed", "error"):
+            invalid = True
         elif kind == "item.completed":
             item = event.get("item")
             if not isinstance(item, dict):
