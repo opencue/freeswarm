@@ -61,12 +61,19 @@ scope=${FCC_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-${CODEX_THREAD_ID:-}}}
 declare -A seen=() whole=()
 ids=()
 declare -A approved=()
+declare -A owner=()
 for target in "${targets[@]}"; do
   if (( codex )); then
     [[ $target =~ $ID && -f $ROOT/$target/job ]] || die "give a collected Codex job id: $target"
     [[ ! -L $ROOT/$target && -f $W/$target/collection ]] || die "missing worker provenance"
     receipt=$(snapshot_key "$ROOT/$target") || die "cannot inspect snapshot"
     [[ $(cat "$W/$target/collection") == "$receipt"$'\n'"origin=$(origin_key)" ]] || die "snapshot or origin changed: $target"
+    claims=$(sed -n 's/^owns=//p' "$ROOT/$target/job") || die "cannot load ownership"
+    [[ -n $claims ]] || die "snapshot has no ownership: $target"
+    while IFS= read -r path; do
+      [[ -z ${owner[$path]:-} || ${owner[$path]} == "$target" ]] || die "overlapping ownership: $path"
+      owner[$path]=$target
+    done <<< "$claims"
     [[ -s $ROOT/$target/ready ]] || die "incomplete collection: $target"
     mission=$(cat "$ROOT/$target/mission") || die "missing snapshot binding"
     if [[ $mission != :manual ]]; then
@@ -308,17 +315,17 @@ create=(gh --repo "$repo" pr create --head "$branch" --base "$def" --title "$tit
 free   # again: it may have appeared meanwhile
 again=$(printf '%q ' "${create[@]}")
 lease=()
-if (( codex )); then lease=("--force-with-lease=refs/heads/$branch:"); fi
+source_ref=refs/heads/$branch
 push="git push --no-follow-tags --recurse-submodules=no origin $(printf '%q' "$branch")"
 if (( codex )); then
-  push=$(printf '%q ' git push --no-follow-tags --recurse-submodules=no "${lease[@]}" origin "refs/heads/$branch:refs/heads/$branch")
-fi
-if (( codex )); then
+  lease=("--force-with-lease=refs/heads/$branch:")
+  source_ref=$tip
+  push=$(printf '%q ' git push --no-follow-tags --recurse-submodules=no "${lease[@]}" origin "$source_ref:refs/heads/$branch")
   [[ $(tail -1 "$W/${ids[0]}/collection") == "origin=$(origin_key)" ]] || die "origin changed before push"
 fi
 branch_here; mark "" "$push && $again"
 # From the user's own folder: a pre-push hook is then theirs, not one a job has changed.
-git push -q --no-follow-tags --recurse-submodules=no "${lease[@]}" origin "refs/heads/$branch:refs/heads/$branch" 9>&- ||
+git push -q --no-follow-tags --recurse-submodules=no "${lease[@]}" origin "$source_ref:refs/heads/$branch" 9>&- ||
   die "the push failed. The branch $branch stays here; go on with: $push && $again" 1
 mark "" "$again"
 link=$("${create[@]}" 9>&-) || die "the branch $branch is pushed, but no pull request was opened; go on with: $again" 1

@@ -136,6 +136,7 @@ snapshot_codex() {
   printf 'name=%s\naccess=write\nsession=%s\nbase=%s\nhead=%s\nrepo=%s\ncommon=%s\n' \
     "$name" "$gather_session" "$gather_base" "$gather_head" "$(repo_of "$gather_url")" "$gather_common" > "$tmp/record/job"
   echo done > "$tmp/record/state"
+  printf 'owns=%s\n' "${!allowed[@]}" >> "$tmp/record/job"
   sha256sum < "$tmp/record/patch" > "$tmp/record/checksum"
   # Require an explicit binding even for manual collection. Missing is never manual.
   printf '%s\n' "${FCC_MISSION_ID:-:manual}" > "$tmp/record/mission"
