@@ -6,10 +6,15 @@ on:
       - 'bin/codex-free-swarm'
       - 'bin/fcc-*'
       - 'bin/fcc_*.py'
+      - 'bin/fcc_turbo_*.mjs'
       - 'scripts/commands.sh'
       - 'tests/*.py'
       - 'tests/*gather.sh'
       - 'tests/cloud-kind.sh'
+      - 'tests/cloud-ram.sh'
+      - 'tests/cloud-turbo.sh'
+      - 'tests/turbo-gallery.sh'
+      - 'tests/turbo_*.mjs'
       - 'tests/codex-batch.sh'
 
 permissions:
@@ -37,6 +42,15 @@ jobs:
         run: |
           bash tests/cloud-kind.sh
           bash tests/codex-batch.sh
+      - name: Check cloud admission, planning and visual evidence with isolated fixtures
+        run: |
+          bash tests/cloud-ram.sh
+          bash tests/cloud-turbo.sh
+          bash tests/turbo-gallery.sh
+          for suite in tests/{storage,governor,registry,drafts,context,recovery,cost,dashboard,autopilot}2.py tests/turbo_*.py; do
+            python3 "$suite"
+          done
+          node --test tests/turbo_*.mjs
 
   missions:
     runs-on: ubuntu-latest
