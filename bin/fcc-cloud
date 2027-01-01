@@ -1486,10 +1486,14 @@ works_here() {  # ID
   [[ -n $pid ]] && kill -0 "$pid" 2> /dev/null && [[ $(since "$pid") == "$(get "$1" here_since)" ]]
 }
 # Its worker is a program of its own and may outlive the one that watches it.
-busy_here() {  # ID
+local_of() {  # ID → the worker. One that started just before its watcher was killed is not noted: it is known by its folder
   local w; w=$(get "$1" local)
-  # One that started just before its watcher was killed is not noted: it is known by its folder.
   [[ -n $w ]] || { w=$(grep -lsxF "dir=$ROOT/$1/tree" "${ROOT%/*}"/*/meta | head -n 1); w=${w%/meta}; w=${w##*/}; }
+  printf '%s' "$w"
+}
+busy_here() {  # ID
+  local w; w=$(local_of "$1")
+  [[ -n $w || -z $(get "$1" here) ]] || (( $(date +%s) - $(get "$1" started) >= 300 )) || return 0   # it may be on its way
   works_here "$1" || { [[ -n $w && ! -s ${ROOT%/*}/$w/exit && -s ${ROOT%/*}/$w/pid ]] && kill -0 "$(< "${ROOT%/*}/$w/pid")" 2> /dev/null; }
 }
 may_move() {  # ID, which stands in the line
@@ -1560,6 +1564,8 @@ cmd__here() {  # ID
       rm -rf -- "${n:?}"; }
     { printf 'FCC-CLOUD %s %s\n\nDone on this computer by GPT, the cloud had no place (%s).\n\n' "$id" "$state" "${w##*/}"
       "$WORKER" result "${w##*/}" 2>&1; } > "$dir/here.md" || true
+    python3 -I "${WORKER%/*}/fcc-testdoor" text "$dir" "$dir/here.md" 2>> "$dir/here.log" ||
+      printf 'FCC-CLOUD %s %s\n\nIts report holds what looks like a key, so it stays on this computer: fcc-worker result %s\n' "$id" "$state" "${w##*/}" > "$dir/here.md"
     [[ -z $new ]] || new=$("${g[@]}" commit-tree -p "$tip" -F "$dir/here.md" "$new") || new=""
     for n in 1 2 3 4 5; do
       [[ -n $new && ! -s $dir/state ]] || break
@@ -2693,7 +2699,8 @@ cmd_stop() {
   if ( flock 9; [[ -e $ROOT/$1/queued ]] && echo stopped > "$ROOT/$1/state" && rm -f "$ROOT/$1/queued" ) 9>> "$ROOT/.lock"; then drop_start "$1"; return 0; fi
   if [[ -n $(get "$1" here) ]]; then   # its program sees the state and ends; so does the worker
     ( flock 9; [[ -s $ROOT/$1/state ]] || echo stopped > "$ROOT/$1/state" ) 9>> "$ROOT/$1/.more"
-    [[ -z $(get "$1" local) ]] || "$WORKER" stop "$(get "$1" local)" > /dev/null 2>&1 || true
+    local w; w=$(local_of "$1")
+    [[ -z $w ]] || "$WORKER" stop "$w" > /dev/null 2>&1 || true
     return 0
   fi
   # `lost` only means that nothing is expected any more: the session may still be at work.
@@ -2746,7 +2753,7 @@ cmd_clean() {  # ID [COMMIT|none]
   store=$(get "$1" store)
   ! busy_here "$1" || die "$1 works on this computer: fcc-worker stop $1 first" 1
   # The folder only outlives the worker when nothing else has its work.
-  [[ ! -d $ROOT/$1/tree || -z $(git -C "$ROOT/$1/tree" status --porcelain 2> /dev/null) ]] ||
+  [[ ! -d $ROOT/$1/tree ]] || { left=$(git -C "$ROOT/$1/tree" status --porcelain 2> /dev/null) && [[ -z $left ]]; } ||
     die "$1 stays: its work is only in $ROOT/$1/tree; save it, delete that folder, then clean again" 1
   ! arriving "$1" || die "$1 is just being started: clean it again in a minute" 1
   # The clone it was started from is gone: an empty one is enough to delete the branch.

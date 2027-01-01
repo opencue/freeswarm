@@ -4,6 +4,7 @@ on:
     paths:
       - bin/fcc-cloud
       - bin/fcc-worker
+      - bin/fcc-testdoor
       - tests/cloud-test.sh
       - tests/cloud-line.sh
       - tests/cloud-here.sh

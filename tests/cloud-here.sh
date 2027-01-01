@@ -36,7 +36,7 @@ case $1 in
       echo "${FAKE_TEXT:-made}" > "$dir/$(cat "$FAKE/file")"; echo {} > "$w/out.json"; cat "$FAKE/code" > "$w/exit" ) > /dev/null 2>&1 &
     echo "${w##*/}" ;;
   stop) touch "$jobs/$2/ctl.stop" ;;
-  result) echo "the local report" ;;
+  result) echo "the local report $(cat "$FAKE/says" 2> /dev/null)" ;;
 esac
 STUB
 chmod +x "$tmp/claude" "$src/fcc-worker"; echo 0 > "$tmp/code"; touch "$tmp/runs"; echo made > "$tmp/file"
@@ -113,6 +113,9 @@ rm -rf "$cloud/$k/tree"; bash "$src/fcc-cloud" clean "$k" && [[ ! -d $cloud/$k ]
 echo .env > "$tmp/file"; l=$(start lambda write); soon '[[ $(state "$l") == failed && -z $(last "$l" here) ]]' || fail "lambda: $(state "$l")"
 grep -q "refusing possible secret .env" "$cloud/$l/why" && [[ -e $cloud/$l/tree/.env ]] && ! git -C "$hub" rev-parse -q --verify "refs/heads/fcc-cloud/$l" || fail "a secret went to GitHub: $(cat "$cloud/$l/why")"
 echo made > "$tmp/file"
+printf 'sk-ant-%s' aaaaaaaaaaaaaaaaaaaaaaaa > "$tmp/says"; q=$(start xi read); soon '[[ $(state "$q") == done && -z $(last "$q" here) ]]' || fail "xi: $(state "$q")"
+git -C "$hub" log -1 --format=%B "fcc-cloud/$q" > "$tmp/out"; grep -q "stays on this computer" "$tmp/out" && ! grep -q sk-ant "$tmp/out" || fail "a key in the report went to GitHub"
+rm "$tmp/says"
 echo "ok: a refused start and a lost program are told"
 
 # 7. Room: the real question, with a fake of the logins.

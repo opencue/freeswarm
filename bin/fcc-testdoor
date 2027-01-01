@@ -415,6 +415,8 @@ if __name__ == '__main__':
         door = os.open(path, os.O_DIRECTORY | os.O_NOFOLLOW)
         if mode == 'request':
             sys.exit(request(args))
+        if mode == 'text':   # for fcc-cloud: 0 when the file at args[0] holds nothing that looks like a key
+            sys.exit(1 if re.search(os.fsencode(KEYS), Path(args[0]).read_bytes()) else 0)
         if mode == 'tree':   # for fcc-cloud: a commit with what lies in this folder, under the same refusals
             print(snapshot(str(folder / 'index')))
             sys.exit()
