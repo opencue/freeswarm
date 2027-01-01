@@ -52,6 +52,7 @@ run() { rc=0; "$worker" test "$@" > "$tmp/out" 2> "$tmp/err" || rc=$?; }
 # Without it a machine takes one test only, and most of what follows is about sharing it.
 unshare --mount --net --pid --fork --kill-child --mount-proc true || fail "this test needs unshare: run it as root, for example in a cloud session"
 
+sed '/^case \${1:-} in$/,$d' "$bin/fcc-cloud" > "$tmp/lib.sh"   # the functions alone
 git init -q --bare "$tmp/hub.git"; git -C "$tmp/hub.git" config uploadpack.allowAnySHA1InWant true
 repo=$tmp/repo; git init -q "$repo"; cd "$repo"
 echo one > file; git add -A; git commit -qm first; git remote add origin "$tmp/hub.git"; git push -q origin main
@@ -360,7 +361,7 @@ done
 rm "$tmp/awk"
 # Two heavy checks share a machine, a third test of any kind goes to another.
 export FCC_CLOUD_PER_MACHINE=3
-for pair in '2 true # pnpm gate' '2 true'; do
+for pair in '2 true # pnpm gate' '2 true # never seen'; do
   "$worker" test 'sleep 40 # pnpm gate' > /dev/null 2> "$tmp/err1" & pid=$!
   soon 'grep -q "has begun there" "$tmp/err1"' || fail "the heavy one did not start: $(cat "$tmp/err1")"
   "$worker" test 'sleep 40 # pnpm build' > /dev/null 2> "$tmp/err2" & second=$!
@@ -385,6 +386,31 @@ printf '#!/bin/sh\ncase "$*" in *oom_kill*) date +%%s%%N ;; *) exec %s "$@" ;; e
 export FCC_CLOUD_TESTS_DAY=$(($(wc -l < "$cloud/.tests-$(date +%F)") + 1)); run 'exit 1'; unset FCC_CLOUD_TESTS_DAY; [[ $rc == 96 && $(grep -c 'for itself' "$tmp/err") == 1 ]] && grep -q 'ran out of memory: no result' "$tmp/out" || fail "killed twice: $rc $(cat "$tmp/out" "$tmp/err")"
 rm "$tmp/awk" "$tmp/kills"; close_hosts
 echo "ok: tests kept apart, or alone"
+
+# What a command takes comes back and is planned with the next time: small ones share a machine that guesses would have filled.
+eat='python3 -c "import time; x = bytearray(700 << 20); time.sleep(3)"'
+run "$eat"; [[ $rc == 0 ]] && grep -qE ', [6-9][0-9][0-9] MB memory' "$tmp/err" || fail "its memory: $rc $(cat "$tmp/err")"
+close_hosts; export FCC_CLOUD_PER_MACHINE=6 FCC_CLOUD_MACHINES=2 FCC_CLOUD_TEST_WARM=40 FCC_CLOUD_TEST_WAIT=60; pids=()   # one machine for this clone: with more, each gets a second one first
+for n in 1 2 3 4 5; do "$worker" test "$eat" > /dev/null 2> "$tmp/err$n" & pids+=($!); soon 'grep -q "runs in" "$tmp/err$n"' || fail "small $n: $(cat "$tmp/err$n")"; done
+[[ $(hosts | wc -l) == 1 ]] || fail "five small tests: $(hosts)"
+for n in "${pids[@]}"; do wait "$n" || fail "five small tests: $(cat "$tmp"/err[1-5])"; done
+close_hosts; export FCC_CLOUD_MACHINES=3 FCC_CLOUD_TEST_WARM=10 FCC_CLOUD_TEST_WAIT=25
+# Short of memory: the one that takes more than was planned ends and runs again alone, its neighbour goes on.
+echo 'MemAvailable: 9000000 kB' > "$tmp/mem"; export FCC_CLOUD_MEMINFO=$tmp/mem
+"$worker" test 'sleep 14 # neighbour' > /dev/null 2> "$tmp/err1" & pid=$!
+soon 'grep -q "has begun there" "$tmp/err1"' || fail "the neighbour: $(cat "$tmp/err1")"
+big='python3 -c "import time; time.sleep(4); x = bytearray(900 << 20); time.sleep(4)" # big'
+mkdir -p "$cloud/.mem"; key=$(bash -c '. "$1"; mem_keys "$2" "$3"; echo "${KEYS[0]}"' "$bin/fcc-cloud" "$tmp/lib.sh" "$tmp/hub.git" "$big")
+echo 1 > "$cloud/.mem/$key"   # planned with 301 MB
+"$worker" test "$big" > "$tmp/out" 2> "$tmp/err" & second=$!
+soon 'grep -q "has begun there" "$tmp/err"' || fail "the big one: $(cat "$tmp/err")"
+echo 'MemAvailable: 900000 kB' > "$tmp/mem"
+rc=0; wait "$second" || rc=$?
+[[ $rc == 0 && $(grep -c 'on a machine for itself' "$tmp/err") == 1 ]] || fail "short of memory: $rc $(cat "$tmp/out" "$tmp/err")"
+wait "$pid" && ! grep -q 'for itself' "$tmp/err1" || fail "the neighbour had to go: $(cat "$tmp/err1")"
+[[ $(tail -n 1 "$cloud/.mem/$key") -ge 800 ]] || fail "it did not learn: $(cat "$cloud/.mem/$key")"
+unset FCC_CLOUD_MEMINFO; rm "$tmp/mem"; export FCC_CLOUD_PER_MACHINE=2; close_hosts
+echo "ok: memory is measured, remembered and watched"
 
 # The machine of a running test is gone: its caller does not wait until the time of the test is over.
 close_hosts

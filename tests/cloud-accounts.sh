@@ -62,6 +62,20 @@ goes() {  # ID ACCOUNT CONFIG WHAT: it gets a place, and there
 }
 stays() { ! lib take "$1" || fail "$2: it started: $(cat "$cloud/$1/job")"; [[ -e $cloud/$1/queued && -z $(last "$1" asked_account) ]] || fail "$2: $(cat "$cloud/$1/job")"; }
 
+# How many share a machine: each place on the other account takes one of those that wait, and only the rest is packed together.
+rides() {  # WAITING MATES WHAT
+  local n first
+  fresh; share "$A" "$B"; number "$A" 12; works 8 "$one"; number "$B" 12; works 4 "$two"   # one place here, five there
+  waits first "$one" time=900; first=$id; echo x > "$cloud/$id/brief"
+  for n in $(seq "$1"); do waits "r$n" "$one" time=900; echo x > "$cloud/$id/brief"; done
+  lib take "$first" && [[ $(last "$first" config) == "$one" ]] || fail "$3: the first does not start here: $(cat "$cloud/$first/job")"
+  FCC_CLOUD_CREW=auto lib crew "$first" || fail "$3"
+  n=$(last "$first" mates | wc -w); [[ $n == "$2" ]] || fail "$3: $n ride along, not $2"
+}
+rides 20 7 "many wait"; rides 7 2 "two too many"; rides 5 0 "a place for each, here or there"
+signed "$two" private-b false; rides 5 5 "the other account does not trust the repository"; signed "$two" private-b
+echo "ok: places of the other account count for those who share a machine"
+
 # Two accounts learn apart.
 fresh; works 12 "$one"; works 3 "$two"
 places; [[ $(cat "$tmp/out") == "$A one: 12 work, Claude lets about 28 work at once, 0 wait for a place
@@ -145,6 +159,23 @@ machine; [[ $rc == 0 && $new == 1 && $(last "$h" account) == "$B" && $(last "$h"
 rm -r "$cloud"/*-test-* "${cloud:?}/$h"; plan "$B" 10 95; machine; [[ $rc == 75 ]] || fail "a machine near the end of the plan"
 number "$A" 20; machine; [[ $rc == 0 && $new == 1 && $(last "$h" account) == "$A" ]] || fail "its own one first: $rc $(cat "$tmp/err")"
 echo "ok: test machines go by the same rule"
+
+# While jobs wait for a place: tests fill the fullest machine, and one without a test makes room for a job.
+busy() { i=$((i + 1)); mkdir "$cloud/$(printf '0101-%06d-test-%04x' "$i" "$i")"; printf 'kind=test\nhost=%s\nmem=900\ncaller=%s\nsince=%s\nstarted=%s\n' "$1" "$$" "$(lib since "$$")" "$now" > "$cloud/$(printf '0101-%06d-test-%04x' "$i" "$i")/job"; }   # HOST
+fresh; number "$A" 20; host "$one" "$A"; x=$id; host "$one" "$A"; y=$id; for n in 1 2 3; do busy "$x"; done; busy "$y"; busy "$y"
+machine; [[ $rc == 0 && $new == 1 ]] || fail "no job waits, a third test beside two: $rc $h $(cat "$tmp/err")"
+rm -r "${cloud:?}/$h" "$cloud/$(cut -d' ' -f1 "$tmp/out")"; waits q "$one"
+machine; [[ $rc == 0 && $new == 0 && $h == "$x" ]] || fail "a job waits, and not the fullest: $rc $h $(cat "$tmp/err")"
+export FCC_CLOUD_YIELD=120
+fresh; number "$A" 12; works 7 "$one"; for n in 1 2 3 4 5; do host "$one" "$A"; done; y=$id; busy "$y"; clock 119; waits q "$one"
+! lib idle_machine "$id" > "$tmp/out" || fail "a machine went at once: $(cat "$tmp/out")"
+clock 2; x=$(lib idle_machine "$id") && [[ $x != "$y" && $(cat "$cloud/$x/state") == lost ]] || fail "no idle machine gave way"
+lib idle_machine "$id" > "$tmp/out" && fail "two for one place: $(cat "$tmp/out")"
+goes "$id" "$A" "$one" "the place of an idle machine"
+fresh; number "$A" 12; works 9 "$one"; for n in 1 2 3; do host "$one" "$A"; done; clock 300; waits q "$one"
+! lib idle_machine "$id" > "$tmp/out" || fail "the last three are kept for tests: $(cat "$tmp/out")"
+unset FCC_CLOUD_YIELD
+echo "ok: tests make room for jobs that wait"
 
 # The owner's switch. It shows no address, token or account id.
 fresh; works 2 "$one"; plan "$A" 12 34
