@@ -2,7 +2,7 @@
 # fcc-cloud — launcher of the `cloud` rows of fcc-worker: each row is a job with its own session, tests share sessions.
 # It speaks the language of a project's scripts/server-worker.sh, so fcc-worker treats both alike:
 #   fcc-cloud swarm -f FILE   one row `NAME | ACCESS,model=M,time=S | @task.md`, started from the repository in the current folder
-#                      `,priority=high|low` behind it, or a line `PRIORITY: high` in the task: its place in the line;
+#                      `,priority=high|low|night` behind it, or a line `PRIORITY: high` in the task: its place in the line;
 #                      `,after=ID+ID` behind the time: it waits in the line until those write jobs are done, and starts from their changes
 #   fcc-cloud doctor | check | status | result ID | fetch ID | stop ID | clean ID | waiting ID
 #   fcc-cloud msg ID [--from LABEL]   send the text on stdin to a running job: 0 arrived, 75 not started yet, 1 not delivered, 2 no such running job
@@ -55,6 +55,8 @@
 #   FCC_CLOUD_CREW   goes before the number that `crew` keeps (1 to 8, 1 = never, auto). The loop that starts waiting jobs keeps the value it
 #                    was started with for as long as jobs wait
 #   FCC_CLOUD_DAY    the owner's working hours, default 8-22: on the last such day of an account's week its plan is used first
+#                    A job with `PRIORITY: night` waits until these hours are over; then it runs like a normal one, but after all others.
+#                    Within them it starts only on an account whose week ends before they do, for what is left of it would be lost
 #   FCC_CLOUD_END    seconds after which a session is given up though it works (default and least: 7200, and three times its time)
 #   FCC_CLAUDE_BIN   the claude program (default ~/.local/bin/claude, never a wrapper that rebuilds its login)
 set -uo pipefail
@@ -845,7 +847,7 @@ refresh() {  # ID → state; 96: no answer
     if waiting "$id"; then since=$(ready_since "$id") || { echo queued; return 0; }   # its time in the line has not begun
     else since=$(get "$id" queued_at); fi
     [[ -n $since ]] || since=$(sed -n 's/^started=//p' "$dir/job" | head -n 1)
-    if [[ $(get "$id" priority) != low ]] && (( $(date +%s) - since > 43200 )); then rm -f "$dir/queued"; because "$id" "waited 12 hours in the line"; echo lost | tee "$dir/state"; else echo queued; fi
+    if [[ ! $(get "$id" priority) =~ ^(low|night)$ ]] && (( $(date +%s) - since > 43200 )); then rm -f "$dir/queued"; because "$id" "waited 12 hours in the line"; echo lost | tee "$dir/state"; else echo queued; fi
     return 0
   fi
   # Who asks for one job only (fcc-loop, msg) looks for its signs of life as well, when nobody else has done so just now.
@@ -925,10 +927,10 @@ seconds_or "${FCC_CLOUD_BEGIN:-}" 240; BEGIN=$REPLY   # a session without a sign
 cleaning() { [[ -e $ROOT/$1/.clean ]] && ! ( flock -n 6 ) 6>> "$ROOT/$1/.clean"; } 2> /dev/null   # ID → 0 it is being cleaned away: nothing begins it
 survey() {
   local d id line kind access priority since started queued_at after took lean session window host idle life here last beat began looked is rank
-  local config account store had share crew newest=0
+  local config account store had share crew calm newest=0
   local -A load=() CREWS=()
   local -a hosts=()
-  NOW=$(date +%s) OPEN=0 LEGACY="" PROFILES="" ACCOUNTS=() WHOSE=() N=() LOST=() CONFIGS=() RUNS=() REPOS=()
+  NOW=$(date +%s) OPEN=0 LEGACY="" PROFILES="" ACCOUNTS=() WHOSE=() N=() LOST=() CONFIGS=() RUNS=() REPOS=() URGE=()
   LINE=() LINE_RANK=() LINE_SINCE=() LINE_WINDOW=() LINE_ACCOUNT=() LINE_REPO=() LINE_LOW=()
   known_sharing
   for d in "$ROOT"/*/; do
@@ -963,17 +965,20 @@ survey() {
       ! cleaning "$id" || continue
       # What may wait waits for the next week of the plan while this one is used up too fast.
       if [[ $priority == low ]] && in_haste "$account" "$([[ -n $had || $share == own || -z $store ]] && echo stays)"; then add held; [[ -n ${READ_ONLY:-} ]] || touch -d "@$NOW" "$d/held"; continue; fi
+      # One of the night waits for the end of the working day; `night` counts it among the held ones, for the text about places.
+      if [[ $priority == night ]] && night_waits "$account" "$([[ -n $had || $share == own || -z $store ]] && echo stays)"; then add held; add night; [[ -n ${READ_ONLY:-} ]] || touch -d "@$NOW" "$d/held"; continue; fi
       since=$queued_at; [[ $since =~ ^[1-9][0-9]{0,11}$ ]] || since=$started
       # Its days of waiting for the plan do not put it before the urgent ones.
-      if [[ $priority == low && -e $d/held ]]; then since=$(stat -c %Y "$d/held" 2> /dev/null) || since=$NOW; fi
+      if [[ $priority =~ ^(low|night)$ && -e $d/held ]]; then since=$(stat -c %Y "$d/held" 2> /dev/null) || since=$NOW; fi
       if (( NOW - since >= 7200 )); then rank=0
-      elif [[ $priority == low ]]; then rank=3
+      elif [[ $priority =~ ^(low|night)$ ]]; then rank=3
       elif [[ $priority == high || $access == read ]]; then rank=1
       else rank=2; fi
       add waiting
       # One that had a session stays with its account: its rounds, its restart and its messages are there.
       if [[ -z $had && $share != own && -n $store ]] && shares "$account"; then store=${store%/.git}; REPOS[$store]=1; add free; N[free]=$((${N[free]:-0} + 1)); else store=""; fi
-      LINE+=("$id") LINE_RANK+=("$rank") LINE_SINCE+=("$since") LINE_WINDOW+=("x$window") LINE_ACCOUNT+=("$account") LINE_REPO+=("$store") LINE_LOW+=("$([[ $priority != low ]] || echo 1)")
+      calm=""; [[ $priority != low ]] || calm=1; [[ $priority != night ]] || ! daytime || calm=night
+      LINE+=("$id") LINE_RANK+=("$rank") LINE_SINCE+=("$since") LINE_WINDOW+=("x$window") LINE_ACCOUNT+=("$account") LINE_REPO+=("$store") LINE_LOW+=("$calm")
       continue
     fi
     # Jobs on one machine are one session. It counts with the first of them, and when that is over, with the next one that is open.
@@ -1075,7 +1080,7 @@ choose() {
     rank=${LINE_RANK[i]}
     case $rank in 0) key=${LINE_SINCE[i]} ;; 1) key=0 ;; *) key=${RUNS["${LINE_WINDOW[i]}"]:-0} ;; esac
     late=$rank   # one that waits for the plan stands for none that waits for room
-    [[ -z ${LINE_LOW[i]} ]] || { plan_pace "${LINE_ACCOUNT[i]}"; (( ! FAST )) || late=8; }
+    [[ ${LINE_LOW[i]} != 1 ]] || { plan_pace "${LINE_ACCOUNT[i]}"; (( ! FAST )) || late=8; }
     if (( late < low || (late == low && key < few) )); then low=$late few=$key first=${LINE[i]}; fi
     if (( rank < best || (rank == best && key < least) )) && place_for "${LINE_ACCOUNT[i]}" "${LINE_REPO[i]}" "${LINE_LOW[i]}"; then
       best=$rank least=$key NEXT=${LINE[i]} to=$PLACE config=$PLACE_CONFIG
@@ -1084,7 +1089,8 @@ choose() {
   NEXT=${NEXT:-$first} PLACE=$to PLACE_CONFIG=$config
 }
 place_for() {  # ACCOUNT REPO LOW → PLACE, PLACE_CONFIG; REPO is empty for a job that stays with its account
-  local CALM=$3 SOONER="" ONLY=${USE_JOBS:-}   # what may wait goes only where the week's plan is not used too fast
+  local CALM=$3 SOONER="" LOSES="" ONLY=${USE_JOBS:-}   # what may wait goes only where the week's plan is not used too fast
+  [[ $3 != night ]] || CALM="" LOSES=1   # one of the night, by day: only where the week's rest would be lost
   # `use`: to one of those, and it waits while they are full. What cannot go there runs at home: nothing stands still for it.
   if [[ -n $2 ]] && tests_only "$1"; then
     PLACE_CONFIG=""
@@ -1096,7 +1102,7 @@ place_for() {  # ACCOUNT REPO LOW → PLACE, PLACE_CONFIG; REPO is empty for a j
   if [[ -n $2 ]]; then urgent "$1"; SOONER=$REPLY; ! elsewhere "$1" "$2" rooms || return 0; SOONER=""; fi
   PLACE=$1 PLACE_CONFIG="" FAST=0
   [[ -z $CALM ]] || plan_pace "$1"
-  if (( ! FAST )); then rooms "$1"; (( REPLY <= 0 )) || return 0; fi
+  if (( ! FAST )) && { [[ -z $LOSES ]] || lost_tonight "$1"; }; then rooms "$1"; (( REPLY <= 0 )) || return 0; fi
   PLACE=""; [[ -n $2 ]] && elsewhere "$1" "$2" rooms
 }
 rooms() {  # ACCOUNT → REPLY: jobs that may start there now
@@ -1118,6 +1124,7 @@ elsewhere() {  # ACCOUNT REPO rooms|machine_rooms → PLACE, PLACE_CONFIG; 1 non
     [[ $id != "$1" ]] && plan_bears "$id" && ! refused "$id" || continue
     [[ -z ${ONLY:-} || " $ONLY " == *" $id "* ]] || continue
     [[ -z ${CALM:-} ]] || { plan_pace "$id"; (( ! FAST )) || continue; }
+    [[ -z ${LOSES:-} ]] || lost_tonight "$id" || continue
     [[ -z ${SOONER:-} ]] || { urgent "$id"; (( REPLY > SOONER )) || continue; }
     "$3" "$id"; (( REPLY > most )) || continue
     [[ -n $PROFILES ]] || PROFILES=$(profiles "${!REPOS[@]}")$'\n'
@@ -1164,7 +1171,7 @@ in_haste() {  # ACCOUNT [stays] → 0 its plan is used too fast, and so is that 
   [[ -z ${2:-} ]] && shares "$1" || return 0
   for id in $SHARING; do plan_pace "$id"; (( FAST )) || ! plan_bears "$id" || refused "$id" || return 1; done
 }
-held_jobs() { ls "$ROOT"/*/held > /dev/null 2>&1 && grep -lx 'priority=low' "$ROOT"/*/job 2> /dev/null | while read -r d; do d=${d%/job}; [[ ! -e $d/queued || ! -e $d/held ]] || echo "${d##*/}"; done; }
+held_jobs() { ls "$ROOT"/*/held > /dev/null 2>&1 && grep -lxE 'priority=(low|night)' "$ROOT"/*/job 2> /dev/null | while read -r d; do d=${d%/job}; [[ ! -e $d/queued || ! -e $d/held ]] || echo "${d##*/}"; done; }
 cmd__week() {  # WEEK FAST OUT AGAIN of the account in use, 0 for what is not known
   NOW=$(date +%s); account_id "${CLAUDE_CONFIG_DIR:-}"; plan_pace "$REPLY"; echo "${WEEK:-0} $FAST ${OUT:-0} ${AGAIN:-0}"
 }
@@ -1185,6 +1192,25 @@ urgent() {  # ACCOUNT → REPLY: how much of its week must be used in each of th
     (( hours > to - from )) || REPLY=$(( (100 - WEEK) * 100 / (hours + 1) ))
   fi
   REPLY=${REPLY:-0}; URGE[$1]=$REPLY
+}
+# `PRIORITY: night` goes by the same hours as urgent().
+daytime() {  # 0 it is one of the owner's working hours at NOW; DAY_END, the hour in which they end
+  local hour from=8 to=22
+  [[ ! ${FCC_CLOUD_DAY:-} =~ ^([0-9]{1,2})-([0-9]{1,2})$ ]] || from=$((10#${BASH_REMATCH[1]})) to=$((10#${BASH_REMATCH[2]}))
+  DAY_END=$to; printf -v hour '%(%H)T' "$NOW"; hour=$((10#$hour)); (( hour >= from && hour < to ))
+}
+lost_tonight() {  # ACCOUNT, by day → 0 something is left of its week, and that ends before the working day does
+  local h m s
+  urgent "$1"; (( REPLY )) || return 1
+  daytime || return 1
+  read -r h m s <<< "$(printf '%(%H %M %S)T' "$NOW")"
+  plan_use "$1"; (( UNTIL <= NOW + DAY_END * 3600 - 10#$h * 3600 - 10#$m * 60 - 10#$s ))
+}
+night_waits() {  # ACCOUNT [stays] → 0 it is day, and no account the job could start on loses the rest of its week today
+  local id
+  daytime && ! lost_tonight "$1" || return 1
+  [[ -z ${2:-} ]] && shares "$1" || return 0
+  for id in $SHARING; do ! lost_tonight "$id" || ! plan_bears "$id" || refused "$id" || return 1; done
 }
 next_job() { survey; [[ -n $NEXT ]] && echo "$NEXT"; }
 
@@ -1273,7 +1299,7 @@ paused() { printf 'two sessions did not begin, nothing new before %s' "$(date -d
 lets() { [[ -n $FIXED ]] && echo "at most $CEILING may work at once (FCC_CLOUD_SESSIONS)" || echo "Claude lets about $CEILING work at once"; }
 places() {  # after focus: one line for people
   local new=$((JOBS - BEGUN + MACHINES - UP))
-  echo "$((BEGUN + UP)) work$( (( ! new )) || echo ", $new are starting")$( (( ! ${#NOBEAT[@]} )) || echo ", ${#NOBEAT[@]} never began"), $(lets), $WAITING wait for a place$( (( ! ${N["$ACCOUNT along"]:-0} )) || echo ", ${N["$ACCOUNT along"]} more on the same machines")$( (( ! ${N["$ACCOUNT held"]:-0} )) || echo ", ${N["$ACCOUNT held"]} with low priority wait until the plan has room again")$( (( NOW >= PAUSE )) || echo " ($(paused))")"
+  echo "$((BEGUN + UP)) work$( (( ! new )) || echo ", $new are starting")$( (( ! ${#NOBEAT[@]} )) || echo ", ${#NOBEAT[@]} never began"), $(lets), $WAITING wait for a place$( (( ! ${N["$ACCOUNT along"]:-0} )) || echo ", ${N["$ACCOUNT along"]} more on the same machines")$( (( ${N["$ACCOUNT held"]:-0} == ${N["$ACCOUNT night"]:-0} )) || echo ", $((N["$ACCOUNT held"] - ${N["$ACCOUNT night"]:-0})) with low priority wait until the plan has room again")$( (( ! ${N["$ACCOUNT night"]:-0} )) || { daytime || true; echo ", ${N["$ACCOUNT night"]} wait for the night, from $DAY_END:00"; })$( (( NOW >= PAUSE )) || echo " ($(paused))")"
 }
 cmd__places() {  # for `status`; nothing when there is nothing in the cloud
   [[ -d $ROOT ]] || return 0
@@ -1605,11 +1631,12 @@ trusts() {  # ACCOUNT REPO → 0 PROFILES holds a profile of it whose owner trus
 # Would place_for send this one there, if there were a place? One that rides along needs none.
 comes() {  # INDEX in the line, ACCOUNT: not its own, and fit to take jobs of others → 0
   local own=${LINE_ACCOUNT[$1]} due
-  [[ $own != "$2" && -n ${LINE_REPO[$1]} ]] && trusts "$2" "${LINE_REPO[$1]}" || return 1
+  [[ $own != "$2" && -n ${LINE_REPO[$1]} ]] && trusts "$2" "${LINE_REPO[$1]}" && ! tests_only "$2" || return 1
   if [[ -n ${LINE_LOW[$1]} ]]; then
     plan_pace "$2"; (( ! FAST )) || return 1
     plan_pace "$own"; (( ! FAST )) || return 0
   fi
+  ! tests_only "$own" || return 0   # `use` sends it there, though there is room at home
   urgent "$2"; due=$REPLY; urgent "$own"; (( due <= REPLY )) || return 0
   rooms "$own"; (( REPLY <= 0 ))
 }
@@ -1631,7 +1658,7 @@ crew() (  # ID, just taken: notes in its record and in theirs which jobs go alon
   if shares "$account"; then
     [[ -n $moved ]] || PROFILES=$(profiles "$repo")
     for id in $SHARING; do
-      [[ $id != "$account" ]] && plan_bears "$id" && ! refused "$id" && trusts "$id" "$repo" || continue
+      [[ $id != "$account" ]] && ! tests_only "$id" && plan_bears "$id" && ! refused "$id" && trusts "$id" "$repo" || continue
       # The week that ends here is used first: a place where there is more time takes none of them. Nor one that may not have what can wait.
       if [[ -n $moved ]]; then
         urgent "$id"; (( REPLY >= due )) || continue
@@ -1666,7 +1693,7 @@ crew() (  # ID, just taken: notes in its record and in theirs which jobs go alon
     bytes=$((bytes + more))
     printf '%screw=%s\nhere=\nstarted=%s\n' "$lines" "$1" "$(date +%s)" >> "$ROOT/$id/job" && rm -f "$ROOT/$id/queued" || continue
     mates+="${mates:+ }$id" size=$((size - 1)) room=$((room - load))
-  done < <(for i in "${!LINE[@]}"; do [[ ( ${LINE_ACCOUNT[i]} != "$account" && -z ${coming[i]:-} ) || ( -n ${LINE_LOW[i]} && $haste == 1 ) ]] || echo "${LINE_RANK[i]} ${LINE_SINCE[i]} ${LINE[i]} ${LINE_ACCOUNT[i]}"; done | sort -k1,1n -k2,2n)
+  done < <(for i in "${!LINE[@]}"; do [[ ( ${LINE_ACCOUNT[i]} != "$account" && -z ${coming[i]:-} ) || ( ${LINE_LOW[i]} == 1 && $haste == 1 ) ]] || { [[ ${LINE_LOW[i]} == night ]] && night_waits "$account" stays; } || echo "${LINE_RANK[i]} ${LINE_SINCE[i]} ${LINE[i]} ${LINE_ACCOUNT[i]}"; done | sort -k1,1n -k2,2n)
   [[ -z $mates ]] || printf 'crew=%s\nmates=%s\n' "$1" "$mates" >> "$ROOT/$1/job"
 ) 9>> "$ROOT/.lock"
 mates() { [[ $(get "$1" crew) != "$1" ]] || get "$1" mates; }  # ID → the others on its machine, for the first of them
@@ -2082,6 +2109,7 @@ idle_machine() (  # ID of the job → the machine, closed in the records; 1 none
   account_of_job "$1"; account=$REPLY
   ! held_by_use "$account" "$1" || exit 1   # it waits for another account, a place here is no help
   [[ $(get "$1" priority) != low ]] || { plan_pace "$account"; (( ! FAST )) || exit 1; }   # it waits for the plan, not for a place
+  [[ $(get "$1" priority) != night ]] || ! night_waits "$account" stays || exit 1   # it waits for the night there
   now=$(date +%s) busy=" "; focus "$account"; limit=$(job_limit "$account")
   kept=$((CEILING / 4)); (( kept <= 3 )) || kept=3
   (( NOW >= PAUSE && JOBS < ${limit%% *} && MACHINES > kept && JOBS + kept < CEILING )) || exit 1   # the last ones are kept for tests anyway
@@ -2154,6 +2182,7 @@ may_move() {  # ID, which stands in the line
   [[ $(get "$1" may) == 1 ]] && ! cleaning "$1" && ! works_here "$1" || return 1   # `may`: it was allowed when the job was given
   [[ -e $dir/queued && ! -s $dir/state && -f $dir/task && -z $(get "$1" kind)$(get "$1" stay)$(get "$1" after)$(get "$1" helper)$(get "$1" fixed)$(get "$1" local) ]] || return 1
   [[ $(get "$1" model) =~ ^(sonnet|haiku)$ && $(get "$1" lean) == 1 ]] || return 1
+  [[ $(get "$1" priority) != night ]] || { NOW=$(date +%s); ! daytime; } || return 1   # by day this computer is the owner's
   grep -qE '(^|[[:space:]])SITES:|^[[:space:]]*PLACE:[[:space:]]*cloud[[:space:]]*$' "$dir/task"; at=$?
   (( at == 1 )) && ! partial "$1" || return 1   # 2: it cannot be read
   at=$(get "$1" unstarted); (( ${at:-0} == 0 )) || return 0
@@ -2171,8 +2200,9 @@ move_here() {  # → 0 one was sent to work here
   none_begins || return 1
   for d in "$ROOT"/*/; do d=${d%/}; [[ ! -e $d/queued ]] || ! may_move "${d##*/}" || {
     rank=2; [[ $(get "${d##*/}" access) != read ]] || rank=1
-    case $(get "${d##*/}" priority) in high) rank=1 ;; low) rank=3 ;; esac
+    case $(get "${d##*/}" priority) in high) rank=1 ;; low|night) rank=3 ;; esac
     at=$(get "${d##*/}" queued_at); [[ $at =~ ^[1-9][0-9]{0,11}$ ]] || at=$(get "${d##*/}" started); [[ $at =~ ^[1-9][0-9]{0,11}$ ]] || at=0
+    [[ $(get "${d##*/}" priority) != night || ! -e $d/held ]] || at=$(stat -c %Y "$d/held" 2> /dev/null) || at=0   # the day it waited does not count
     (( $(date +%s) - at < 7200 )) || rank=0
     (( rank > best || ( rank == best && at >= oldest ) )) || best=$rank oldest=$at id=${d##*/}; }; done   # as in the line: two hours, reviews and urgent ones, the oldest
   [[ -n $id ]] && "$WORKER" _room_gpt "$(get "$id" store)" > /dev/null 2>&1 < /dev/null || return 1
@@ -2487,8 +2517,8 @@ cmd_swarm() {
   [[ -f $task && $access =~ ^(read|write)$ ]] || die "bad row in $2"
   # Its place in the line: the option of the row, else a line of the task.
   priority=$(sed -nE 's/.*,priority=([^,]*).*/\1/p' <<< "$opts")
-  [[ $opts == *,priority=* ]] || priority=$(sed -nE 's/^PRIORITY:[[:space:]]*(high|normal|low)[[:space:]]*$/\1/p' "$task" | head -n 1)
-  [[ $opts != *,priority=* || $priority =~ ^(high|normal|low)$ ]] || die "bad priority in $2: high, normal or low"
+  [[ $opts == *,priority=* ]] || priority=$(sed -nE 's/^PRIORITY:[[:space:]]*(high|normal|low|night)[[:space:]]*$/\1/p' "$task" | head -n 1)
+  [[ $opts != *,priority=* || $priority =~ ^(high|normal|low|night)$ ]] || die "bad priority in $2: high, normal, low or night"
   after=$(sed -nE 's/.*,after=([^,]+).*/\1/p' <<< "$opts"); after=${after//+/ }
   for p in $after; do
     known "$p"; [[ $access == write && -z $(get "$p" kind) && $(get "$p" access) == write ]] || die "only a write job can wait, and for write jobs only: $p"
