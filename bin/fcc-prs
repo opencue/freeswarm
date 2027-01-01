@@ -283,12 +283,11 @@ def printed(text, key, verbs):
     """Did git or gh say that this was done? `To ADDRESS` stands over what git pushed there, `From ADDRESS` over what it fetched."""
     repo, _, name = key.partition(":")
     at, branch, number = repo, re.escape(name), name[1:] if name[0] == "#" else r"\d+"
-    for line in text.splitlines() if "git" in verbs else ():
-        head = re.match(r"(To|From) (\S+)", line)
-        if head:
-            at = repo_in(head[2]) if head[1] == "To" else ""
-        elif (re.match(rf"\[{branch} (?:\([^)]*\) )?[0-9a-f]{{7,}}\]", line)
-              or at == repo and re.match(rf" *(?:[*+] )?(?:[0-9a-f]+\.\.\.?[0-9a-f]+|\[new branch\]) +\S+ +-> {branch}(?:\s|$)", line)):
+    for m in re.finditer(rf"(?m)^(?:(To|From) (\S+)|(\[){branch} (?:\([^)\n]*\) )?[0-9a-f]{{7,}}\]"
+                         rf"| *(?:[*+] )?(?:[0-9a-f]+\.\.\.?[0-9a-f]+|\[new branch\]) +\S+ +-> {branch}(?:\s|$))", text) if "git" in verbs else ():
+        if m[1]:
+            at = repo_in(m[2]) if m[1] == "To" else ""
+        elif m[3] or at == repo:   # a commit, a push
             return True
     return "gh" in verbs and bool(re.search(rf"(?i)(?<!already exists:\n)https://github\.com/{re.escape(repo)}/pull/{number}\b", text))
 
