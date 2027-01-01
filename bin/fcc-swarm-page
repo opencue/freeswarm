@@ -287,6 +287,7 @@ def foreign(text):
 
 def named(item):
     """What a picture shows, without before/after and the screen: pictures of one name are one tile."""
+    item = dict(item, title=black_out(item["title"]))   # first: in a name made readable a key is no longer seen as one
     words = [w for w in G.readable(item, True).split() if w.lower() not in (*G.DEVICES, "számítógép", "computer", "·") and not G.SCREEN.fullmatch(w)]
     name = " ".join(words).strip(" _·./-")
     return name[:1].upper() + name[1:] if name else L("Kép", "Picture")
