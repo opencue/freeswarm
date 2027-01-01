@@ -44,7 +44,7 @@
 #   FCC_CLOUD_BEGIN  seconds in which a session has to give its first sign (default 240, 0 = any time). claude.ai lets only so many work at
 #                    once: one above that is there and does nothing. It is told once to begin, then another takes its place;
 #                    FCC_CLOUD_STARTS  sessions that are tried so, each for longer than the one before (default 4)
-#                    FCC_CLOUD_HERE=0  this job waits for the cloud, also when this computer has room (move_here)
+#                    FCC_CLOUD_HERE=0  this job waits for the cloud, also when this computer has room and `here on` was said (move_here)
 #                    FCC_CLOUD_HERE_AFTER  seconds in the line before this computer does a job (default 600)
 #   FCC_CLOUD_RESTART=0  nothing is told or started again, only marked and given up
 #   FCC_CLOUD_REUSE=0  each job gets a new chat (else a small one that writes may take over the chat of one that has just ended)
@@ -385,7 +385,7 @@ given_up() {  # ID → 0, and WHY
     # Whoever starts a worker holds `.more` until it has: as long as that is so, nobody knows.
     local owner=$REPLY rc=0
     ( flock -n 9 || exit 2
-      [[ -z $(local_of "$id") && ! -e $ROOT/$id/here.started ]] && { [[ ! -d $ROOT/$id/tree ]] || git --git-dir="$(get "$id" store)" worktree remove "$ROOT/$id/tree" 2> /dev/null; } &&
+      [[ $(get "$id" here) == "$owner" && -z $(local_of "$id") && ! -e $ROOT/$id/here.started ]] && { [[ ! -d $ROOT/$id/tree ]] || git --git-dir="$(get "$id" store)" worktree remove "$ROOT/$id/tree" 2> /dev/null; } &&
         back_in_line "$id" "$owner" ) 9>> "$ROOT/$id/.more" || rc=$?
     case $rc in 0) wake; return 1 ;; 2) return 1 ;; esac
     [[ $(get "$id" here) == "$owner" ]] || return 1   # somebody else has found it first
@@ -1750,14 +1750,13 @@ start_some() {  # → 0 something was started or refused, 75 there is no place n
 }
 
 # ── A job that waits for the cloud, done on this computer ───────────────────────────────────────
-# On by default by the owner's word (2027-01-01: when this computer has free memory, work goes out here too), under the rules of every
-# other GPT worker on it: `fcc-worker run -m codex:auto`, with the sandbox of that lane. `.here` with `off` in it ends it for all jobs,
-# FCC_CLOUD_HERE=0 for one, PLACE: cloud in the task too.
+# Only on a computer whose owner has said so, once: `fcc-worker cloud-here on`. A job meant for the cloud runs nowhere else without that.
+# Here it is under the rules of every other GPT worker: `fcc-worker run -m codex:auto`, with the sandbox of that lane.
 # When the cloud has no place and this computer has room, a job that has waited ten minutes, or whose session did not begin, is done here
 # by GPT (real Codex). Only one that stands in the line: it has no session, and one that was given up before can push nothing any more
 # (cmd__restart), so a job never runs in both places. Its answer goes to the branch of the job, as a session would push it: `result`,
 # `gather`, `loop` and AFTER: know no difference. It stays in the line when its task needs the other machine or model: cloud:opus,
-# SITES:, a line `PLACE: cloud`, work of a session before it, FCC_CLOUD_HERE=0 at its start. `echo off > ROOT/.here` ends it for all.
+# SITES:, a line `PLACE: cloud`, work of a session before it, FCC_CLOUD_HERE=0 at its start. `cloud-here off` ends it for all.
 WORKER=$(dirname "$(realpath "$0")")/fcc-worker
 works_here() {  # ID
   local pid; pid=$(get "$1" here)
@@ -1781,12 +1780,19 @@ busy_here() {  # ID
 # ID PID: back into the line, for the cloud, when it is still that program which has it. The mark of the line comes first: one that dies
 # in between is found there.
 back_in_line() { ( flock 9; [[ -n $2 && $(get "$1" here) == "$2" ]] || exit 1; [[ -s $ROOT/$1/state ]] || touch "$ROOT/$1/queued" || exit 1; printf 'here=\nlocal=\nstay=1\n' >> "$ROOT/$1/job" ) 9>> "$ROOT/.lock"; }
+here_allowed() { [[ $(cat "$ROOT/.here" 2> /dev/null) == on ]]; }
+cmd_here() {  # [on|off]
+  [[ $# -le 1 && ${1:-on} =~ ^(on|off)$ ]] || die "usage: fcc-cloud here [on|off]"
+  mkdir -p "$ROOT" && { [[ -z ${1:-} ]] || { echo "$1" > "$ROOT/.here.$$" && mv -f "$ROOT/.here.$$" "$ROOT/.here"; }; } || die "it could not be kept in $ROOT/.here" 1
+  if here_allowed; then echo "on: what the cloud has no place for is done on this computer when it has room"; [[ -z ${1:-} ]] || wake
+  else echo "off: what the cloud has no place for waits for it"; fi
+}
 may_move() {  # ID, which stands in the line
   local dir=$ROOT/$1 at
   ! cleaning "$1" && ! works_here "$1" || return 1
   [[ -e $dir/queued && ! -s $dir/state && -f $dir/task && -z $(get "$1" kind)$(get "$1" stay)$(get "$1" after)$(get "$1" helper)$(get "$1" fixed)$(get "$1" local) ]] || return 1
   [[ $(get "$1" model) =~ ^(sonnet|haiku)$ && $(get "$1" lean) == 1 ]] || return 1
-  grep -qE '^[[:space:]]*(SITES:|PLACE:[[:space:]]*cloud[[:space:]]*$)' "$dir/task"; at=$?
+  grep -qE '(^|[[:space:]])SITES:|^[[:space:]]*PLACE:[[:space:]]*cloud[[:space:]]*$' "$dir/task"; at=$?
   (( at == 1 )) && ! partial "$1" || return 1   # 2: it cannot be read
   at=$(get "$1" unstarted); (( ${at:-0} == 0 )) || return 0
   at=$(get "$1" queued_at); [[ $at =~ ^[1-9][0-9]{0,11}$ ]] || at=$(sed -n 's/^started=//p' "$dir/job" | head -n 1)
@@ -1794,7 +1800,7 @@ may_move() {  # ID, which stands in the line
 }
 move_here() {  # → 0 one was sent to work here
   local d id="" rank at best=9 oldest=0
-  [[ $(cat "$ROOT/.here" 2> /dev/null) != off ]] || return 1
+  here_allowed || return 1
   # One that is just starting here does not show in the numbers yet: the next comes after it.
   while IFS= read -r d; do d=${d%/job}; [[ -s $d/state || -n $(get "${d##*/}" local) ]] || ! works_here "${d##*/}" || return 1; done < <(grep -l '^here=.' "$ROOT"/*/job 2> /dev/null)
   for d in "$ROOT"/*/; do d=${d%/}; [[ ! -e $d/queued ]] || ! may_move "${d##*/}" || {
@@ -1811,7 +1817,7 @@ cmd__here() {  # ID
   local id=$1 dir=$ROOT/$1 tree=$ROOT/$1/tree store url tip new window secs w="" code state=failed n g pid="" at="" kept="" old="" ours=""
   "$WORKER" _room_gpt "$(get "$id" store)" > /dev/null 2>&1 < /dev/null || return 0   # once more: a moment has passed
   (
-    flock 9; [[ $(cat "$ROOT/.here" 2> /dev/null) != off ]] && may_move "$id" || exit 1
+    flock 9; here_allowed && may_move "$id" || exit 1
     rm -f "$dir/here.started" || exit 1
     # In this order: one that dies in between leaves both marks, and a `here` without its program counts for nothing.
     printf 'here_since=%s\nhere=%s\nstarted=%s\n' "$(since $$)" "$$" "$(date +%s)" >> "$dir/job" && rm -f "$dir/queued"
@@ -3122,7 +3128,7 @@ cmd_clean() {  # ID [COMMIT|none]
 }
 
 case ${1:-} in
-  swarm|test|max|crew|result|blocked|fetch|fix|msg|stop|clean|usage|accounts|_places|_pump|_state|_own|_source|_drop_start|_restart|_here) c=$1; shift; "cmd_$c" "$@" ;;
+  swarm|test|max|crew|result|blocked|fetch|fix|msg|stop|clean|usage|accounts|_places|_pump|_state|_own|_source|_drop_start|_restart|here|_here) c=$1; shift; "cmd_$c" "$@" ;;
   check) cmd_check ;;
   doctor) cmd_doctor ;;
   status) rc=0; cmd_status || rc=$?; cmd__places >&2; exit "$rc" ;;   # stdout is read by programs, a line for each job

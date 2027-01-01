@@ -13,7 +13,7 @@ export GIT_CONFIG_GLOBAL="$tmp/gitconfig" FCC_CLAUDE_BIN="$tmp/claude" FCC_CLOUD
 export FCC_CLOUD_HERE_AFTER=0 FCC_CLOUD_HERE_GAP=0 FCC_CLOUD_HERE_POLL=.2
 unset CLAUDE_CONFIG_DIR TMUX TMUX_PANE FCC_CLOUD_MODEL FCC_CLOUD_MAX FCC_CLOUD_LEAN FCC_CLOUD_STEPS FCC_CLOUD_ROUNDS CODEX_THREAD_ID
 printf '[user]\n name = t\n email = t@t\n[init]\n defaultBranch = main\n' > "$tmp/gitconfig"
-cloud=$tmp/jobs/.cloud; mkdir -p "$cloud"; echo 1 > "$cloud/.max"
+cloud=$tmp/jobs/.cloud; mkdir -p "$cloud"; echo 1 > "$cloud/.max"; echo on > "$cloud/.here"
 fail() { echo "FAIL: $*"; cat "$cloud"/*/here.log 2> /dev/null || true; exit 1; }
 soon() { for _ in $(seq 200); do ! eval "$1" || return 0; sleep .1; done; return 1; }
 cat > "$tmp/claude" <<'STUB'
@@ -57,6 +57,12 @@ runs() { grep -c . "$tmp/runs" || true; }
 # The one place of the cloud is taken by the first.
 first=$(start first read); [[ -n $(last "$first" session) ]] || fail "the first has no session"
 
+# 0. Nobody has allowed it on this computer: also with room it stays in the line.
+rm "$cloud/.here"; touch "$tmp/room"; a=$(start zero write); sleep 3
+[[ -e $cloud/$a/queued && $(runs) == 0 && $(bash "$src/fcc-cloud" here) == off:* ]] || fail "it runs here without being allowed to"
+rm "$tmp/room"; bash "$src/fcc-cloud" stop "$a" > /dev/null; [[ $(bash "$src/fcc-cloud" here on) == on:* ]] || fail "here on"
+echo "ok: only when the owner has said so"
+
 # 1. No room here: it stays in the line.
 a=$(start alpha write); sleep 3
 [[ -e $cloud/$a/queued && $(runs) == 0 ]] || fail "it left the line without room here"
@@ -95,7 +101,7 @@ sleep 3; [[ $(runs) == "$n" && -e $cloud/$d/queued && -e $cloud/$e/queued && -e 
 echo off > "$cloud/.here"
 printf 'nu | write,model=opus,time=900 | @task.md\n' > "$tmp/row"; echo "MODEL: opus, because it is a test" > "$tmp/task.md"; o=$(bash "$src/fcc-cloud" swarm -f "$tmp/row" 2> /dev/null)
 here() { FCC_CLOUD_HERE_AFTER=$2 bash "$src/fcc-cloud" _here "$1"; }
-calm() { pkill -f "$src/fcc-cloud _pump" || true; sleep 2; rm -f "$cloud/.here"; }   # only the calls below; the next start brings the loop back
+calm() { pkill -f "$src/fcc-cloud _pump" || true; sleep 2; echo on > "$cloud/.here"; }   # only the calls below; the next start brings the loop back
 calm; here "$o" 0; [[ $(runs) == "$n" && -e $cloud/$o/queued ]] || fail "opus was done here"
 echo off > "$cloud/.here"; m=$(start mu read); here "$m" 0; [[ $(runs) == "$n" ]] || fail "the switch does not hold for a start that is under way"
 calm; here "$m" 600; [[ $(runs) == "$n" && -e $cloud/$m/queued ]] || fail "before its ten minutes"
@@ -108,7 +114,7 @@ g=$(start eta read); sleep 3; [[ $(runs) == "$n" && -e $cloud/$g/queued ]] || fa
 echo "ok: what needs the cloud waits for it, and the switch holds for all"
 
 # 6. A start that is refused here goes back into the line and is not tried again. Its program gone: lost, not for ever at work.
-touch "$tmp/refuse"; rm "$cloud/.here"; soon '[[ $(last "$g" stay) == 1 && -e $cloud/$g/queued ]]' || fail "back into the line"
+touch "$tmp/refuse"; echo on > "$cloud/.here"; soon '[[ $(last "$g" stay) == 1 && -e $cloud/$g/queued ]]' || fail "back into the line"
 sleep 2; [[ $(runs) == $((n + 1)) && -z $(last "$g" here) ]] || fail "tried again"
 rm "$tmp/refuse"; h=$(start theta write); soon '[[ -n $(last "$h" local) ]]' || fail "theta"
 kill -9 "$(last "$h" here)"; soon 'bash "$src/fcc-cloud" status > /dev/null 2>&1; [[ $(state "$h") == lost ]]' || fail "not lost: $(state "$h")"
@@ -128,14 +134,14 @@ echo made > "$tmp/file"
 touch "$tmp/mute"; r=$(start rho write); soon '[[ $(state "$r") == done && -z $(last "$r" here) ]]' || fail "a start that did not tell its name: $(state "$r")"; rm "$tmp/mute"
 cp "$tmp/answer" "$tmp/good"; echo '{"resu' > "$tmp/answer"; r=$(start omicron read); soon '[[ $(state "$r") == failed && -z $(last "$r" here) ]]' || fail "half an answer counts as done: $(state "$r")"
 mv "$tmp/good" "$tmp/answer"; echo 75 > "$tmp/code"; r=$(start pi write); soon '[[ $(last "$r" stay) == 1 && -e $cloud/$r/queued && -z $(last "$r" here) ]]' || fail "no memory after all: $(state "$r")"
-echo 0 > "$tmp/code"; [[ $(state "$r") == open && ! -d $cloud/$r/tree ]] || fail "pi: $(state "$r")"; bash "$src/fcc-cloud" stop "$r" > /dev/null
+echo 0 > "$tmp/code"; soon '[[ ! -d $cloud/$r/tree ]]'; [[ $(state "$r") == open && ! -d $cloud/$r/tree ]] || fail "pi: $(state "$r")"; bash "$src/fcc-cloud" stop "$r" > /dev/null
 rm "$tmp/go"; r=$(start pi2 write); soon '[[ -n $(last "$r" local) ]]' || fail "pi2"
 echo early > "$cloud/$r/tree/early"; echo 75 > "$tmp/code"; touch "$tmp/go"; soon '[[ -s $cloud/$r/state && -z $(last "$r" here) ]]' || fail "pi2 does not end"
 [[ ! -e $cloud/$r/queued ]] && git -C "$hub" show "fcc-cloud/$r:early" > /dev/null || fail "work that was begun was thrown away and is done again"; echo 0 > "$tmp/code"
 f=$(start phi read); soon '[[ -s $cloud/$f/state ]]' || fail phi; d=$cloud/0101-000000-psi-0000; mkdir "$d"; { grep -v '^here\|^local\|^session\|^started' "$cloud/$f/job"; echo "started=$(date +%s)"; } > "$d/job"
 ! bash "$src/fcc-cloud" clean "${d##*/}" 2> /dev/null && [[ -d $d ]] || fail "one the cloud is just beginning was cleaned away"; rm -rf "$d"
 echo off > "$cloud/.here"; r=$(start omega read); rm "$cloud/$r/queued"; printf 'here=999999999\nhere_since=1\n' >> "$cloud/$r/job"; bash "$src/fcc-cloud" status > /dev/null 2>&1 || true
-[[ -e $cloud/$r/queued && $(last "$r" stay) == 1 && $(state "$r") == open ]] || fail "gone before it started anything, and lost: $(state "$r")"; bash "$src/fcc-cloud" stop "$r" > /dev/null; rm "$cloud/.here"
+[[ -e $cloud/$r/queued && $(last "$r" stay) == 1 && $(state "$r") == open ]] || fail "gone before it started anything, and lost: $(state "$r")"; bash "$src/fcc-cloud" stop "$r" > /dev/null; echo on > "$cloud/.here"
 touch "$tmp/late"; r=$(start rho2 write); soon '[[ $(state "$r") == done && -z $(last "$r" here) ]]' || fail "a start that was noted late: $(state "$r")"; rm "$tmp/late"
 touch "$tmp/lost"; r=$(start rho3 write); soon '[[ $(state "$r") == lost ]]' || fail "a start nobody knows of: $(state "$r")"; rm "$tmp/lost"
 [[ -d $cloud/$r/tree && ! -e $cloud/$r/queued ]] || fail "a start nobody knows of is done twice"
