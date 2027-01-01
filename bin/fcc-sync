@@ -1,5 +1,231 @@
 #!/usr/bin/env python3
-"""fcc-worker sync: one git fetch for all windows."""
-import sys
+"""fcc-worker sync [-d DIR] [--max-age SECONDS] [REF...]: one git fetch of origin for all windows.
 
-sys.exit("fcc-worker sync: not built yet")
+One fetch at a time per common git dir. Who comes while it runs waits and takes its result; who comes within
+--max-age (default 60) after a good one returns at once. Without REF only the default branch. A REF is a branch,
+a full ref or a full commit id. --max-age 0: only a fetch that started after this call counts.
+"""
+import fcntl
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+LOCK, STATE = "fcc-sync.lock", "fcc-sync.json"   # in the common git dir: every worktree of the repository sees them
+LIMIT = 600   # seconds for one network call; a hung one must not hold every window
+HEAD = "@default"   # the default branch, when this clone does not know its name
+
+
+def t(hu, en):
+    v = os.environ.get("FCC_LANG", "")
+    for d in (os.environ.get("CLAUDE_CONFIG_DIR", ""), os.path.expanduser("~/.claude")):
+        if v:
+            break
+        try:
+            with open(os.path.join(d, "settings.json")) as f:
+                v = str(json.load(f).get("language", "")) if d else ""
+        except (OSError, ValueError, AttributeError):
+            pass
+    return hu if v.lower().startswith(("hu", "magyar")) else en
+
+
+def die(msg, rc=2):
+    print("fcc-worker sync: " + msg, file=sys.stderr)
+    sys.exit(rc)
+
+
+def arguments(argv):
+    where, age, refs = None, 60.0, []
+    args = iter(argv)
+    for a in args:
+        if a in ("-h", "--help"):
+            print(t("""fcc-worker sync [-d MAPPA] [--max-age MÁSODPERC] [REF...]: az origin egyszer van lekérve az összes ablaknak.
+
+Közös git mappánként egyszerre egy fetch fut. Aki közben jön, megvárja és annak az eredményét kapja; aki egy sikeres
+után --max-age (alapból 60) másodpercen belül jön, rögtön visszakapja a vezérlést. REF nélkül csak a fő ág. A REF ág,
+teljes ref vagy teljes commit-azonosító. --max-age 0: csak a hívás után indult fetch számít.""", __doc__.strip()))
+            sys.exit(0)
+        if a in ("-d", "--max-age") or a.startswith("--max-age="):
+            name, eq, value = a.partition("=")
+            if not eq:
+                value = next(args, "")
+            if name == "-d":
+                if not value:
+                    die(t("a -d után mappa kell", "-d needs a folder"))
+                where = value
+            elif re.fullmatch(r"\d+(\.\d+)?", value):
+                age = float(value)
+            else:
+                die(t("a --max-age másodpercet vár", "--max-age needs a number of seconds"))
+        elif a.startswith("-") or re.search(r"[\s:*?^~\[\\+]", a) or not a:
+            # a ':' would let the caller overwrite a local branch
+            die(t("nem ág, ref vagy commit: ", "not a branch, ref or commit: ") + repr(a))
+        else:
+            refs.append(a)
+    return where, age, refs
+
+
+def git(*args):
+    try:
+        p = subprocess.run(["git", *args], stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace")
+    except OSError as e:
+        die(str(e), 127)
+    return p.returncode, p.stdout.rstrip("\n")
+
+
+def network(where, *args):
+    """git against origin: (exit code, stdout, stderr without credentials)."""
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+    # Files, not pipes: a helper that outlives a killed git would keep a pipe open.
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        try:
+            rc = subprocess.run(["git", "-C", where, "-c", "gc.auto=0", "-c", "maintenance.auto=false", *args],
+                                stdin=subprocess.DEVNULL, stdout=out, stderr=err, env=env, timeout=LIMIT).returncode
+        except subprocess.TimeoutExpired:
+            rc = 124
+            err.write(t("a git nem végzett időben", "git did not finish in time").encode())
+        out.seek(0)
+        err.seek(0)
+        said = re.sub(r"(://)[^/@\s]+@", r"\1***@", err.read().decode(errors="replace"))
+        return rc if rc >= 0 else 128 - rc, out.read().decode(errors="replace"), said.strip()[-2000:]
+
+
+def source(ref):
+    """The name on origin: a branch becomes refs/heads/NAME; a full ref or a commit id stays."""
+    ref = re.sub(r"^(refs/remotes/)?origin/", "", ref)
+    if ref.startswith("refs/") or re.fullmatch(r"[0-9a-f]{40}([0-9a-f]{24})?", ref):
+        return ref
+    return "refs/heads/" + ref
+
+
+def refspec(src):
+    """Where it lands. Never in a local branch."""
+    if src.startswith("refs/heads/"):
+        return "+%s:refs/remotes/origin/%s" % (src, src[11:])
+    if src.startswith("refs/tags/"):
+        return "+%s:%s" % (src, src)
+    if src.startswith("refs/"):
+        return "+%s:refs/fcc-sync/%s" % (src, src[5:])
+    return src
+
+
+def fetch(where, want):
+    """Returns (rc, error text, names that are fresh now)."""
+    srcs, done = [s for s in want if s != HEAD], list(want)
+    if HEAD in want:
+        rc, out, err = network(where, "ls-remote", "--symref", "origin", "HEAD")
+        found = re.search(r"^ref: (refs/heads/\S+)\tHEAD$", out, re.M)
+        if rc or not found:
+            return rc or 128, err or t("az origin nem mondja meg a fő ágat", "origin does not name its default branch"), []
+        srcs.append(found[1])
+        done.append(found[1])
+    rc, _, err = network(where, "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no",
+                         "origin", *[refspec(s) for s in dict.fromkeys(srcs)])
+    return rc, err, done
+
+
+def boot_id():
+    try:
+        with open("/proc/sys/kernel/random/boot_id") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def load(path, boot):
+    try:
+        with open(path) as f:
+            state = json.load(f)
+        if state["boot"] == boot:   # the clock below starts again with the machine
+            return state
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return {"boot": boot, "good": {}, "bad": None}
+
+
+def save(path, state):
+    tmp = "%s.%d" % (path, os.getpid())
+    with open(tmp, "w") as f:
+        json.dump(state, f)
+    os.replace(tmp, path)
+
+
+def failed(rc, err):
+    if err:
+        print(err, file=sys.stderr)
+    print("fcc-worker sync: " + t("a fetch nem sikerült", "the fetch failed") + " (%d)" % rc, file=sys.stderr)
+    return rc
+
+
+def cached(state, want, age, arrived):
+    """The exit code an earlier fetch already answers with, else None."""
+    now = time.monotonic()
+
+    def good(name):
+        start, end = state["good"].get(name, (None, None))
+        if start is None:
+            return False
+        if age == 0:
+            return start >= arrived
+        return end >= arrived or now - end <= age   # it ran while we waited, or it is fresh
+
+    if all(map(good, want)):
+        return 0
+    bad = state["bad"]   # a failure is only for those who waited for that very fetch
+    if bad and bad["want"] == sorted(want) and bad["end"] >= arrived and (age or bad["start"] >= arrived):
+        return failed(bad["rc"], bad["err"])
+    return None
+
+
+def main(argv):
+    arrived = time.monotonic()
+    where, age, refs = arguments(argv)
+    if where is None:
+        where = "."
+    else:   # -d wins over what a hook or a caller left in the environment
+        for name in ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE"):
+            os.environ.pop(name, None)
+    rc, common = git("-C", where, "rev-parse", "--git-common-dir")
+    if rc:
+        die(t("ez nem git tároló: ", "not a git repository: ") + os.path.abspath(where))
+    common = os.path.realpath(os.path.join(where, common))
+    if git("-C", where, "config", "--get", "remote.origin.url")[0]:
+        die(t("nincs 'origin' nevű távoli tároló", "there is no remote called 'origin'"))
+    rc, default = git("-C", where, "symbolic-ref", "-q", "refs/remotes/origin/HEAD")
+    default = "refs/heads/" + default[len("refs/remotes/origin/"):] if not rc else HEAD
+    want = list(dict.fromkeys(default if r == "HEAD" else source(r) for r in refs)) or [default]
+    try:
+        with open(os.path.join(common, LOCK), "a") as lock:
+            boot = boot_id()
+            path = os.path.join(common, STATE)
+            rc = cached(load(path, boot), want, age, arrived)   # fresh enough: no wait for another one's fetch
+            if rc is not None:
+                return rc
+            fcntl.flock(lock, fcntl.LOCK_EX)   # the kernel frees it when the process ends, however it ends
+            state = load(path, boot)
+            rc = cached(state, want, age, arrived)
+            if rc is not None:
+                return rc
+            start = time.monotonic()
+            rc, err, done = fetch(where, want)
+            end = time.monotonic()
+            if rc:
+                state["bad"] = {"want": sorted(want), "start": start, "end": end, "rc": rc, "err": err}
+                failed(rc, err)
+            else:
+                state["good"] = {k: v for k, v in state["good"].items() if end - v[1] <= max(age, 86400)}
+                state["good"].update({name: [start, end] for name in done})
+            save(path, state)
+            return rc
+    except OSError as e:
+        die(t("nem írható a git mappa: ", "the git dir cannot be written: ") + str(e), 1)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except KeyboardInterrupt:
+        sys.exit(130)
