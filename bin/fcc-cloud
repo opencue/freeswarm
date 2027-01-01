@@ -1026,10 +1026,10 @@ refused() {  # ACCOUNT → 0, AGE in minutes, WHY
   [[ $at =~ ^[1-9][0-9]{0,11}$ ]] && (( at <= NOW && NOW - at < 3600 )) || return 1
   AGE=$(( (NOW - at) / 60 ))
 }
-note_refusal() {  # ID, of which claude itself said no: the last line of its start, without an address, token or anything a terminal would act on
+note_refusal() {  # ID, of which claude itself said no: its error, else the last line of its start, without an address, token or anything a terminal would act on
   [[ -e $ROOT/$1/refused ]] || return 0
-  printf '%s %s\n' "$(date +%s)" "$(tr -d '\r' < "$ROOT/$1/start.log" 2> /dev/null | LC_ALL=C sed -E 's/\x1b\[[0-9;?]*[a-zA-Z]//g; s/[^ -~]//g; s/[^ ]*@[^ ]*/redacted/g; s/(bearer |token[=:] *)[^ ]+/\1redacted/Ig; s/[A-Za-z0-9_+=-]{24,}/redacted/g' |
-    grep -v '^ *$' | tail -n 1 | cut -c1-240)" > "$ROOT/.refused-$(get "$1" account)"
+  printf '%s %s\n' "$(date +%s)" "$(tr -d '\r' < "$ROOT/$1/start.log" 2> /dev/null | LC_ALL=C sed -E 's/\x1b\[[0-9;?<>=]*[a-zA-Z]//g; s/\x1b(\([A-Z0-9]|[0-9=>])//g; s/[^ -~]//g; s/[^ ]*@[^ ]*/redacted/g; s/(bearer |token[=:] *)[^ ]+/\1redacted/Ig; s/[A-Za-z0-9_+=-]{24,}/redacted/g' |
+    awk 'NF { last = $0 } /[Ee]rror:/ { said = $0 } END { print said != "" ? said : last }' | cut -c1-240)" > "$ROOT/.refused-$(get "$1" account)"
 }
 plan_bears() { plan_use "$1"; (( ${HOURS:-0} < 90 && ${WEEK:-0} < 90 )); }  # ACCOUNT
 next_job() { survey; [[ -n $NEXT ]] && echo "$NEXT"; }
