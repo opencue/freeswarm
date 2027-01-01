@@ -189,13 +189,13 @@ seen = []; P.read_line = lambda s, line: seen.append(line)
 P.scan(); assert not seen, seen
 PY
 # Finding 5: of a big new one only the end is read, and what is left of its first line is no record. Nothing stops half way any more.
-fresh; pushed $B feat 50; python3 - "$tmp/.claude/projects/p/$B.jsonl" <<'PY' || fail "the end of a big transcript"
+fresh; pushed $B b2 60; pushed $B feat 50; python3 - "$tmp/.claude/projects/p/$B.jsonl" <<'PY' || fail "the end of a big transcript"
 import os, sys
 from look import P
 size = os.path.getsize(sys.argv[1]); noted = lambda: P.kept("read.json")["files"][sys.argv[1]][1]
 P.TAIL_OF = 20; assert not P.scan() and noted() == size, noted()          # nothing but a part of a line
 os.unlink(P.folder() + "/read.json")
-P.TAIL_OF = size - 5; assert "o/r:feat" in P.scan() and noted() == size, noted()
+P.TAIL_OF = size - 5; assert [*P.scan()] == ["o/r:feat"] and noted() == size, noted()   # the command of the first push is cut off: its output alone counts for nobody
 PY
 fresh; pushed $A feat 340000; touch -d '4 days ago' "$tmp/.claude/projects/p/$A.jsonl"; look; is $A "a transcript of four days ago"
 echo "ok: transcripts"
