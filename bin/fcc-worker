@@ -4551,7 +4551,7 @@ cmd_night() {
       count=$((count + 1)); waits+="  $name  ${tree//[[:cntrl:]]/}  $(t "$(date -d "@$at" "$form") óta" "since $(date -d "@$at" "$form")")"$'\n'
     elif [[ $state =~ ^(done|failed|lost)$ ]]; then
       # When its answer was committed; without one, when its state was written.
-      told=""; [[ $state == lost ]] || told=$(git --git-dir="$(sed -n 's/^store=//p' "$d/job" | tail -n 1)" log -1 --no-show-signature --format='%ct %s' "refs/fcc-cloud/$id" 2> /dev/null)
+      told=""; [[ $state == lost ]] || told=$(git --git-dir="$(sed -n 's/^store=//p' "$d/job" | tail -n 1)" log -1 --no-show-signature --format='%ct %s' "refs/fcc-cloud/$id" 2> /dev/null) || told=""
       if [[ $told == *" FCC-CLOUD $id $state" ]]; then at=${told%% *}; else at=$(stat -c %Y "$d/state" 2> /dev/null) || continue; fi
       (( at >= last )) || continue
       ended[$state]=$((${ended[$state]:-0} + 1)); names[$state]+="${names[$state]:+, }$name"
