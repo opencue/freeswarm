@@ -940,7 +940,7 @@ survey() {
       [[ -z $after || -n $took ]] || continue   # one that waits for others (AFTER:) is passed over
       ! cleaning "$id" || continue
       # What may wait waits for the next week of the plan while this one is used up too fast.
-      if [[ $priority == low ]] && in_haste "$account" "$([[ -n $had || $share == own || -z $store ]] && echo stays)"; then add held; touch "$d/held"; continue; fi
+      if [[ $priority == low ]] && in_haste "$account" "$([[ -n $had || $share == own || -z $store ]] && echo stays)"; then add held; touch -d "@$NOW" "$d/held"; continue; fi
       since=$queued_at; [[ $since =~ ^[1-9][0-9]{0,11}$ ]] || since=$started
       # Its days of waiting for the plan do not put it before the urgent ones.
       if [[ $priority == low && -e $d/held ]]; then since=$(stat -c %Y "$d/held" 2> /dev/null) || since=$NOW; fi
