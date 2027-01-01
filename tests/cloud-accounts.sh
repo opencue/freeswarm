@@ -76,6 +76,61 @@ rides 20 7 "many wait"; rides 7 2 "two too many"; rides 5 0 "a place for each, h
 signed "$two" private-b false; rides 5 5 "the other account does not trust the repository"; signed "$two" private-b
 echo "ok: places of the other account count for those who share a machine"
 
+# The week's plan: a day and a half of it gone is a fifth; what may wait waits when half is used, and goes when the week is new.
+pace() { lib eval "NOW=$now; plan_pace $A; echo \"\$FAST \${OUT:-0}\""; }
+fresh; echo "5 $((now + 3600)) 50 $((now + 475200))" > "$cloud/.plan/$A"; [[ $(pace) == "1 $((now + 129600))" ]] || fail "the pace: $(pace)"
+waits idle "$one" priority=low; x=$id; waits plain "$one"; y=$id
+[[ $(lib next_job) == "$y" ]] || fail "what may wait goes first"; rm "$cloud/$y/queued"
+! lib next_job > "$tmp/out" || fail "what may wait started: $(cat "$tmp/out")"
+places; grep -q '1 with low priority wait until the plan has room' "$tmp/out" || fail "nobody says why it waits: $(cat "$tmp/out")"
+sed -i "s/^started=.*/started=$((now - 50000))/" "$cloud/$x/job"; [[ $(lib refresh "$x") == queued ]] || fail "it was given up while it waited"
+echo "5 $((now + 3600)) 25 $((now + 475200))" > "$cloud/.plan/$A"; [[ $(pace) == "0 "* && $(lib next_job) == "$x" ]] || fail "within the pace: $(pace)"
+echo "5 $((now + 3600)) 50 $((now - 1))" > "$cloud/.plan/$A"; [[ $(pace) == "0 0" && $(lib next_job) == "$x" ]] || fail "a new week: $(pace)"
+echo "5 $((now + 3600)) 9 $((now + 600000))" > "$cloud/.plan/$A"; [[ $(pace) == "0 0" ]] || fail "the first hours: $(pace)"
+# Released after days it goes behind what is urgent, and the loop is still there to start it.
+fresh; echo "5 $((now + 3600)) 50 $((now + 475200))" > "$cloud/.plan/$A"; waits idle "$one" priority=low queued_at=$((now - 99999)); x=$id
+! lib next_job > /dev/null || fail "it started in haste"; [[ $(lib held_jobs) == "$x" ]] || fail "nobody waits for the new week: $(lib held_jobs)"
+echo "5 $((now + 3600)) 20 $((now + 475200))" > "$cloud/.plan/$A"; waits soon "$one" priority=high; [[ $(lib next_job) == "$id" ]] || fail "before what is urgent"
+# Another account that shares and is not in haste takes it; one that is in haste does not.
+rm "$cloud/$id/queued"; share "$A" "$B"; echo "5 $((now + 3600)) 50 $((now + 475200))" > "$cloud/.plan/$A"; echo "5 $((now + 3600)) 5 $((now + 475200))" > "$cloud/.plan/$B"
+goes "$x" "$B" "$two" "the calm account"
+waits stuck "$one" priority=low share=own; ! lib next_job > /dev/null && [[ $(lib held_jobs) == "$id" ]] || fail "one that may not move is not held"
+fresh; share "$A" "$B"; number "$A" 10; works 10 "$one"; echo "5 $((now + 3600)) 20 $((now + 475200))" > "$cloud/.plan/$A"; echo "5 $((now + 3600)) 60 $((now + 475200))" > "$cloud/.plan/$B"
+waits idle "$one" priority=low; stays "$id" "the other account is in haste"; waits plain "$one"; goes "$id" "$B" "$two" "what may not wait"
+echo "ok: the week's plan is shared out"
+
+# A week that is nearly over is used first, for what is left of it is lost: B has 18 % left and a day, A has room too.
+ends() { fresh; share "$A" "$B"; plan "$A" 5 50 3600 475200; plan "$B" 5 "$1" 3600 "$2"; waits soon "${3:-$one}"; }   # WEEK SECONDS [CONFIG]
+ends 82 80000; goes "$id" "$B" "$two" "the week that ends first"
+# A login of the same account that is over stands before it in the list, and is not taken.
+over=$tmp/.claude-accounts/a-over; signed "$over" private-b; echo '{"claudeAiOauth":{"accessToken":"x","refreshToken":"","expiresAt":1000}}' > "$over/.credentials.json"
+ends 82 80000; goes "$id" "$B" "$two" "not with a login that is over"
+echo '{"claudeAiOauth":{"accessToken":"x","refreshToken":"y","expiresAt":1000}}' > "$over/.credentials.json"; ends 82 80000; goes "$id" "$B" "$over" "one that can be renewed"; rm -r "$over"
+ends 92 80000; goes "$id" "$B" "$two" "on the last day a little more"
+ends 95 80000; goes "$id" "$A" "$one" "the last twentieth stays for its windows"
+ends 92 100000; goes "$id" "$A" "$one" "not yet the last day"
+ends 82 300000; goes "$id" "$A" "$one" "its week is long"
+ends 82 80000 "$two"; goes "$id" "$B" "$two" "its own job stays there"
+ends 82 80000; x=$id; number "$B" 10; works 10 "$two"; goes "$x" "$A" "$one" "no room there"
+ends 82 80000; plan "$A" 5 40 3600 70000; goes "$id" "$A" "$one" "its own week has more to lose"
+ends 82 80000; echo share=own >> "$cloud/$id/job"; goes "$id" "$A" "$one" "one that may not move"
+echo "ok: a week that ends soon is used first"
+
+# How long a job takes is known from its like, not from what it was planned with.
+heavy() { lib eval "weight $1; echo \$REPLY"; }
+job a "$one" time=5400; x=$id; job b "$one" time=900; y=$id
+[[ $(heavy "$x") == 2 && $(heavy "$y") == 1 ]] || fail "before anything is known: $(heavy "$x") $(heavy "$y")"
+for n in 1 2 3 4 5 6 7 8 40 50; do echo "long-write $n"; echo "short-write 60"; echo "long-read 99"; done > "$cloud/.times"
+[[ $(heavy "$x") == 1 && $(heavy "$y") == 4 ]] || fail "by their like: $(heavy "$x") $(heavy "$y")"
+# From its first sign to its answer, however late somebody looks; after a handover from its first place on.
+git init -q "$tmp/times"; echo "store=$tmp/times/.git" >> "$cloud/$x/job"
+answered() { git -C "$tmp/times" -c user.name=t -c user.email=t@t update-ref "refs/fcc-cloud/$x" "$(GIT_AUTHOR_DATE="$1 +0000" GIT_COMMITTER_DATE="$1 +0000" git -C "$tmp/times" -c user.name=t -c user.email=t@t commit-tree -m x "$(git -C "$tmp/times" mktree < /dev/null)")"; }
+printf 'is=s beat began=%s\n' "$now" > "$cloud/$x/beat"; answered $((now + 125)); clock 36000; lib took_time "$x"
+[[ $(tail -n 1 "$cloud/.times") == "long-write 2" ]] || fail "it was not kept: $(tail -n 1 "$cloud/.times")"
+printf 'started=%s\nround=2\nstarted=%s\n' "$((now - 36000))" "$((now - 33000))" >> "$cloud/$x/job"; answered $((now - 32940)); lib took_time "$x"
+[[ $(tail -n 1 "$cloud/.times") == "long-write 51" ]] || fail "a job of two sessions: $(tail -n 1 "$cloud/.times")"
+echo "ok: real durations"
+
 # Two accounts learn apart.
 fresh; works 12 "$one"; works 3 "$two"
 places; [[ $(cat "$tmp/out") == "$A one: 12 work, Claude lets about 28 work at once, 0 wait for a place
