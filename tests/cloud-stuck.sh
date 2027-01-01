@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# A cloud job that makes no progress: its session gives signs of life (beats), one without them for 20 minutes is marked, and one that
-# only reads is started again once. Claude is a fake and GitHub a local repository: no network, no model.
+# A cloud job that makes no progress: its session gives signs of life (beats), one without them for 10 minutes is marked and asked, and
+# one that stays silent is started again once. What is given up, and why: cloud-lost.sh. Claude is a fake and GitHub a local repository: no network, no model.
 set -euo pipefail
 src=$(realpath "$(dirname "$0")/../bin")
 tmp=$(mktemp -d)
 cp -r "$src" "$tmp/bin"; src=$tmp/bin   # so that only the loops of this test are found and ended
 trap 'rm -f "$tmp/jobs/.cloud"/*/queued; pkill -f "$src/fcc-cloud _pump" || true; sleep .3; rm -rf -- "$tmp"' EXIT
-export FCC_GALLERY=off; unset FCC_GALLERY_DIR FCC_HOME FCC_LOOP_ID FCC_HUD_ALL FCC_CLOUD_STUCK FCC_CLOUD_RESTART FCC_CLOUD_HELPER CLAUDE_PROJECT_DIR
+export FCC_GALLERY=off; unset FCC_GALLERY_DIR FCC_HOME FCC_LOOP_ID FCC_HUD_ALL FCC_CLOUD_STUCK FCC_CLOUD_BEGIN FCC_CLOUD_STARTS FCC_CLOUD_END FCC_CLOUD_RESTART FCC_CLOUD_HELPER CLAUDE_PROJECT_DIR
 export PATH="$tmp:$(getconf PATH)" HOME=$tmp FCC_WORKER_DIR="$tmp/jobs" FCC_BIN_DIR="$src" FCC_SESSION_ID=test FCC_SERVER_POLL=0 FCC_LANG=en
 export GIT_CONFIG_GLOBAL="$tmp/gitconfig" FCC_CLAUDE_BIN="$tmp/claude" FCC_CLOUD_ANY_REMOTE=1 FCC_CLOUD_PUMP=1 FAKE=$tmp
 unset CLAUDE_CONFIG_DIR TMUX TMUX_PANE FCC_CLOUD_MODEL FCC_CLOUD_MAX FCC_CLOUD_LEAN FCC_CLOUD_STEPS FCC_CLOUD_ROUNDS CODEX_THREAD_ID
@@ -43,7 +43,7 @@ stuck() { sed -n 's/^stuck=//p' "$cloud/$1/beat"; }
 w=$(start writer write); session vm "$w"
 git -C "$tmp/vm" show HEAD:.claude/settings.json | python3 -I -c 'import json, sys; h = json.load(sys.stdin)["hooks"]; assert h["PostToolUseFailure"][0]["hooks"][0]["command"].endswith(" failed")'
 echo mine > "$tmp/vm/staged"; git -C "$tmp/vm" add staged; before=$(git -C "$tmp/vm" status --porcelain; git -C "$tmp/vm" rev-parse HEAD)
-look; quiet_for "$w" 5000; look; [[ $(stuck "$w") == 0 ]] || fail "marked without a beat: $(cat "$cloud/$w/beat")"
+look; quiet_for "$w" 200; look; [[ $(stuck "$w") == 0 ]] || fail "marked before its first beat is due: $(cat "$cloud/$w/beat")"
 [[ -z $(call vm) ]] || fail "the hook says something"
 soon '[[ -n $(on_hub "$w-beat") ]]' || fail "no beat"
 one=$(on_hub "$w-beat")
@@ -63,34 +63,35 @@ t=$(date +%s%N); GIT_SSH="$tmp/ssh" call slow; (( ($(date +%s%N) - t) / 1000000 
 echo "ok: a refused or slow push does not reach the session"
 
 # The mark, by the clock of this computer.
-look; quiet_for "$w" 1100; look; [[ $(stuck "$w") == 0 ]] || fail "marked too early"
+look; quiet_for "$w" 500; look; [[ $(stuck "$w") == 0 ]] || fail "marked too early"
 mv "$hub" "$hub.away"; quiet_for "$w" 4000; look || true; mv "$hub.away" "$hub"
 grep -qx looked=0 "$cloud/$w/beat" || fail "the time until the next answer would count"
 look; [[ $(stuck "$w") == 0 ]] || fail "the time without GitHub counts: $(cat "$cloud/$w/beat")"
-quiet_for "$w" 290; look; (( $(stuck "$w") >= 1380 )) || fail "no mark: $(cat "$cloud/$w/beat")"
-status; grep -q "$w .*running .*⚠ no progress for 23 min" "$tmp/seen" || fail "status: $(cat "$tmp/seen")"
-FCC_LANG=hu "$src/fcc-worker" status > "$tmp/seen"; grep -q '⚠ 23 perce nem halad' "$tmp/seen" || fail "status in Hungarian: $(cat "$tmp/seen")"
+quiet_for "$w" 290; look; (( $(stuck "$w") >= 780 )) || fail "no mark: $(cat "$cloud/$w/beat")"
+status; grep -q "$w .*running .*⚠ no progress for 13 min" "$tmp/seen" || fail "status: $(cat "$tmp/seen")"
+FCC_LANG=hu "$src/fcc-worker" status > "$tmp/seen"; grep -q '⚠ 13 perce nem halad' "$tmp/seen" || fail "status in Hungarian: $(cat "$tmp/seen")"
 hud() { echo '{"session_id":"test"}' | NO_COLOR=1 COLUMNS=160 LC_ALL=C.UTF-8 XDG_STATE_HOME="$tmp/state" "$src/claude-fcc-hud"; }
 echo '{"sonnet write": [20, 10, 0.1]}' > "$cloud/.usual"   # so that this job is an unusually long one, too
-[[ $(hud) == *'⚠ no progress for 23 min'* && $(hud) != *'the usual time'* && $(FCC_LANG=hu hud) == *'⚠ 23 perce nem halad'* ]] || fail "HUD: $(hud)"
+[[ $(hud) == *'⚠ no progress for 13 min'* && $(hud) != *'the usual time'* && $(FCC_LANG=hu hud) == *'⚠ 13 perce nem halad'* ]] || fail "HUD: $(hud)"
 FCC_CLOUD_STUCK=0 look; [[ $(stuck "$w") == 0 ]] || fail "FCC_CLOUD_STUCK=0"
 [[ $(hud) == *'the usual time'* && $(hud) != *'no progress'* ]] || fail "the other mark is gone: $(hud)"
 echo '{}' > "$cloud/$w/question"; now=$(date +%s); printf '{"id":"a","at":%s,"text":"q","until":%s}\n' "$now" $((now + 300)) > "$cloud/$w/question"
 look; [[ $(stuck "$w") == 0 ]] || fail "a job that waits for an answer is marked"; rm "$cloud/$w/question"
-quiet_for "$w" 1900; look; (( $(stuck "$w") > 1800 )) || fail "no mark after the question"
-sleep .7; [[ ! -e $cloud/$w/restarted && ! -e $tmp/messages ]] || fail "a job that writes was started again"
+quiet_for "$w" 800; look; (( $(stuck "$w") >= 800 )) || fail "no mark after the question"
+soon '[[ -s $tmp/messages ]]' || fail "a silent job is not asked"; look; sleep .5
+[[ ! -e $cloud/$w/restarted && $(grep -c "no sign of life" "$tmp/messages") == 1 ]] || fail "not asked once: $(cat "$tmp/messages")"
 git -C "$tmp/vm" push -q origin "origin/main:refs/heads/fcc-cloud/$w"; look; [[ $(stuck "$w") == 0 ]] || fail "a commit is no sign of life"
-echo "ok: marked after its time, not without a beat, an answer of GitHub or while it asks; a job that writes goes on"
+echo "ok: marked after its time, not without a beat, an answer of GitHub or while it asks, and asked once"
 
-# One that only reads: once, also when two ask, and the old session cannot answer for the new one.
+# Started again: once, also when two ask, and the old session cannot answer for the new one.
 beaten() { session "$1" "$2"; call "$1"; soon '[[ -n $(on_hub "'"$2"'-beat") ]]' || fail "no beat of $2"; look; }  # VM ID
 briefs() { grep -c "FCC-CLOUD $1 done" "$tmp/briefs"; }
 r=$(start reader read); beaten old "$r"; was=$(last "$r" session)
 git -C "$tmp/old" worktree add -q --detach job origin/main
-quiet_for "$r" 1300; look; sleep .5; [[ $(stuck "$r") != 0 && ! -e $cloud/$r/restarted ]] || fail "started again before 25 minutes"
-bash "$src/fcc-cloud" _restart "$r" & a=$!; bash "$src/fcc-cloud" _restart "$r" & b=$!; quiet_for "$r" 400; look; wait "$a" "$b"
-soon '[[ -n $(last "$r" session) && $(last "$r" session) != "$was" ]]' || fail "not started again: $(cat "$cloud/$r/job" "$cloud/$r/restart.log")"
-[[ $(grep -c -- "--cloud $was " "$tmp/messages") == 1 && $(grep -c '^again=' "$cloud/$r/job") == 1 && $(briefs "$r") == 2 ]] || fail "more than once: $(cat "$tmp/messages")"
+quiet_for "$r" 800; look; soon '[[ -e $cloud/$r/.ask-$was ]]'; sleep .5; [[ $(stuck "$r") != 0 && ! -e $cloud/$r/restarted ]] || fail "started again before 15 minutes"
+quiet_for "$r" 400; look; bash "$src/fcc-cloud" _restart "$r" & a=$!; bash "$src/fcc-cloud" _restart "$r" & b=$!; wait "$a" "$b"
+soon 'now=$(last "$r" session); [[ -n $now && $now != "$was" ]]' || fail "not started again: $(cat "$cloud/$r/job" "$cloud/$r/restart.log")"
+[[ $(grep -c -- "Stop now.*--cloud $was " "$tmp/messages") == 1 && $(grep -c '^again=' "$cloud/$r/job") == 1 && $(briefs "$r") == 2 ]] || fail "more than once: $(cat "$tmp/messages")"
 again=$(last "$r" again); [[ $(on_hub "$r") == "$again" ]] || fail "its start commit is not on GitHub"
 grep -q "git fetch origin $again && git worktree add -B fcc-cloud/$r" "$tmp/briefs" || fail "it does not start from that commit"
 over old; call old; sleep .7; [[ -z $(on_hub "$r-beat") ]] || fail "the old session beats for the new one"
@@ -99,8 +100,8 @@ git -C "$tmp/old/job" commit -q --allow-empty -m "FCC-CLOUD $r done" -m "old ans
 git -C "$tmp/old/job" push -qf origin "HEAD:refs/heads/fcc-cloud/$r"; look
 [[ ! -s $cloud/$r/state ]] || fail "the answer of the old session was taken"
 bash "$src/fcc-cloud" result "$r" > "$tmp/out"; grep -q 'from its first session' "$tmp/out" || fail "result: $(cat "$tmp/out")"
-beaten new "$r"; quiet_for "$r" 5000; look; sleep .7
-(( $(stuck "$r") > 1500 )) && [[ $(briefs "$r") == 2 ]] || fail "a second time: $(cat "$cloud/$r/beat")"
+beaten new "$r"; quiet_for "$r" 1300; look; sleep .7
+(( $(stuck "$r") > 1200 )) && [[ $(briefs "$r") == 2 ]] || fail "a second time: $(cat "$cloud/$r/beat")"
 git -C "$tmp/new" fetch -q "$repo" "$again"; git -C "$tmp/new" worktree add -q --detach job "$again"
 git -C "$tmp/new/job" commit -q --allow-empty -m "FCC-CLOUD $r done" -m "new answer"; git -C "$tmp/new/job" push -qf origin "HEAD:refs/heads/fcc-cloud/$r"
 look; [[ $(cat "$cloud/$r/state") == done ]] || fail "the answer of the new session was not taken"
@@ -109,11 +110,11 @@ soon '[[ -z $(on_hub "$r-beat") ]]' || fail "the beat of a job that is over stay
 echo "ok: a job that reads is started again once, and the old session cannot answer for it"
 
 # Not told to stop, switched off, a review of a loop: only the mark. An answer that comes at the last moment stays.
-: > "$tmp/deaf"; d=$(start deaf read); beaten d "$d"; quiet_for "$d" 1600; look
-soon '[[ -s $cloud/$d/restart.log || -e $cloud/$d/restarted ]]' || fail "nobody tried"; sleep 1; look
+: > "$tmp/deaf"; d=$(start deaf read); beaten d "$d"; quiet_for "$d" 800; look; soon '[[ -e $cloud/$d/.ask-$(last "$d" session) ]]'; sleep .3; quiet_for "$d" 200; look
+soon '[[ -e $cloud/$d/restarted ]]' || fail "nobody tried"; sleep 1; look
 [[ $(briefs "$d") == 1 && -z $(last "$d" again) && $(stuck "$d") != 0 ]] || fail "started again beside a session that was not told"
 rm "$tmp/deaf"; off=$(FCC_CLOUD_RESTART=0 start off read); review=$(FCC_CLOUD_HELPER=1 start review read)
-beaten off "$off"; beaten review "$review"; quiet_for "$off" 1600; quiet_for "$review" 1600; look; sleep 1
+beaten off "$off"; beaten review "$review"; quiet_for "$off" 1200; quiet_for "$review" 1200; look; sleep 1
 [[ $(stuck "$off") != 0 && $(stuck "$review") != 0 && $(briefs "$off") == 1 && $(briefs "$review") == 1 ]] || fail "started again though it is off, or a review"
 l=$(start late read); beaten late "$l"; git -C "$tmp/late" worktree add -q --detach job origin/main; git -C "$tmp/late/job" commit -q --allow-empty -m "FCC-CLOUD $l done" -m "just in time"
 git -C "$tmp/late/job" push -q origin "HEAD:refs/heads/fcc-cloud/$l"; bash "$src/fcc-cloud" _restart "$l"

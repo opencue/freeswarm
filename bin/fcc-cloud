@@ -35,8 +35,13 @@
 #   FCC_CLOUD_MACHINES  test machines open at a time, for one command; for good: `test --machines N`
 #   FCC_CLOUD_PLACE_WAIT  seconds that a test without a place waits for one before it ends with 75 (default 0)
 #   FCC_CLOUD_MACHINES_ALL=1  test machines: one clone may also open the last free one, which is otherwise left to others
-#   FCC_CLOUD_STUCK  seconds without a sign of life after which a running job is marked as stuck (default 1200, 0 = never);
-#                    FCC_CLOUD_RESTART=0  a stuck job that only reads is not started again (else once, five minutes after the mark)
+#   FCC_CLOUD_STUCK  seconds without a sign of life after which a running job is marked as stuck and asked once whether it goes on (default
+#                    600, 0 = never); five minutes later it is started again, once; ten more and it is given up as `lost`
+#   FCC_CLOUD_BEGIN  seconds in which a session has to give its first sign (default 240, 0 = any time). claude.ai lets only so many work at
+#                    once: one above that is there and does nothing. It is told once to begin, then another takes its place;
+#                    FCC_CLOUD_STARTS  sessions that are tried so, each for longer than the one before (default 4)
+#   FCC_CLOUD_RESTART=0  nothing is told or started again, only marked and given up
+#   FCC_CLOUD_END    seconds after which a session is given up though it works (default and least: 7200, and three times its time)
 #   FCC_CLAUDE_BIN   the claude program (default ~/.local/bin/claude, never a wrapper that rebuilds its login)
 set -uo pipefail
 ROOT=${FCC_WORKER_DIR:-${FCC_HOME:-$HOME/.fcc}/workers}/.cloud
@@ -148,6 +153,7 @@ umask 077   # an address of a repository can hold a token
 # One question to GitHub for all open jobs of a round, not one or two for each. It only saves work: a job whose branch is not as
 # this computer knows it is asked about by itself, as before.
 declare -A HEADS=()
+LOOKED_AROUND=""
 look_around() {  # ID...
   local id url out sha ref
   HEADS=()
@@ -156,36 +162,179 @@ look_around() {  # ID...
     HEADS[$url]=asked
     while read -r sha ref; do [[ -z $ref ]] || HEADS["$url ${ref#refs/heads/fcc-cloud/}"]=$sha; done <<< "$out"
   done < <(for id in "$@"; do get "$id" url; done | sort -u)
-  for id in "$@"; do note_life "$id"; done
+  LOOKED_AROUND=1
+  for id in "$@"; do if [[ -s $ROOT/$id/state ]]; then late_answer "$id"; else note_life "$id"; fi; done
 }
-# When did the session of a running job last give a sign: a beat (steps_script) or a commit? Noted in ID/beat by the clock of this
-# computer: `still`, the seconds without one, and `stuck`, the same once they are too many, for the HUD and `status`; else 0. A
-# session that has never beaten is never stuck. Time in which GitHub did not answer is left out, for no beat could arrive then.
+# The signs of life of a running job's session, noted in ID/beat by the clock of this computer: a beat (steps_script) or a commit.
+# `still`: the seconds without one, or without a first one. `began`: when the first came; empty: this session has not started to work.
+# `stuck`: the same as `still` once it is too much, for the HUD and `status`; else 0. Time in which GitHub did not answer is left out,
+# for no beat could arrive then.
+read_life() {  # ID → IS LOOKED STILL BEGAN, as the last look noted them for the session the job has now
+  local line session
+  IS="" LOOKED=0 STILL=0 BEGAN=""
+  while IFS= read -r line; do
+    case $line in is=*) IS=${line#*=} ;; looked=*) LOOKED=${line#*=} ;; still=*) STILL=${line#*=} ;; began=*) BEGAN=${line#*=} ;; esac
+  done 2> /dev/null < "$ROOT/$1/beat"
+  [[ $LOOKED =~ ^[0-9]{1,12}$ && $STILL =~ ^[0-9]{1,12}$ ]] || LOOKED=0 STILL=0
+  look_up "$1" session; session=$REPLY
+  [[ $BEGAN =~ ^[0-9]{1,12}$ && $IS == "$session "* ]] || BEGAN=""
+  [[ $IS == "$session "* ]] || STILL=0
+}
+seconds_or() { [[ ${1:-} =~ ^[0-9]{1,9}$ ]] && REPLY=$((10#$1)) || REPLY=$2; }  # SETTING DEFAULT → REPLY
+hard_end() {  # SECONDS → REPLY: after how long a session of a job with this time is given up though it works, so that no place is held for ever
+  local end; seconds_or "${1:-}" 0; end=$((REPLY * 3)); seconds_or "${FCC_CLOUD_END:-}" 7200   # a record may hold no time
+  (( REPLY >= 7200 )) || REPLY=7200
+  (( REPLY >= end )) || REPLY=$end
+}
+# What is to be done about the silence of a session, and WHY. Builtins only: every look asks it for each running job.
+#   begin  it never started: tell it to, once        ask  it has fallen silent: ask it, once
+#   anew   it never started: another one instead     again  it is taken for dead: started again, once
+#   lost   nothing helped
+next_step() {  # ID → STEP WHY
+  local id=$1 dir=$ROOT/$1 session tries=0 limit now at
+  STEP="" WHY=""
+  read_life "$id"; look_up "$id" session; session=$REPLY
+  printf -v now '%(%s)T' -1
+  if [[ -z $BEGAN ]]; then
+    seconds_or "${FCC_CLOUD_BEGIN:-}" 240; limit=$REPLY
+    (( limit )) || return 0
+    # A start that was cut off left no session at all. An ordinary one may take some minutes.
+    [[ -n $session ]] || limit=$((limit > 600 ? limit : 600))
+    (( STILL >= limit )) || return 0
+    look_up "$id" unstarted; seconds_or "$REPLY" 0; tries=$REPLY
+    look_up "$id" round
+    WHY="did not start"; (( ${REPLY:-1} <= 1 + tries )) || WHY="the next round did not start"
+    [[ -z $session ]] || { WHY+=": too many at once"; STEP=begin; }   # above its limit claude.ai gives a session that does nothing
+    # The place is kept for longer with each try: while claude.ai starts no more, it is not asked for more.
+    (( STILL >= limit + (180 << (tries < 6 ? tries : 6)) )) || return 0
+    seconds_or "${FCC_CLOUD_STARTS:-}" 4
+    if may_begin "$id" && (( tries + 1 < REPLY )); then STEP=anew; elif (( STILL >= limit + 900 )); then STEP=lost; fi
+    return 0
+  fi
+  seconds_or "${FCC_CLOUD_STUCK:-}" 600; limit=$REPLY
+  (( limit && STILL >= limit )) || return 0
+  WHY="silent for $((STILL / 60)) minutes"; [[ ! -e $dir/restarted ]] || WHY+=", it was started again once"
+  STEP=ask
+  # After a sleep of this computer much silence is found at once: it is asked first all the same.
+  (( STILL < limit + 300 )) || ! may_restart "$id" || [[ ! -e $dir/.ask-$session ]] || STEP=again
+  if (( STILL >= limit + 900 )) && ! may_restart "$id"; then
+    # Its restart may be under way.
+    at=$(stat -c %Y "$dir/restarted" 2> /dev/null) || at=0
+    (( now - at < 600 )) || STEP=lost
+  fi
+}
 note_life() {  # ID, after look_around
-  local id=$1 dir=$ROOT/$1 now url session beat head line limit=${FCC_CLOUD_STUCK:-1200} looked=0 still=0 stuck=0 was="" is
+  local id=$1 dir=$ROOT/$1 now url session beat head is stuck=0 began started
   look_up "$id" lean; [[ $REPLY == 1 ]] || return 0
   look_up "$id" kind; [[ -z $REPLY ]] || return 0
   look_up "$id" url; url=$REPLY; look_up "$id" session; session=$REPLY
+  read_life "$id"; began=$BEGAN
   printf -v now '%(%s)T' -1
-  while IFS= read -r line; do
-    case $line in is=*) was=${line#*=} ;; looked=*) looked=${line#*=} ;; still=*) still=${line#*=} ;; esac
-  done 2> /dev/null < "$dir/beat"
-  [[ $looked =~ ^[0-9]{1,12}$ && $still =~ ^[0-9]{1,12}$ ]] || looked=0 still=0
-  [[ $limit =~ ^[0-9]{1,9}$ ]] || limit=1200
-  if [[ -z $url || -z ${HEADS[$url]:-} ]]; then is=$was now=0   # no answer: the time from here to the next one does not count either
+  if [[ -z $url || -z ${HEADS[$url]:-} ]]; then is=$IS LOOKED=0   # no answer: the time from here to the next one does not count either
   else
     beat=${HEADS["$url $id-beat"]:-} head=${HEADS["$url $id"]:-} is="$session $beat $head"
-    if [[ $is != "$was" || -z $session || -z $beat || -e $dir/question ]]; then still=0   # it may wait for its answer in silence
-    elif (( looked && now > looked )); then still=$((still + now - looked)); fi
+    # Its first sign. The branch may hold commits of the sessions before it: only a new one is a sign.
+    if [[ -z $began && -n $session ]] && { [[ -n $beat ]] || [[ $IS == "$session "* && ${IS##* } != "$head" ]]; }; then began=$now; fi
+    if [[ $is != "$IS" || -e $dir/question ]]; then STILL=0   # it may wait for its answer in silence
+    elif (( LOOKED && now > LOOKED )); then STILL=$((STILL + now - LOOKED)); fi
+    # Without a session it may have waited in the line meanwhile.
+    if [[ -z $session ]]; then look_up "$id" started; started=$REPLY; (( STILL <= now - started )) || STILL=$((now - started)); fi
+    LOOKED=$now
   fi
-  (( ! 10#$limit || still < 10#$limit )) || stuck=$still
-  { printf 'is=%s\nlooked=%s\nstill=%s\nstuck=%s\n' "$is" "$now" "$still" "$stuck" > "$dir/.beat.$$" && mv -f "$dir/.beat.$$" "$dir/beat"; } 2> /dev/null || return 0
-  (( now && stuck >= 10#$limit + 300 )) && may_restart "$id" || return 0
+  life() { printf 'is=%s\nlooked=%s\nstill=%s\nbegan=%s\nstuck=%s\n' "$is" "$LOOKED" "$STILL" "$began" "$stuck" > "$dir/.beat.$$" && mv -f "$dir/.beat.$$" "$dir/beat"; }
+  life 2> /dev/null || return 0
+  next_step "$id"
+  if [[ -n $STEP ]]; then stuck=$STILL; life 2> /dev/null || return 0; fi
+  if [[ -n $began || -z $STEP ]]; then
+    [[ ! -e $dir/why ]] || rm -f "$dir/why"   # it works after all, or has just been given a new session
+    look_up "$id" unstarted; [[ -z $began || ${REPLY:-0} == 0 ]] || echo unstarted=0 >> "$dir/job"
+  else
+    because "$id" "$WHY"
+    # Told once for each session: how many may work at a time is learned from it.
+    [[ -z $session ]] || ! ( set -C; : > "$dir/.unstarted-$session" ) 2> /dev/null || not_started "$id" || true
+  fi
+  [[ -z $RESTARTING && $LOOKED != 0 ]] || return 0
+  case $STEP in
+    begin|ask) [[ ! -e $dir/.$STEP-$session ]] && may_begin "$id" || return 0 ;;
+    anew|again) ;;
+    *) return 0 ;;
+  esac
   setsid -f bash "$0" _restart "$id" > /dev/null 2>&1 < /dev/null || true   # its message takes up to a minute
 }
-unchanged() {  # ID → 0: the last look around says that there is nothing new. Whether a job is lost is never told from it.
+RESTARTING=""
+# Why a job is where it is, in one plain line: for `lost`, `failed`, and a session that did not start.
+because() { [[ -e $ROOT/$1/why && $(< "$ROOT/$1/why") == "$2" ]] || printf '%s\n' "$2" > "$ROOT/$1/why"; } 2> /dev/null   # ID TEXT
+reason_of() {  # ID → REPLY. One that did not get as far as a session has its reason in `reason` or start.log: it is kept once
+  local state=""
+  REPLY=""
+  if [[ ! -s $ROOT/$1/why ]]; then
+    read -r state 2> /dev/null < "$ROOT/$1/state"
+    [[ $state == lost || $state == failed ]] || return 0
+    look_up "$1" reason
+    if [[ -z $REPLY && $state == failed ]]; then
+      look_up "$1" session
+      if [[ -n $REPLY ]]; then REPLY="its worker reported it as failed"
+      else REPLY=$(why_not "$1" 2> /dev/null | tail -n 1 | head -c 300); REPLY="never started${REPLY:+: $REPLY}"; fi
+    fi
+    because "$1" "${REPLY:-no reason was kept}"
+  fi
+  read -r REPLY 2> /dev/null < "$ROOT/$1/why" || true
+}
+# Is a job to be given up? Only silence counts as dead, and that only when it was looked at just now; else it may work up to its
+# hard end. A test, and a job that gives no signs, ends a quarter of an hour after its time.
+given_up() {  # ID → 0, and WHY
+  local id=$1 now age
+  WHY="" STEP=""
+  printf -v now '%(%s)T' -1
+  look_up "$id" started; age=$((now - ${REPLY:-0}))
+  look_up "$id" kind
+  if [[ -z $REPLY ]]; then look_up "$id" lean; [[ $REPLY == 1 ]] && REPLY="" || REPLY=old; fi
+  if [[ -n $REPLY ]]; then
+    look_up "$id" time
+    (( age > REPLY + 900 )) || return 1
+    WHY="no answer in its time"; return 0
+  fi
+  next_step "$id"
+  if [[ $STEP == lost ]] && (( now - LOOKED <= 300 )); then return 0; fi
+  [[ -z $BEGAN ]] || age=$((now - BEGAN))   # its time runs from its first sign
+  look_up "$id" time; hard_end "$REPLY"
+  (( age > REPLY )) || return 1
+  [[ -n $WHY ]] || { [[ -n $BEGAN ]] && WHY="over its hard end, was still working" || WHY="never started"; }
+}
+# A job that was given up and ends all the same: its end counts. Only a commit that is new is looked at, and only for some hours.
+lost_lately() {  # → ids. One program for all jobs, however many there are
+  local f state
+  while IFS= read -r f; do
+    read -r state 2> /dev/null < "$f" && [[ $state == lost ]] || continue
+    f=${f%/state}; look_up "${f##*/}" kind; [[ -n $REPLY ]] || echo "${f##*/}"
+  done < <(find "$ROOT" -mindepth 2 -maxdepth 2 -name state -mmin -360 2> /dev/null)
+}
+late_answer() {  # ID, after look_around
+  local id=$1 dir=$ROOT/$1 sha seen=""
+  look_up "$id" url; sha=${HEADS["$REPLY $id"]:-}
+  read -r seen 2> /dev/null < "$dir/late"
+  [[ -n $sha && $sha != "$seen" ]] || return 0
+  take_late "$id" && echo "$sha" > "$dir/late"
+}
+take_late() {  # ID
+  local id=$1 dir=$ROOT/$1 tip state list; list=$(dirname "$ROOT")/.server
+  pull "$id" || return 96
+  end_of "$id" && [[ $state =~ ^(done|failed)$ ]] || return 0
+  (
+    flock 9
+    [[ $(cat "$dir/state" 2> /dev/null) == lost ]] || exit 1   # somebody else was first, or stopped it
+    rm -f "$dir/why"; echo "$state" > "$dir/state"
+  ) 9>> "$dir/.more" || return 0
+  count_usage "$id" "$tip"; to_page "$id"
+  # The record of fcc-worker is over, too, and nobody asks for it again.
+  ( flock 8; [[ -f $list/$id ]] && grep -qx state=lost "$list/$id" || exit 0
+    { sed -E '/^(state|since|ahead|seen)=/d' "$list/$id"; printf 'state=%s\nsince=%s\n' "$state" "$(date +%s)"; } > "$list/.put" && mv -f "$list/.put" "$list/$id"
+  ) 2> /dev/null 8>> "$list/.write"
+  return 0
+}
+unchanged() {  # ID → 0: the last look around says that there is nothing new. Whether a job is given up is never told from it.
   local url sha
-  (( $(date +%s) - $(get "$1" started) <= $(get "$1" time) + 900 )) || return 1
+  ! given_up "$1" || return 1
   url=$(get "$1" url)
   [[ -n $url && -n ${HEADS[$url]:-} && $(get "$1" kind) != test ]] || return 1
   sha=${HEADS["$url $1"]:-}
@@ -415,12 +564,13 @@ with_findings() {  # ID [MARK]: the task, and what the last `fix` brought
 }
 # The brief of a job's next session: its task, the findings of the last `fix` and what the last session handed over, on top of
 # the commits it pushed.
-requeue() {  # ID TIP [fix]
+requeue() {  # ID TIP [fix|anew]
   local dir=$ROOT/$1 note round rounds first mark
   round=$(get "$1" round); round=$((${round:-1} + 1)) mark=$(printf '%04x%04x' "$RANDOM" "$RANDOM")   # the note cannot know where it ends
   rounds=$(get "$1" rounds); rounds=${rounds:-1}
   # A fix may hand over as often as the job could at first.
-  [[ -z ${3:-} ]] || { first=$(sed -n 's/^rounds=//p' "$dir/job" | head -n 1); rounds=$((round - 1 + ${first:-1})); }
+  [[ ${3:-} != fix ]] || { first=$(sed -n 's/^rounds=//p' "$dir/job" | head -n 1); rounds=$((round - 1 + ${first:-1})); }
+  [[ ${3:-} != anew ]] || rounds=$((rounds + 1))   # the session before it did nothing: it was no round
   note=$(git --git-dir="$(get "$1" store)" log -1 --no-show-signature --format=%b "$2" | LC_ALL=C tr -d '\000-\010\013-\037\177' |
     grep -vxE 'USAGE( [a-z_]+=[0-9]+)+' | head -c 20000)
   { with_findings "$1" "$mark"
@@ -428,7 +578,11 @@ requeue() {  # ID TIP [fix]
   } | brief "$1" "$2" "$(get "$1" access)" "$(get "$1" time)" "$(get "$1" lean)" "$((round < rounds))" "$(get "$1" base)" > "$dir/brief.new" && mv -f "$dir/brief.new" "$dir/brief" || return 1
   # No session yet: a stop message must not go to the old one. `started` is fresh, so that nobody takes the job for overdue.
   # `fixed` is the old answer, still the newest commit of the branch: it does not count as the new one.
-  printf 'round=%s\nrounds=%s\nsession=\nqueued_at=%s\nstarted=%s\n%s' "$round" "$rounds" "$(date +%s)" "$(date +%s)" "${3:+fixed=$2$'\n'}" >> "$dir/job"
+  printf 'round=%s\nrounds=%s\nsession=\nqueued_at=%s\nstarted=%s\n%s\n' "$round" "$rounds" "$(date +%s)" "$(date +%s)" "$([[ ${3:-} != fix ]] || echo "fixed=$2")" >> "$dir/job"
+  echo "from=$2" >> "$dir/job"   # the hook of its session knows by it a session that was given up and wakes up late
+  # A fix may go on from what a given-up session pushed over its restart. Its answer would never hold that restart, and be thrown away.
+  [[ ${3:-} != fix ]] || { ! of_old "$1" "$2" || echo again=; echo unstarted=0; } >> "$dir/job"
+  rm -f "$dir/why"
 }
 
 # A session has handed over. Under a lock and with a mark named by its commit, so that it is used once, however many ask.
@@ -442,42 +596,73 @@ next_round() (  # ID TIP → queued | failed | nothing (another caller has done 
   requeue "$1" "$2" && : > "$dir/more-$2" && touch "$dir/queued" && echo queued
 ) 9>> "$ROOT/$1/.more"
 
-# A stuck job that only reads is started again, once in its life: what it does has no effect that could happen twice. Not the reviews
-# of fcc-loop and fcc-ship, which watch their job and start another by themselves.
-may_restart() {  # ID
-  [[ ${FCC_CLOUD_RESTART:-1} != 0 && ! -e $ROOT/$1/restarted && $(get "$1" access) == read && -z $(get "$1" kind) && $(get "$1" lean) == 1 &&
-    -z $(get "$1" helper) && $(get "$1" restart) != off ]]
+# A job that has fallen silent is started again, once in its life, also one that writes: what the old session may still push is refused or
+# known (cmd__restart), and nothing else is allowed to it. Not the reviews of fcc-loop and fcc-ship, which watch their job and start
+# another by themselves; but one whose session did not start keeps its place in the line (may_begin).
+may_begin() {  # ID
+  [[ ${FCC_CLOUD_RESTART:-1} != 0 && -z $(get "$1" kind) && $(get "$1" lean) == 1 && $(get "$1" restart) != off ]]
 }
+may_restart() { [[ ! -e $ROOT/$1/restarted && -z $(get "$1" helper) ]] && may_begin "$1"; }  # ID
 # The old session may wake up later. So the new one starts from a commit of its own, which is on the job's branch before it begins: a
 # push of the old one is refused by GitHub as no fast-forward, and one that was forced is known by the missing commit (of_old).
-cmd__restart() {  # ID
+cmd__restart() {  # ID: what next_step says is done, by one caller at a time
   known "$1"
-  local id=$1 dir=$ROOT/$1 was tip old new n as store url state
-  [[ $(refresh "$id") == running ]] && may_restart "$id" || return 0
+  local id=$1 dir=$ROOT/$1 was tip old new n as store url step why way="" tries
+  exec 6>> "$dir/.restarting"; flock -n 6 || return 0
+  # What was seen by the caller may be old by now.
+  RESTARTING=1; look_around "$id"; (( LOOKED )) && [[ $(refresh "$id") == running ]] || return 0
+  next_step "$id"; step=$STEP why=$WHY
   was=$(get "$id" session) store=$(get "$id" store) url=$(get "$id" url)
-  [[ -n $was ]] && ( set -C; : > "$dir/restarted" ) 2> /dev/null || return 0   # of several callers one goes on
-  # Not delivered: it may still be at work, so there is no second one beside it.
-  account_of "$id" > "$dir/restart.log" && say "$was" "Stop now: start nothing more, push nothing more." "$dir/restart.log" || return 0
+  case $step in
+    begin|ask)
+      may_begin "$id" && [[ -n $was ]] || return 0
+      # It begins only where there is room for it. Without that it is tried at the next look.
+      [[ $step != begin ]] || ( flock 9; survey; may_start "$id" ) 9>> "$ROOT/.lock" || return 0
+      ( set -C; : > "$dir/.$step-$was" ) 2> /dev/null || return 0
+      why="You have given no sign of life for some minutes. If you are at work, go on, nothing else is asked. If you have stopped, go on with your task from where it stands, and end as it says."
+      [[ $step == ask ]] || why="Begin now with the task you were given, and end as it says. If you are at work on it already, go on, nothing else is asked."
+      ! account_of "$id" > "$dir/restart.log" || say "$was" "$why" "$dir/restart.log" || true
+      return 0 ;;
+    anew) way=anew ;;
+    again)
+      ( set -C; : > "$dir/restarted" ) 2> /dev/null || return 0
+      # Not delivered: it may still be at work, so there is no second one beside it.
+      account_of "$id" > "$dir/restart.log" && say "$was" "Stop now: start nothing more, push nothing more." "$dir/restart.log" || return 0 ;;
+    *) return 0 ;;
+  esac
   export GIT_AUTHOR_NAME=fcc-cloud GIT_AUTHOR_EMAIL=fcc-cloud@localhost GIT_COMMITTER_NAME=fcc-cloud GIT_COMMITTER_EMAIL=fcc-cloud@localhost
   for n in 1 2 3 4 5; do
     (( n == 1 )) || sleep "${FCC_CLOUD_PUMP:-30}"
-    state=$(refresh "$id") || continue
-    [[ $state == running && $(get "$id" session) == "$was" ]] || return 0   # it has answered, or somebody stopped it
+    HEADS=()   # it is asked anew each time
+    [[ $(refresh "$id") == running && $(get "$id" session) == "$was" ]] || return 0   # it has answered, or somebody stopped it
     old=$(git --git-dir="$store" rev-parse -q --verify "refs/fcc-cloud/$id") || old=""
     tip=${old:-$(get "$id" base)}
-    new=$({ echo "FCC-CLOUD $id restart"; echo; echo "The session before yours made no progress any more and was told to stop. What it found is not known."
+    new=$({ echo "FCC-CLOUD $id restart"; echo
+        if [[ $way == anew ]]; then echo "A session before yours did not start to work."
+        else echo "The session before yours made no progress any more and was told to stop. What it found and did not push is not known."; fi
+        saved "$id" "$tip"
         git --git-dir="$store" log -1 --topo-order --no-show-signature --format=%b --grep="^FCC-CLOUD $id more\$" "$(get "$id" base)..$tip" | grep -avE '^USAGE ' || true
       } | git --git-dir="$store" commit-tree -p "$tip" "$tip^{tree}") || return 0
     # Only while the branch is as it was looked at: an answer that has come meanwhile stays.
     timeout 60 git --git-dir="$store" push -q --no-verify --force-with-lease="refs/heads/fcc-cloud/$id:$old" "$url" "$new:refs/heads/fcc-cloud/$id" 2>> "$dir/restart.log" || continue
     (
       flock 9
-      [[ ! -s $dir/state && ! -e $dir/queued && $(get "$id" session) == "$was" ]] || exit 0
-      git --git-dir="$store" update-ref "refs/fcc-cloud/$id" "$new" && requeue "$id" "$new" && echo "again=$new" >> "$dir/job" && touch "$dir/queued"
-    ) 9>> "$dir/.more"
-    wake
+      [[ ! -s $dir/state && ! -e $dir/queued && $(get "$id" session) == "$was" ]] || exit 1
+      tries=$(get "$id" unstarted)
+      git --git-dir="$store" update-ref "refs/fcc-cloud/$id" "$new" && requeue "$id" "$new" "$way" && echo "again=$new" >> "$dir/job" || exit 1
+      [[ $way != anew ]] || echo "unstarted=$((${tries:-0} + 1))" >> "$dir/job"
+      because "$id" "$why"; touch "$dir/queued"
+    ) 9>> "$dir/.more" || return 0
+    wake 6>&-
+    # It can push nothing any more, so this only spares its work: it may begin hours later.
+    [[ $way != anew || -z $was ]] || { account_of "$id" > "$dir/restart.log" && say "$was" "Stop now: start nothing more, push nothing more." "$dir/restart.log"; } || true
     return 0
   done
+}
+saved() {  # ID TIP: what the sessions before have pushed on the way, without having handed it over
+  local list
+  list=$(git --git-dir="$(get "$1" store)" log --first-parent --no-show-signature --format=%s "$(get "$1" base)..$2" 2> /dev/null | grep -av "^FCC-CLOUD " | head -n 20 | cut -c1-200 | sed 's/^/- /')
+  [[ -z $list ]] || printf 'Your branch starts from the work that was pushed on the way, newest first. Look at it (git log, git diff %s), check it, and go on from there:\n%s\n\n' "$(get "$1" base)" "$list"
 }
 # Is this commit the work of the session before the restart? By first parents, for a merge would hold both.
 of_old() {  # ID COMMIT
@@ -490,9 +675,19 @@ to_page() {  # ID: its pictures go to the picture store, each once; in the backg
     setsid -f "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/fcc-gallery" cloud "$1" > /dev/null 2>&1 < /dev/null 7>&- 8>&- 9>&-
 }
 
+# What the newest commit of its branch says, when it is an answer that counts. Sets `tip` and `state` of its caller.
+end_of() {  # ID → 0 there is one
+  local told
+  told=$(git --git-dir="$(get "$1" store)" log -1 --no-show-signature --format='%H %s' "refs/fcc-cloud/$1" 2>/dev/null) tip=${told%% *}
+  state=$(sed -nE "s/^[0-9a-f]+ FCC-CLOUD $1 (done|failed|more)\$/\1/p" <<< "$told")
+  [[ -z $tip || $tip != "$(get "$1" fixed)" ]] || state=""   # the answer from before a fix
+  [[ -z $state ]] || ! of_old "$1" "$tip" || state=""
+  [[ -n $state ]]
+}
+
 # The state of a job, from its branch. A finished one stays as it is.
 refresh() {  # ID → state; 96: no answer
-  local id=$1 dir=$ROOT/$1 state="" rc=0 told tip since
+  local id=$1 dir=$ROOT/$1 state="" rc=0 tip since was="" why=""
   [[ ! -s $dir/state ]] || { cat "$dir/state"; return 0; }
   if [[ $(get "$id" kind) == host ]]; then echo running; return 0; fi
   # A test is watched by its own caller, so that nobody else asks GitHub for it.
@@ -501,24 +696,35 @@ refresh() {  # ID → state; 96: no answer
     if waiting "$id"; then since=$(ready_since "$id") || { echo queued; return 0; }   # its time in the line has not begun
     else since=$(get "$id" queued_at); fi
     [[ -n $since ]] || since=$(sed -n 's/^started=//p' "$dir/job" | head -n 1)
-    if (( $(date +%s) - since > 43200 )); then rm -f "$dir/queued"; echo lost | tee "$dir/state"; else echo queued; fi
+    if (( $(date +%s) - since > 43200 )); then rm -f "$dir/queued"; because "$id" "waited 12 hours in the line"; echo lost | tee "$dir/state"; else echo queued; fi
     return 0
+  fi
+  # Who asks for one job only (fcc-loop, msg) looks for its signs of life as well, when nobody else has done so just now.
+  was=$(get "$id" session)
+  if [[ -z $LOOKED_AROUND && $(get "$id" lean) == 1 && -z $(get "$id" kind) ]]; then
+    read_life "$id"; (( $(date +%s) - LOOKED <= 300 )) || look_around "$id"
   fi
   pull "$id" || rc=96
   [[ ! -s $dir/state ]] || { cat "$dir/state"; return 0; }
-  told=$(git --git-dir="$(get "$id" store)" log -1 --no-show-signature --format='%H %s' "refs/fcc-cloud/$id" 2>/dev/null) tip=${told%% *}
-  state=$(sed -nE "s/^[0-9a-f]+ FCC-CLOUD $id (done|failed|more)\$/\1/p" <<< "$told")
-  [[ -z $tip || $tip != "$(get "$id" fixed)" ]] || state=""   # the answer from before a fix
-  [[ -z $state ]] || ! of_old "$id" "$tip" || state=""
+  end_of "$id" || true
   if [[ -n $state && -z $(get "$id" kind) ]]; then count_usage "$id" "$tip"; fi
   if [[ $state == more ]]; then
     state=""
     [[ -n $(get "$id" kind) ]] || state=$(next_round "$id" "$tip")
     [[ $state != queued ]] || { question "$id"; echo queued; return 0; }   # whoever asked it is gone
+    [[ $state != failed ]] || why="handed over again, but it had no further session left"
   fi
-  # A quarter of an hour after its time without an answer nothing more is expected, also when GitHub cannot be asked:
-  # a job of a repository that is gone must not hold its place for ever. `result` still looks once more.
-  if [[ -z $state ]] && (( $(date +%s) - $(get "$id" started) > $(get "$id" time) + 900 )); then state=lost; fi
+  # Also when GitHub cannot be asked: a job of a repository that is gone must not hold its place for ever. `result` still looks once more.
+  if [[ -z $state ]] && given_up "$id"; then
+    (( ! rc )) || WHY="GitHub did not answer"
+    (
+      flock 9   # a restart may have put it back into the line just now
+      [[ ! -s $dir/state && ! -e $dir/queued && $(get "$id" session) == "$was" ]] && because "$id" "$WHY" && echo lost > "$dir/state"
+    ) 9>> "$dir/.more" || { [[ ! -s $dir/state ]] || { cat "$dir/state"; return 0; }; [[ -e $dir/queued ]] && echo queued || echo running; return 0; }
+    state=lost
+  elif [[ -n $state ]]; then
+    rm -f "$dir/why"; [[ -z $why ]] || because "$id" "$why"
+  fi
   if [[ -n $state ]]; then
     ! detached "$id" || seen_result "$id"
     echo "$state" | tee "$dir/state"; question "$id"; to_page "$id"
@@ -535,7 +741,7 @@ cmd_status() {
   local d id state out="" asked=0 answered=0 rc open names now kind started
   now=$(date +%s)
   # shellcheck disable=SC2046  # ids hold no spaces
-  look_around $(open_jobs)
+  look_around $(open_jobs) $(lost_lately)
   for d in "$ROOT"/*/; do
     d=${d%/} id=${d##*/}; [[ $id =~ $ID && -f $d/job ]] || continue
     look_up "$id" kind; kind=$REPLY; [[ $kind != host ]] || continue
@@ -544,8 +750,10 @@ cmd_status() {
     if (( open )) || [[ ! -s $d/state ]]; then state=$(refresh "$id") || rc=$?; else read -r state < "$d/state" || true; fi
     (( rc )) || answered=$((answered + open))
     names=""; [[ $state != queued ]] || names=$(waits_for "$id")
+    # Not for one in the line: a sixth field says there that it waits for others.
+    REPLY=""; if [[ $state == lost || $state == failed || ( $state == running && -e $d/why ) ]]; then reason_of "$id"; names=$REPLY; fi
     look_up "$id" started; started=$REPLY; look_up "$id" name
-    out+=$id$'\t'$state$'\t'$((now - started))$'\tcloud\t'$REPLY${names:+$'\t'after $names}$'\n'
+    out+=$id$'\t'$state$'\t'$((now - started))$'\tcloud\t'$REPLY${names:+$'\t'$([[ $state != queued ]] || echo "after ")$names}$'\n'
   done
   wake
   (( ! asked || answered )) || return 96
@@ -560,9 +768,10 @@ open_jobs() {  # those GitHub is asked about
 # Sets NOW; JOBS that take a place, BEGUN of them for certain; MACHINES for tests, UP of them with a test that has begun; WAITING,
 # the jobs in the line, and NEXT, the one whose turn it is; NEWEST, when the last one that has begun was started; NOBEAT, TIME:ID of
 # those that were started and never began: they take no place. Then what the ceiling is (known_ceiling).
-BEGIN=240   # seconds after which a session that has not beaten is taken for one that Claude did not let begin
+seconds_or "${FCC_CLOUD_BEGIN:-}" 240; BEGIN=$REPLY   # a session without a sign after that is one that Claude did not let begin
+(( BEGIN )) || BEGIN=999999999
 survey() {
-  local d id line kind access priority since started queued_at after took lean session window host idle life last beat looked is i n rank key
+  local d id line kind access priority since started queued_at after took lean session window host idle life last beat began looked is i n rank key
   local best=9 least=0
   local -A runs=() load=()
   local -a line_ids=() line_rank=() line_since=() line_window=() hosts=()
@@ -599,9 +808,9 @@ survey() {
     fi
     # Only a lean job beats, and its start has removed the beat of the session before. Nobody is judged by an old look.
     if [[ $lean == 1 ]]; then
-      looked=0 is=""
-      while IFS= read -r line; do case $line in looked=*) looked=${line#*=} ;; is=*) is=${line#*=} ;; esac; done 2> /dev/null < "$d/beat"
-      beat=""; [[ -z $session || $is != "$session "* ]] || { beat=${is#"$session "}; beat=${beat%% *}; }
+      looked=0 is="" began=""
+      while IFS= read -r line; do case $line in looked=*) looked=${line#*=} ;; is=*) is=${line#*=} ;; began=*) began=${line#*=} ;; esac; done 2> /dev/null < "$d/beat"
+      beat=""; [[ -z $session || $is != "$session "* ]] || { beat=${is#"$session "}; beat=${beat%% *}; beat=${beat:-$began}; }   # a commit is a sign too
       if [[ -z $beat && -n $session && $is == "$session "* && $looked =~ ^[1-9][0-9]{0,11}$ ]] && (( looked - started >= BEGIN )); then
         NOBEAT+=("$started:$id"); continue
       fi
@@ -683,6 +892,8 @@ did_not_begin() {  # HOST: its caller gives it up and removes it, so it is noted
   local at; at=$(get "$1" started)
   ( flock 9; survey; NOBEAT+=("$at:$1"); learn ) 9>> "$ROOT/.lock"
 }
+# A job whose session did not begin (note_life tells it once): learned at once, not only when the next one wants a place.
+not_started() { ( flock 9; survey; learn ) 9>> "$ROOT/.lock"; }   # ID
 may_open() { (( JOBS + MACHINES < CEILING && NOW >= PAUSE )); }   # after survey: a place for one more session
 # The same for a test machine: while jobs wait, the machines take at most half of the places (16 may be open, and they once left five to the jobs).
 may_add_machine() { may_open && (( ! WAITING || MACHINES < (CEILING + 1) / 2 )); }
@@ -767,7 +978,8 @@ job_settings() {
   "TaskUpdate", "ToolSearch", "ListMcpResourcesTool", "ReadMcpResourceTool", "ReadMcpResourceDirTool"]},
   "claudeMdExcludes": ["**/CLAUDE.md", "**/CLAUDE.local.md", "**/AGENTS.md", "**/.claude/rules/**"],
   "includeGitInstructions": false, "env": {"BASH_MAX_OUTPUT_LENGTH": "12000"},
-  "hooks": {"PostToolUse": [{"hooks": [{"type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/steps.sh\"", "timeout": 10}]}],
+  "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/steps.sh\" begins", "timeout": 10}]}],
+    "PostToolUse": [{"hooks": [{"type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/steps.sh\"", "timeout": 10}]}],
     "PostToolUseFailure": [{"hooks": [{"type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/steps.sh\" failed", "timeout": 10}]}],
     "PermissionRequest": [
       {"matcher": "Bash", "hooks": [{"type": "command", "timeout": 10, "command": "echo '{\"hookSpecificOutput\": {\"hookEventName\": \"PermissionRequest\", \"decision\": {\"behavior\": \"allow\"}}}'"}]},
@@ -776,19 +988,26 @@ JSON
 }
 
 steps_script() {  # ID
-  local max=0; last_round "$1" || max=$(get "$1" steps)   # nobody goes on after the last session: it has no limit
-  printf '#!/usr/bin/env bash\nid=%q max=%q\n' "$1" "$max"
+  local max=0 from; last_round "$1" || max=$(get "$1" steps)   # nobody goes on after the last session: it has no limit
+  from=$(get "$1" from); from=${from:-$(get "$1" base)}
+  printf '#!/usr/bin/env bash\nid=%q from=%q max=%q\n' "$1" "$from" "$max"
   cat <<'SCRIPT'
 # A hook after each tool call: at the limit it asks the worker to hand over, and every 5 calls again. It never fails a call.
 count=${TMPDIR:-/tmp}/fcc-cloud-steps-$id
 rested() { (( $(date +%s) - $(stat -c %Y "$count.beat" 2>/dev/null || echo 0) >= 300 )); }
 # A sign of life for the computer that waits: a commit without files on a branch of its own. What it has sent is kept in .sent, for
-# when the branch is gone or another session's, this one's job is over or was given to that one, and it stays silent.
+# when the branch is gone or another session's, this one's job is over or was given to that one, and it stays silent. Each session has
+# a start commit of its own, and a commit to begin from: another one on GitHub, or job/ made from another one, means the same, also for
+# a session that wakes up only then, has sent nothing yet, and may even have been cloned from the start branch of the one after it.
 beat() {  # STEP
-  local ref=refs/heads/fcc-cloud/$id-beat there new
+  local ref=refs/heads/fcc-cloud/$id-beat there new all start
   cd -- "${CLAUDE_PROJECT_DIR:?}" && exec 9>> "$count.lock" && flock -n 9 && rested && touch "$count.beat" || return
-  there=$(timeout 30 git ls-remote origin "$ref") || return
-  there=${there%%[[:space:]]*}
+  all=$(timeout 30 git ls-remote origin "$ref" "refs/heads/fcc-cloud/$id-start") || return
+  there=$(awk -v ref="$ref" '$2 == ref { print $1 }' <<< "$all") start=$(awk -v ref="$ref" '$2 != ref { print $1 }' <<< "$all")
+  [[ -n $start ]] || return
+  [[ $start == "$(cat "$count.start")" ]] || { touch "$count.over"; return; }
+  if [[ -n $from && -e job/.git ]] && ! git -C job merge-base --is-ancestor "$from" HEAD 2> /dev/null &&
+    ! git -C job rev-list -g HEAD 2> /dev/null | grep -xF "$from" > /dev/null; then touch "$count.over"; return; fi
   if [[ -z $there ]]; then [[ ! -e $count.arrived ]] || return
   elif [[ -s $count.sent ]]; then grep -qxF "$there" "$count.sent" || return; fi
   new=$(GIT_AUTHOR_NAME=fcc-cloud GIT_AUTHOR_EMAIL=fcc-cloud@localhost GIT_COMMITTER_NAME=fcc-cloud GIT_COMMITTER_EMAIL=fcc-cloud@localhost \
@@ -796,11 +1015,33 @@ beat() {  # STEP
   echo "$new" >> "$count.sent"
   timeout 30 git push -q --no-verify --force-with-lease="$ref:$there" origin "$new:$ref" && touch "$count.arrived"
 }
-if [[ ${1:-} == beat ]]; then export GIT_TERMINAL_PROMPT=0; beat "$2"; exit 0; fi
-cat > /dev/null 2>&1   # what the hook is told is not used
+export GIT_TERMINAL_PROMPT=0
+[[ -s $count.start ]] || git -C "${CLAUDE_PROJECT_DIR:-.}" rev-parse HEAD > "$count.start" 2> /dev/null
+if [[ ${1:-} == beat ]]; then beat "$2"; exit 0; fi
+# One command may run for 20 minutes, and no call ends meanwhile: one loop beats while a command runs, but for 25 minutes at most, so
+# that one that hangs is not taken for work.
+if [[ ${1:-} == during ]]; then
+  exec 8>> "$count.during"; flock -w 2 8 || exit 0
+  while sleep 30; do
+    [[ -n $(find "${count%/*}" -maxdepth 1 -name "${count##*/}.open-*" -mmin -25 2> /dev/null) ]] || exit 0
+    ! rested || ( beat "$(stat -c %s "$count" 2> /dev/null || echo 0)" ) > /dev/null 2>&1
+  done
+  exit 0
+fi
+# Of what the hook is told only the number of the call is used.
+call=$(grep -oE '"tool_use_id": *"[A-Za-z0-9_-]+"' 2> /dev/null | tail -n 1); call=${call%\"}; call=$count.open-${call##*\"}
+if [[ ${1:-} == begins ]]; then
+  : > "$call"; setsid -f bash "$0" during > /dev/null 2>&1 < /dev/null; exit 0
+fi
+rm -f -- "$call"
 [[ ${1:-} == failed ]] || printf . >> "$count" 2>/dev/null   # a byte for each call: calls that end together do not lose one
 n=$(stat -c %s "$count" 2>/dev/null)
 ! rested || setsid -f bash "$0" beat "${n:-0}" > /dev/null 2>&1 < /dev/null
+if [[ -e $count.over ]]; then
+  printf '{"hookSpecificOutput":{"hookEventName":"%s","additionalContext":"STOP: this job was given to another session. Do nothing more, push nothing, end your turn."}}\n' \
+    "$([[ ${1:-} == failed ]] && echo PostToolUseFailure || echo PostToolUse)"
+  exit 0
+fi
 [[ ${1:-} != failed && -n $n ]] && (( max > 0 )) 2>/dev/null || exit 0
 (( n >= max && (n - max) % 5 == 0 )) || exit 0
 printf '{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"STEP LIMIT: %d tool calls are used. Unless you are done within a few more calls, finish now: commit what you have in job/, then end as the brief says, but with FCC-CLOUD %s more as the first line and a handover as the body (what is done, what is left, where things are), the USAGE line last, and push. Another session goes on from there."}}\n' "$n" "$id"
@@ -980,13 +1221,19 @@ on_github() {  # URL SHA
 brief() {  # ID SHA ACCESS SECONDS LEAN MORE BASE < task
   local change="This is a read-only task: change no file of the repository; your last commit is empty."
   local work="Every claim of your answer names the file and line, or the command and its output, that shows it. Say apart what you only assume."
-  local start="git fetch origin $2 && git checkout -B fcc-cloud/$1 $2" lean="" more="" where="your current folder"
-  [[ $3 != write ]] || change="Commit your changes on that branch, in as many commits as make sense." work="1. First read the code you will change, its callers and its tests, and look for something that does the same already. Follow the repository's CLAUDE.md or AGENTS.md.
+  local start="git fetch origin $2 && git checkout -B fcc-cloud/$1 $2" lean="" more="" where="your current folder" REPLY
+  local secs=${4:-1800} time   # a record may hold no time
+  time=" and finish within $((secs / 60)) minutes."
+  [[ $3 != write ]] || change="Commit your changes on that branch, in as many commits as make sense.
+- Save on the way: after each part, and at least every 10 minutes while you change files, commit what belongs to the task, with a plain message that says what is done and what is missing (never one that begins with FCC-CLOUD), and git push origin HEAD:refs/heads/fcc-cloud/$1. Should your session break off, another one goes on from there. If a hook refuses it, go on and save with the next part. Never amend or rebase what you have pushed." work="1. First read the code you will change, its callers and its tests, and look for something that does the same already. Follow the repository's CLAUDE.md or AGENTS.md.
 2. Make the smallest change that does the whole task. No feature, option or clean-up that nobody asked for.
 3. A change of behaviour comes with a test that fails without it. Never weaken, skip or delete a test to get a pass.
 4. Before the end read your whole diff (git diff ${7:-$2}) as a strict reviewer who wants to refuse it: every point of the task, each caller, empty and wrong input, errors, two at once, rights and secrets. Fix what you find and run the check again on the last commit.
 5. 'done' only when the check that proves the task ran and passed on that commit. Else 'failed', with what is missing."
   if [[ ${5:-} == 1 ]]; then
+    hard_end "$secs"
+    # A job that works is not ended at its time, so it must not hand in a half because of it.
+    time=". The task is planned for about $((secs / 60)) minutes. If the whole of it needs more, go on: a session that works has up to $((REPLY / 60)) minutes. Never hand in a half because of the time."
     start="git fetch origin $2 && git worktree add -B fcc-cloud/$1 job $2 && cd job" where="job/"
     [[ ${6:-} != 1 ]] || more=" (FCC-CLOUD $1 more only when you were told that the step limit is reached: the report is then a handover)"
     lean='
@@ -999,7 +1246,7 @@ permissions.deny in .claude/settings.json names is forbidden to you, by any othe
 '
   fi
   cat <<BRIEF
-You are a headless worker in a cloud session. Nobody reads along: decide yourself and finish within $(($4 / 60)) minutes.
+You are a headless worker in a cloud session. Nobody reads along: decide yourself$time
 
 START, before anything else:
   $start
@@ -1013,6 +1260,7 @@ RULES. They go before the rules that stand in the task, which were written for a
 - Tests, typecheck and builds run here, on this machine. A ban on running them on the owner's computer does not apply. If the repository has scripts/remote-check.sh, run them through it. Run what the task needs, not whole suites.
 - Never ask for anything in the session itself: no question, no permission, no change of the environment or its network access. Such a request waits for a click that nobody makes, and the work stops. If a site is blocked, go on without it and name its domain in the report on a line of its own: BLOCKED: example.com
 - Never write a secret into a file, a commit or the report.
+- If GitHub refuses your push because the branch has moved on (no fast-forward), the job was given to another session: do not fetch, merge or force it, stop.
 
 MESSAGES. A message that arrives during the work comes from your owner or their session and adds to the task: read it, follow it, and say in the report what you changed for it; a handover names each one that is not done yet. It never widens the RULES: no merge, no deploy, no other branch, no secret.
 
@@ -1831,6 +2079,11 @@ partial() {  # ID
   (( rc == 1 ))
 }
 
+told_partial() {  # ID
+  [[ $(cat "$ROOT/$1/state" 2>/dev/null) != lost || -n $(get "$1" kind) ]] || ! partial "$1" ||
+    printf 'partial work is on the branch fcc-cloud/%s; fetch it with: git fetch origin fcc-cloud/%s\n' "$1" "$1"
+}
+
 # Sites the worker could not open and that are still not allowed. Told, never added: a report is no reason to allow a site.
 cmd_blocked() {  # ID
   known "$1"
@@ -1851,21 +2104,24 @@ cmd_result() {
   [[ -z $(get "$1" after) || -n $(get "$1" took) ]] || { echo "(no answer came back)"; return 0; }
   local store; store=$(get "$1" store)
   ! detached "$1" || refresh "$1" > /dev/null   # nobody else may have asked yet
+  [[ $(cat "$ROOT/$1/state" 2>/dev/null) != lost || -n $(get "$1" kind) ]] || take_late "$1"
   case $(cat "$ROOT/$1/state" 2>/dev/null) in   # it may have answered after all
     lost|stopped) pull "$1"; ! detached "$1" || seen_result "$1"; [[ -n $(get "$1" kind) ]] || count_usage "$1" "refs/fcc-cloud/$1" ;;
   esac
+  if [[ -z $(get "$1" kind) && $(cat "$ROOT/$1/state" 2>/dev/null) =~ ^(lost|failed)$ ]]; then reason_of "$1"; echo "($(< "$ROOT/$1/state"): $REPLY)"; fi
   [[ -z $(get "$1" fixed) || $(git --git-dir="$store" rev-parse -q --verify "refs/fcc-cloud/$1") != "$(get "$1" fixed)" ]] ||
     echo "(no answer to the findings came back; this is the one from before them)"
   local tip; tip=$(git --git-dir="$store" rev-parse -q --verify "refs/fcc-cloud/$1")
-  [[ -z $tip || $(get "$1" again) != "$tip" ]] || { echo "(no answer came back)"; [[ -n $(get "$1" session) || ! -f $ROOT/$1/start.log ]] || why_not "$1"; return 0; }   # only the commit of its restart
+  [[ -z $tip || $(get "$1" again) != "$tip" ]] || { echo "(no answer came back)"; [[ -n $(get "$1" session) || ! -f $ROOT/$1/start.log ]] || why_not "$1"; told_partial "$1"; return 0; }   # only the commit of its restart
   ! of_old "$1" "$tip" || echo "(this is from its first session, which was given up; the one started after it has not answered)"
   [[ -z $(get "$1" took) || $(git --git-dir="$store" rev-parse -q --verify "refs/fcc-cloud/$1") != "$(get "$1" base)" ]] ||
     { echo "(no answer came back)"; [[ -n $(get "$1" session) || ! -f $ROOT/$1/start.log ]] || why_not "$1"; return 0; }   # only what it started from
+  [[ -z $tip || -n $(get "$1" kind) || $(git --git-dir="$store" log -1 --no-show-signature --format=%s "$tip") == "FCC-CLOUD "* ]] ||
+    echo "(no answer came back; its newest commit is work that was pushed on the way)"
   git --git-dir="$store" log -1 --no-show-signature --format=%b "refs/fcc-cloud/$1" 2>/dev/null | LC_ALL=C tr -d '\000-\010\013-\037\177'
   (( ! PIPESTATUS[0] )) || { echo "(no answer came back)"; [[ -n $(get "$1" session) || ! -f $ROOT/$1/start.log ]] || why_not "$1"; }
   ! detached "$1" || git --git-dir="$store" cat-file blob "refs/fcc-cloud/$1:log" 2>/dev/null | LC_ALL=C tr -d '\000-\010\013-\037\177'   # its output
-  [[ $(cat "$ROOT/$1/state" 2>/dev/null) != lost || -n $(get "$1" kind) ]] || ! partial "$1" ||
-    printf 'partial work is on the branch fcc-cloud/%s; fetch it with: git fetch origin fcc-cloud/%s\n' "$1" "$1"
+  told_partial "$1"
   [[ -z $(get "$1" session) ]] || echo "session: https://claude.ai/code/$(get "$1" session)"
   to_page "$1"   # again: a late answer, or a store that was full
 }
@@ -2076,5 +2332,5 @@ case ${1:-} in
   status) rc=0; cmd_status || rc=$?; cmd__places >&2; exit "$rc" ;;   # stdout is read by programs, a line for each job
   partial) known "${2:-}"; partial "$2" ;;
   waiting) known "${2:-}"; waits_for "$2" ;;   # the names it waits for
-  *) sed -n '2,40p' "$0"; exit 2 ;;
+  *) sed -n '2,45p' "$0"; exit 2 ;;
 esac; exit   # read at once: the file may be replaced while a test runs

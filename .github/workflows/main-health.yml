@@ -17,13 +17,14 @@ on:
       - tests/main-owner.sh
       - tests/adopt-local.sh
       - tests/cloud-stuck.sh
+      - tests/cloud-lost.sh
       - .github/workflows/main-health.yml
 permissions:
   contents: read
 jobs:
   stub:
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -35,3 +36,4 @@ jobs:
       - run: bash tests/main-owner.sh
       - run: bash tests/adopt-local.sh
       - run: bash tests/cloud-stuck.sh
+      - run: bash tests/cloud-lost.sh
