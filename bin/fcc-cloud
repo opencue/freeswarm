@@ -1336,7 +1336,7 @@ cmd_state_json() {
   if [[ -r $ROOT/.lock ]]; then ( flock -s -w 2 9 || true; state_json ) 9< "$ROOT/.lock"; else state_json; fi
 }
 state_json() {
-  local d id config repo state kind account used=0 finished=0 running=0 waiting=0 ends="" name first week hours pace why line
+  local d id config repo state used=0 finished=0 running=0 waiting=0 ends="" name first week hours pace why line
   local -a ids=() rows=()
   local -A seen=() folder=() tests=() failed=()
   NOW=$(date +%s)
