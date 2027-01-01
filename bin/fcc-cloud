@@ -2955,13 +2955,23 @@ take_test() (  # attempt → test host new
   echo "$id $host $new"
 ) 9>> "$ROOT/.lock"
 
+# The commit of a test stands alone: three small objects. From the big store git first walks all that GitHub has (thousands of branches),
+# which took 9 seconds on 2027-01-01 and under load more than the minute it may have; from a store of its own 3 seconds.
+small_store() {  # ID COMMIT → REPLY: what git pushes from, nothing when it could not be made
+  local small=$ROOT/$1/push.git all
+  REPLY=""
+  all=$(git rev-list --objects "$2" | cut -d' ' -f1) && (( $(wc -l <<< "$all") < 20 )) || return 0
+  git init -q --bare "$small" && { [[ -z ${store:-} || ! -f $store/config ]] || git --git-dir="$small" config include.path "$store/config"; } &&
+    git pack-objects -q --stdout <<< "$all" | git --git-dir="$small" unpack-objects -q && REPLY=$small || rm -rf -- "$small"
+}
 publish() {  # ID [SHA COMMAND SECONDS]
-  local ref=refs/heads/fcc-cloud/$1 tip
-  job=$(test_commit "$@") && echo "job=$job" >> "$ROOT/$1/job" &&
-    { timeout 60 git push -q --no-verify --force-with-lease="$ref:" "$url" "$job:$ref" || {
-      # Had it arrived, and only the answer was lost? Then it may run already, and the branch has gone on from it.
-      tip=$(timeout 30 git ls-remote "$url" "$ref" | cut -f1) && [[ -n $tip ]] && { [[ $tip == "$job" ]] ||
-        { timeout 30 git fetch -q --no-tags --no-write-fetch-head "$url" "$ref" && git merge-base --is-ancestor "$job" "$tip"; }; }; }; }
+  local ref=refs/heads/fcc-cloud/$1 tip from=()
+  job=$(test_commit "$@") && echo "job=$job" >> "$ROOT/$1/job" || return 1
+  small_store "$1" "$job" 2> /dev/null; [[ -z $REPLY ]] || from=("--git-dir=$REPLY")
+  { timeout 120 git ${from[@]+"${from[@]}"} push -q --no-verify --force-with-lease="$ref:" "$url" "$job:$ref" || {
+    # Had it arrived, and only the answer was lost? Then it may run already, and the branch has gone on from it.
+    tip=$(timeout 30 git ls-remote "$url" "$ref" | cut -f1) && [[ -n $tip ]] && { [[ $tip == "$job" ]] ||
+      { timeout 30 git fetch -q --no-tags --no-write-fetch-head "$url" "$ref" && git merge-base --is-ancestor "$job" "$tip"; }; }; }; }
 }
 
 start_host() (

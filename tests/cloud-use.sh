@@ -132,7 +132,7 @@ printf '#!/usr/bin/env bash\necho "View: https://claude.ai/code/session_01Fake$R
 git_=$(command -v git)
 cat > "$tmp/git" <<STUB
 #!/usr/bin/env bash
-[[ " \$* " != *" push "*-test-* || " \$* " == *" :refs/"* ]] || { echo x >> "$tmp/pushes"; cat "$tmp/broken" >&2; exit 1; }
+[[ " \$* " != *" push "*-test-* || " \$* " == *" :refs/"* ]] || { echo "\$*" >> "$tmp/pushes"; cat "$tmp/broken" >&2; exit 1; }
 exec "$git_" "\$@"
 STUB
 chmod +x "$tmp/git"
@@ -140,6 +140,7 @@ push() { : > "$tmp/pushes"; echo "$1" > "$tmp/broken"; rc=0; FCC_CLOUD_PUSH_WAIT
 push "send-pack: unexpected disconnect while reading sideband packet"
 [[ $rc == 75 && $(wc -l < "$tmp/pushes") == 4 ]] && grep -q 'no place now: GitHub' "$tmp/err" || fail "a broken line: $rc $(wc -l < "$tmp/pushes") $(cat "$tmp/err")"
 ! compgen -G "$cloud/*-test-*" > /dev/null && ! compgen -G "$cloud/*-host-*" > /dev/null || fail "something stays behind: $(ls "$cloud")"
+grep -q -- '--git-dir=.*/push.git push' "$tmp/pushes" || fail "it is not sent from a small store: $(cat "$tmp/pushes")"
 push "remote: Permission to x denied"; [[ $rc == 96 && $(wc -l < "$tmp/pushes") == 1 ]] || fail "a no: $rc $(cat "$tmp/err")"
 push "fatal: unable to access 'x': The requested URL returned error: 403"; [[ $rc == 96 && $(wc -l < "$tmp/pushes") == 1 ]] || fail "403: $rc $(cat "$tmp/err")"
 echo "ok: a test whose way to GitHub broke"
