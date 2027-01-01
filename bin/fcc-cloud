@@ -1219,7 +1219,7 @@ take() (  # ID
 # session takes up to three of them, each with a helper, a folder, a branch, signs of life and an answer of its own. With room for all
 # each gets a machine of its own, for that is faster. What does not end there (silent, handed over, a fix) goes on alone.
 joins() {  # ID → 0 it may share a machine
-  [[ -z $(get "$1" kind)$(get "$1" helper) && $(get "$1" lean) == 1 && $(get "$1" round) =~ ^1?$ && $(get "$1" unstarted) =~ ^0?$ ]] || return 1
+  [[ -z $(get "$1" kind)$(get "$1" helper)$(get "$1" solo) && $(get "$1" lean) == 1 && $(get "$1" round) =~ ^1?$ && $(get "$1" unstarted) =~ ^0?$ ]] || return 1
   [[ -z $(get "$1" share) || $(get "$1" share) == own ]] && seconds_or "$(get "$1" time)" 9999 && (( REPLY <= 2400 )) && (( $(stat -c %s "$ROOT/$1/brief") < 30000 ))
 }
 crew() (  # ID, just taken: notes in its record and in theirs which jobs go along
@@ -1229,10 +1229,12 @@ crew() (  # ID, just taken: notes in its record and in theirs which jobs go alon
   survey; account_of_job "$1"; account=$REPLY; rooms "$account"; spare=$(( ${N["$account waiting"]:-0} - REPLY ))
   (( spare > 0 )) || exit 0
   (( size <= 5 )) || size=5
+  bytes=$(stat -c %s "$ROOT/$1/brief")   # all go in one argument, which Linux ends at 128 KB
   while read -r _ _ id; do
     (( size > 1 && spare > 0 )) || break
     for key in url config model; do [[ $(get "$id" "$key") == "$(get "$1" "$key")" ]] || continue 2; done
-    joins "$id" || continue
+    joins "$id" && more=$(stat -c %s "$ROOT/$id/brief") && (( bytes + more < 100000 )) || continue
+    bytes=$((bytes + more))
     printf 'crew=%s\nstarted=%s\n' "$1" "$(date +%s)" >> "$ROOT/$id/job"; rm -f "$ROOT/$id/queued"
     mates+="${mates:+ }$id" size=$((size - 1)) spare=$((spare - 1))
   done < <(for i in "${!LINE[@]}"; do [[ ${LINE_ACCOUNT[i]} != "$account" ]] || echo "${LINE_RANK[i]} ${LINE_SINCE[i]} ${LINE[i]}"; done | sort -k1,1n -k2,2n)
@@ -1246,6 +1248,13 @@ alone() {  # ID: the start of its machine did not work, each goes back into the 
     printf 'crew=\n' >> "$ROOT/$m/job"; [[ -s $ROOT/$m/state ]] || touch "$ROOT/$m/queued"
   done
   [[ -z $(get "$1" crew) ]] || printf 'crew=\nmates=\n' >> "$ROOT/$1/job"
+}
+leaves() {  # ID FIRST: its start cannot be made, so it does not hold up the others: by itself it fails with its own reason
+  local m left=""
+  for m in $(mates "$2"); do [[ $m == "$1" ]] || left+="${left:+ }$m"; done
+  printf 'mates=%s\n' "$left" >> "$ROOT/$2/job"
+  drop_start "$1" || true
+  printf 'crew=\nsolo=1\n' >> "$ROOT/$1/job"; [[ -s $ROOT/$1/state ]] || touch "$ROOT/$1/queued"
 }
 crew_brief() {  # ID MARK: for the session, which leads them
   local m n=0 ids; ids="$1 $(mates "$1")"
@@ -1397,7 +1406,7 @@ beat() {  # STEP
   all=$(timeout 30 git ls-remote origin "$ref" "refs/heads/fcc-cloud/$id-start") || { later; return; }
   there=$(awk -v ref="$ref" '$2 == ref { print $1 }' <<< "$all") start=$(awk -v ref="$ref" '$2 != ref { print $1 }' <<< "$all")
   # Its start is gone: the job was stopped or is over. A helper of a crew is told so, for no message reaches it alone.
-  [[ -n $start ]] || { [[ -z $crew || ! -e $count.arrived ]] || touch "$count.over"; return; }
+  [[ -n $start ]] || { [[ -z $crew ]] || touch "$count.over"; return; }
   [[ $start == "$(cat "$count.start")" ]] || { touch "$count.over"; return; }
   if [[ -n $from && -e job/.git ]] && ! git -C job merge-base --is-ancestor "$from" HEAD 2> /dev/null &&
     ! git -C job rev-list -g HEAD 2> /dev/null | grep -xF "$from" > /dev/null; then touch "$count.over"; return; fi
@@ -1559,8 +1568,8 @@ start_session() {  # ID
         drop_start "$1"; tree=$(get "$1" store)/fcc-cloud/$1-start; publish_start "$1" >> "$dir/start.log" 2>&1; }
     } && {
       [[ -z $(mates "$1") ]] || {
-        brief=$dir/crew-brief; for m in $(mates "$1"); do drop_start "$m"; publish_start "$m" >> "$dir/start.log" 2>&1 || exit 75; done
-        crew_brief "$1" "$(openssl rand -hex 8)" > "$brief"; }
+        for m in $(mates "$1"); do drop_start "$m"; publish_start "$m" >> "$dir/start.log" 2>&1 || leaves "$m" "$1"; done
+        [[ -z $(mates "$1") ]] || { brief=$dir/crew-brief; crew_brief "$1" "$(openssl rand -hex 8)" > "$brief"; }; }
     } && cd -- "$tree" 2>> "$dir/start.log"; then
     if [[ -z $(mates "$1") ]] && old=$(free_chat "$1"); then
       ! take_chat "$1" "$old" || return 0

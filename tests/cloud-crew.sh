@@ -114,6 +114,11 @@ look; : > "$tmp/messages"; ! bash "$src/fcc-cloud" msg "$n" <<< "hello" 2> /dev/
 bash "$src/fcc-cloud" stop "$n" || fail "stop"; [[ $(state "$n") == stopped && ! -s $tmp/messages ]] || fail "the whole session was told to stop"
 touch -d '-6 minutes' "$tmp/vm-tmp/fcc-cloud-steps-$n.beat"; hook h3 "ls" > /dev/null; soon '[[ -e $tmp/vm-tmp/fcc-cloud-steps-$n.over ]]' || fail "the stopped one does not learn it"
 hook h3 "ls" | grep -q STOP || fail "its helper is not told"; [[ -z $(hook h2 "pwd") ]] || fail "another helper is told too"
+# One that was stopped before its helper began learns it at the first look.
+cp -r "$tmp/vm-tmp" "$tmp/early-tmp"; rm -f "$tmp/early-tmp/fcc-cloud-steps-$n"*
+early() { printf '{"tool_use_id": "toolu_9", "agent_id": "h9", "tool_input": {"command": "cat %s"}}' "$tmp/vm/crew/$n.md" | TMPDIR=$tmp/early-tmp CLAUDE_PROJECT_DIR=$tmp/vm bash "$tmp/vm/.claude/steps.sh"; }
+early > /dev/null; soon '[[ -e $tmp/early-tmp/fcc-cloud-steps-$n.over ]]' || fail "one stopped before its first sign does not learn it"
+early | grep -q STOP || fail "it is not told"
 # The first is done, the other goes on: the session still holds its place.
 git -C "$tmp/vm" fetch -q origin "$(last "$one" base)"; git -C "$tmp/vm" worktree add -q -B "fcc-cloud/$one" job "$(last "$one" base)"; ended vm "$one"
 sleep 1.5; [[ $(state "$m") == open && -e $cloud/$e/queued && $(opened) == 2 ]] || fail "the place was given away"
@@ -130,3 +135,13 @@ pkill -f "$src/fcc-cloud _pump" || true; sleep .3; : > "$tmp/refuse"; bash "$src
 soon '[[ $(state "$h") == failed && -n $(last "$i" session) ]] || [[ $(state "$i") == failed && -n $(last "$h" session) ]]' || fail "after a start that failed: $(state "$h") $(state "$i")"
 [[ -z $(last "$h" crew) && -z $(last "$i" crew) ]] || fail "a crew is left"
 echo "ok: a crew that cannot start comes apart"
+
+# One whose start cannot be made does not hold up the others.
+pkill -f "$src/fcc-cloud _pump" || true; sleep .3
+for id in "$h" "$i"; do bash "$src/fcc-cloud" stop "$id" > /dev/null || fail "stop of $id"; done
+g=$(start hold2 write); h=$(start eight write); i=$(start nine write); k=$(start ten write)
+pkill -f "$src/fcc-cloud _pump" || true; sleep .3; [[ -e $cloud/$h/queued && -e $cloud/$i/queued && -e $cloud/$k/queued ]] || fail "they do not wait"
+echo "store=$tmp/gone" >> "$cloud/$i/job"; bash "$src/fcc-cloud" stop "$g" > /dev/null; look
+soon '[[ -n $(last "$h" session) && $(last "$h" session) == "$(last "$k" session)" ]]' || fail "a broken one holds up the others: $(cat "$cloud/$h/start.log")"
+[[ $(last "$i" solo) == 1 && -z $(last "$i" crew) && -z $(last "$i" session) && " $(last "$h" mates)$(last "$k" mates) " != *"$i"* ]] || fail "the broken one: $(tail -n 5 "$cloud/$i/job")"
+echo "ok: a broken one stands aside"
