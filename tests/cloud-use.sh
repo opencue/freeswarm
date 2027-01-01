@@ -101,7 +101,7 @@ signed "$two" private-b false; two_of; echo "jobs $B" > "$cloud/.use"; waits a "
 two_of; echo "jobs $B" > "$cloud/.use"; plan "$B" 5 99; waits a "$one"; goes "$id" "$A" "$one" "its plan is used up"
 two_of; echo "jobs $B" > "$cloud/.use"; echo "$now no" > "$cloud/.refused-$B"; waits a "$one"; goes "$id" "$A" "$one" "it refused"
 # One that waits for the chosen account does not ride along here, and closes no test machine here.
-ride() { two_of; number "$A" 12; works 11 "$one"; works 10 "$two"; echo "jobs $B" > "$cloud/.use"; waits a "$one" share=own time=900; x=$id; echo x > "$cloud/$id/brief"
+ride() { two_of; number "$A" 12; works 8 "$one"; works 10 "$two"; echo "jobs $B" > "$cloud/.use"; waits a "$one" share=own time=900; x=$id; echo x > "$cloud/$id/brief"
   for n in 1 2 3; do waits "r$n" "$one" time=900 "$@"; echo x > "$cloud/$id/brief"; done; lib take "$x" || fail "a bound one has a place here"; FCC_CLOUD_CREW=auto lib crew "$x" || fail crew; n=$(last "$x" mates | wc -w); }
 ride; [[ $n == 0 ]] || fail "$n ride along on the account they were kept from"
 ride share=own; [[ $n -gt 0 ]] || fail "bound ones ride along as before"
