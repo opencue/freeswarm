@@ -96,7 +96,8 @@ def job(folder, now):
     lost = state == "lost" or (state == "failed" and not session)   # refused: no session ever answered
     why = ""
     if lost:
-        why = clean(((read(folder / "why") or "").strip().split("\n") or [""])[0]) or UNKNOWN
+        first = ((read(folder / "why") or "").strip().split("\n") or [""])[0]
+        why = clean(re.sub(r" \[[^][]* lost within 15 minutes\]$", "", first)) or UNKNOWN   # what was seen of one job is not counted
     tokens = sum(int(n) for n in re.findall(r"\boutput=([0-9]{1,12})\b", read(folder / "usage") or ""))
     since = stamp(last.get("queued_at")) or starts[0]
     return {"kind": kind, "state": state, "end": end, "lost": lost, "why": why, "queued": queued, "since": since,

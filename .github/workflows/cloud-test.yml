@@ -22,6 +22,7 @@ on:
       - tests/cloud-use.sh
       - tests/cloud-plan.sh
       - tests/cloud-reuse.sh
+      - tests/cloud-trouble.sh
       - .github/workflows/cloud-test.yml
 permissions:
   contents: read
@@ -48,4 +49,5 @@ jobs:
       - run: bash tests/cloud-use.sh
       - run: bash tests/cloud-plan.sh
       - run: bash tests/cloud-reuse.sh
+      - run: bash tests/cloud-trouble.sh
       - run: sudo bash tests/cloud-test.sh
