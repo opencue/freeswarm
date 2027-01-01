@@ -1524,7 +1524,7 @@ move_here() {  # → 0 one was sent to work here
 }
 cmd__here() {  # ID
   known "$1"
-  local id=$1 dir=$ROOT/$1 tree=$ROOT/$1/tree store url tip new window secs w="" code state=failed n g pid="" at="" kept=""
+  local id=$1 dir=$ROOT/$1 tree=$ROOT/$1/tree store url tip new window secs w="" code state=failed n g pid="" at="" kept="" old="" ours=""
   (
     flock 9; may_move "$id" || exit 1
     printf 'here_since=%s\nhere=%s\nstarted=%s\n' "$(since $$)" "$$" "$(date +%s)" >> "$dir/job" && rm -f "$dir/queued"
@@ -1538,13 +1538,16 @@ cmd__here() {  # ID
     echo "Do not commit, push, merge, deploy or open a pull request: your changed files are taken over when you end. Leave no file behind that is not part of the work."
     [[ $(get "$id" access) == write ]] || echo "This task only reads: change no file."
     echo; cat "$dir/task"; } > "$dir/task.here" || rm -f "$dir/task.here"
-  if [[ -s $dir/task.here ]] && flock -o -w 120 "$ROOT/.trees" "${g[@]}" -c core.hooksPath=/dev/null worktree add -q --detach "$tree" "$tip" 2> "$dir/here.log" && [[ ! -s $dir/state ]]; then
-    w=$(cd "$tree" && env -u CLAUDE_CODE_SESSION_ID -u CODEX_THREAD_ID -u TMUX_PANE FCC_SESSION_ID="$window" "$WORKER" run -n "$(get "$id" name)" -d "$tree" \
-      -a "$(get "$id" access)" -t "$secs" -m codex:auto -P "$dir/task.here" 2>> "$dir/here.log" < /dev/null | tail -n 1)
-    [[ -n $w && -d ${ROOT%/*}/$w ]] || w=$(local_of "$id")   # its start failed after it had begun: it works all the same
+  # What its branch is now. The answer goes only on top of that: one that was moved or deleted meanwhile stays as it is.
+  if [[ -s $dir/task.here ]] && old=$(timeout 60 "${g[@]}" ls-remote "$url" "refs/heads/fcc-cloud/$id" 2> "$dir/here.log") && old=${old%%[[:space:]]*} &&
+    { [[ -z $old ]] || "${g[@]}" merge-base --is-ancestor "$old" "$tip" 2>> "$dir/here.log"; } &&
+    flock -o -w 120 "$ROOT/.trees" "${g[@]}" -c core.hooksPath=/dev/null worktree add -q --detach "$tree" "$tip" 2>> "$dir/here.log" && ours=1 && [[ ! -s $dir/state ]]; then
+    ( cd "$tree" && env -u CLAUDE_CODE_SESSION_ID -u CODEX_THREAD_ID -u TMUX_PANE FCC_SESSION_ID="$window" "$WORKER" run -n "$(get "$id" name)" -d "$tree" \
+      -a "$(get "$id" access)" -t "$secs" -m codex:auto -P "$dir/task.here" >> "$dir/here.log" 2>&1 < /dev/null ) || true
+    w=$(local_of "$id")   # it notes its folder before it begins, so this knows it also when its start ended badly
   fi
   if [[ -z $w || ! -d ${ROOT%/*}/$w ]]; then   # it could not start here: back into the line, and not tried here again
-    drop_tree "$id"
+    [[ -z $ours ]] || drop_tree "$id"
     ( flock 9; printf 'here=\nstay=1\n' >> "$dir/job"; [[ -s $dir/state ]] || touch "$dir/queued" ) 9>> "$ROOT/.lock"
     wake; return 0
   fi
@@ -1580,7 +1583,7 @@ cmd__here() {  # ID
       [[ -n $new && ! -s $dir/state ]] || break
       # Only on top of what it started from, and a `stop` comes either before it or after the end.
       (
-        flock 9; [[ ! -s $dir/state ]] && timeout 60 "${g[@]}" push -q --no-verify "$url" "$new:refs/heads/fcc-cloud/$id" 2>> "$dir/here.log" || exit 1
+        flock 9; [[ ! -s $dir/state ]] && timeout 60 "${g[@]}" push -q --no-verify --force-with-lease="refs/heads/fcc-cloud/$id:$old" "$url" "$new:refs/heads/fcc-cloud/$id" 2>> "$dir/here.log" || exit 1
         "${g[@]}" update-ref "refs/fcc-cloud/$id" "$new"
         HEADS=(); refresh "$id" > /dev/null 9>&- || true
         [[ -s $dir/state ]] || echo "$state" > "$dir/state"

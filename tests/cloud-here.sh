@@ -124,6 +124,10 @@ rm "$tmp/says"
 rm "$tmp/go"; u=$(start sigma write); soon '[[ -s $tmp/jobs/$(last "$u" local)/pid ]]' || fail "sigma"
 echo half > "$cloud/$u/tree/half"; kill -9 "$(cat "$tmp/jobs/$(last "$u" local)/pid")"; soon '[[ $(state "$u") == lost ]]' || fail "a worker without an end: $(state "$u")"
 [[ -e $cloud/$u/tree/half ]] && ! git -C "$hub" rev-parse -q --verify "refs/heads/fcc-cloud/$u" || fail "half of the work was handed over"
+touch "$tmp/go"; rm "$tmp/room"; v=$(start tau write); mkdir "$cloud/$v/tree"; echo foreign > "$cloud/$v/tree/foreign"; touch "$tmp/room"
+soon '[[ $(last "$v" stay) == 1 ]]' || fail "tau"
+[[ -e $cloud/$v/tree/foreign ]] || fail "a start that failed threw away a folder it had not made"
+bash "$src/fcc-cloud" stop "$v" > /dev/null 2>&1 || true
 echo "ok: a refused start and a lost program are told"
 
 # 7. Room: the real question, with a fake of the logins.
