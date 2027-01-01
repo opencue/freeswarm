@@ -874,6 +874,7 @@ Use `gpt-cloud | docs | ~/wt/docs | write | Update the install example` or
 `fcc-worker run -e gpt-cloud -d . -a read "Check the example"`. Only `read` and `write` are supported.
 Give each writer a separate clean worktree. Verify each unstaged patch before committing.
 If the checkout changes, the worker keeps the patch and reports its path. Check usage with `fcc-worker codex-quota`.
+If the cloud cannot see the repository, the task goes on here with the same kind of login as `gpt`.
 A saved cloud environment (ChatGPT, Settings, Codex Cloud) is used after `git config fcc.codexEnv ENV_ID` in the repository.
 
 Writing `gpt` workers run targeted tests, typechecks and builds in the Claude cloud with

@@ -1365,6 +1365,22 @@ cmd_exec() {
   fi
   [ "$lane" = claude ] && meta_set "$w" phase claude
   run_checked "$w" "$lane" "$timeout" "$model" "$allow" "$adddir"; reason=$ATTEMPT_REASON
+  # Codex's cloud cannot see the repository (77): nothing began there, so the same login takes the task here.
+  if [[ $lane == gpt-cloud && $reason == failed && $ATTEMPT_CODE == 77 && ! -e $w/ctl.stop ]]; then
+    local picked
+    read -r picked planned_account _ <<< "$(accounts pick codex:auto)" || true
+    if [[ $picked == ok && $planned_account == codex:* ]]; then
+      lane=claude
+      mv -f "$w/out.json" "$w/cloud.json" 2>/dev/null
+      meta_set "$w" planned_account "$planned_account"; meta_set "$w" planned_route codex
+      meta_set "$w" takeover_reason cloud-repository; meta_set "$w" reason ""
+      echo "fcc-worker: the repository is not connected in ChatGPT; going on here with $planned_account" >> "$w/stderr.log"
+      ATTEMPT_LAUNCHED=0
+      run_checked "$w" claude "$timeout" "" "$allow" "$adddir"; reason=$ATTEMPT_REASON
+      (( ATTEMPT_LAUNCHED )) || mv -f "$w/cloud.json" "$w/out.json" 2>/dev/null
+    else planned_account=""
+    fi
+  fi
   [ "$lane" = fcc ] && case "$reason" in stalled|thinking|timeout|failed|notools|nowrites) stall_diag "$w" "$reason" ;; esac
   # Another free model first (FCC_FREE_RETRIES, default 1; not for a pinned -m model), then Claude.
   local tries=${FCC_FREE_RETRIES:-1} tried=("$(slot_model "$w")") next
@@ -3326,7 +3342,7 @@ status_look() {  # RAM → STATUS_OUT, STATUS_REFS. KEPT, REFS: what the last an
     case $st in queued|no-memory|"failed(75)") meta_read "$w" waiting_reason || true; why=$REPLY ;; esac
     [[ $st != "failed(75)" || $why != "$LOAD_HELD" ]] || st="$st ($LOAD_HELD)"
     f=""
-    if [[ $st == failed* ]] && { meta_read "$w" engine || true; [[ $REPLY == gpt-cloud ]]; }; then
+    if [[ $st == failed* ]] && { meta_read "$w" engine || true; [[ $REPLY == gpt-cloud ]]; } && { meta_read "$w" planned_route || true; [[ $REPLY != codex ]]; }; then
       # Words in the language of the window that looks: kept for windows of that language, not in the file of the job.
       f=localized
       case $st in
