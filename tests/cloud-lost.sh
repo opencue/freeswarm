@@ -118,6 +118,7 @@ session late "$n"; work late "$(last "$n" base)" "$n"; call late > /dev/null   #
 soon '[[ -e $(echo "$tmp"/late-tmp/*.over) ]]' && [[ -z $(on_hub "$n-beat") ]] || fail "cloned late, it beats for the new one"
 push never "$n" "FCC-CLOUD $n done" "" "" -f; look; [[ $(state "$n") == open ]] || fail "its forced answer was taken"
 git -C "$hub" update-ref "refs/heads/fcc-cloud/$n" "$(last "$n" again)"
+rm "$cloud/$n/beat"; echo unstarted=1 >> "$cloud/$n/job"   # the forced commit was taken for a sign
 # Each try has more patience: at 240 + 180 seconds the second one still waits.
 look; was=$(last "$n" session); quiet_for "$n" 450; look; soon '[[ -e $cloud/$n/.begin-$was ]]'; sleep .3; look; sleep .3; [[ $(last "$n" session) == "$was" ]] || fail "no growing pause"
 beaten ok "$n"; [[ $(last "$n" unstarted) == 0 && ! -e $cloud/$n/why ]] || fail "it has started, and the tries are still counted"

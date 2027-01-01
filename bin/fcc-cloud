@@ -849,7 +849,7 @@ JSON
 steps_script() {  # ID
   local max=0 from; last_round "$1" || max=$(get "$1" steps)   # nobody goes on after the last session: it has no limit
   from=$(get "$1" from); from=${from:-$(get "$1" base)}
-  printf '#!/usr/bin/env bash\nid=%q max=%q from=%q\n' "$1" "$max" "$from"
+  printf '#!/usr/bin/env bash\nid=%q from=%q max=%q\n' "$1" "$from" "$max"
   cat <<'SCRIPT'
 # A hook after each tool call: at the limit it asks the worker to hand over, and every 5 calls again. It never fails a call.
 count=${TMPDIR:-/tmp}/fcc-cloud-steps-$id
