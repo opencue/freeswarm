@@ -972,8 +972,8 @@ title() {  # ID
 
 # Only what a headless worker cannot use is denied, and no CLAUDE.md is pulled in by itself when it reads a file of job/.
 # Claude asks before some commands in every mode, such as `rm` with a variable in its path, and nobody is there to click: the job stood
-# still until it was given up. Its machine is thrown away afterwards, so a command is allowed (the owner's word, 2027-01-01; what
-# `deny` names stays denied). Any other question is answered with no, and the worker goes on in another way.
+# still until it was given up. Every such question is answered with no and a reason, and the worker writes the call in a plainly safe
+# form or leaves it out. Never with yes: a worker reads foreign pages and may push (the owner's choice between the two, 2027-01-01).
 job_settings() {
   cat <<'JSON'
 {"permissions": {"deny": ["Agent", "Task", "Skill", "NotebookEdit", "Artifact", "Workflow", "Monitor", "AskUserQuestion", "TodoWrite",
