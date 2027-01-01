@@ -70,6 +70,7 @@ cp "$index" "$tmp/index"
 
 cat > "$tmp/fcc-cloud" <<'CLOUD'
 set -eu
+[[ $1 == test && $2 == --again ]] || exit 91; shift 2; set -- test "$@"   # each test of the door runs
 [[ $FCC_RED == 0 && $1 == test && $2 == -s && $4 == -t && $5 == 15 && $# == 6 ]] || exit 91
 git ls-remote origin 'refs/heads/fcc-cloud/door-*' | grep -q "^$3" || exit 92
 [[ $(git show "$3:tracked") == changed && $(git show "$3:new file") == new ]] || exit 93
@@ -119,7 +120,7 @@ case $(cat "$HOME/mode") in
   write)
     [[ $prompt == *'fcc-worker test "COMMAND"'* && $* == *"--add-dir $FCC_TEST_DOOR"* ]]
     [[ $(stat -c %a "$FCC_TEST_DOOR") == 700 ]]
-    check 0 wait
+    check 0 --again wait
     for code in 0 1 75 96; do check "$code" "$code"; done
     check 0 'literal; touch LOCAL' > "$HOME/output"
     cmp "$HOME/output" <(printf 'a\0\377b')
@@ -210,6 +211,7 @@ echo cipher > locked
 mkdir part
 echo mine > part/mine
 cat > "$tmp/fcc-cloud" <<'CLOUD'
+[[ $2 == --again ]] || exit 91; shift
 [[ $6 == 'cd -- part/ || exit 96; 0' ]] && git cat-file -e "$3:part/mine" && ! git cat-file -e "$3:new file" 2>/dev/null
 CLOUD
 cd part
@@ -252,6 +254,7 @@ calls=$(git --git-dir="$tmp/origin" rev-parse refs/heads/main)
 # A remote-tracking ref of a branch that is gone proves nothing.
 git update-ref refs/remotes/origin/gone HEAD
 cat > "$tmp/fcc-cloud" <<'CLOUD'
+shift
 [[ $(git rev-parse "$3^") == "$(cat "$HOME/pushed")" ]]
 CLOUD
 attempt gone claude Write part

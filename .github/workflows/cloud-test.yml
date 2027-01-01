@@ -12,6 +12,7 @@ on:
       - tests/cloud-crew.sh
       - tests/cloud-crew-size.sh
       - tests/cloud-memory.sh
+      - tests/cloud-pack.sh
       - tests/cloud-model.sh
       - bin/fcc-model
       - bin/fcc-worker
@@ -21,6 +22,9 @@ on:
       - tests/cloud-state.sh
       - tests/cloud-use.sh
       - tests/cloud-plan.sh
+      - tests/cloud-reuse.sh
+      - tests/cloud-trouble.sh
+      - tests/cloud-tidy.sh
       - .github/workflows/cloud-test.yml
 permissions:
   contents: read
@@ -46,4 +50,8 @@ jobs:
       - run: bash tests/cloud-state.sh
       - run: bash tests/cloud-use.sh
       - run: bash tests/cloud-plan.sh
+      - run: bash tests/cloud-reuse.sh
+      - run: bash tests/cloud-trouble.sh
+      - run: bash tests/cloud-tidy.sh
+      - run: sudo bash tests/cloud-pack.sh
       - run: sudo bash tests/cloud-test.sh

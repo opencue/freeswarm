@@ -43,15 +43,17 @@
 #   fcc-worker cloud-max [N|auto] # how many cloud rows run at a time; with N this many from now on, `auto`: as many as the plan bears
 #   fcc-worker cloud-accounts [on ID...|off ID...] # the Claude accounts signed in here, and which of them share their cloud rows and test machines
 #   fcc-worker cloud-state       # how the Claude cloud stands, as one line of JSON for other programs: accounts, plan, places, line (read-only)
+#   fcc-worker cloud-trouble [HOURS] # what went wrong in the cloud in these hours (default 24): failed and lost jobs by reason (read-only)
 #   fcc-worker use [NAME... [all] [until HH:MM]|auto] # new cloud jobs go only to these accounts at once, tests to the machines of the others (all: these too)
 #   fcc-worker usage-cloud       # what the cloud jobs seen today have used, by model
 #   fcc-worker sites [check|add|probe] [NAME...]  # websites that cloud workers may open. A swarm sees to the ones its cloud tasks name
 #                                #   (a line `SITES: a.com, b.org`): missing ones are added in the browser before it starts
-#   fcc-worker test [-d DIR] [-s COMMIT] [-t SECONDS] "COMMAND"
+#   fcc-worker test [-d DIR] [--again] [-s COMMIT] [-t SECONDS] "COMMAND"
 #                                # run one command (a test, a build) in a Claude cloud session and wait: prints its output and ends
 #                                #   with its exit code, both brought back by a script, not by the model. Only a commit that is on
 #                                #   GitHub; FCC_CLOUD_TESTS (50) at a time. 75 = no place now (FCC_CLOUD_PLACE_WAIT=N waits up to
 #                                #   N seconds for one first), 96 = no result
+#                                #   What has passed on that commit in the last 6 hours is not run again (--again or FCC_TEST_REUSE=0: it is)
 #                                #   A test that is red again at a later commit gets one cloud worker that repairs it (bin/fcc-red)
 #   fcc-worker test --machines [N]  # how many test machines may be open at a time (default 16); with N (1 to 25) this many from now on
 #   fcc-worker red [-d DIR] EXIT COMMIT LOG "COMMAND" | on | off
@@ -3338,7 +3340,8 @@ cloud_at() {  # ID; sets AT: what a running cloud job does now, by its last sign
 cloud_why() {  # ID; sets CLOUD_WHY: why a cloud job was given up, has failed or did not start. Builtins only
   CLOUD_WHY=""
   read -r CLOUD_WHY 2>/dev/null < "$ROOT/.cloud/$1/why" || true
-  [[ $CLOUD_WHY != "did not start: too many at once" ]] || CLOUD_WHY=$(t "nem indult el: egyszerre túl sok" "$CLOUD_WHY")
+  local many="did not start: too many at once"
+  [[ $CLOUD_WHY != "$many"* ]] || CLOUD_WHY=$(t "nem indult el: egyszerre túl sok" "$many")${CLOUD_WHY#"$many"}
   [[ -n $CLOUD_WHY ]]
 }
 
@@ -4255,6 +4258,7 @@ cmd_help() {  # short cheatsheet; the long version is the comment at the top of 
   help_row 'tell <window> "text"' "$(t "üzenet egy nyitott Claude-ablaknak" "message an open Claude window")"
   help_row 'red on|off' "$(t "másodszor is piros teszt: felhős munkás javítja" "a test that is red again: a cloud worker repairs it")"
   help_row 'cloud-state' "$(t "a Claude felhő állása egy sor JSON-ban, programoknak (csak olvas)" "how the Claude cloud stands, as one line of JSON for programs (read-only)")"
+  help_row 'cloud-trouble [hours]' "$(t "mi ment félre a felhőben: a sikertelen és elveszett munkák okonként (csak olvas)" "what went wrong in the cloud: failed and lost jobs by reason (read-only)")"
   help_row 'usage-cloud' "$(t "a mai felhős feladatok tokenjei modellenként" "tokens of today's cloud jobs, by model")"
   help_row 'today [--html FILE]' "$(t "a felhős munkások napja röviden" "the day of the cloud workers, in Hungarian")"
   help_row 'takeover <id|all>' "$(t "futó ingyenes workert most átad Claude-nak" "hand a running free worker to Claude now")"
@@ -5211,6 +5215,7 @@ case "${1:-}" in
   use) shift; exec bash "$HELPERS/fcc-cloud" use "$@" ;;
   cloud-accounts) shift; exec bash "$HELPERS/fcc-cloud" accounts "$@" ;;
   cloud-state) shift; exec bash "$HELPERS/fcc-cloud" cloud-state "$@" ;;
+  cloud-trouble) shift; exec bash "$HELPERS/fcc-cloud" cloud-trouble "$@" ;;
   usage-cloud) exec bash "$HELPERS/fcc-cloud" usage ;;
   today) shift; exec python3 -I "$HELPERS/fcc-today" "$@" ;;
   _exec) shift; cmd_exec "$@" ;;

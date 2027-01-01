@@ -222,11 +222,11 @@ signed "$two" private-b false; fresh; share "$A" "$B"; number "$A" 10; works 10 
 [[ $rc == 75 ]] && ! compgen -G "$cloud/*-host-*" > /dev/null || fail "it opens on a full account by the figures of another: $rc $h"; signed "$two" private-b
 echo "ok: test machines go by the same rule"
 
-# While jobs wait for a place: tests fill the fullest machine, and one without a test makes room for a job.
+# Tests fill the fullest machine, whether jobs wait for a place or not, and a machine without a test makes room for a job.
 busy() { i=$((i + 1)); mkdir "$cloud/$(printf '0101-%06d-test-%04x' "$i" "$i")"; printf 'kind=test\nhost=%s\nmem=900\ncaller=%s\nsince=%s\nstarted=%s\n' "$1" "$$" "$(lib since "$$")" "$now" > "$cloud/$(printf '0101-%06d-test-%04x' "$i" "$i")/job"; }   # HOST
 fresh; number "$A" 20; host "$one" "$A"; x=$id; host "$one" "$A"; y=$id; for n in 1 2 3; do busy "$x"; done; busy "$y"; busy "$y"
-machine; [[ $rc == 0 && $new == 1 ]] || fail "no job waits, a third test beside two: $rc $h $(cat "$tmp/err")"
-rm -r "${cloud:?}/$h" "$cloud/$(cut -d' ' -f1 "$tmp/out")"; waits q "$one"
+machine; [[ $rc == 0 && $new == 0 && $h == "$x" ]] || fail "no job waits, and not the fullest: $rc $h $(cat "$tmp/err")"
+rm -r "$cloud/$(cut -d' ' -f1 "$tmp/out")"; waits q "$one"
 machine; [[ $rc == 0 && $new == 0 && $h == "$x" ]] || fail "a job waits, and not the fullest: $rc $h $(cat "$tmp/err")"
 export FCC_CLOUD_YIELD=120
 fresh; number "$A" 12; works 7 "$one"; for n in 1 2 3 4 5; do host "$one" "$A"; done; y=$id; busy "$y"; clock 119; waits q "$one"
@@ -268,8 +268,12 @@ a=$(start other); [[ $(cat "$tmp/profiles") == "$two" && -n $(last "$a" session)
 a=$(FCC_CLOUD_ACCOUNT=own start mine); [[ -e $cloud/$a/queued && $(wc -l < "$tmp/profiles") == 1 && $(last "$a" account) == "$A" ]] || fail "it does not keep its account: $(cat "$cloud/$a/job")"
 bash "$src/fcc-cloud" stop "$a" > /dev/null 2>&1 || true; [[ -s $cloud/$a/state ]] || fail "stop"
 # What the other account does not start comes back, with its age in the line, and is not lost.
-echo "network timeout" > "$tmp/why"; echo "$two" > "$tmp/refuse"; a=$(start down); [[ -e $cloud/$a/queued && $(last "$a" share) == own && ! -e $cloud/.refused-$B ]] || fail "a line that was down counts as a no"
+echo "getaddrinfo ENOTFOUND api.anthropic.com" > "$tmp/why"; echo "$two" > "$tmp/refuse"; a=$(start down); [[ -e $cloud/$a/queued && $(last "$a" share) == own && ! -e $cloud/.refused-$B ]] || fail "a line that was down counts as a no"
 bash "$src/fcc-cloud" stop "$a" > /dev/null 2>&1 || true
+# But one that may have a session there is not started a second time at home.
+echo "socket hang up" > "$tmp/why"; n=$(wc -l < "$tmp/profiles"); printf 'unsure | write,time=900 | @task.md\n' > "$tmp/row"; rc=0; CLAUDE_CONFIG_DIR=$one bash "$src/fcc-cloud" swarm -f "$tmp/row" > "$tmp/out" 2> "$tmp/err" || rc=$?
+[[ $rc == 1 && $(wc -l < "$tmp/profiles") == $((n + 1)) ]] && grep -q 'there may be a session, so it is not started again): Ask your admin.$' "$tmp/err" && grep -q 'nobody knows whether a cloud session was started' "$tmp/err" && [[ $(cat "$cloud"/*unsure*/state) == failed ]] && rm -rf "$cloud"/*unsure* || fail "one that may have a session: $rc $(cat "$tmp/err")"
+sed -i '$d' "$tmp/profiles"
 echo "not connected sk-ant-0123456789abcdefghijklmnop" > "$tmp/why"; a=$(start back); [[ -e $cloud/$a/queued && ! -s $cloud/$a/state && $(last "$a" config) == "$one" && $(last "$a" account) == "$A" && $(last "$a" share) == own && -n $(last "$a" queued_at) ]] || fail "a refused one: $(cat "$cloud/$a/job")"
 grep -q 'waits for its own account' "$tmp/err" || fail "it does not say so: $(cat "$tmp/err")"
 bash "$src/fcc-cloud" accounts > "$tmp/out"; grep -q '^  it refused a job 0 min ago .*: Error: not connected redacted$' "$tmp/out" || fail "the reason is not shown: $(cat "$tmp/out")"

@@ -383,7 +383,7 @@ def probe(args):
     # 403 to CONNECT is the network of the cloud; any answer of the site itself means it is reachable.
     command = ("for s in " + " ".join(names) + "; do e=$(curl -sS -o /dev/null -m 15 -w 'answers %{http_code}' \"https://$s/\" 2>&1) || "
                "case $e in *'CONNECT tunnel failed'*) e='blocked by the network of the cloud';; *) e='no answer';; esac; echo \"$s: $e\"; done")
-    return subprocess.run([os.path.join(os.path.dirname(os.path.realpath(__file__)), "fcc-worker"), "test", *where, command]).returncode
+    return subprocess.run([os.path.join(os.path.dirname(os.path.realpath(__file__)), "fcc-worker"), "test", *where, "--again", command]).returncode
 
 
 def main(args):
