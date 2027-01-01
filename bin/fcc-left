@@ -558,6 +558,14 @@ DONE WHEN: the default branch is merged in, the checks of the changed parts pass
 """
 
 
+def quiet_env():
+    """Nothing of an unread branch runs here: not the project's after-swarm.sh, and no git hook (core.hooksPath may point into the branch)."""
+    n = os.environ.get("GIT_CONFIG_COUNT", "")
+    n = int(n) if n.isdigit() else 0
+    return {**os.environ, "FCC_AFTER_SWARM": "0", "GIT_CONFIG_COUNT": str(n + 1), "GIT_CONFIG_KEY_%d" % n: "core.hooksPath",
+            "GIT_CONFIG_VALUE_%d" % n: os.devnull}
+
+
 def cmd_finish(words):
     words = list(dict.fromkeys(words))
     if not words or not all(words):
@@ -605,7 +613,7 @@ def cmd_finish(words):
                 sys.stdout.flush()
                 # A lean job takes its start from the commit: the folder is only needed until this returns.
                 code = subprocess.run([os.path.join(HERE, "fcc-worker"), "swarm", "--no-rules", "-f", rows],
-                                      stdin=subprocess.DEVNULL, env={**os.environ, "FCC_CLOUD_LEAN": "1", "FCC_AFTER_SWARM": "0"}).returncode
+                                      stdin=subprocess.DEVNULL, env={**quiet_env(), "FCC_CLOUD_LEAN": "1"}).returncode
         finally:
             for mark in marks if code else []:
                 with contextlib.suppress(OSError):

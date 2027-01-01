@@ -154,7 +154,7 @@ echo "ok: groups, and a hook that says no"
 mkdir "$tmp/bin"; cp "$bin/fcc-left" "$tmp/bin/"
 cat > "$tmp/bin/fcc-worker" <<'STUB'
 #!/usr/bin/env bash
-echo "$*" > "$T/swarm"; echo "${FCC_AFTER_SWARM:-}" > "$T/after"; cat "${@: -1}" > "$T/rows"
+echo "$*" > "$T/swarm"; echo "${FCC_AFTER_SWARM:-}" > "$T/after"; git config core.hooksPath >> "$T/after"; cat "${@: -1}" > "$T/rows"
 while IFS='|' read -r _ _ dir _ task; do git -C "${dir// /}" rev-parse HEAD >> "$T/heads"; cat "${task# @}" >> "$T/briefs"; done < "$T/rows"
 exit "$(cat "$T/swarm-rc" 2> /dev/null || echo 0)"
 STUB
@@ -167,11 +167,12 @@ git worktree add -q --detach "$tmp/away" main > /dev/null; mv "$tmp/away" "$tmp/
 mkdir -p "$HOME/.fcc/workers/.cloud/0101-000000-x-0001"; echo session=x > "$HOME/.fcc/workers/.cloud/0101-000000-x-0001/job"
 finish fcc-cloud/0101-000000-x-0001; [[ $rc == 1 && ! -e $tmp/swarm ]] && says 'still at work' || fail "finish of a job that runs"
 finish late only; [[ $rc == 1 && ! -e $tmp/swarm ]] || fail "one of two started"
+git config core.hooksPath .githooks   # a folder that the branch itself would bring
 finish late open; [[ $rc == 0 && $(cat "$tmp/heads") == "$(at late)"$'\n'"$(at open)" && $(grep -c '^cloud:sonnet | left-[12]-[a-z]* | [^|]* | write | @/' "$tmp/rows") == 2 ]] || fail "finish"
 grep -q '"branch": "late"' "$tmp/briefs" && grep -q 'NEVER: merge, close' "$tmp/briefs" && ! grep -q $'\e' "$tmp/briefs" && ! grep -q SITES: "$tmp/briefs" && says 'FETCH_HEAD:refs/heads/late' || fail "the brief"
-[[ $(cat "$tmp/after") == 0 && $(grep -cx 'PLACE: cloud' "$tmp/briefs") == 2 ]] || fail "something of the branch could run here"
+[[ $(cat "$tmp/after") == $'0\n/dev/null' && $(grep -cx 'PLACE: cloud' "$tmp/briefs") == 2 ]] || fail "something of the branch could run here"
 rm "$tmp/swarm"; finish late; [[ $rc == 1 && ! -e $tmp/swarm ]] && says 'not long ago' || fail "a second worker for one tip"
-touch -d '7 hours ago' .git/fcc-left/finish-*
+touch -d '7 hours ago' .git/fcc-left/finish-*; git config --unset core.hooksPath
 echo 1 > "$tmp/swarm-rc"; finish late; [[ $rc == 1 && -e $tmp/swarm ]] || fail "swarm said no"
 rm "$tmp/swarm"; finish late; [[ -e $tmp/swarm ]] || fail "a start that failed blocks the next one"
 [[ $(git worktree list | wc -l) == 4 && -z $(ls .git/fcc-left | grep start-) ]] || fail "a start folder is left"
