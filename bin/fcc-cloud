@@ -899,7 +899,7 @@ cmd_status() {
     (( rc )) || answered=$((answered + open))
     names=""; [[ $state != queued ]] || { names=$(waits_for "$id"); names=${names:+after $names}; }
     [[ $state != queued ]] || ! retry_at "$id" || names="tries again at $(date -d "@$REPLY" +%H:%M)"
-    # Not for one in the line: a sixth field says there that it waits for others.
+    # Not for one in the line: a sixth field says there that it waits for others, or for its next try.
     REPLY=""; if [[ $state == lost || $state == failed || ( $state == running && -e $d/why ) ]]; then reason_of "$id"; names=$REPLY; fi
     look_up "$id" started; started=$REPLY; look_up "$id" name
     out+=$id$'\t'$state$'\t'$((now - started))$'\tcloud\t'$REPLY${names:+$'\t'$names}$'\n'
@@ -1848,7 +1848,7 @@ cmd__drop_start() { known "$1"; drop_start "$1"; }   # for fcc-tidy: a job that 
 # through a file, not through the command line of a shell.
 # 75 from the claude program: this computer has no memory for one more just now. The job goes back into the line.
 launch() {  # ID → 0 started, 75 later, 1 refused
-  local rc=0 later=0
+  local rc=0
   rm -f "$ROOT/$1/unsure"
   ( start_session "$1" ) || rc=$?   # it goes into the start folder, which must not be under the feet of the one who removes it
   (( ! rc )) || drop_start "$1"
@@ -1856,10 +1856,10 @@ launch() {  # ID → 0 started, 75 later, 1 refused
   (( ! rc )) || [[ -z $(get "$1" crew) ]] || alone "$1"
   if (( ! rc )); then
     [[ -z $(get "$1" tries) ]] || { printf 'tries=\nretry=\n' >> "$ROOT/$1/job"; rm -f "$ROOT/$1/why"; }
-  elif (( rc != 75 )) && again_later "$1"; then rc=75 later=1; fi
+  elif (( rc != 75 )) && [[ $(get "$1" share) != moved ]] && again_later "$1"; then rc=75; fi   # a moved one first goes home (below)
   # Sharing never costs a job: what another account did not start goes back to its own one, and stays there when it was refused.
   if (( rc )) && [[ $(get "$1" share) == moved ]] && ! grep -q '^session=.' "$ROOT/$1/job"; then
-    (( later )) || note_refusal "$1"   # a line that broke is no no of that account
+    note_refusal "$1"
     printf 'config=%s\naccount=%s\nshare=%s\n' "$(get "$1" asked_config)" "$(get "$1" asked_account)" "$( (( rc == 75 )) || echo own)" >> "$ROOT/$1/job"; rc=75
   fi
   # Back into the line only now: whoever takes it next makes the start branch anew.
