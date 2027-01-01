@@ -35,17 +35,18 @@ job() {  # ID TASK ANSWER [EXIT]
 }
 job 0101-000001-one 'Make the <b>button</b> blue' 'It is blue. Key sk-ant-api03-abcdefghij0123456789, mail anna@example.com, PASSWORD=hunter2hunter2, skeleton-loading-state-is-fine' 0
 job 0101-000002-two 'Look at the door' 'It is shut.' 1
-"$here/fcc-swarm-page" 0101-000001-one 0101-000002-two > "$tmp/out" 2> "$tmp/err" || fail "no page"
+"$here/fcc-swarm-page" 0101-000002-two 0101-000001-one > "$tmp/out" 2> "$tmp/err" || fail "no page"
 grep -qx 'https://haszno.com/app/sajat-oldalak?ownPage=x' "$tmp/out" || fail "no link"
 python3 - "$tmp/sent.json" <<'PY' || fail "what the page says"
 import json, sys
 d = json.load(open(sys.argv[1])); h = d["html"]
+assert h.index("It is blue.") < h.index("It is shut.")
 assert "revision" not in d and d["title"] == "Swarm: one, two", d["title"]
 for word in ("It is blue.", "It is shut.", "Look at the door", "1 of 2 tasks are done", "skeleton-loading-state-is-fine", "&lt;b&gt;button"): assert word in h, word
 for word in ("abcdefghij0123456789", "anna@example.com", "hunter2", "a rule nobody", "its second line", "<b>button"): assert word not in h, word
 PY
 grep -q 'ownPage=x' "$tmp/ego.js" || fail "not shown in ego-browser"
-"$here/fcc-swarm-page" 0101-000002-two 0101-000001-one > "$tmp/out" 2> "$tmp/err" || fail "second time"
+"$here/fcc-swarm-page" 0101-000001-one 0101-000002-two > "$tmp/out" 2> "$tmp/err" || fail "second time"
 python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["revision"] == 3' "$tmp/sent.json" || fail "not a new version"
 [[ $(grep -o 'raj-[0-9a-f]*' "$tmp/haszno.log" | sort -u | wc -l) == 1 ]] || fail "another order made another page"
 grep -q '"T1"' "$tmp/ego.js" || fail "does not look for its tab"
@@ -112,7 +113,7 @@ echo "ok: a single worker with pictures"
 
 # The before and the after of one page are one slider; a picture without its other half stands alone. Each is still one <figure.
 job 0101-000007-pair 'Paint the fence' 'Blue.' 0
-for shot in home-before home-after cart-after; do
+for shot in home-before home home-after cart-after; do
   python3 - "$here/fcc-gallery" "$tmp/gate.png" "$shot" <<'PY' || fail "a picture of the pair"
 import importlib.machinery, importlib.util, sys
 sys.dont_write_bytecode = True
@@ -125,7 +126,7 @@ done
 python3 - "$tmp/sent.json" <<'PY' || fail "before and after side by side"
 import json, sys
 h = json.load(open(sys.argv[1]))["html"]
-assert h.count("<figure") == 3 and h.count('type="range"') == 1 and h.count('class="shot') == 2, (h.count("<figure"), h.count('type="range"'))
-assert 'data-side="Before"' in h and "1 / 2" in h and "prefers-reduced-motion" in h
+assert h.count("<figure") == 4 and h.count('type="range"') == 1 and h.count('class="shot') == 3, (h.count("<figure"), h.count('type="range"'))
+assert 'data-side="Before"' in h and "1 / 3" in h and "prefers-reduced-motion" in h
 PY
 echo "ok: before and after are one slider"
