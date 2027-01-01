@@ -1,5 +1,404 @@
 #!/usr/bin/env python3
-"""fcc-worker ready: looks at the rows of a swarm before anything starts."""
-import sys
+"""Problems are told before a swarm starts. Nothing is started, changed or approved.
 
-sys.exit("fcc-worker ready: not built yet")
+  fcc-worker ready -f FILE [--json] [--net]
+
+FILE holds the rows of `fcc-worker swarm -f`: KIND | NAME | DIR | ACCESS | TASK or @brief.md. Every row is checked and all
+problems come at once, each with the one step that solves it. "stop" would stop a row, "advice" would not.
+Exit 0: nothing stops a row. 1: something does. 2: wrong use.
+
+No network without --net; with it GitHub is asked whether the commit of a cloud row is there (without it: what this clone
+knows of origin). Trust and sign-in are what `fcc-cloud doctor` says, the sites what bin/fcc-sites says. Files that another
+worktree of the repository changed and that are not merged are looked for in the worktrees touched in the last 24 hours:
+at most 20 git calls and 1.5 s, and it says when not all of them were looked at.
+"""
+import argparse, json, os, re, shlex, subprocess, sys, time
+from concurrent.futures import ThreadPoolExecutor
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+CLOUD = os.path.join(HERE, "fcc-cloud")
+SCAN_SECONDS, SCAN_CALLS, DAY = 1.5, 20, 86400
+ENV = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR")}
+ENV["GIT_TERMINAL_PROMPT"] = "0"
+# What an Opus row may name as its reason (the list that `swarm` prints), in both languages.
+OPUS_NEEDS = re.compile(
+    r"secur|vulnerab|biztons|money|payment|billing|financ|pénz|fizet|számláz|migrat|migrác|concurren|\brace\b|deadlock|párhuzam|versenyhelyz"
+    r"|(multi|several|across|több).{0,30}(design|part|component|module|rész)|architect|architekt|több részt"
+    r"|sonnet.{0,40}(fail|stuck|could ?n[o']t|elakad|nem bold|nem tud)|(fail|stuck|elakad).{0,40}sonnet", re.I)
+
+
+def language():
+    """The same switch as ui_lang in fcc-worker: FCC_LANG, else Claude Code's "language", else the locale."""
+    value = os.environ.get("FCC_LANG") or ""
+    for folder in (os.environ.get("CLAUDE_CONFIG_DIR"), os.path.expanduser("~/.claude")):
+        if value or not folder:
+            continue
+        try:
+            with open(os.path.join(folder, "settings.json")) as f:
+                value = str(json.load(f).get("language") or "")
+        except (OSError, ValueError, AttributeError):
+            pass
+    value = value or os.environ.get("LC_ALL") or os.environ.get("LC_MESSAGES") or os.environ.get("LANG") or ""
+    return "hu" if value.lower().startswith(("hu", "magyar")) else "en"
+
+
+HU = language() == "hu"
+
+
+def t(hu, en):
+    return hu if HU else en
+
+
+def plain(text, most=80):
+    text = "".join(c if c.isprintable() else " " for c in text)
+    return text if len(text) <= most else text[:most] + "…"
+
+
+def quote(path):
+    home = os.path.expanduser("~")
+    return "~/" + shlex.quote(path[len(home) + 1:]) if path.startswith(home + "/") else shlex.quote(path)
+
+
+def run(args, cwd=None, timeout=10, text_in=None):
+    """(exit code, stdout, stderr); the code is None when the program did not finish or could not start."""
+    try:
+        done = subprocess.run(args, cwd=cwd, env=ENV, input=text_in or "", capture_output=True, text=True, errors="replace", timeout=timeout)
+    except (subprocess.TimeoutExpired, OSError):
+        return None, "", ""
+    return done.returncode, done.stdout, done.stderr
+
+
+def can_edit(access):
+    return access in ("write", "full") or bool(re.search(r",(Write|Edit|MultiEdit|NotebookEdit)[,(]", f",{access},"))
+
+
+def repository(folder):
+    """(top of the worktree, common git directory) read from the files, without a git call; None outside a repository."""
+    top = os.path.realpath(folder)
+    while not os.path.exists(os.path.join(top, ".git")):
+        if top == os.path.dirname(top):
+            return None
+        top = os.path.dirname(top)
+    git = os.path.join(top, ".git")
+    try:
+        if os.path.isfile(git):
+            with open(git) as f:
+                git = os.path.join(top, f.read().split("gitdir:", 1)[1].strip())
+        common = git
+        if os.path.isfile(os.path.join(git, "commondir")):
+            with open(os.path.join(git, "commondir")) as f:
+                common = os.path.join(git, f.read().strip())
+    except (OSError, IndexError):
+        return None
+    return top, os.path.realpath(common)
+
+
+def owned(task, folder, top):
+    """The OWNS: paths of a task inside its repository (read as `swarm` reads them)."""
+    paths = []
+    for line in task.splitlines():
+        if not re.match(r"\s*OWNS:", line):
+            continue
+        for word in re.split(r"[, ]+", line.split("OWNS:", 1)[1].strip()):
+            if not word:
+                continue
+            word = re.split(r"[;:)]$", re.sub(r"[`\"']", "", word))[0]
+            if not (re.fullmatch(r"[\w./~@+-]+", word) and re.search(r"[/.]", word)):
+                break
+            word = word[:-1] if word.endswith(".") and not word.endswith("..") else word
+            path = os.path.realpath(os.path.join(folder, word))
+            if path == top or path.startswith(top + "/"):
+                paths.append(os.path.relpath(path, top))
+    return list(dict.fromkeys(paths))
+
+
+def read_rows(text):
+    rows = []
+    for number, line in enumerate(text.split("\n"), 1):
+        if re.match(r"\s*(#|$)", line):
+            continue
+        kind, name, folder, access, task = (part.strip() for part in (line.split("|", 4) + [""] * 4)[:5])
+        folder = os.path.expanduser("~") + folder[1:] if folder.startswith("~") else folder
+        rows.append({"line": number, "kind": kind, "name": name, "dir": folder, "access": access or "read", "task": task})
+    return rows
+
+
+class Report:
+    def __init__(self):
+        self.problems = []
+
+    def add(self, row, level, code, text, fix):
+        self.problems.append({"line": row["line"] if row else None, "name": plain(row["name"], 48) if row else None,
+                              "level": level, "code": code, "text": text, "fix": fix})
+
+
+def model_advice(row, inline, report):
+    mark = r"MODEL: opus, because\s+(.*)"
+    if inline:
+        found = re.search(mark, row["task"], re.S)
+        reason = re.split(r"\.\s", found[1])[0].rstrip(".") if found else ""
+    else:
+        found = re.search(r"^\s*" + mark, row["task"], re.M)
+        reason = found[1] if found else ""
+    reason = plain(reason.strip(), 300)
+    write_it = t("írd a feladatba: 'MODEL: opus, because <ok>', vagy legyen a KIND cloud:sonnet",
+                 "write into the task: 'MODEL: opus, because <reason>', or make the KIND cloud:sonnet")
+    # The one thing here that `swarm` itself refuses.
+    if can_edit(row["access"]) and os.environ.get("FCC_OPUS_REASON", "1") != "0" and (
+            not any(c.isalnum() for c in reason) or reason.startswith("<")):
+        report.add(row, "stop", "opus-no-reason", t("a swarm nem indít cloud:opus író sort 'MODEL: opus, because …' sor nélkül",
+                                                    "swarm does not start a writing cloud:opus row without a 'MODEL: opus, because …' line"), write_it)
+    if not OPUS_NEEDS.search(reason):
+        report.add(row, "advice", "opus-model", t(
+            "valószínűleg elég a Sonnet: az indok nem említ biztonságot, pénzt, migrációt, párhuzamosságot, több részes tervezést vagy Sonnet-elakadást",
+            "Sonnet is probably enough: no reason names security, money, migration, concurrency, multi-part design or failed on Sonnet"),
+            t("legyen a KIND cloud:sonnet", "make the KIND cloud:sonnet"))
+
+
+def doctor(folder):
+    return run(["bash", CLOUD, "doctor"], cwd=folder, timeout=8)[:2]
+
+
+def cloud_state(folder, net):
+    """[(code, text, fix)] for one folder of cloud rows: what would keep it out of the cloud."""
+    found, there = [], quote(folder)
+    code, out, _ = run(["git", "--no-optional-locks", "status", "--porcelain", "--untracked-files=no"], cwd=folder)
+    if code != 0:
+        return [("git", t("a git nem tudja olvasni a mappát", "git cannot read the folder"), f"git -C {there} status")]
+    if out.strip():
+        found.append(("uncommitted", t("nem commitolt változás: a felhő csak a GitHubon lévőt látja", "uncommitted changes: the cloud only sees what is on GitHub"),
+                      f"git -C {there} commit -a"))
+    push = f"git -C {there} push -u origin HEAD"
+    if run(["git", "symbolic-ref", "-q", "HEAD"], cwd=folder)[0] == 1:
+        push = f"git -C {there} push origin HEAD:refs/heads/BRANCH"
+    unpushed = ("unpushed", t("nem feltöltött commit: nincs fent a GitHubon", "unpushed commits: not on GitHub"), push)
+    if run(["git", "rev-parse", "-q", "--verify", "HEAD^{commit}"], cwd=folder)[0] != 0:
+        found.append(("no-commit", t("még nincs commit a tárolóban", "the repository has no commit yet"), f"git -C {there} commit"))
+    elif net:
+        code, _, err = run(["bash", CLOUD, "check", run(["git", "rev-parse", "HEAD"], cwd=folder)[1].strip()], cwd=folder, timeout=70)
+        if code != 0 and "push first" in err:
+            found.append(unpushed)
+        elif code != 0 and ("did not answer" in err or code is None):
+            found.append(("github", t("a GitHub nem válaszolt", "GitHub did not answer"), t("futtasd újra később", "run it again later")))
+    elif not run(["git", "for-each-ref", "--count=1", "--contains", "HEAD", "refs/remotes/origin"], cwd=folder)[1].strip():
+        found.append(unpushed)
+    code, out = doctor(folder)
+    known = (
+        ("repository trust not confirmed", "untrusted", t("a Claude még nem bízik ebben a tárolóban", "Claude does not trust this repository yet"),
+         t(f"nyisd meg egyszer a claude-ot itt: {there}, nézd át, és te döntsd el", f"open claude once in {there}, inspect the folder and decide yourself")),
+        ("onboarding not confirmed", "onboarding", t("a Claude első beállítása nincs kész", "the first setup of Claude is not finished"),
+         t("nyisd meg a claude-ot, és fejezd be a beállítást", "open claude and finish the setup")),
+        ("account not confirmed", "signed-out", t("a Claude nincs bejelentkezve", "Claude is not signed in"), "claude auth login"),
+        ("GitHub origin required", "origin", t("a felhőhöz GitHub origin kell", "the cloud needs a GitHub origin"),
+         f"git -C {there} remote add origin https://github.com/OWNER/REPO"),
+        ("Claude CLI missing", "no-claude", t("nincs Claude CLI", "the Claude CLI is missing"), t("telepítsd a Claude Code-ot", "install Claude Code")),
+        ("missing script", "no-script", t("hiányzik a script program", "the program script is missing"), t("telepítsd az util-linux csomagot", "install the package util-linux")),
+    )
+    told = [(name, text, fix) for mark, name, text, fix in known if mark in out]
+    # Its other lines can hold the folder of an account: they are not repeated.
+    if code != 0 and not told and "commit tracked changes first" not in out:
+        told = [("doctor", t("a felhő előellenőrzése nem ment át", "the local check for the cloud failed"), f"cd {there} && bash {quote(CLOUD)} doctor")]
+    return found + told
+
+
+def missing_sites(task):
+    if os.environ.get("FCC_CLOUD_SITES") == "off":
+        return []
+    loader = SourceFileLoader("fcc_sites", os.path.join(HERE, "fcc-sites"))
+    sites = module_from_spec(spec_from_loader("fcc_sites", loader))
+    loader.exec_module(sites)
+    return sites.missing(sites.gather(task, tell=False)[0], sites.known())
+
+
+def recent(path):
+    try:
+        return os.stat(path).st_mtime
+    except OSError:
+        return 0
+
+
+def worktrees(common, paths, since):
+    """[(an owned file is new, latest time, folder, git directory)] of the worktrees touched since then. File times only."""
+    found = [(os.path.dirname(common), common)] if os.path.basename(common) == ".git" else []
+    try:
+        with os.scandir(os.path.join(common, "worktrees")) as entries:
+            for entry in entries:
+                try:
+                    with open(os.path.join(entry.path, "gitdir")) as f:
+                        found.append((os.path.dirname(os.path.join(entry.path, f.read().strip())), entry.path))
+                except OSError:
+                    continue
+    except OSError:
+        pass
+    result = []
+    for folder, admin in found:
+        if not os.path.isdir(folder):
+            continue
+        mine = max((recent(os.path.join(folder, p)) for p in paths[:40]), default=0)
+        latest = max(mine, recent(folder), *(recent(os.path.join(admin, p)) for p in ("index", "HEAD", "logs/HEAD")))
+        if latest >= since:
+            result.append((mine >= since, latest, os.path.realpath(folder), admin))
+    return result
+
+
+def overlap(a, b):
+    b = b.rstrip("/")
+    return a == "." or a == b or b.startswith(a + "/") or a.startswith(b + "/")
+
+
+def scan(writers):
+    """writers: [(row, top, common, paths)]. Returns ({row line: {folder: files}}, looked at, touched)."""
+    end, calls, cut = time.monotonic() + SCAN_SECONDS, [0], [False]
+    hits, looked, todo, repos = {}, 0, [], {}
+    for row, top, common, paths in writers:
+        repos.setdefault(common, []).append((row, top, paths))
+    for common, rows in repos.items():
+        paths = list(dict.fromkeys(p for _, _, own in rows for p in own))
+        for new, latest, folder, admin in worktrees(common, paths, time.time() - DAY):
+            if any(top != folder for _, top, _ in rows):
+                todo.append((new, latest, folder, admin, common))
+
+    def git(folder, *args):
+        left = end - time.monotonic()
+        if calls[0] >= SCAN_CALLS or left <= 0:
+            cut[0] = True
+            return None
+        calls[0] += 1
+        code, out, _ = run(["git", "--no-optional-locks", "--literal-pathspecs", "-C", folder, *args], timeout=left)
+        cut[0] = cut[0] or code is None
+        return out if code == 0 else None
+
+    merged = {}   # repository -> (base, branches that are not merged into it)
+    for new, latest, folder, admin, common in sorted(todo, reverse=True):
+        if common not in merged:
+            names = ["refs/remotes/origin/HEAD", "refs/remotes/origin/main", "refs/remotes/origin/master", "refs/heads/main", "refs/heads/master"]
+            have = (git(common, "for-each-ref", "--format=%(refname)", *names) or "").split()
+            base = next((n for n in names if n in have), None)
+            out = git(common, "for-each-ref", f"--no-merged={base}", "--format=%(refname)", "refs/heads") if base else None
+            merged[common] = base, None if out is None else set(out.split())
+        if cut[0]:
+            break
+        base, unmerged = merged[common]
+        rows = [(row, own) for row, top, own in repos[common] if top != folder]
+        paths = list(dict.fromkeys(p for _, own in rows for p in own))
+        status = git(folder, "status", "--porcelain", "-z", "--no-renames", "--", *paths)
+        changed = {entry[3:] for entry in (status or "").split("\0") if len(entry) > 3}
+        try:
+            with open(os.path.join(admin, "HEAD")) as f:
+                head = f.read().strip()
+        except OSError:
+            head = ""
+        if base and (not head.startswith("ref: ") or unmerged is None or head[5:] in unmerged):
+            branch = (git(folder, "diff", "--name-only", "-z", "--no-renames", f"{base}...HEAD", "--", *paths) or "").split("\0")
+            branch = [p for p in branch if p]
+            if branch:   # a squashed merge leaves the branch unmerged, but its files are as in the base
+                differ = git(folder, "diff", "--name-only", "-z", "--no-renames", base, "HEAD", "--", *branch)
+                changed.update(branch if differ is None else (p for p in differ.split("\0") if p))
+        for row, own in rows:
+            files = sorted(c for c in changed if any(overlap(p, c) for p in own))
+            if files:
+                hits.setdefault(row["line"], {})[folder] = files
+        if cut[0]:
+            break
+        looked += 1
+    return hits, looked, len(todo)
+
+
+def check(rows, net):
+    report, clouds, writers, doctors = Report(), {}, [], []
+    for row in rows:
+        kind, task = row["kind"], row["task"]
+        cloud = kind == "cloud" or kind.startswith("cloud:")
+        for field, label in (("name", "NAME"), ("task", "TASK")):
+            if not row[field]:
+                report.add(row, "stop", "missing-" + field, t(f"hiányzik: {label}", f"missing {label}"), t(f"töltsd ki a sor {label} mezőjét", f"fill in {label} in the row"))
+        folder = row["dir"]
+        if not os.path.isdir(folder):
+            report.add(row, "stop", "no-folder", t(f"nincs ilyen mappa: {plain(folder, 200)}", f"no such folder: {plain(folder, 200)}"),
+                       t("hozd létre a mappát, vagy javítsd a sor DIR mezőjét", "create the folder, or correct DIR in the row"))
+            folder = None
+        inline = not task.startswith("@")
+        if not inline:
+            brief = os.path.expanduser("~") + task[2:] if task.startswith("@~") else task[1:]
+            try:
+                if not os.path.isfile(brief):
+                    raise OSError
+                with open(brief, errors="replace") as f:
+                    task = f.read()
+                if not task.strip():
+                    report.add(row, "stop", "missing-task", t("üres a feladatfájl", "the brief file is empty"), t("írd bele a feladatot", "write the task into it"))
+            except OSError:
+                task = ""
+                report.add(row, "stop", "no-brief", t(f"nincs ilyen feladatfájl: {plain(brief, 200)}", f"no such brief file: {plain(brief, 200)}"),
+                           t("írd meg a fájlt, vagy javítsd az @útvonalat", "write the file, or correct the @path"))
+        row = dict(row, task=task)
+        if cloud:
+            names = missing_sites(task)
+            if names:
+                report.add(row, "stop", "sites", t(f"a felhő nem olvashatja: {', '.join(names)}", f"the cloud may not read: {', '.join(names)}"),
+                           "fcc-worker sites add " + " ".join(map(shlex.quote, names)))
+            if "opus" in kind and task:
+                model_advice(row, inline, report)
+        where = repository(folder) if folder else None
+        if cloud and folder:
+            if where:
+                clouds.setdefault(os.path.realpath(folder), []).append(row)
+            else:
+                report.add(row, "stop", "no-repository", t("a mappa nem git tároló, a felhőbe nem mehet", "the folder is no git repository, so it cannot go to the cloud"),
+                           t("a sor DIR mezőjébe egy GitHubos tároló kerüljön", "put a repository that is on GitHub into DIR of the row"))
+        if where and can_edit(row["access"]):
+            paths = owned(task, folder, where[0])
+            if paths:
+                writers.append((row, where[0], where[1], paths))
+    with ThreadPoolExecutor(8) as pool:
+        others = pool.submit(scan, writers)
+        for folder, found in zip(clouds, pool.map(lambda f: cloud_state(f, net), clouds)):
+            for row in clouds[folder]:
+                for code, text, fix in found:
+                    report.add(row, "advice" if code == "github" else "stop", code, text, fix)
+        hits, looked, touched = others.result()
+    for row, *_ in writers:
+        for folder, files in hits.get(row["line"], {}).items():
+            some = ", ".join(plain(f, 80) for f in files[:3]) + (f" (+{len(files) - 3})" if len(files) > 3 else "")
+            report.add(row, "advice", "changed-elsewhere", t(f"egy másik munkafában is változott, és nincs beolvasztva: {some}", f"also changed in another worktree and not merged: {some}"),
+                       f"git -C {quote(folder)} status")
+    if looked < touched:
+        report.add(None, "advice", "not-all-worktrees", t(f"nem néztem meg mindet: {touched} frissen érintett munkafából {looked} (idő- vagy hívási korlát)",
+                                                          f"not all were looked at: {looked} of {touched} recently touched worktrees (time or call limit)"),
+                   t("futtasd újra, vagy töröld a kész munkafákat", "run it again, or remove finished worktrees"))
+    report.problems.sort(key=lambda p: (p["line"] is None, p["line"] or 0, p["level"] != "stop"))
+    return report.problems
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(prog="fcc-worker ready", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("-f", dest="file", required=True)
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--net", action="store_true")
+    args = parser.parse_args(argv)   # wrong use: exit 2
+    try:
+        with open(args.file, errors="replace") as f:
+            rows = read_rows(f.read())
+    except OSError:
+        print(t("nem olvasható a feladatfájl", "cannot read the file of tasks") + f": {plain(args.file, 200)}", file=sys.stderr)
+        return 2
+    if not rows:
+        print(t("nincs sor a fájlban", "no rows in the file"), file=sys.stderr)
+        return 2
+    problems = check(rows, args.net)
+    stops = sum(p["level"] == "stop" for p in problems)
+    if args.json:
+        print(json.dumps({"ok": not stops, "rows": len(rows), "problems": problems}, ensure_ascii=False))
+    else:
+        for p in problems:
+            where = t(f"{p['line']}. sor", f"line {p['line']}") + f" ({p['name']})" if p["line"] else t("egész", "all")
+            print(f"{t('MEGÁLL', 'STOP') if p['level'] == 'stop' else t('tanács', 'advice')}  {where}: {p['text']}\n  → {p['fix']}")
+        print(t(f"{len(rows)} sor, {stops} akadály, {len(problems) - stops} tanács. Semmi nem indult el.",
+                f"{len(rows)} rows, {stops} to solve, {len(problems) - stops} advice. Nothing was started."))
+    return 1 if stops else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
