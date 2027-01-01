@@ -550,8 +550,6 @@ def cmd_finish(words):
             if len(rows) > 1 or not rows[0]["on_origin"]:
                 die(shown(name) + ": " + t("van itt olyan commitja, ami nincs feltöltve: előbb git push", "has commits here that are not pushed: git push first"), 1)
             chosen.append(rows[0])
-        for row in chosen:   # a branch that only the next fetch would show
-            scan.bring({row["tip"]})
         if "|" in repo.common or CONTROL.search(repo.common):
             die(t("a tároló útvonalában nem lehet ilyen jel: |", "the path of the repository must not hold: |"), 1)
         folders = []
