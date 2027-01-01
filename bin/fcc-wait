@@ -1,0 +1,5 @@
+#!/usr/bin/env python3
+"""fcc-worker wait ID... : ends when the jobs are over, without asking again and again."""
+import sys
+
+sys.exit("fcc-worker wait: not built yet")

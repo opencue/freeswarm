@@ -4632,6 +4632,7 @@ case "${1:-}" in
   page) shift; exec "$HELPERS/fcc-swarm-page" "$@" ;;
   asks) shift; exec "$HELPERS/fcc-asks" "$@" ;;
   status) wake_asks; cmd_status ;;
+  wait) shift; exec python3 "$HELPERS/fcc-wait" "$@" ;;
   result) shift; cmd_result "$@" ;;
   log) shift; cmd_log "$@" ;;
   _server_refresh) server_refresh ;;
