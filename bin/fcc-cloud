@@ -1488,7 +1488,7 @@ works_here() {  # ID
 # Its worker is a program of its own and may outlive the one that watches it.
 local_of() {  # ID → the worker. One that started just before its watcher was killed is not noted: it is known by its folder
   local w; w=$(get "$1" local)
-  [[ -n $w ]] || { w=$(grep -lsxF "dir=$ROOT/$1/tree" "${ROOT%/*}"/*/meta | head -n 1); w=${w%/meta}; w=${w##*/}; }
+  [[ -n $w ]] || { w=$(grep -lsxF -e "dir=$ROOT/$1/tree" -e "dir=$(realpath -m -- "$ROOT/$1/tree")" "${ROOT%/*}"/*/meta | head -n 1); w=${w%/meta}; w=${w##*/}; }
   printf '%s' "$w"
 }
 busy_here() {  # ID
