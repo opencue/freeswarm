@@ -140,7 +140,9 @@ def changed(patch):
 # ---- what a worker answered -----------------------------------------------------------
 KINDS = (   # the first that fits
     ("better", r"mi lett jobb|what (?:got|is) better"),
-    ("open", r"not (?:checked|tested|done|verified|run)|unsure|limits?\b|risks?\b|open (?:points|questions)|(?:nem|nincs) (?:ellenőr|próbál|tesztel|futott)|bizonytalan|korlát|nyitott"),
+    ("ask", r"(?:open )?questions?\b|kérdés"),
+    ("warn", r"warnings?\b|keep in mind|watch out|attention|risks?\b|erre figyelj|figyelem|figyelmeztet|kockázat"),
+    ("open", r"not (?:checked|tested|done|verified|run)|unsure|limits?\b|open points|(?:nem|nincs) (?:ellenőr|próbál|tesztel|futott)|bizonytalan|korlát|nyitott"),
     ("checks", r"checks?\b|tests?\b|verif|ellenőrz|teszt"),
     ("files", r"files?\b|fájl"),
     ("why", r"assumptions?|decisions?|choices|feltevés|döntés|feltételez"),
@@ -148,7 +150,7 @@ KINDS = (   # the first that fits
 )
 SHOUTED = re.compile(r"[A-ZÁÉÍÓÖŐÚÜŰ][A-ZÁÉÍÓÖŐÚÜŰ /&-]{2,50}(?:\s*\([^\n]{1,160}\))?:?")
 TITLED = re.compile(r"[A-ZÁÉÍÓÖŐÚÜŰ][^.!?:`]{1,70}:")
-INLINE = re.compile(r"(Not (?:checked|tested|done|verified)|Limits?|Unsure|Assumptions?|Checks?|Tests?|Nem ellenőriztem|Korlátok?): +(?=\S)")
+INLINE = re.compile(r"(Warnings?|Questions?(?: for the owner)?|Figyelem|Erre figyelj|Kérdés(?:ek)?(?: hozzád)?|Not (?:checked|tested|done|verified)|Limits?|Unsure|Assumptions?|Checks?|Tests?|Nem ellenőriztem|Korlátok?): +(?=\S)")
 BULLET = re.compile(r"(\s*)(?:[-*•]|\d{1,2}[.)])\s+")
 EXIT = re.compile(r"\bexit(?: code)?[ :=]+(\d{1,3})\b", re.I)
 

@@ -124,7 +124,7 @@ PY
 python3 -c 'import json,sys; d = json.load(open(sys.argv[1])); assert d["title"] == "solo" and "data:image/" in d["html"], d["title"]' "$tmp/sent.json" || fail "what the page of one worker holds"
 echo "ok: a single worker with pictures"
 
-# The before and the after of one page are one slider; a picture without its other half stands alone. Each is still one <figure.
+# The pictures of one page are one tile, its before and after on the cover; a picture without its other half stands alone. Each is still one <figure.
 job 0101-000007-pair 'Paint the fence' 'Blue.' 0
 for shot in home-before home home-after cart-after error-404-before error-500-after; do
   python3 - "$here/fcc-gallery" "$tmp/gate.png" "$shot" <<'PY' || fail "a picture of the pair"
@@ -139,7 +139,40 @@ done
 python3 - "$tmp/sent.json" <<'PY' || fail "before and after side by side"
 import json, sys
 h = json.load(open(sys.argv[1]))["html"]
-assert h.count("<figure") == 6 and h.count('type="range"') == 1 and h.count('class="shot') == 5, (h.count("<figure"), h.count('type="range"'))
-assert 'data-side="Before"' in h and "1 / 5" in h and "prefers-reduced-motion" in h
+import re
+tiles = h.split('<li class="tile"')[1:]
+names = [re.search(r"<h3>(.*?)</h3>", t)[1] for t in tiles]
+assert h.count("<figure") == 6 and sorted(names) == ["Cart", "Error 404", "Error 500", "Home"], (h.count("<figure"), names)
+home = tiles[names.index("Home")]
+cover = re.search(r'<div class="pair cover[^"]*".*?</div>', home)[0]
+assert home.count("<figure") == 3 and h.count('class="pair cover') == 4, "one cover a tile, every picture of the page in it"
+assert re.findall(r'data-side="(\w*)"', cover) == ["Before", "After"], cover
+assert all(t.count('class="open"') == 1 for t in tiles) and 'class="filter"' not in h and "prefers-reduced-motion" in h
+assert h.count("<details") == 1 and "Nothing for you to do" in h
 PY
-echo "ok: before and after are one slider"
+echo "ok: before and after are one tile"
+
+# A Hungarian page: what is asked of the owner is on top and open, an English picture note only under the details.
+job 0101-000008-hu 'Fizetes' $'Kesz a penztar.\n\nQuestions for the owner:\n- Kell vendegvasarlas?\n\nWarnings:\n- A fizetes nincs kiprobalva.\n- <script>x</script>\n\nCHECKS:\n- lint: exit 1' 0
+job 0101-000009-off 'Hiba oldal' $'Kesz.\n\nQuestions: none.' 1
+python3 - "$here/fcc-gallery" "$tmp/gate.png" <<'PY' || fail "a picture with an English note"
+import importlib.machinery, importlib.util, sys
+sys.dont_write_bytecode = True
+load = importlib.machinery.SourceFileLoader("g", sys.argv[1]); g = importlib.util.module_from_spec(importlib.util.spec_from_loader("g", load)); load.exec_module(g)
+meta = dict.fromkeys(("model", "url", "before_url", "after_url", "variant"), "")
+assert isinstance(g.put(g.store(), open(sys.argv[2], "rb").read(), dict(meta, source="cloud", session="s", job="0101-000008-hu", group="hu", title="penztar-before", name="penztar-before.png", note="the old address step")), dict)
+PY
+FCC_LANG=hu FCC_SWARM_TITLE=0 "$here/fcc-swarm-page" -o "$tmp/hu.html" 0101-000008-hu 0101-000009-off > "$tmp/out" 2> "$tmp/err" || fail "the Hungarian page"
+python3 - "$tmp/hu.html" <<'PY' || fail "what the owner has to do"
+import re, sys
+h = open(sys.argv[1]).read()
+top, rest = h.split('<h2>Ami elkészült</h2>')
+grid, details = rest.split('<details class="tech">')
+for word in ("Teendőid", "Kérdések hozzád", "Kell vendegvasarlas?", "Erre figyelj", "A fizetes nincs kiprobalva.", "Nem készült el (hibás)", "Egy ellenőrzés hibás", "2 feladatból 1 készült el."):
+    assert word in top, word
+assert top.count('class="item ask"') == 1 and "<details" not in top and "&lt;script&gt;" in top, "a question nobody asked, or hidden"
+assert "the old address step" not in top + grid and "the old address step" in details and "Fizetes" in details
+assert 'class="filter"' in grid and h.count("<details") == 1 and "Questions for the owner" not in h
+assert "<h3>Penztar</h3>" in grid
+PY
+echo "ok: the questions first, English notes under the details"
