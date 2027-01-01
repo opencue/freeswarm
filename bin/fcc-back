@@ -1,5 +1,514 @@
 #!/usr/bin/env python3
-"""fcc-worker back: opens the windows again that a restart has closed."""
-import sys
+"""fcc-worker back: opens the windows again that a restart has closed.
 
-sys.exit("fcc-worker back: not built yet")
+  fcc-worker back note          writes down the Claude windows that are open now (for a timer; the last 10 are kept)
+  fcc-worker back               lists those of the last note before the restart that are not open now
+  fcc-worker back --open [ID…]  opens them in this tmux, at most 4 panes in a window; without tmux prints the commands
+  fcc-worker back --timer       prints the systemd user timer for `note`; installs nothing
+
+A note holds session id, folder, title, tmux place and the words needed to start the window again: program, account,
+profile, id. Nothing else of a command line or environment is kept. Transcripts are data: only titles are shown.
+
+  FCC_BACK_LAUNCHER  own start command with {id} {account} {profile}; default: authmux for a window that ran on an
+                     authmux account, else `claude --resume {id}`
+  FCC_BACK_PAUSE     seconds between two windows (8)
+  FCC_MIN_FREE_MB    as for workers (3072, 0 = off): no window is opened below it
+"""
+import fcntl, glob, json, os, re, shlex, subprocess, sys, tempfile, time, unicodedata
+from datetime import datetime
+
+HOME = os.path.expanduser("~")
+FCC_HOME = os.environ.get("FCC_HOME") or os.path.join(HOME, ".fcc")
+STORE = os.path.join(FCC_HOME, "back")
+PROC = os.environ.get("FCC_PROC_DIR") or "/proc"
+ACCOUNTS = os.environ.get("FCC_CLAUDE_ACCOUNTS") or os.path.join(HOME, ".claude-accounts")
+DEFAULT = os.path.join(HOME, ".claude")
+HERE = os.path.dirname(os.path.realpath(__file__))
+KEEP, PANES = 10, 4
+SESSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{7,63}")
+NAME = re.compile(r"[A-Za-z0-9][\w.+-]*")
+RESUME = re.compile(r"(?:--resume|(?<!\S)-r)[= ]+['\"]?([A-Za-z0-9][A-Za-z0-9-]{7,63})")
+
+
+def ui_lang():
+    value = os.environ.get("FCC_LANG", "")
+    for folder in (os.environ.get("CLAUDE_CONFIG_DIR", ""), DEFAULT):
+        if value or not folder:
+            continue
+        value = str((read_json(os.path.join(folder, "settings.json")) or {}).get("language") or "")
+    return "hu" if value.lower().startswith(("hu", "magyar")) else "en"
+
+
+def t(hu, en):
+    return hu if LANG == "hu" else en
+
+
+def clean(text):
+    """One harmless line: no control or direction characters."""
+    return " ".join("".join(" " if unicodedata.category(c)[0] == "C" else c for c in str(text)).split())[:100]
+
+
+def read(path):
+    try:
+        with open(path, "rb") as f:
+            return f.read().decode(errors="replace")
+    except OSError:
+        return ""
+
+
+def read_json(path):
+    try:
+        data = json.loads(read(path))
+    except (ValueError, RecursionError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def config_dirs(extra=()):
+    found = [DEFAULT, os.environ.get("CLAUDE_CONFIG_DIR", ""), *extra]
+    for pattern in (ACCOUNTS + "/*", HOME + "/.claude-accounts-sessions/*/*", HOME + "/.config/cue/runtime/*/claude"):
+        found += sorted(glob.glob(pattern))
+    return [d for d in dict.fromkeys(found) if d and os.path.isdir(d)]
+
+
+def words(folder):
+    """(account, profile) that a Claude config folder stands for; "" where it names none."""
+    account = profile = ""
+    m = re.search(r"/cue/runtime/([^/]+)/claude/?$", folder)
+    if m:
+        profile, _, account = m[1].partition("@")
+    else:
+        for root in (ACCOUNTS, HOME + "/.claude-accounts-sessions"):
+            if folder.startswith(root + "/"):
+                account = folder[len(root) + 1:].split("/")[0]
+    return (account if NAME.fullmatch(account) else ""), (profile if NAME.fullmatch(profile) else "")
+
+
+def stat_fields(pid):
+    return read("%s/%d/stat" % (PROC, pid)).rsplit(")", 1)[-1].split()
+
+
+def argv(pid):
+    return [a for a in read("%s/%d/cmdline" % (PROC, pid)).split("\0") if a]
+
+
+def running():
+    """Every live Claude window or job, and every session id some command line resumes."""
+    notes, resumed, dirs = [], set(), config_dirs()
+    try:
+        pids = [int(p) for p in os.listdir(PROC) if p.isdigit()]
+    except OSError:
+        sys.exit("fcc-worker back: " + t("a futó folyamatok nem olvashatók", "cannot read the running processes"))
+    for pid in pids:
+        args = argv(pid)
+        line = " ".join(args)
+        resumed.update(RESUME.findall(line))
+        if "claude" not in line:
+            continue
+        env = dict(x.partition("=")[::2] for x in read("%s/%d/environ" % (PROC, pid)).split("\0"))
+        stat = stat_fields(pid)
+        own = env.get("CLAUDE_CONFIG_DIR") or DEFAULT
+        for home in dict.fromkeys([own, *dirs]):
+            note = read_json(os.path.join(home, "sessions", "%d.json" % pid)) or {}
+            session = note.get("sessionId")
+            # The note of an earlier process with this number stays behind: only the start time tells them apart.
+            if len(stat) > 19 and str(note.get("procStart")) == stat[19] and isinstance(session, str) and SESSION.fullmatch(session):
+                window = stat[4] != "0" and not {"-p", "--print"} & set(args) and note.get("kind", "interactive") == "interactive"
+                notes.append({"id": session, "pid": pid, "env": env, "config": own, "window": window,
+                              "cwd": note.get("cwd") if isinstance(note.get("cwd"), str) else ""})
+                break
+    return notes, resumed
+
+
+def open_ids():
+    notes, resumed = running()
+    return resumed | {n["id"] for n in notes}
+
+
+def launch_words(pid, config):
+    """Only allow-listed words: from the launcher above the window, else from its config folder."""
+    account, profile = words(config)
+    program = "authmux" if account else "claude"
+    for _ in range(8):
+        args = argv(pid)
+        if any(os.path.basename(a) == "authmux" for a in args[:3]) and "--run" in args:
+            program = "authmux"
+            for flag in ("--run", "--cue-profile"):
+                at = args.index(flag) + 1 if flag in args else len(args)
+                if at < len(args) and NAME.fullmatch(args[at]):
+                    account, profile = (args[at], profile) if flag == "--run" else (account, args[at])
+            break
+        stat = stat_fields(pid)
+        pid = int(stat[1]) if len(stat) > 1 else 0
+        if pid <= 1:
+            break
+    return {"program": program, "account": account, "profile": profile}
+
+
+def panes(windows):
+    """tmux place and pane title, one call for each tmux server."""
+    sockets = {}
+    for w in windows:
+        socket = w["env"].get("TMUX", "").split(",")[0]
+        if socket:
+            sockets.setdefault(socket, []).append(w)
+    for socket, members in sockets.items():
+        try:
+            out = subprocess.run(["tmux", "-u", "-S", socket, "list-panes", "-a", "-F",
+                                  "#{pane_id}\t#{session_name}\t#{window_index}\t#{pane_title}"],
+                                 capture_output=True, text=True, errors="replace", timeout=3).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        found = {x[0]: x for x in (line.split("\t", 3) for line in out.split("\n")) if len(x) == 4}
+        for w in members:
+            pane = found.get(w["env"].get("TMUX_PANE"))
+            if pane:
+                w["tmux_session"], w["tmux_window"], w["title"] = clean(pane[1]), clean(pane[2]), clean(pane[3])
+
+
+def note():
+    windows = list({w["id"]: w for w in running()[0] if w["window"]}.values())
+    if not windows:
+        return  # an empty list would only push the useful ones out, for example right after a restart
+    panes(windows)
+    out = [{"id": w["id"], "cwd": w["cwd"], "config": w["config"], "title": w.get("title", ""),
+            "tmux_session": w.get("tmux_session", ""), "tmux_window": w.get("tmux_window", ""),
+            **launch_words(w["pid"], w["config"])} for w in windows]
+    os.makedirs(STORE, mode=0o700, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=STORE, prefix=".note-")   # 0600
+    with os.fdopen(fd, "w") as f:
+        json.dump({"time": time.time(), "windows": out}, f)
+    os.replace(tmp, os.path.join(STORE, "%020d.json" % time.time_ns()))
+    # The last note before this boot stays, however many come after it.
+    saved = sorted(glob.glob(STORE + "/[0-9]*.json"))
+    keep = set(saved[-KEEP:]) | {before_restart()[0]}
+    for path in saved:
+        if path not in keep:
+            try:
+                os.unlink(path)
+            except FileNotFoundError:
+                pass
+
+
+def before_restart():
+    """(path, data) of the newest note older than this boot; (None, None) when there is none."""
+    m = re.search(r"^btime (\d+)", read(PROC + "/stat"), re.M)
+    if m:
+        for path in sorted(glob.glob(STORE + "/[0-9]*.json"), reverse=True):
+            data = read_json(path)
+            if data and isinstance(data.get("time"), (int, float)) and data["time"] < int(m[1]) \
+                    and isinstance(data.get("windows"), list):
+                return path, data
+    return None, None
+
+
+def entries(path, start, size):
+    with open(path, "rb") as f:
+        f.seek(max(0, start))
+        lines = f.read(size).split(b"\n")
+    out = []
+    for line in lines[1 if start > 0 else 0:]:
+        try:
+            entry = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(entry, dict):
+            out.append(entry)
+    return out
+
+
+def when(entry):
+    try:
+        return datetime.fromisoformat(entry["timestamp"].replace("Z", "+00:00")).timestamp()
+    except (KeyError, ValueError, TypeError, AttributeError):
+        return 0
+
+
+def parts(entry):
+    """(texts, block types) of a message."""
+    message = entry.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    if isinstance(content, str):
+        return [content], {"text"}
+    blocks = [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
+    return [str(b.get("text", "")) for b in blocks if b.get("type") == "text"], {b.get("type") for b in blocks}
+
+
+def message(entry):
+    """A real turn of the conversation, not a side chain, a note of the program or a slash command."""
+    if entry.get("type") not in ("user", "assistant") or entry.get("isSidechain") or entry.get("isMeta") \
+            or entry.get("isCompactSummary"):
+        return False
+    return not "".join(parts(entry)[0]).lstrip().startswith(("<command-", "<local-command", "Caveat:"))
+
+
+NEXT = re.compile(r"\b(i['’]ll|i will|i['’]m going to|i am going to|next,? i|now i|let me(?! know)|next step|"
+                  r"következő lépés|következik|ezután|ezt követően|most (?:meg|el|ki|be|le|át|neki)\w+|folytatom|nekiállok|"
+                  r"megnézem|megcsinálom|elindítom|kijavítom|lefuttatom)", re.I)
+
+
+def verdict(last):
+    """Why the work looks unfinished, or "" when the window only waits for the owner."""
+    if last is None:
+        return ""
+    texts, kinds = parts(last)
+    text = "\n".join(texts).strip()
+    if last.get("isApiErrorMessage"):
+        return t("hiba szakította meg", "an error stopped it")
+    if last["type"] == "user":
+        if "tool_result" in kinds or text.startswith("[Request interrupted"):
+            return t("egy eszközhívás félbemaradt", "a tool call was cut off")
+        return t("az üzeneted válasz nélkül maradt", "your message has no answer")
+    if "tool_use" in kinds:
+        return t("egy eszközhívás félbemaradt", "a tool call was cut off")
+    if not text:
+        return t("a válasz félbemaradt", "the answer was cut off")
+    end = text.split("\n\n")[-1]
+    if not end.rstrip().endswith("?") and NEXT.search(end):
+        return t("bejelentette a következő lépést", "it had announced a next step")
+    return ""
+
+
+def transcript(session, dirs):
+    """The copies of a session; (last activity, mtime, path, folder), the newest first."""
+    found = {}
+    for folder in dirs:
+        for path in glob.glob(os.path.join(glob.escape(folder), "projects", "*", session + ".jsonl")):
+            real = os.path.realpath(path)
+            if real in found:
+                continue
+            try:
+                size, mtime = os.path.getsize(real), os.path.getmtime(real)
+                for tail in (1 << 18, 1 << 23):
+                    last = max(map(when, entries(real, size - tail, tail)), default=0)
+                    if last or size <= tail:
+                        break
+            except OSError:
+                continue
+            found[real] = (last, mtime, real, folder)
+    return sorted(found.values(), reverse=True)
+
+
+def look(path):
+    """(title, last turn) of a transcript."""
+    size = os.path.getsize(path)
+    for tail in (1 << 20, 1 << 23):
+        end = entries(path, size - tail, tail)
+        last = next((e for e in reversed(end) if message(e)), None)
+        if last or size <= tail:
+            break
+    titles = {}
+    for e in entries(path, 0, 1 << 16) + end:
+        for kind, key in (("custom-title", "customTitle"), ("ai-title", "aiTitle"), ("summary", "summary")):
+            if e.get("type") == kind and isinstance(e.get(key), str):
+                titles[kind] = clean(e[key])
+    return titles.get("custom-title") or titles.get("ai-title") or titles.get("summary") or "", last
+
+
+def missing(data):
+    """The noted windows that are not open now, each with its newest transcript."""
+    opened = open_ids()
+    noted = [w for w in data["windows"] if isinstance(w, dict) and isinstance(w.get("id"), str) and SESSION.fullmatch(w["id"])]
+    dirs = config_dirs([w["config"] for w in noted if isinstance(w.get("config"), str)])
+    out = []
+    for w in noted:
+        if w["id"] in opened:
+            continue
+        copies = transcript(w["id"], dirs)
+        item = {**w, "copies": copies, "last": 0, "name": "", "why": ""}
+        if copies:
+            item["last"] = copies[0][0] or copies[0][1]
+            try:
+                item["name"], turn = look(copies[0][2])
+                item["why"] = verdict(turn)
+            except OSError:
+                pass
+        item["name"] = item["name"] or clean(w.get("title", "")) or clean(os.path.basename(str(w.get("cwd", "")).rstrip("/")))
+        out.append(item)
+    return sorted(out, key=lambda w: (not w["why"], -w["last"]))
+
+
+def command(w):
+    """The start command of one window, on the account that holds the newest copy of its transcript."""
+    account, profile = (str(w.get(k) or "") for k in ("account", "profile"))
+    account, profile = (x if NAME.fullmatch(x) else "" for x in (account, profile))
+    folder = str(w.get("config") or DEFAULT)
+    copies = w["copies"]
+    noted = os.path.realpath(folder)
+    if copies and not any(c[0] == copies[0][0] and os.path.realpath(c[2]).startswith(
+            os.path.realpath(os.path.join(noted, "projects")) + os.sep) for c in copies):
+        folder = copies[0][3]
+        account, other = words(folder)
+        profile = other or profile
+    own = os.environ.get("FCC_BACK_LAUNCHER", "")
+    if own:
+        out = []
+        for word in shlex.split(own):
+            values = {"{id}": w["id"], "{account}": account, "{profile}": profile}
+            empty = any(k in word and not v for k, v in values.items())
+            for k, v in values.items():
+                word = word.replace(k, v)
+            if not empty:
+                out.append(word)
+            elif out and out[-1].startswith("-") and out[-1] != "--":
+                out.pop()   # the flag goes with its missing value
+        return out
+    if account:
+        return ["authmux", "parallel", "--run", account, *(["--cue-profile", profile] if profile else []),
+                "--", "--resume", w["id"]]
+    plain = os.path.realpath(folder) == os.path.realpath(DEFAULT)
+    env = ["env", "-u", "CLAUDE_CONFIG_DIR"] if plain else ["env", "CLAUDE_CONFIG_DIR=" + folder]
+    return [*env, "claude", "--resume", w["id"]]
+
+
+def no_room():
+    """Why there is no memory for one more Claude, as fcc-worker asks; "" when there is."""
+    raw = os.environ.get("FCC_MIN_FREE_MB", "")
+    minimum = int(raw) if re.fullmatch(r"\d{1,9}", raw) else 3072
+    if not minimum:
+        return ""
+    if os.path.isfile(os.path.join(FCC_HOME, "adaptive-memory")):
+        env = {**os.environ, "FCC_RAM_KIND": "claude"}
+        if os.path.isfile(os.path.join(os.environ.get("XDG_CONFIG_HOME") or HOME + "/.config", "gitguardex", "heavy.env")):
+            floor = subprocess.run([sys.executable, "-I", HERE + "/fcc_gx.py", FCC_HOME], capture_output=True, text=True)
+            env["FCC_GX_RESERVE_MB"] = floor.stdout.strip() or "0"
+        done = subprocess.run([sys.executable, "-I", HERE + "/fcc_ram.py", FCC_HOME, "check", str(minimum), "0"],
+                              capture_output=True, text=True, env=env)
+        return t("kevés a memória", "low memory") if done.returncode or done.stdout.strip() else ""
+    m = re.search(r"^MemAvailable:\s+(\d+)", read(os.environ.get("FCC_PROC_MEMINFO") or "/proc/meminfo"), re.M)
+    return t("kevés a memória", "low memory") if m and int(m[1]) // 1024 < minimum else ""
+
+
+def age(seconds):
+    if not seconds:
+        return t("nincs átirat", "no transcript")
+    minutes = max(0, int(time.time() - seconds)) // 60
+    if minutes < 60:
+        return t("%d perce", "%d min ago") % minutes
+    if minutes < 48 * 60:
+        return t("%d órája", "%d h ago") % (minutes // 60)
+    return t("%d napja", "%d days ago") % (minutes // 1440)
+
+
+def show(items):
+    for w in items:
+        state = t("befejezetlen: ", "unfinished: ") + w["why"] if w["why"] else t("rád vár", "waits for you")
+        print("%s  %s  ·  %s  ·  %s" % (w["id"][:8], w["name"] or "-", age(w["last"]), state if w["copies"] else "-"))
+
+
+def tmux(*args):
+    return subprocess.run(["tmux", *args], capture_output=True, text=True, timeout=10, check=True).stdout.strip()
+
+
+def open_windows(items):
+    inside = bool(os.environ.get("TMUX"))
+    raw = os.environ.get("FCC_BACK_PAUSE", "")
+    pause = float(raw) if re.fullmatch(r"\d+(\.\d+)?", raw) else 8
+    window, used, done, failed = "", 0, 0, 0
+    for w in items:
+        cwd = str(w.get("cwd") or "")
+        if not w["copies"] or not os.path.isdir(cwd):
+            why = t("nincs átirat", "no transcript") if not w["copies"] else t("a mappa már nincs meg", "its folder is gone")
+            print("%s  %s: %s" % (w["id"][:8], t("kimarad", "skipped"), why))
+            failed += 1
+            continue
+        line = shlex.join(command(w))
+        if not inside:
+            print("cd %s && %s" % (shlex.quote(cwd), line))
+            continue
+        if done:
+            time.sleep(pause)
+        if w["id"] in open_ids():   # somebody opened it meanwhile
+            print("%s  %s" % (w["id"][:8], t("már nyitva van", "is open already")))
+            continue
+        why = no_room()
+        if why:
+            left = len(items) - items.index(w)
+            print(t("Megálltam, %s: %d ablak maradt. Később futtasd újra.", "Stopped, %s: %d windows left. Run it again later.") % (why, left))
+            return 1
+        try:
+            if window and used < PANES:
+                tmux("split-window", "-d", "-t", window, "-c", cwd, line)
+                used += 1
+            else:
+                window, used = tmux("new-window", "-d", "-P", "-F", "#{window_id}", "-c", cwd, line), 1
+            tmux("select-layout", "-t", window, "tiled")   # or the next split finds no space
+        except (OSError, subprocess.SubprocessError):
+            print("%s  %s" % (w["id"][:8], t("a tmux nem nyitotta meg", "tmux did not open it")))
+            failed += 1
+            continue
+        done += 1
+        print("%s  %s  %s" % (w["id"][:8], t("megnyitva", "opened"), w["name"]))
+    return 1 if failed else 0
+
+
+def timer():
+    home = "Environment=FCC_HOME=%s\n" % FCC_HOME if os.environ.get("FCC_HOME") else ""
+    print("""# ~/.config/systemd/user/fcc-back.service
+[Unit]
+Description=Note the open Claude windows (fcc-worker back)
+
+[Service]
+Type=oneshot
+%sEnvironment=PATH=%s
+ExecStart="%s/fcc-worker" back note
+
+# ~/.config/systemd/user/fcc-back.timer
+[Unit]
+Description=Note the open Claude windows every 5 minutes
+
+[Timer]
+OnStartupSec=2min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target
+
+# systemctl --user daemon-reload && systemctl --user enable --now fcc-back.timer""" %
+          (home, os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin").replace("%", "%%"), HERE))
+
+
+def main(args):
+    if args == ["note"]:
+        return note()
+    if args == ["--timer"]:
+        return timer()
+    if args and args[0] != "--open":
+        print(t("használat: fcc-worker back [note | --open [ID…] | --timer]",
+                "usage: fcc-worker back [note | --open [ID…] | --timer]"), file=sys.stderr)
+        return 2
+    data = before_restart()[1]
+    if data is None:
+        print(t("Nincs feljegyzés az újraindítás előttről.", "No note from before the restart."))
+        return 1 if args else 0
+    lock = None
+    if args:   # two runs at once must not open the same session twice
+        lock = open(os.path.join(STORE, "lock"), "w")
+        fcntl.flock(lock, fcntl.LOCK_EX)
+    items = missing(data)
+    wanted = args[1:]
+    if wanted:
+        picked = []
+        for word in wanted:
+            fit = [w for w in items if w["id"] == word or len(word) >= 8 and w["id"].startswith(word)]
+            if len(fit) != 1:
+                print(t("Nem nyitható meg (ismeretlen, nem egyértelmű vagy már nyitva van): ",
+                        "Cannot open (unknown, ambiguous or open already): ") + clean(word), file=sys.stderr)
+                return 2
+            picked += [w for w in fit if w not in picked]
+        items = picked
+    if not items:
+        print(t("Minden ablak nyitva van.", "Every window is open."))
+        return 0
+    if args:
+        return open_windows(items)
+    print(t("Az újraindítás előtt nyitva volt, most nincs (%s):", "Open before the restart, not open now (%s):")
+          % datetime.fromtimestamp(data["time"]).strftime("%m-%d %H:%M"))
+    show(items)
+    print(t("Megnyitás: fcc-worker back --open [ID…]", "To open them: fcc-worker back --open [ID…]"))
+    return 0
+
+
+LANG = ui_lang()
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
