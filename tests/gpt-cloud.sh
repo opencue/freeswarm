@@ -87,7 +87,7 @@ for _ in {1..100}; do [[ ! -s $w/exit ]] || break; sleep .1; done
 [[ $(cat "$w/exit") == 1 ]]
 grep -q '^outside sub/' "$w/stderr.log"
 grep -qx old repo/file
-sed 's#\([ab]\)/file#\1/sub/file#; s/^-old/-sub/' change > inner
+sed 's#\([ab]\)/file#\1/sub/file#g; s/^-old/-sub/' change > inner
 git -C repo apply --check ../inner
 mv change outer
 git -C repo apply ../inner
