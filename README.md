@@ -609,7 +609,7 @@ fcc-worker prs mine 12             # this one is ours, whatever was found: NUMBE
 fcc-worker prs off|on              # nothing looks and nobody is told (FCC_PRS=0: for one call)
 ```
 
-One listener per computer looks every 30 seconds (`FCC_PRS_POLL`), with one question to GitHub for each repository. It starts by itself at
+One listener per computer looks every 30 seconds (`FCC_PRS_POLL`), with one question to GitHub for each repository where a window has something open, and every 5 minutes for the others. It starts by itself at
 `fcc-worker status` and `swarm` and after `ship` and `gather`, and ends when no pull request of a window is open or younger than 3 days.
 The repositories are the GitHub `origin` of the folders that windows worked in during the last 7 days; a fork's upstream is never asked.
 A pull request belongs to the window that said `mine`, else to the one whose cloud jobs it was made of, else to the one that last

@@ -11,11 +11,11 @@
 
 Whose a pull request is: what was said by hand; the window of the jobs that ship, gather or a cloud job made it of; the window that
 last committed, pushed or landed on its branch, as its transcript shows. It only reads: GitHub through `gh`, one question for each
-repository and look; transcripts, of which it keeps branch, folder, session and time. Messages go through fcc-cue and wait 3 days.
+repository and look (every 5 minutes where no window has anything open); transcripts, of which it keeps branch, folder, session and time. Messages go through fcc-cue and wait 3 days.
   FCC_PRS_POLL  seconds between two looks (30); after failures longer, up to 10 minutes
 Files: ~/.fcc/workers/.prs (state.json, seen.json, hand.json, log).
 """
-import contextlib, glob, importlib.machinery, importlib.util, json, os, re, shlex, shutil, subprocess, sys, time
+import concurrent.futures, contextlib, glob, importlib.machinery, importlib.util, json, os, re, shlex, shutil, subprocess, sys, time
 from datetime import datetime, timezone
 
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -27,7 +27,7 @@ G, L = A.G, A.L
 
 DAY = 86400
 KEPT, RECENT, CALM = 3 * DAY, 7 * DAY, 180   # seconds: a closed one and a message; folders and transcripts; after our own landing
-SCAN, REPOS, EXTRA, ROWS, LOW = 20, 20, 20, 20, 500
+SCAN, TAIL_OF, REPOS, EXTRA, ROWS, LOW = 8, 8 << 20, 20, 20, 20, 500   # seconds of reading in a look; what is read of a transcript met for the first time
 CUE_MAX = A.CUE_MAX
 REPO = re.compile(r"[\w.-]+/[\w.-]+", re.A)
 ORIGIN = re.compile(r"(?:https?://(?:[^@/]*@)?|ssh://(?:[^@/]*@)?|git://|[\w.-]+@)(?:www\.|ssh\.)?github\.com(?::\d+/|[:/])/*([\w.-]+/[\w.-]+?)(?:\.git)?/*", re.A)
@@ -296,14 +296,17 @@ def scan():
     end, files, now = time.monotonic() + SCAN, {}, time.time()
     for changed, path, info in transcripts():
         inode, offset = seen["files"].get(path, (info.st_ino, -1))
-        if offset < 0 and now - changed > RECENT:
+        if offset < 0 and now - changed > KEPT:
             continue
         if inode != info.st_ino or offset > info.st_size:   # another file under the same name
             offset = 0
-        offset, cwds = max(offset, 0), {}
+        cut = offset < 0 and info.st_size > TAIL_OF   # gigabytes on a busy computer: of an old one only its end
+        offset, cwds = info.st_size - TAIL_OF if cut else max(offset, 0), {}
         if offset < info.st_size and time.monotonic() < end:
             with contextlib.suppress(OSError), open(path, "rb") as f:
                 f.seek(offset)
+                if cut:   # the rest of a line
+                    offset += len(f.readline())
                 for line in f:
                     if not line.endswith(b"\n"):   # still being written
                         break
@@ -404,11 +407,20 @@ def landings():
     return found
 
 
+TREES = {}
+
+
 def worktrees(folders):
-    """{branch: its folder} of these folders' repositories on this computer."""
+    """{branch: its folder} of these folders' repositories on this computer. Hundreds of them take seconds: kept for one pause."""
+    at, found = TREES.get(tuple(folders), (0, None))
+    if found is not None and time.monotonic() - at < pause():
+        return found
     found, known = {}, set()
     for where in folders:
-        if where in known or not os.path.isdir(where):
+        top = os.path.normpath(where)
+        while not os.path.exists(os.path.join(top, ".git")) and top != os.path.dirname(top):
+            top = os.path.dirname(top)
+        if top in known or not os.path.isdir(where):
             continue
         tree = ""
         for line in (git(where, "worktree", "list", "--porcelain") or "").splitlines():
@@ -418,17 +430,21 @@ def worktrees(folders):
                 known.add(tree)
             elif word == "branch":
                 found.setdefault(rest.removeprefix("refs/heads/"), tree)
+    if len(TREES) > 100:
+        TREES.clear()
+    TREES[tuple(folders)] = (time.monotonic(), found)
     return found
 
 
 def left_here(p, folders):
-    """What stands on this computer and not in the pull request: (folder, commits or None when that cannot be told, changed files)."""
+    """What stands on this computer and not in the pull request: (folder, commits or None when that cannot be told, changed files,
+    whether the branch stands in that folder)."""
     tree = worktrees(folders).get(p["branch"], "")
     for where in [tree] if tree else folders:
         if os.path.isdir(where) and git(where, "rev-parse", "-q", "--verify", "refs/heads/" + p["branch"]):
             count = git(where, "rev-list", "--count", f"{p['head']}..refs/heads/{p['branch']}", "--") if p["head"] else None
             changed = git(tree, "status", "--porcelain") if tree else ""
-            return tree or where, int(count) if count else None, len((changed or "").splitlines())
+            return tree or where, int(count) if count else None, len((changed or "").splitlines()), bool(tree)
     return None
 
 
@@ -570,7 +586,7 @@ def names(found, limit=5):
 
 def left_words(left):
     """Of the work that a merge does not hold, or nothing."""
-    where, commits, changed = left
+    where, commits, changed, _ = left
     if commits is None:
         return f" Whether the branch in {q(where, 200)} holds more than the merge could not be told: look before you leave it."
     parts_ = [f"{n} {what}{'' if n == 1 else 's'}" for n, what in ((commits, "commit"), (changed, "uncommitted file")) if n]
@@ -655,6 +671,30 @@ def deliver(state, where):
 # ---- the look ---------------------------------------------------------------------------------------
 MISSES = {}   # repository: how often it failed, when it is asked again, what was said
 REST, ODD = {"until": 0}, set()
+ASKED = {}   # {repository: when it was asked}
+JOBS = {"at": 0, "found": None}
+
+
+def jobs_now():
+    """The records of the jobs, thousands of files on a busy computer: read at every fourth look."""
+    if JOBS["found"] is None or time.monotonic() - JOBS["at"] > 4 * pause():
+        JOBS.update(found=jobs(), at=time.monotonic())
+    return JOBS["found"]
+
+
+def due(repos, state, seen, hand):
+    """{repository: the numbers asked for besides} of those whose turn it is: where no window has anything open, every tenth look."""
+    now, found = time.time(), {}
+    if REST["until"] > now:
+        return found
+    busy = {p["repo"] for p in state["prs"].values() if p["session"] and p["state"] == "OPEN"}
+    busy |= {k.partition(":")[0] for k, w in seen["writes"].items() if now - w["t"] < 900}
+    for repo in repos:
+        claimed = [int(k.partition("#")[2]) for k, v in hand.items() if k.startswith(repo + "#") and k not in state["prs"]
+                   and any(now - at < RECENT for _, at in v.values())]
+        if MISSES.get(repo, (0, 0))[1] <= now and (repo in busy or claimed or now - ASKED.get(repo, 0) >= 10 * pause()):
+            ASKED[repo], found[repo] = now, (claimed + state["missing"].get(repo, []))[:EXTRA]
+    return found
 
 
 def failed(repo, error):
@@ -690,7 +730,7 @@ def saved():
 def look():
     """One round. What GitHub did not answer is asked again later and does not hold up the others."""
     state, now = saved(), time.time()
-    seen, hand, (links, branches, folders), shipped = scan(), kept("hand.json"), jobs(), ships()
+    seen, hand, (links, branches, folders), shipped = scan(), kept("hand.json"), jobs_now(), ships()
     repos = places(seen, folders, state, hand)
     where = lambda repo: repos.get(repo, [])
     prs = state["prs"]
@@ -704,13 +744,12 @@ def look():
                                                   and (os.path.join(cwd, "").startswith(tree + "/") or p["branch"] in words)):
                 state["landing"][key] = now
     state["landing"] = {k: t for k, t in state["landing"].items() if now - t < DAY}
-    for repo in repos:
-        if MISSES.get(repo, (0, 0))[1] > now or REST["until"] > now:
-            continue
+    turn = due(repos, state, seen, hand)
+    with concurrent.futures.ThreadPoolExecutor(6) as pool:
+        asked = {repo: pool.submit(ask, repo, extra) for repo, extra in turn.items()}
+    for repo, answered in asked.items():
         try:
-            claimed = [int(k.partition("#")[2]) for k, v in hand.items() if k.startswith(repo + "#") and k not in prs and any(now - at < RECENT for _, at in v.values())]
-            extra = (claimed + state["missing"].get(repo, []))[:EXTRA]
-            answer, listed, limit = ask(repo, extra)
+            answer, listed, limit = answered.result()
             if type(limit.get("remaining")) is int and limit["remaining"] < LOW:
                 REST["until"] = max(when(limit.get("resetAt")), now + 60)
                 A.note_down(f"only {limit['remaining']} left of GitHub's rate limit: nothing is asked until it is renewed")
@@ -846,14 +885,14 @@ def show(everything, as_json):
         left = left_here(p, repos.get(p["repo"], []))
         out.append({"repo": p["repo"], "number": p["n"], "title": p["title"], "branch": p["branch"], "base": p["base"], "state": p["state"].lower(), "draft": p["draft"],
                     "checks": p["checks"], "red": p["bad"], "review": p["review"], "conflict": p["conflict"] == 2, "how": p["how"], "by": p["by"],
-                    "commit": p["commit"], "window": p["session"] or None, "worktree": left and left[0], "commits_not_in_it": left and left[1], "changed_files": left and left[2]})
+                    "commit": p["commit"], "window": p["session"] or None, "worktree": left[0] if left and left[3] else None, "commits_not_in_it": left and left[1], "changed_files": left and left[2]})
         if as_json:
             continue
         line = [f"{p['repo'].partition('/')[2]}#{p['n']}", G.clean(p["title"], 40), f"[{G.clean(p['branch'], 40)}]", words_of(p)]
         if everything or not me():
             line.append(L("ablak: ", "window: ") + p["session"][:8] if p["session"] else L("nincs ablaka", "no window"))
         if left:
-            line.append(left[0].replace(os.path.expanduser("~"), "~", 1))
+            line.append(left[0].replace(os.path.expanduser("~"), "~", 1)) if left[3] or left[1] else None
             extra = ([L(f"{left[1]} commit", f"{left[1]} commit(s)")] if left[1] else []) + ([L(f"{left[2]} módosított fájl", f"{left[2]} changed file(s)")] if left[2] else [])
             if extra:
                 line.append(L("⚠ nincs benne: ", "⚠ not in it: ") + ", ".join(extra))
