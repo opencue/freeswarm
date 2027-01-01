@@ -2,6 +2,7 @@
 # A cloud job that makes no progress: its session gives signs of life (beats), one without them for 10 minutes is marked and asked, and
 # one that stays silent is started again once. What is given up, and why: cloud-lost.sh. Claude is a fake and GitHub a local repository: no network, no model.
 set -euo pipefail
+export FCC_CLOUD_CREW=1   # a session for each job; those that share a machine: cloud-crew.sh
 src=$(realpath "$(dirname "$0")/../bin")
 tmp=$(mktemp -d)
 cp -r "$src" "$tmp/bin"; src=$tmp/bin   # so that only the loops of this test are found and ended

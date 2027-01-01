@@ -2,6 +2,7 @@
 # Cloud jobs and test machines of several Claude accounts: each learns its own number, and accounts that share take over what has no
 # place on its own one. Claude is a fake and GitHub a local repository: no network, no model.
 set -euo pipefail
+export FCC_CLOUD_CREW=1   # a session for each job; those that share a machine: cloud-crew.sh
 src=$(realpath "$(dirname "$0")/../bin")
 tmp=$(mktemp -d)
 cp -r "$src" "$tmp/bin"; src=$tmp/bin   # so that only the loops of this test are found and ended
