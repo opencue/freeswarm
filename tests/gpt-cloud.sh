@@ -28,6 +28,7 @@ case $6 in
   *slow-test*) sleep 30 ;;
   *place-test*) sleep 4; echo reviewed > "$5"; exit ;;
   *quota-test*) echo 429; exit 1 ;;
+  *begun-test*) echo '{"type":"thread.started","thread_id":"a"}'; echo 'thread/start failed code: 7'; echo 429; exit 1 ;;
   *login-test*) echo 'thread/start failed code: 7'; exit 1 ;;
   *read-test*) [[ $6 != *BEGIN* ]]; echo reviewed > "$5"; exit ;;
   *dirty-test*) touch untracked ;;
@@ -98,8 +99,15 @@ echo 'MemAvailable: 64000000 kB' > mem
 run read login 0
 grep -q 'saved/.codex' local-home
 "$worker" result "$id" | grep 'done here'
+# A retry of it starts here at once.
+rm local-home
+id=$("$worker" retry "$id")
+w=$FCC_WORKER_DIR/$id
+for _ in {1..100}; do [[ ! -s $w/exit ]] || break; sleep .1; done
+[[ $(cat "$w/exit") == 0 && ! -e $w/cloud.json && -e local-home ]]
 rm local-home
 run read quota 75
+run read begun 75
 [[ ! -e local-home ]]
 unset FCC_BIN_DIR FCC_CODEX_BIN
 echo 'MemAvailable: 1024 kB' > mem

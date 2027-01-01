@@ -38,7 +38,7 @@ QUIET_WARN = 90  # seconds without a new stream event → show a stall warning
 VERBS = {"Read": "olvas", "Edit": "ír", "MultiEdit": "ír", "Write": "ír", "NotebookEdit": "ír",
          "Bash": "futtat", "Grep": "keres", "Glob": "keres", "WebFetch": "web", "WebSearch": "web",
          "TodoWrite": "tervez"}
-REASONS = {"timeout": "időtúllépés", "stalled": "elakadt", "thinking": "csak gondolkodott", "failed": "hiba", "review": "review-ellenőrzés", "nofree": "nincs élő ingyenes modell", "denied": "tiltott eszköz", "notools": "nem hívott eszközt", "nowrites": "nem írt fájlt", "max-turns": "elérte a lépéskorlátot", "manual": "kézi átvétel"}
+REASONS = {"timeout": "időtúllépés", "stalled": "elakadt", "thinking": "csak gondolkodott", "failed": "hiba", "review": "review-ellenőrzés", "nofree": "nincs élő ingyenes modell", "denied": "tiltott eszköz", "notools": "nem hívott eszközt", "nowrites": "nem írt fájlt", "max-turns": "elérte a lépéskorlátot", "manual": "kézi átvétel", "cloud-repository": "a ChatGPT nem látja a kódtárat"}
 
 color = "NO_COLOR" not in os.environ
 
@@ -771,7 +771,7 @@ EN = [  # Hungarian source text -> English (longest first)
     ("nem hívott eszközt", "no tool calls"),
     ("nem írt fájlt", "wrote no files"),
     ("tiltott eszköz", "denied tool"),
-    ("kézi átvétel", "manual"),
+    ("kézi átvétel", "manual"), ("a ChatGPT nem látja a kódtárat", "ChatGPT cannot see the repository"),
     ("időtúllépés", "timeout"),
     ("elakadt", "stalled"),
     ("csak gondolkodott", "thinking loop"),

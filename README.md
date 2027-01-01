@@ -921,7 +921,7 @@ as KIND or with `run`/`retry -m`:
 | `claude2`, `work`, … | that Claude profile (`authmux parallel --list`) |
 | `claude-auto` | the Claude profile with most usage left, other than this session's |
 | `codex:NAME` | real Codex on that saved login (`authmux list`; a unique part of the name will do) |
-| `gpt-cloud` (use `run -e gpt-cloud`) | Codex cloud on your signed-in ChatGPT plan, independent of authmux |
+| `gpt-cloud` (use `run -e gpt-cloud`) | Codex cloud on your signed-in ChatGPT plan; a saved login takes over when it cannot see the repository |
 | `codex:auto`, in a swarm also `gpt` | the saved Codex login with most usage left |
 
 `fcc-worker accounts` lists them with the usage they have left. Before a start the account's own CLI is
