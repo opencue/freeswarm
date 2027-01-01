@@ -39,6 +39,7 @@
 #                                #   tests run too; only code that is on GitHub. Started by fcc-cloud, 15 at a time in all windows together, the rest wait
 #                                #   Sonnet (the default) writes code; cloud:haiku for lookups, cloud:opus for security, money and hard bugs
 #   fcc-worker cloud-crew [N|auto]  # how many cloud rows may share one machine when places are short: at most N (1 to 8), or decided at each start
+#   fcc-worker cloud-here [on|off] # what the cloud has no place for is done on this computer by gpt when it has room (off until you say on)
 #   fcc-worker cloud-max [N|auto] # how many cloud rows run at a time; with N this many from now on, `auto`: as many as the plan bears
 #   fcc-worker cloud-accounts [on ID...|off ID...] # the Claude accounts signed in here, and which of them share their cloud rows and test machines
 #   fcc-worker usage-cloud       # what the cloud jobs seen today have used, by model
@@ -1267,6 +1268,9 @@ PY
     unset FCC_EXPECT_INPUTS
   fi
 
+  # For fcc-cloud: without this file nothing was started. From here on it may be at work, whatever this program ends with.
+  [[ -z ${FCC_STARTS_NOTE:-} ]] || : > "$FCC_STARTS_NOTE" || die "cannot write $FCC_STARTS_NOTE"
+  unset FCC_STARTS_NOTE
   # Own systemd scope (own cgroup): setsid alone leaves the worker in the caller's cgroup,
   # so a killed/timed-out caller took it down with it (lost worker, 2026-12-08).
   if command -v systemd-run >/dev/null && systemd-run --user --scope --quiet --collect true >/dev/null 2>&1; then
@@ -3180,6 +3184,15 @@ room_here() {
   [[ -z $free ]] || (( free - $1 * 1024 >= 10#$min ))
 }
 
+# For fcc-cloud: may a job that waits for the cloud be done here by GPT? Room, a Codex login with usage left, and at most three at a time.
+cmd_room_gpt() {  # DIR
+  local w n=0 state
+  room_here 0 "$1" || return 1
+  for w in "$ROOT"/*/; do w=${w%/}; ! is_running "$w" || [[ $(meta_get "$w" account) != codex:* ]] || n=$((n + 1)); done
+  (( n < 3 )) || return 1
+  read -r state _ <<< "$(accounts pick codex:auto)"; [[ $state == ok ]]
+}
+
 # Why this computer is overloaded for one more Claude worker; fails when it is not.
 load_cause() {  # LOCAL_ROWS DIR
   if host_busy; then t "CPU-terhelés" "CPU load"
@@ -3370,7 +3383,9 @@ status_look() {  # RAM → STATUS_OUT, STATUS_REFS. KEPT, REFS: what the last an
       ! server_silent "$id" 300 "$asked" || why+=" (no answer from the $place for $(( SILENT / 60 )) min)"
       [[ ! -f $ROOT/.cloud/$id/question || $place != cloud ]] ||
         ! msg_tool question "$ROOT/.cloud/$id" >/dev/null 2>&1 || why+=" ❓"
-      if [[ -n $CLOUD_WHY ]]; then why+=" ⚠ $CLOUD_WHY"
+      REPLY=""; [[ $place != cloud || $st != running ]] || last_value "$ROOT/.cloud/$id/job" local || true
+      if [[ -n $REPLY ]]; then why+=" ($(t "a felhőben nem volt hely, ezen a gépen fut" "the cloud had no place, it runs on this computer"): $REPLY)"
+      elif [[ -n $CLOUD_WHY ]]; then why+=" ⚠ $CLOUD_WHY"
       elif [[ $st != running || $why == *❓ ]]; then :
       else
         [[ $place != cloud ]] || ! cloud_at "$id" || why+=" · $AT"
@@ -4146,6 +4161,7 @@ cmd_help() {  # short cheatsheet; the long version is the comment at the top of 
   help_row 'run -e gpt-cloud' "$(t "KIND gpt-cloud, fizetős Codex a felhőben" "KIND gpt-cloud, paid Codex in its own cloud") (read|write)"
   help_row 'codex-quota' "$(t "Codex keret" "Codex plan usage")"
   help_row 'cloud-crew [N|auto]' "$(t "hány munka osztozhat egy felhős gépen, ha kevés a hely (1: soha; auto: az fcc dönti el, legfeljebb 8)" "how many jobs may share one cloud machine when places are short (1: never; auto: fcc decides, 8 at most)")"
+  help_row 'cloud-here [on|off]' "$(t "amire a felhőben nincs hely, azt ez a gép csinálja, ha ráér (alapból: off)" "what the cloud has no place for is done on this computer when it has room (off at first)")"
   help_row 'cloud-max [N|auto]' "$(t "hány munka fut egyszerre a felhőben (auto: a heti keret szerint)" "how many jobs run in the cloud at a time (auto: by the week's quota)")"
   help_row 'cloud-accounts' "$(t "a felhős munkát megosztó Claude-fiókok (on ID... | off ID...)" "the Claude accounts that share the cloud work (on ID... | off ID...)")"
   help_row 'board [--watch|--json]' "$(t "projektek, keretek, modellranglista" "projects, quotas, model rankings")"
@@ -5008,6 +5024,8 @@ case "${1:-}" in
   sites) shift; FCC_LANG=$(ui_lang) exec "$HELPERS/fcc-sites" "$@" ;;
   cloud-crew) shift; exec bash "$HELPERS/fcc-cloud" crew "$@" ;;
   cloud-max) shift; exec bash "$HELPERS/fcc-cloud" max "$@" ;;
+  cloud-here) shift; exec bash "$HELPERS/fcc-cloud" here "$@" ;;
+  _room_gpt) shift; cmd_room_gpt "$@" ;;
   cloud-accounts) shift; exec bash "$HELPERS/fcc-cloud" accounts "$@" ;;
   usage-cloud) exec bash "$HELPERS/fcc-cloud" usage ;;
   today) shift; exec python3 -I "$HELPERS/fcc-today" "$@" ;;
