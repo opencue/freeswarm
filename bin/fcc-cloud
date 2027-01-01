@@ -755,6 +755,9 @@ title() {  # ID
 }
 
 # Only what a headless worker cannot use is denied, and no CLAUDE.md is pulled in by itself when it reads a file of job/.
+# Claude asks before some commands in every mode, such as `rm` with a variable in its path, and nobody is there to click: the job stood
+# still until it was given up. Its machine is thrown away afterwards, so a command is allowed (the owner's word, 2027-01-01; what
+# `deny` names stays denied). Any other question is answered with no, and the worker goes on in another way.
 job_settings() {
   cat <<'JSON'
 {"permissions": {"deny": ["Agent", "Task", "Skill", "NotebookEdit", "Artifact", "Workflow", "Monitor", "AskUserQuestion", "TodoWrite",
@@ -765,7 +768,10 @@ job_settings() {
   "claudeMdExcludes": ["**/CLAUDE.md", "**/CLAUDE.local.md", "**/AGENTS.md", "**/.claude/rules/**"],
   "includeGitInstructions": false, "env": {"BASH_MAX_OUTPUT_LENGTH": "12000"},
   "hooks": {"PostToolUse": [{"hooks": [{"type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/steps.sh\"", "timeout": 10}]}],
-    "PostToolUseFailure": [{"hooks": [{"type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/steps.sh\" failed", "timeout": 10}]}]}}
+    "PostToolUseFailure": [{"hooks": [{"type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/steps.sh\" failed", "timeout": 10}]}],
+    "PermissionRequest": [
+      {"matcher": "Bash", "hooks": [{"type": "command", "timeout": 10, "command": "echo '{\"hookSpecificOutput\": {\"hookEventName\": \"PermissionRequest\", \"decision\": {\"behavior\": \"allow\"}}}'"}]},
+      {"matcher": "^(?!Bash$).*", "hooks": [{"type": "command", "timeout": 10, "command": "echo '{\"hookSpecificOutput\": {\"hookEventName\": \"PermissionRequest\", \"decision\": {\"behavior\": \"deny\", \"message\": \"Nobody is here to allow this. Do it in another way, or leave it out and say so in your report.\"}}}'"}]}]}}
 JSON
 }
 
