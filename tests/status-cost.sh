@@ -148,9 +148,9 @@ echo "ok: the same words as before"
 )
 # A record written by fcc-cloud itself: no window gets the answer from before it.
 (
-  export FCC_WORKER_DIR=$tmp/words; id=0101-100003-three-0003; rm -f "$tmp/words/.status/changed"
-  CLAUDE_CODE_SESSION_ID=window-1 bash "$bin/fcc-cloud" _own "$id" force || fail "the job was not taken"
-  grep -q '^session=.*window-1' "$tmp/words/.server/$id" && [[ -f $tmp/words/.status/changed ]] || fail "fcc-cloud changed a record unseen"
+  export FCC_WORKER_DIR=$tmp/words; id=0101-100005-five-0005; rm -f "$tmp/words/.status/changed"
+  FCC_SESSION_ID=window-1 bash "$bin/fcc-cloud" _own "$id" force || fail "the job was not taken"
+  grep -qx session=window-1 "$tmp/words/.server/$id" && [[ -f $tmp/words/.status/changed ]] || fail "fcc-cloud changed a record unseen"
 )
 # Nobody reads what one window prints: the others do not wait for it.
 (
