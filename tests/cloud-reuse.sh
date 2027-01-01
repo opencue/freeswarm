@@ -59,7 +59,7 @@ again() {  # WHY EXIT ARGS...: it ran
 }
 kept() {  # WHY ARGS...: it did not run, and nothing was counted
   local why=$1 before; before="$(ran) $(lines) $(book)"; shift; run "$@"
-  [[ $rc == 0 && "$(ran) $(lines) $(book)" == "$before" && ! -s $tmp/out && $(wc -l < "$tmp/err") == 1 ]] || fail "$why: $rc, $before, $(ran) $(lines) $(book), $(cat "$tmp/err")"
+  [[ $rc == 0 && "$(ran) $(lines) $(book)" == "$before" && $(cat "$tmp/out") == "output of ${*: -1}" && $(wc -l < "$tmp/err") == 1 ]] || fail "$why: $rc, $before, $(ran) $(lines) $(book), $(cat "$tmp/err")"
 }
 fresh() { rm -f "$log"; again "nothing is known" 0 "$@"; }
 
@@ -75,6 +75,7 @@ FCC_TEST_REUSE=0 again "switched off" 0 'make a'
 kept "a pass of a forced run" 'make a'
 echo "ok: a pass is reused, unless it is asked for"
 
+rm -rf "$cloud/.outputs"; again "its output is gone" 0 'make a'; kept "its output is back" 'make a'
 again "another command" 0 'make  a'
 again "another time" 0 -t 60 'make a'
 CLAUDE_CONFIG_DIR=$two again "another account" 0 'make a'

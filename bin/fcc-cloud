@@ -559,6 +559,15 @@ note_tested() {  # ID REPORT
 # What the result of a test may depend on beside its commit and command: the repository, its time, the account whose cloud it is, and how
 # this version runs it.
 reuse_key() { printf '%s\0' "$url" "$secs" "${FCC_CLOUD_ACCOUNT:-}" "$account" "$(declare -f host_script test_script)" | sha256sum | cut -c1-64; }
+# What a test that passed has printed: who asks again gets it again, for some read a patch or a built file from it. Over 5 MB it is not
+# kept, and then the test runs again.
+output_of() { printf '%s' "$ROOT/.outputs/$(printf '%s\0' "$1" "$2" "$3" | sha256sum | cut -c1-64)"; }   # COMMIT HASH-OF-COMMAND KEY
+keep_output() {  # FILE COMMIT HASH-OF-COMMAND KEY
+  local to part; to=$(output_of "${@:2}"); part=$to.$BASHPID
+  (( $(stat -c %s "$1") <= 5242880 )) || { rm -f -- "$to"; return 0; }
+  ( umask 077; mkdir -p "$ROOT/.outputs" && cp "$1" "$part" && mv -f "$part" "$to" ) || rm -f -- "$to" "$part"
+  find "$ROOT/.outputs" -type f -mmin +420 -delete
+}
 # The last pass of the same test within 6 hours, as "END SECONDS", or nothing. A red run since then, with whatever key, takes it back.
 passed_before() {  # COMMIT HASH-OF-COMMAND KEY
   cat "$ROOT/.tested" 2> /dev/null | awk -v commit="$1" -v sum="$2" -v key="$3" -v now="$(date +%s)" '
@@ -3558,7 +3567,8 @@ cmd_test() {
   # Not for one that is let go, whose caller wants its ID, nor for the second run of one that ran out of memory.
   if [[ $again$detach == 00 && ${FCC_TEST_REUSE:-1} != 0 && ${FCC_CLOUD_WHOLE:-} != 1 ]]; then
     told=$(passed_before "$sha" "$(printf %s "$1" | sha256sum | cut -c1-64)" "$reuse")
-    if [[ -n $told ]]; then
+    if [[ -n $told ]] && { exec {nap}< "$(output_of "$sha" "$(printf %s "$1" | sha256sum | cut -c1-64)" "$reuse")"; } 2> /dev/null; then
+      LC_ALL=C tr -d '\000-\010\013-\037\177' <&"$nap"; exec {nap}<&-
       echo "[fcc-cloud] ${sha:0:12} exit=0 (reused, not run again: it passed on this commit at $(date -d "@${told% *}" '+%F %H:%M') and took ${told#* } s; --again runs it)" >&2
       # A pass all the same for the red tests of this branch, which may be another one than it ran for.
       red=$(mktemp) && { python3 -I "${0%/*}/fcc-red" 0 "$sha" "$red" "$1" < /dev/null >&2 || true; rm -f -- "$red"; }
@@ -3664,7 +3674,8 @@ cmd_test() {
   if [[ $rc =~ ^[0-9]+$ && $state == $( (( rc )) && echo failed || echo done) ]] && (( rc < 256 )) && [[ $(sed -n 's/^head=//p' <<< "$told") == "$sha" ]] &&
     [[ $(git --git-dir="$store" log -1 --no-show-signature --format='%P %s' "refs/fcc-cloud/$id~1") == "$job FCC-CLOUD $id started" ]] &&
     git --git-dir="$store" cat-file blob "refs/fcc-cloud/$id:log" > "$dir/log" 2>/dev/null; then
-    answered=1; echo "reuse=$reuse" >> "$dir/job"   # before its line is written: only an answer that counts here may be reused
+    answered=1; (( rc )) || keep_output "$dir/log" "$sha" "$(printf %s "$1" | sha256sum | cut -c1-64)" "$reuse" || true
+    echo "reuse=$reuse" >> "$dir/job"   # before its line is written: only an answer that counts here may be reused
   fi
   seen_result "$id"
   if [[ ${FCC_CLOUD_WHOLE:-} != 1 ]] && grep -qx oom=1 <<< "$told"; then
