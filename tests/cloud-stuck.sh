@@ -58,6 +58,7 @@ echo "ok: a beat, every five minutes at most"
 # A push that is refused, or a slow one, is no matter of the session.
 session refused "$w"; git -C "$tmp/refused" remote set-url origin "$tmp/nowhere"
 call refused > "$tmp/out" 2>&1 && [[ ! -s $tmp/out ]] || fail "a refused push reaches the session: $(cat "$tmp/out")"
+soon '(( $(date +%s) - $(stat -c %Y "$tmp"/refused-tmp/*.beat) >= 230 ))' || fail "after a refused push the next try comes only in five minutes"
 session slow "$w"; printf '#!/bin/sh\nsleep 3\n' > "$tmp/ssh"; chmod +x "$tmp/ssh"; git -C "$tmp/slow" remote set-url origin ssh://nobody/x
 t=$(date +%s%N); GIT_SSH="$tmp/ssh" call slow; (( ($(date +%s%N) - t) / 1000000 < 1500 )) || fail "the session waits for the push"
 echo "ok: a refused or slow push does not reach the session"
@@ -89,7 +90,7 @@ briefs() { grep -c "FCC-CLOUD $1 done" "$tmp/briefs"; }
 r=$(start reader read); beaten old "$r"; was=$(last "$r" session)
 git -C "$tmp/old" worktree add -q --detach job origin/main
 quiet_for "$r" 800; look; soon '[[ -e $cloud/$r/.ask-$was ]]'; sleep .5; [[ $(stuck "$r") != 0 && ! -e $cloud/$r/restarted ]] || fail "started again before 15 minutes"
-quiet_for "$r" 400; look; bash "$src/fcc-cloud" _restart "$r" & a=$!; bash "$src/fcc-cloud" _restart "$r" & b=$!; wait "$a" "$b"
+quiet_for "$r" 400; touch -d '-400 seconds' "$cloud/$r/.ask-$was"; look; bash "$src/fcc-cloud" _restart "$r" & a=$!; bash "$src/fcc-cloud" _restart "$r" & b=$!; wait "$a" "$b"
 soon 'now=$(last "$r" session); [[ -n $now && $now != "$was" ]]' || fail "not started again: $(cat "$cloud/$r/job" "$cloud/$r/restart.log")"
 [[ $(grep -c -- "Stop now.*--cloud $was " "$tmp/messages") == 1 && $(grep -c '^again=' "$cloud/$r/job") == 1 && $(briefs "$r") == 2 ]] || fail "more than once: $(cat "$tmp/messages")"
 again=$(last "$r" again); [[ $(on_hub "$r") == "$again" ]] || fail "its start commit is not on GitHub"
@@ -110,7 +111,7 @@ soon '[[ -z $(on_hub "$r-beat") ]]' || fail "the beat of a job that is over stay
 echo "ok: a job that reads is started again once, and the old session cannot answer for it"
 
 # Not told to stop, switched off, a review of a loop: only the mark. An answer that comes at the last moment stays.
-: > "$tmp/deaf"; d=$(start deaf read); beaten d "$d"; quiet_for "$d" 800; look; soon '[[ -e $cloud/$d/.ask-$(last "$d" session) ]]'; sleep .3; quiet_for "$d" 200; look
+: > "$tmp/deaf"; d=$(start deaf read); beaten d "$d"; quiet_for "$d" 800; look; soon '[[ -e $cloud/$d/.ask-$(last "$d" session) ]]'; sleep .3; quiet_for "$d" 310; touch -d '-310 seconds' "$cloud/$d"/.ask-*; look
 soon '[[ -e $cloud/$d/restarted ]]' || fail "nobody tried"; sleep 1; look
 [[ $(briefs "$d") == 1 && -z $(last "$d" again) && $(stuck "$d") != 0 ]] || fail "started again beside a session that was not told"
 rm "$tmp/deaf"; off=$(FCC_CLOUD_RESTART=0 start off read); review=$(FCC_CLOUD_HELPER=1 start review read)

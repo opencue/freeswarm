@@ -323,10 +323,13 @@ host=$(basename "$(ls -d "$cloud"/*-host-*)"); sed -i 's/^per=.*/per=1/' "$cloud
 touch "$tmp/free"; wait "$pid" || fail "the first one: $(cat "$tmp/err1")"
 echo "ok: the number of machines is kept, and a test can wait for a place"
 
-# Machines that never begin are sessions too: the two tries of one test lower what is learned, and the third is not made.
+# Machines that never begin are sessions too: two tests whose machines stay silent lower what is learned. One alone, however often it
+# tries, does not: its repository may be the reason.
 close_hosts; touch "$tmp/silent"; starts=$(wc -l < "$tmp/briefs")
 FCC_CLOUD_SESSIONS='' FCC_CLOUD_TEST_WAIT=2 run true
-[[ $rc == 75 && $(( $(wc -l < "$tmp/briefs") - starts )) == 2 ]] && grep -q 'two sessions did not begin, nothing new before' "$tmp/err" || fail "silent machines: $rc $(cat "$tmp/err")"
+[[ $rc == 96 && $(( $(wc -l < "$tmp/briefs") - starts )) == 4 ]] && ! grep -qx sessions=10 "$cloud/.sessions" || fail "one test alone: $rc $(cat "$tmp/err" "$cloud/.sessions")"
+FCC_CLOUD_SESSIONS='' FCC_CLOUD_TEST_WAIT=2 run true
+[[ $rc == 75 && $(( $(wc -l < "$tmp/briefs") - starts )) == 5 ]] && grep -q 'two sessions did not begin, nothing new before' "$tmp/err" || fail "silent machines: $rc $(cat "$tmp/err")"
 grep -qx sessions=10 "$cloud/.sessions" || fail "nothing was learned: $(cat "$cloud/.sessions")"
 rm "$tmp/silent" "$cloud/.sessions"
 echo "ok: machines that do not begin are learned from"

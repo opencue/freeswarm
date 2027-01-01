@@ -192,7 +192,7 @@ hard_end() {  # SECONDS → REPLY: after how long a session of a job with this t
 #   anew   it never started: another one instead     again  it is taken for dead: started again, once
 #   lost   nothing helped
 next_step() {  # ID → STEP WHY
-  local id=$1 dir=$ROOT/$1 session tries=0 limit now at
+  local id=$1 dir=$ROOT/$1 session tries=0 limit now at asked
   STEP="" WHY=""
   read_life "$id"; look_up "$id" session; session=$REPLY
   printf -v now '%(%s)T' -1
@@ -217,7 +217,9 @@ next_step() {  # ID → STEP WHY
   WHY="silent for $((STILL / 60)) minutes"; [[ ! -e $dir/restarted ]] || WHY+=", it was started again once"
   STEP=ask
   # After a sleep of this computer much silence is found at once: it is asked first all the same.
-  (( STILL < limit + 300 )) || ! may_restart "$id" || [[ ! -e $dir/.ask-$session ]] || STEP=again
+  # And then it has five minutes to answer.
+  asked=$(stat -c %Y "$dir/.ask-$session" 2> /dev/null) || asked=$now
+  (( STILL < limit + 300 || now - asked < 300 )) || ! may_restart "$id" || STEP=again
   if (( STILL >= limit + 900 )) && ! may_restart "$id"; then
     # Its restart may be under way.
     at=$(stat -c %Y "$dir/restarted" 2> /dev/null) || at=0
@@ -611,7 +613,8 @@ next_round() (  # ID TIP → queued | failed | nothing (another caller has done 
 may_begin() {  # ID
   [[ ${FCC_CLOUD_RESTART:-1} != 0 && -z $(get "$1" kind) && $(get "$1" lean) == 1 && $(get "$1" restart) != off ]]
 }
-may_restart() { [[ ! -e $ROOT/$1/restarted && -z $(get "$1" helper) ]] && may_begin "$1"; }  # ID
+# A writer from before this rule (no signs=) was not told to push on the way, and is silent during a long command: it is left alone.
+may_restart() { [[ ! -e $ROOT/$1/restarted && -z $(get "$1" helper) && ( $(get "$1" access) == read || -n $(get "$1" signs) ) ]] && may_begin "$1"; }  # ID
 # The old session may wake up later. So the new one starts from a commit of its own, which is on the job's branch before it begins: a
 # push of the old one is refused by GitHub as no fast-forward, and one that was forced is known by the missing commit (of_old).
 cmd__restart() {  # ID: what next_step says is done, by one caller at a time
@@ -1003,6 +1006,7 @@ steps_script() {  # ID
   cat <<'SCRIPT'
 # A hook after each tool call: at the limit it asks the worker to hand over, and every 5 calls again. It never fails a call.
 count=${TMPDIR:-/tmp}/fcc-cloud-steps-$id
+later() { touch -d '-240 seconds' "$count.beat"; }   # GitHub did not take it: once more in a minute, not in five
 rested() { (( $(date +%s) - $(stat -c %Y "$count.beat" 2>/dev/null || echo 0) >= 300 )); }
 # A sign of life for the computer that waits: a commit without files on a branch of its own. What it has sent is kept in .sent, for
 # when the branch is gone or another session's, this one's job is over or was given to that one, and it stays silent. Each session has
@@ -1011,7 +1015,7 @@ rested() { (( $(date +%s) - $(stat -c %Y "$count.beat" 2>/dev/null || echo 0) >=
 beat() {  # STEP
   local ref=refs/heads/fcc-cloud/$id-beat there new all start
   cd -- "${CLAUDE_PROJECT_DIR:?}" && exec 9>> "$count.lock" && flock -n 9 && rested && touch "$count.beat" || return
-  all=$(timeout 30 git ls-remote origin "$ref" "refs/heads/fcc-cloud/$id-start") || return
+  all=$(timeout 30 git ls-remote origin "$ref" "refs/heads/fcc-cloud/$id-start") || { later; return; }
   there=$(awk -v ref="$ref" '$2 == ref { print $1 }' <<< "$all") start=$(awk -v ref="$ref" '$2 != ref { print $1 }' <<< "$all")
   [[ -n $start ]] || return
   [[ $start == "$(cat "$count.start")" ]] || { touch "$count.over"; return; }
@@ -1022,7 +1026,7 @@ beat() {  # STEP
   new=$(GIT_AUTHOR_NAME=fcc-cloud GIT_AUTHOR_EMAIL=fcc-cloud@localhost GIT_COMMITTER_NAME=fcc-cloud GIT_COMMITTER_EMAIL=fcc-cloud@localhost \
     git commit-tree $([[ -z $there || ! -s $count.sent ]] || echo "-p $there") -m "beat $1" "$(git hash-object -w -t tree /dev/null)") || return
   echo "$new" >> "$count.sent"
-  timeout 30 git push -q --no-verify --force-with-lease="$ref:$there" origin "$new:$ref" && touch "$count.arrived"
+  timeout 30 git push -q --no-verify --force-with-lease="$ref:$there" origin "$new:$ref" && touch "$count.arrived" || later
 }
 export GIT_TERMINAL_PROMPT=0
 [[ -s $count.start ]] || git -C "${CLAUDE_PROJECT_DIR:-.}" rev-parse HEAD > "$count.start" 2> /dev/null
@@ -1433,7 +1437,7 @@ cmd_swarm() {
     "$(git rev-parse --path-format=absolute --git-common-dir)" "$PWD" "$sha" "$access" "${model:-sonnet}" "$(profile)" \
     "${secs:-1800}" "$(date +%s)" "$lean" "$((10#$steps))" "$rounds" "${FCC_CLOUD_HELPER:-}" > "$dir/job.new"
   [[ -z $after ]] || printf 'after=%s\n' "$after" >> "$dir/job.new"
-  printf 'priority=%s\nwindow=%s\n' "${priority:-normal}" "$(owner)" >> "$dir/job.new"
+  printf 'signs=1\npriority=%s\nwindow=%s\n' "${priority:-normal}" "$(owner)" >> "$dir/job.new"
   [[ ${FCC_CLOUD_RESTART:-1} != 0 ]] || echo restart=off >> "$dir/job.new"
   touch "$dir/queued"; mv "$dir/job.new" "$dir/job"   # only whole jobs are seen by the loop
   # With a free place it starts at once, so that a refusal (not signed in, no access) is seen here.
@@ -1967,7 +1971,7 @@ cmd_test() {
   local NO_RESULT=96 want="" secs=1800 url sha id dir job="" state rc told store nap="" begun="" red=""
   local -A load=() mem=()
   local -a machines=()
-  local host new choice attempt session config account asked seen sign model=${FCC_CLOUD_TEST_MODEL:-haiku} idle=${FCC_CLOUD_MACHINE_IDLE:-1200} life=${FCC_CLOUD_MACHINE_LIFE:-10800} beat=${FCC_CLOUD_MACHINE_BEAT:-120} per=${FCC_CLOUD_PER_MACHINE:-5} limit avoid="" patience=${FCC_CLOUD_PLACE_WAIT:-0} waited=0 warm=${FCC_CLOUD_TEST_WARM:-45}
+  local host new choice attempt session config account asked seen sign model=${FCC_CLOUD_TEST_MODEL:-haiku} idle=${FCC_CLOUD_MACHINE_IDLE:-1200} life=${FCC_CLOUD_MACHINE_LIFE:-10800} beat=${FCC_CLOUD_MACHINE_BEAT:-120} per=${FCC_CLOUD_PER_MACHINE:-5} limit avoid="" noted="" patience=${FCC_CLOUD_PLACE_WAIT:-0} waited=0 warm=${FCC_CLOUD_TEST_WARM:-45}
   [[ $idle =~ ^[1-9][0-9]*$ ]] || idle=1200
   [[ $life =~ ^[1-9][0-9]*$ ]] || life=10800
   [[ $beat =~ ^[1-9][0-9]*$ ]] || beat=120
@@ -2080,7 +2084,8 @@ cmd_test() {
         if withdraw; then
           # A machine that is only full goes on, without this test; one that says nothing is given up.
           avoid+=" $host"
-          busy_elsewhere || [[ -e $ROOT/$host/up ]] || did_not_begin "$host"
+          # One for each call: a repository whose machines cannot start says nothing about how many may work.
+          [[ -n $noted ]] || busy_elsewhere || [[ -e $ROOT/$host/up ]] || { noted=1; did_not_begin "$host"; }
           busy_elsewhere || { echo lost > "$ROOT/$host/state"; ( FCC_CLOUD_OWN=""; cmd_clean "$host" ) > /dev/null 2>&1; }
           (( attempt < 3 )) && continue 2
           die "no answer from https://claude.ai/code/$session: no result"

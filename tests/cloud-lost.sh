@@ -89,8 +89,10 @@ echo "ok: signs of life during a long command"
 # 2 and 3. A dead writer is started again once, from what it had pushed, and is told of it.
 d=$(start dead write); beaten dead "$d"; work dead "$(last "$d" base)" "$d"; was=$(last "$d" session)
 push dead "$d" "first half, tests are missing" half; saved=$(on_hub "$d"); look
-quiet_for "$d" 950; look; soon '[[ -e $cloud/$d/.ask-$was ]]' || fail "not asked"; sleep .3; [[ ! -e $cloud/$d/restarted ]] || fail "not asked before"
-look; renewed "$d" "$was" "a dead writer is not started again"
+quiet_for "$d" 950; look; soon '[[ -e $cloud/$d/.ask-$was ]]' || fail "not asked"; sleep .3; look; sleep .3; [[ ! -e $cloud/$d/restarted ]] || fail "it has no time to answer"
+touch -d '-301 seconds' "$cloud/$d/.ask-$was"
+sed -i 's/^signs=1$/signs=/' "$cloud/$d/job"; look; sleep .3; [[ ! -e $cloud/$d/restarted ]] || fail "a writer from before the signs is started again"
+sed -i 's/^signs=$/signs=1/' "$cloud/$d/job"; look; renewed "$d" "$was" "a dead writer is not started again"
 [[ $(told "$was" "no sign of life") == 1 && $(told "$was" "Stop now") == 1 ]] || fail "messages: $(cat "$tmp/messages")"
 again=$(last "$d" again); [[ $(git -C "$hub" rev-parse "$again^") == "$saved" ]] || fail "it does not start from the saved work"
 grep -q '^- first half, tests are missing' "$cloud/$d/brief" && grep -q "worktree add -B fcc-cloud/$d job $again" "$cloud/$d/brief" || fail "the next session is not told"
