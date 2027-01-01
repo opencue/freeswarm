@@ -1086,11 +1086,12 @@ echo > "$work/none"; text=; [ -n "$apart" ] || text=alone=1   # no other test ma
 say started "$work/none" "$text" || { sleep 10; say started "$work/none" "$text"; } || { sleep 20; say started "$work/none" "$text"; } ||
   exit 1
 gone() { local there t=$((${end:-SECONDS + 15} - SECONDS)); (( t > 0 && t < 15 )) || t=15; there=$(timeout "$t" git --git-dir="$work/own" ls-remote origin "$branch" 2>/dev/null) && [ -z "$there" ] && touch "$work/gone"; }
+killed() { awk '$1 == "oom_kill" {print $2}' /proc/vmstat; }   # programs the kernel has ended on this machine for want of memory
 # Into the clone of the session, whose objects this one borrows: the next test of this machine has them already.
 if timeout 600 flock "$repo/fcc-cloud.lock" git --git-dir="$repo" -c gc.auto=0 -c maintenance.auto=false fetch -q --no-tags --no-write-fetch-head \
      origin "+$sha:refs/fcc-cloud/$sha" && git -C tree checkout -q --detach "$sha"; then
   ! gone || exit 1
-  end=$((SECONDS + secs))
+  end=$((SECONDS + secs)) kills=$(killed)
   if [ -n "$apart" ]; then runner=(bash "$apart" "$work" "$cmd" "$number")
   else runner=(env -C tree bash -c "$cmd"); echo yes > "$work/ready"; fi
   env -u GIT_AUTHOR_DATE -u GIT_COMMITTER_DATE setsid "${runner[@]}" < /dev/null & run=$!
@@ -1105,10 +1106,17 @@ if timeout 600 flock "$repo/fcc-cloud.lock" git --git-dir="$repo" -c gc.auto=0 -
   [ ! -e "$work/gone" ] || exit 1
   [ -s "$work/ready" ] || { echo "[fcc-cloud] it could not be kept apart from the other tests, so it did not run: no result"; rc=none; }
   (( SECONDS <= end )) && [ ! -e "$work/late" ] || { echo "[fcc-cloud] stopped after $secs s: no result"; rc=none; }
+  # Red while the machine ran out of memory, its own fault or that of a neighbour: that says nothing about the code.
+  # 137 alone is a sign of it only where the kernel does not count: a test may end its own program that way.
+  case $rc in
+    0 | none) ;;
+    *) [ "$(killed)" = "$kills" ] && { [ -n "$kills" ] || [ "$rc" != 137 ]; } || { echo "[fcc-cloud] the machine ran out of memory: no result"; rc=none oom=1; } ;;
+  esac
 else echo "[fcc-cloud] the commit could not be checked out: no result"; fi
 state=failed; [ "$rc" != 0 ] || state=done
 usage=$(python3 -c 'import glob,json,os;u={};[u.__setitem__(m["id"],m["usage"]) for f in glob.glob((os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"))+"/projects/**/*.jsonl",recursive=True) for l in open(f) for m in [json.loads(l).get("message")] if isinstance(m,dict) and m.get("usage") and m.get("id")];s=lambda k:sum(x.get(k) or 0 for x in u.values());print("USAGE messages=%d output=%d input=%d cache_write=%d cache_read=%d"%(len(u),s("output_tokens"),s("input_tokens"),s("cache_creation_input_tokens"),s("cache_read_input_tokens")))' 2>/dev/null)
-text=$(printf 'exit=%s\nhead=%s\nseconds=%s\nnumber=%s\n%s' "$rc" "$sha" "$SECONDS" "$number" "$usage")
+text=$(printf 'exit=%s\nhead=%s\nseconds=%s\nnumber=%s\n%s' "$rc" "$sha" "$SECONDS" "$number" "${oom:+oom=1
+}$usage")
 size=$(stat -c %s "$work/log")
 { [ "$size" -le 5000000 ] || echo "[fcc-cloud] the first $((size - 5000000)) bytes of the output are left out"; tail -c 5000000 "$work/log"; } > "$work/told"
 for try in 1 2 3 4 5 6; do
@@ -1322,16 +1330,28 @@ arriving() {
     (( $(date +%s) - $(get "$1" started) <= grace ))
 }
 
+# The memory a command may come to need, in MB. A test takes its most only minutes after its start, so what is free when the next
+# one comes says little: on 2027-01-01 eighteen tests began within a minute, five on a machine, and the kernel killed some.
+# A machine has 16 GB and no swap. FCC_CLOUD_WHOLE=1: a machine for itself.
+MACHINE_MB=15000
+need_mb() {  # COMMAND
+  local heavy='(^|[^a-z])(gate|build|typecheck|tsc|(pnpm|npm|yarn)( -[^ ]+( [^- ][^ ]*)?| run)* test)([^a-z]|$)'
+  if [[ ${FCC_CLOUD_WHOLE:-} == 1 ]]; then echo "$MACHINE_MB"
+  elif [[ $1 =~ $heavy ]]; then echo 8000
+  else echo 4500; fi
+}
+
 # No test goes to a machine that ends in a moment.
 door() { echo $(($1 - ($1 > 600 ? 120 : $1 / 5))); }
 # Who runs where, from the records on this computer alone: it is read under the lock, where nobody may wait for GitHub.
 # A machine whose door is closed gets `state`: its tests end there, no new one comes.
 look() {
-  local d id h now
+  local d id h now mb
   now=$(date +%s) open=0 tests=0 mine=0
   for d in "$ROOT"/*-test-*/; do
     d=${d%/} id=${d##*/}; [[ $id =~ $ID && $(get "$id" kind) == test ]] && active "$id" || continue
-    h=$(get "$id" host); [[ -z $h ]] || load[$h]=$(( ${load[$h]:-0} + 1 ))
+    h=$(get "$id" host); mb=$(get "$id" mem)
+    [[ -z $h ]] || load[$h]=$(( ${load[$h]:-0} + 1 )) mem[$h]=$(( ${mem[$h]:-0} + ${mb:-4500} ))
     [[ -s $d/state ]] || tests=$((tests + 1))
   done
   for d in "$ROOT"/*-host-*/; do
@@ -1389,15 +1409,15 @@ take_test() (  # attempt → test host new
   version=$(declare -f host_script test_script | sha256sum | cut -c1-12)
   # What costs is a new machine: a test that opens one for its second try counts once more.
   told=$(touch "$book" && wc -l < "$book") || { echo "[fcc-cloud] cannot count the tests of today in $book" >&2; exit 96; }
-  spent() { (( told < day )) || { echo "[fcc-cloud] no more tests today: all $day are used up (more: fcc-worker test --day N)" >&2; exit 75; }; }
+  spent() { [[ ${FCC_CLOUD_WHOLE:-} == 1 ]] || (( told < day )) || { echo "[fcc-cloud] no more tests today: all $day are used up (more: fcc-worker test --day N)" >&2; exit 75; }; }
   (( $1 )) || spent
-  least=$per host="" spare="" new=0 low="" fill=-1 own="" other="" cap=$(share) may=0
+  least=$per host="" spare="" new=0 low="" fill=-1 own="" other="" cap=$(share) may=0 want=$(need_mb "$2")
   for h in "${machines[@]}"; do
     [[ ! -s $ROOT/$h/state && " $avoid " != *" $h "* ]] || continue
     n=${load[$h]:-0} most=$(get "$h" per)
     # Of this clone alone: whether Claude may work in another folder is for its owner to say, and only a start asks that.
     if [[ $(get "$h" store) == "$store" && $(get "$h" url) == "$url" && $(get "$h" account) == "$account" && $(get "$h" model) == "$model" && $(get "$h" version) == "$version" ]]; then
-      (( n < ${most:-5} && n < per )) || continue
+      (( n < ${most:-5} && n < per && ${mem[$h]:-0} + want <= MACHINE_MB )) || continue
       # Below two tests the fullest one is filled first: the others stay idle and can be replaced. Then the least loaded.
       if (( n < 2 )); then (( n <= fill )) || { fill=$n; low=$h; }
       else (( n >= least )) || { least=$n; host=$h; }; fi
@@ -1429,8 +1449,8 @@ take_test() (  # attempt → test host new
   id=$(date +%m%d-%H%M%S)-test-$(openssl rand -hex 2)-${host##*-} || exit 96
   (( $1 && ! new )) || echo "$id" >> "$book" || exit 96
   mkdir "$ROOT/$id" &&
-    printf 'kind=test\nname=test\ncaller=%s\nsince=%s\nurl=%s\nstore=%s\nbase=%s\ntime=%s\nstarted=%s\nhost=%s\n' \
-      "$$" "$(since "$$")" "$url" "$store" "$sha" "$secs" "$(date +%s)" "$host" > "$ROOT/$id/job" || exit 96
+    printf 'kind=test\nname=test\ncaller=%s\nsince=%s\nurl=%s\nstore=%s\nbase=%s\ntime=%s\nstarted=%s\nhost=%s\nmem=%s\n' \
+      "$$" "$(since "$$")" "$url" "$store" "$sha" "$secs" "$(date +%s)" "$host" "$want" > "$ROOT/$id/job" || exit 96
   { printf 'owner=%s\ncmd=%s\n' "$(owner)" "$(shown "$2")"; source_line; } >> "$ROOT/$id/job"
   find "$ROOT" -maxdepth 1 \( -name '.tests-20*' -o -name '.tokens-20*' \) -mtime +30 -delete
   [[ ! -d $ROOT/.plan ]] || find "$ROOT/.plan" -name '.seen-*' -mtime +8 -delete
@@ -1495,14 +1515,14 @@ cmd_test() {
   local detach=0
   if [[ ${1:-} == --detach ]]; then detach=1; shift; fi
   local NO_RESULT=96 want="" secs=1800 url sha id dir job="" state rc told store nap="" begun="" red=""
-  local -A load=()
+  local -A load=() mem=()
   local -a machines=()
-  local host new choice attempt session config account asked seen sign model=${FCC_CLOUD_TEST_MODEL:-haiku} idle=${FCC_CLOUD_MACHINE_IDLE:-1200} life=${FCC_CLOUD_MACHINE_LIFE:-10800} beat=${FCC_CLOUD_MACHINE_BEAT:-120} per=${FCC_CLOUD_PER_MACHINE:-5} limit=${FCC_CLOUD_MACHINES:-5} avoid="" warm=${FCC_CLOUD_TEST_WARM:-45}
+  local host new choice attempt session config account asked seen sign model=${FCC_CLOUD_TEST_MODEL:-haiku} idle=${FCC_CLOUD_MACHINE_IDLE:-1200} life=${FCC_CLOUD_MACHINE_LIFE:-10800} beat=${FCC_CLOUD_MACHINE_BEAT:-120} per=${FCC_CLOUD_PER_MACHINE:-5} limit=${FCC_CLOUD_MACHINES:-8} avoid="" warm=${FCC_CLOUD_TEST_WARM:-45}
   [[ $idle =~ ^[1-9][0-9]*$ ]] || idle=1200
   [[ $life =~ ^[1-9][0-9]*$ ]] || life=10800
   [[ $beat =~ ^[1-9][0-9]*$ ]] || beat=120
   [[ $per =~ ^[1-9][0-9]*$ ]] || per=5
-  [[ $limit =~ ^[1-9][0-9]*$ ]] || limit=5
+  [[ $limit =~ ^[1-9][0-9]*$ ]] || limit=8
   if [[ $detach == 0 && ${1:-} == --day && $# -le 2 && ${2:-0} =~ ^[0-9]{1,6}$ ]]; then
     # Renamed into place: a test that starts meanwhile never reads half a number.
     [[ -z ${2:-} ]] || { mkdir -p "$ROOT" && echo "$2" > "$ROOT/.day.$$" && mv -f "$ROOT/.day.$$" "$ROOT/.day"; } || die "the number could not be kept in $ROOT/.day"
@@ -1608,6 +1628,13 @@ cmd_test() {
   told=$(git --git-dir="$store" log -1 --no-show-signature --format=%b "refs/fcc-cloud/$id" 2>/dev/null)
   rc=$(sed -nE 's/^exit=(0|[1-9][0-9]{0,2})$/\1/p' <<< "$told")
   seen_result "$id"
+  if [[ ${FCC_CLOUD_WHOLE:-} != 1 ]] && grep -qx oom=1 <<< "$told"; then
+    echo "[fcc-cloud] ${sha:0:12} ran out of memory there: once more, on a machine for itself" >&2
+    ( cmd_clean "$id" ) > /dev/null
+    trap - INT TERM HUP
+    rc=0; FCC_CLOUD_WHOLE=1 cmd_test -s "$sha" -t "$secs" "$1" || rc=$?
+    return "$rc"
+  fi
   if [[ $rc =~ ^[0-9]+$ && $state == $( (( rc )) && echo failed || echo done) ]] && (( rc < 256 )) && [[ $(sed -n 's/^head=//p' <<< "$told") == "$sha" ]] &&
     [[ $(git --git-dir="$store" log -1 --no-show-signature --format='%P %s' "refs/fcc-cloud/$id~1") == "$job FCC-CLOUD $id started" ]] &&
     git --git-dir="$store" cat-file blob "refs/fcc-cloud/$id:log" > "$dir/log" 2>/dev/null; then
