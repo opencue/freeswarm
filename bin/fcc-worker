@@ -122,8 +122,8 @@
 #   FCC_BIG_TASK       a cloud task that writes and is longer than this many characters gets a hint to split it (default 6000)
 #   FCC_OPUS_REASON    0: a cloud:opus row that writes needs no `MODEL: opus, because <reason>` in its task
 #   FCC_CLOUD_MODEL    the model of `cloud` rows that name none (default sonnet); FCC_CLOUD_MAX: how many run at a time (default 15, or `cloud-max N|auto`; the variable only decides whether a new row starts at once)
-#   FCC_CLOUD_STUCK    seconds without a sign of life after which a cloud job is marked `no progress` (default 1200, 0 = never);
-#                      FCC_CLOUD_RESTART=0: one that only reads is then not started again (else once, five minutes later)
+#   FCC_CLOUD_STUCK    seconds without a sign of life after which a cloud job is marked `no progress` and asked (default 600, 0 = never);
+#                      FCC_CLOUD_RESTART=0: it is then not started again (else once, five minutes later); the others: head of fcc-cloud
 #   FCC_MAX_ACTIVE   free attempts across providers and sessions in one FCC_WORKER_DIR (default 6);
 #                    the rest wait as `queued`. Claude workers do not count.
 #   FCC_CLAUDE_MAX_USE  an account this % used (5-hour or weekly window) counts as out of usage (default 90)
@@ -2976,6 +2976,12 @@ cloud_still() {  # ID; sets STILL: the minutes a running cloud job has given no 
   done 2>/dev/null < "$ROOT/.cloud/$1/beat"
   (( ${STILL:-0} > 0 ))
 }
+cloud_why() {  # ID; sets CLOUD_WHY: why a cloud job was given up, has failed or did not start. Builtins only
+  CLOUD_WHY=""
+  read -r CLOUD_WHY 2>/dev/null < "$ROOT/.cloud/$1/why" || true
+  [[ $CLOUD_WHY != "did not start: too many at once" ]] || CLOUD_WHY=$(t "nem indult el: egyszerre túl sok" "$CLOUD_WHY")
+  [[ -n $CLOUD_WHY ]]
+}
 
 cmd_status() {
   local any=0 st w line f why ask place name reason
@@ -3032,6 +3038,7 @@ cmd_status() {
       esac
     done 2>/dev/null < "$f" || true
     if [[ $st != lost ]] && ! server_open "$st"; then
+      [[ $st != failed || $place != cloud ]] || ! cloud_why "${f##*/}" || name+=" ($CLOUD_WHY)"
       printf '%-34s %-11s[%s] %s%s\n' "${f##*/}" "$st" "$place" "$name" "${reason:+ (opus: $reason)}"
       continue
     fi
@@ -3043,13 +3050,16 @@ cmd_status() {
       server_silent "${f##*/}" 300 && why+=" (no answer from the $(server_place "${f##*/}") for $(( SILENT / 60 )) min)"
       [[ ! -f $ROOT/.cloud/${f##*/}/question || $(server_place "${f##*/}") != cloud ]] ||
         ! msg_tool question "$ROOT/.cloud/${f##*/}" >/dev/null 2>&1 || why+=" ❓"
-      [[ $st != running || $why == *❓ ]] || ! cloud_still "${f##*/}" || why+=" $(t "⚠ $STILL perce nem halad" "⚠ no progress for $STILL min")"
+      if [[ $st != checking && $place == cloud ]] && cloud_why "${f##*/}"; then why+=" ⚠ $CLOUD_WHY"
+      elif [[ $st != running || $why == *❓ ]]; then :
+      else ! cloud_still "${f##*/}" || why+=" $(t "⚠ $STILL perce nem halad" "⚠ no progress for $STILL min")"; fi
     fi
+    [[ $st != lost || $place != cloud ]] || ! cloud_why "${f##*/}" || name+=" ($CLOUD_WHY)"
     if [[ $st == lost && $(server_place "${f##*/}") == cloud ]] && bash "$HELPERS/fcc-cloud" partial "${f##*/}" 2>/dev/null; then
       why=" ($(t "részmunka van az ágon" "partial work is on the branch"): git fetch origin fcc-cloud/${f##*/})"
     fi
     [[ -z $(server_get "${f##*/}" reason) ]] || why+=" (opus: $(server_get "${f##*/}" reason))"
-    printf '%-34s %-11s[%s] %s%s\n' "${f##*/}" "$st" "$(server_place "${f##*/}")" "$(server_get "${f##*/}" name)" "$why"
+    printf '%-34s %-11s[%s] %s%s\n' "${f##*/}" "$st" "$(server_place "${f##*/}")" "$name" "$why"
   done
   [ $any = 1 ] || echo "no workers"
 }
