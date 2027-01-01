@@ -1787,7 +1787,7 @@ cmd__here() {  # ID
     if [[ -n $at && $(since "$pid") == "$at" ]]; then n=0; else n=$((n + 1)); fi
     sleep "${FCC_CLOUD_HERE_POLL:-5}"
   done
-  if ! code=$(cat "$w/exit" 2> /dev/null) || [[ ! $code =~ ^[0-9]{1,3}$ ]]; then   # it may be at work all the same: nothing of it is handed over or removed
+  if ! code=$(cat "$w/exit" 2> /dev/null) || [[ ! $code =~ ^[0-9]{1,3}$ ]] || (( 10#$code > 255 )); then   # it may be at work all the same: nothing of it is handed over or removed
     ( flock 9; [[ -s $dir/state ]] || echo lost > "$dir/state" ) 9>> "$dir/.more"
     because "$id" "its worker on this computer is gone without an end: fcc-worker result ${w##*/}, its files are in $tree"
     return 0
@@ -3017,6 +3017,8 @@ cmd_clean() {  # ID [COMMIT|none]
     git --git-dir="$store" update-ref -d "$ref"
   fi
   drop_start "$1" || die "$1 stays: its start branch could not be deleted" 1
+  # One that waits is taken out of the line first, or this computer could begin it just now.
+  ( flock 9; ! busy_here "$1" && rm -f "$ROOT/$1/queued" ) 9>> "$ROOT/.lock" || die "$1 works on this computer: fcc-worker stop $1 first" 1
   forget "$1"
   rm -f -- "$(dirname "$ROOT")/.server/$1"   # else the HUD would ask for it again and call it lost
   record_changed "$(dirname "$ROOT")/.server/$1"

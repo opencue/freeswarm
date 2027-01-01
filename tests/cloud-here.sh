@@ -2,6 +2,7 @@
 # A job the cloud has no place for is done on this computer: only when there is room, never in both places, and its answer is read like
 # any other. Claude and the local worker are fakes and GitHub a local repository: no network, no model.
 set -euo pipefail
+export FCC_CLOUD_CREW=1   # a session for each job; those that share a machine: cloud-crew.sh
 src=$(realpath "$(dirname "$0")/../bin")
 tmp=$(mktemp -d)
 cp -r "$src" "$tmp/bin"; src=$tmp/bin
