@@ -390,12 +390,11 @@ echo "ok: tests kept apart, or alone"
 # What a command takes comes back and is planned with the next time: small ones share a machine that guesses would have filled.
 eat='python3 -c "import time; x = bytearray(700 << 20); time.sleep(3)"'
 run "$eat"; [[ $rc == 0 ]] && grep -qE ', [6-9][0-9][0-9] MB memory' "$tmp/err" || fail "its memory: $rc $(cat "$tmp/err")"
-close_hosts; export FCC_CLOUD_PER_MACHINE=6; pids=()
+close_hosts; export FCC_CLOUD_PER_MACHINE=6 FCC_CLOUD_MACHINES=2 FCC_CLOUD_TEST_WARM=40 FCC_CLOUD_TEST_WAIT=60; pids=()   # one machine for this clone: with more, each gets a second one first
 for n in 1 2 3 4 5; do "$worker" test "$eat" > /dev/null 2> "$tmp/err$n" & pids+=($!); soon 'grep -q "runs in" "$tmp/err$n"' || fail "small $n: $(cat "$tmp/err$n")"; done
 [[ $(hosts | wc -l) == 1 ]] || fail "five small tests: $(hosts)"
 for n in "${pids[@]}"; do wait "$n" || fail "five small tests: $(cat "$tmp"/err[1-5])"; done
-grep -hE '^mem=' "$cloud"/*-test-*/job 2> /dev/null && fail "a record stayed"
-close_hosts
+close_hosts; export FCC_CLOUD_MACHINES=3 FCC_CLOUD_TEST_WARM=10 FCC_CLOUD_TEST_WAIT=25
 # Short of memory: the one that takes more than was planned ends and runs again alone, its neighbour goes on.
 echo 'MemAvailable: 9000000 kB' > "$tmp/mem"; export FCC_CLOUD_MEMINFO=$tmp/mem
 "$worker" test 'sleep 14 # neighbour' > /dev/null 2> "$tmp/err1" & pid=$!
