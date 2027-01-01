@@ -490,6 +490,7 @@ seen_result() {  # ID
   local told host at secs mb key like
   told=$(git --git-dir="$(get "$1" store)" log -1 --no-show-signature --format='%at%n%b' "refs/fcc-cloud/$1" 2>/dev/null)
   grep -q '^exit=' <<< "$told" && ( set -C; : > "$ROOT/$1/seen" ) 2>/dev/null || return 0
+  note_tested "$1" "$told"
   host=$(get "$1" host) mb=$(sed -nE 's/^peak=([0-9]{1,5})$/\1/p' <<< "$told" | head -n 1)
   # A red one may have ended before its work began. One that was stopped for want of memory took at least this: it can only raise its plan.
   if [[ -n $mb && -n $(get "$1" keys) ]]; then
@@ -503,6 +504,29 @@ seen_result() {  # ID
   # The commit is dated at the start of the test, and may have been seen long after its end.
   secs=$(sed -nE 's/^seconds=([1-9][0-9]*)$/\1/p' <<< "$told") at=$((${told%%$'\n'*} + ${secs:-0}))
   (( at <= $(stat -c %Y "$ROOT/$host/last" 2>/dev/null || echo 0) )) || touch -d "@$at" "$ROOT/$host/last"
+}
+
+# Measures only how often the same test runs again: a line "TIME SECONDS EXIT COMMIT HASH-OF-COMMAND" and nothing else.
+note_tested() {  # ID REPORT
+  local commit sum rc secs
+  commit=$(get "$1" base) sum=$(get "$1" sum)
+  rc=$(sed -nE 's/^exit=(0|[1-9][0-9]{0,2})$/\1/p' <<< "$2" | head -n 1) secs=$(sed -nE 's/^seconds=([0-9]{1,9})$/\1/p' <<< "$2" | head -n 1)
+  # One that ran out of memory says nothing about the command, and runs again by itself.
+  [[ -n $rc && $commit =~ ^[0-9a-f]{40,64}$ && $sum =~ ^[0-9a-f]{64}$ ]] && grep -qx "head=$commit" <<< "$2" && ! grep -qx oom=1 <<< "$2" || return 0
+  (
+    umask 077; flock 8
+    echo "$(date +%s) ${secs:-0} $rc $commit $sum" >> "$ROOT/.tested"; chmod 600 "$ROOT/.tested"
+    (( $(wc -l < "$ROOT/.tested") <= 5000 )) || { tail -n 5000 "$ROOT/.tested" > "$ROOT/.tested.new" && mv -f "$ROOT/.tested.new" "$ROOT/.tested"; }   # under the lock
+  ) 8>> "$ROOT/.tested.lock"
+}
+# How many of the tests of today had run before on that commit, by what .tested keeps.
+tested_today() {
+  local from
+  from=$(date -d "$(date -d "@$(date +%s)" +%F)" +%s)
+  cat "$ROOT/.tested" 2> /dev/null | awk -v from="$from" '{ key = $4 " " $5 }
+    $1 >= from { n++; if (key in seen) { again++; if (key in passed) after++ } }
+    { seen[key] = 1; if ($3 == 0) passed[key] = 1 }
+    END { printf "%d of %d tests today ran again on the same commit, %d of them after a pass\n", again, n, after }'
 }
 
 # The text of messages and questions is data of others: cleaned here, and handed on as an argument, never as code.
@@ -1143,6 +1167,20 @@ plan_use() {  # ACCOUNT → HOURS, WEEK in whole percent; empty: not known, or f
   [[ $hours =~ ^[0-9]{1,3}$ && $reset =~ ^[0-9]{1,12}$ && $week =~ ^[0-9]{1,3}$ && $until =~ ^[0-9]{1,12}$ ]] || return 0
   (( 10#$reset <= NOW )) || HOURS=$((10#$hours)) RESETS=$((10#$reset))
   (( 10#$until <= NOW )) || WEEK=$((10#$week)) UNTIL=$((10#$until))
+  [[ -z $WEEK || -n ${READ_ONLY:-} ]] || week_note "$1"
+}
+# The speed of the last hours needs the figures of before: a line "TIME WEEK" each time the figure changes, 200 at most.
+week_note() {  # ACCOUNT, after plan_use has set WEEK and UNTIL
+  local file=$ROOT/.plan/.week-$1 lines=() at="" last=""
+  mapfile -t lines 2> /dev/null < "$file"
+  (( ! ${#lines[@]} )) || read -r at last <<< "${lines[-1]}"
+  # A line from before this week began, or above the figure of now, is of the week before: all of them are worthless then.
+  if [[ $at =~ ^[0-9]{1,12}$ && $last =~ ^[0-9]{1,3}$ ]] && (( at >= UNTIL - 604800 && last <= WEEK )); then
+    (( last < WEEK )) || return 0
+    lines+=("$NOW $WEEK"); (( ${#lines[@]} <= 200 )) || lines=("${lines[@]: -200}")
+  else lines=("$NOW $WEEK"); fi
+  local part=$file.$BASHPID   # kept: in a command of its own it would be another number
+  { printf '%s\n' "${lines[@]}" > "$part" && mv -f "$part" "$file"; } 2> /dev/null || rm -f "$part"
 }
 # An account that refused a job of another one gets none of them for an hour, and `accounts` says why. `accounts on ID` ends that.
 refused() {  # ACCOUNT → 0, AGE in minutes, WHY
@@ -1172,12 +1210,31 @@ in_haste() {  # ACCOUNT [stays] → 0 its plan is used too fast, and so is that 
   for id in $SHARING; do plan_pace "$id"; (( FAST )) || ! plan_bears "$id" || refused "$id" || return 1; done
 }
 held_jobs() { ls "$ROOT"/*/held > /dev/null 2>&1 && grep -lxE 'priority=(low|night)' "$ROOT"/*/job 2> /dev/null | while read -r d; do d=${d%/job}; [[ ! -e $d/queued || ! -e $d/held ]] || echo "${d##*/}"; done; }
-cmd__week() {  # WEEK FAST OUT AGAIN of the account in use, 0 for what is not known
-  NOW=$(date +%s); account_id "${CLAUDE_CONFIG_DIR:-}"; plan_pace "$REPLY"; echo "${WEEK:-0} $FAST ${OUT:-0} ${AGAIN:-0}"
+cmd__week() {  # WEEK FAST OUT AGAIN CAN WILL of the account in use, 0 for what is not known, -1 for a WILL that is not
+  local id
+  NOW=$(date +%s); account_id "${CLAUDE_CONFIG_DIR:-}"; id=$REPLY; plan_pace "$id"; plan_left "$id"
+  echo "${WEEK:-0} $FAST ${OUT:-0} ${AGAIN:-0} ${CAN:-0} ${WILL:--1}"
+}
+# What of a week that ends within a working day can still be used up to the limit of plan_bears, and what will be at the speed
+# of the last 6 hours → CAN, WILL in whole percent; empty: nothing to say (2 % or less), or less than an hour of figures.
+plan_left() {  # ACCOUNT, after survey has set NOW
+  local at used base="" since=""
+  CAN="" WILL=""
+  urgent "$1"; (( REPLY )) || return 0
+  plan_bears "$1" || true; CAN=$((MOST - WEEK)); (( CAN > 2 )) || { CAN=""; return 0; }
+  while read -r at used; do
+    [[ $at =~ ^[0-9]{1,12}$ && $used =~ ^[0-9]{1,3}$ ]] && (( at >= UNTIL - 604800 && at <= NOW && used <= WEEK )) || continue
+    # The figure that held 6 hours ago, else the oldest one of this week.
+    if (( at <= NOW - 21600 )); then base=$used since=$((NOW - 21600))
+    elif [[ -z $base ]]; then base=$used since=$at; fi
+  done 2> /dev/null < "$ROOT/.plan/.week-$1"
+  [[ -n $base ]] && (( NOW - since >= 3600 )) || return 0
+  WILL=$(( (WEEK - base) * (UNTIL - NOW) / (NOW - since) )); (( WILL <= CAN )) || WILL=$CAN
 }
 plan_bears() {  # ACCOUNT: a tenth stays for the windows that are open there, on the last day of its week a twentieth
   local most=90
   plan_use "$1"; [[ -z $WEEK ]] || (( UNTIL - NOW > 86400 )) || most=95
+  MOST=$most
   (( ${HOURS:-0} < 90 && ${WEEK:-0} < most ))
 }
 # The hours in which the owner works count, 8 to 22 (FCC_CLOUD_DAY=8-22): the last of them before its week is over are one such day.
@@ -1441,6 +1498,13 @@ cmd_accounts() {  # [on|off ID...]
       plan_pace "$id"; (( ! FAST )) || (( WEEK >= 100 )) || line+=", used up about $(date -d "@$OUT" '+%a %H:%M') at this pace, begins anew $(date -d "@$AGAIN" '+%a %H:%M')"
       echo "$line, $((JOBS + MACHINES)) at work, $(lets), $([[ -n ${on[$id]:-} ]] && echo shares || echo "does not share")"
       urgent "$id"; (( ! REPLY )) || [[ -z ${on[$id]:-} ]] || ! plan_bears "$id" || echo "  its week ends $(date -d "@$UNTIL" '+%a %H:%M'): jobs go there first, so that nothing of it is lost"
+      plan_left "$id"
+      if [[ -n $CAN ]]; then
+        line="  $CAN % can still be used until $(date -d "@$UNTIL" '+%a %H:%M')"
+        if [[ -z $WILL ]]; then echo "$line"
+        elif (( WILL < CAN )); then echo "$line, at the present speed about $WILL % of it: start more"
+        else echo "$line, at the present speed all of it"; fi
+      fi
       ! refused "$id" || echo "  it refused a job $AGE min ago and gets none of another account for an hour: ${WHY:-no reason given}"
     done <<< "$all"
     [[ -z $USE_JOBS ]] || use_line
@@ -1512,8 +1576,9 @@ state_json() {
     week="" hours=""
     [[ -z $WEEK ]] || week="$WEEK $UNTIL $pace"
     [[ -z $HOURS ]] || hours="$HOURS $RESETS"
+    plan_left "$id"
     printf -v line '%s\x1f' "$id" "$name" "$(shares "$id" && echo 1)" "$first" "$week" "$hours" "$((JOBS + MACHINES))" "$CEILING" \
-      "$((JOBS + ${N["$id along"]:-0}))" "${tests[$id]:-0}" "$((WAITING + ${N["$id later"]:-0}))" "${N["$id held"]:-0}" "${failed[$id]:-0}"
+      "$((JOBS + ${N["$id along"]:-0}))" "${tests[$id]:-0}" "$((WAITING + ${N["$id later"]:-0}))" "${N["$id held"]:-0}" "${failed[$id]:-0}" "$CAN" "$WILL"
     rows+=("$line$why")
   done
   python3 -I - "$NOW" "$waiting" "$ends" "${rows[@]}" <<'PY'
@@ -1526,11 +1591,12 @@ def reason(s):  # what claude said, without a folder, an address or a token
 now, waiting, ends, rows = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
 accounts = []
 for row in rows:
-    id, name, shares, first, week, hours, working, most, jobs, tests, queued, held, failed, why = row.split("\x1f", 13)
+    id, name, shares, first, week, hours, working, most, jobs, tests, queued, held, failed, can, will, why = row.split("\x1f", 15)
     week, hours = week.split(), hours.split()
     accounts.append({"id": id, "name": text(name), "shares": shares == "1", "first": first == "1",
         "week": {"used": int(week[0]), "resetsAt": int(week[1]), "usedUpAt": int(week[2]) if len(week) > 2 else None} if week else None,
         "hours": {"used": int(hours[0]), "resetsAt": int(hours[1])} if hours else None,
+        "canUse": int(can) if can else None, "willUse": int(will) if will else None,
         "working": int(working), "max": int(most), "jobs": int(jobs), "tests": int(tests), "waiting": int(queued),
         "held": int(held), "failedLastHour": int(failed), "refused": reason(why)})
 print(json.dumps({"version": 1, "at": int(now), "accounts": accounts, "waiting": int(waiting), "endsAt": int(ends) if ends else None},
@@ -3122,7 +3188,7 @@ take_test() (  # attempt → test host new
   mkdir "$ROOT/$id" &&
     printf 'kind=test\nname=test\ncaller=%s\nsince=%s\nurl=%s\nstore=%s\nbase=%s\ntime=%s\nstarted=%s\nhost=%s\nmem=%s\n' \
       "$$" "$(since "$$")" "$url" "$store" "$sha" "$secs" "$(date +%s)" "$host" "$want" > "$ROOT/$id/job" || exit 96
-  { printf 'owner=%s\ncmd=%s\n' "$(owner)" "$(shown "$2")"; source_line; } >> "$ROOT/$id/job"
+  { printf 'owner=%s\ncmd=%s\nsum=%s\n' "$(owner)" "$(shown "$2")" "$(printf %s "$2" | sha256sum | cut -c1-64)"; source_line; } >> "$ROOT/$id/job"
   mem_keys "$url" "$2"; echo "keys=${KEYS[*]}" >> "$ROOT/$id/job"
   find "$ROOT" -maxdepth 1 \( -name '.tests-20*' -o -name '.tokens-20*' \) -mtime +30 -delete
   [[ ! -d $ROOT/.plan ]] || find "$ROOT/.plan" -name '.seen-*' -mtime +8 -delete
@@ -3222,7 +3288,7 @@ cmd_test() {
     limit=$(machine_limit)
     ( flock 9; survey; learn
       echo "$OPEN of $limit test machines open$([[ $limit != "${FCC_CLOUD_MACHINES:-}" ]] || echo " (FCC_CLOUD_MACHINES goes before the kept number)")"
-      all_places ) 9>> "$ROOT/.lock"
+      all_places; tested_today ) 9>> "$ROOT/.lock"
     return 0
   fi
   if [[ $detach == 0 && ${1:-} == --day && $# -le 2 && ${2:-0} =~ ^[0-9]{1,6}$ ]]; then
@@ -3235,6 +3301,7 @@ cmd_test() {
       echo "$told of $(day_limit) tests started today"
       echo "$open machines open, $tests tests on them"
       echo "$(day_tokens) tokens reported by the machines today"
+      tested_today
     ) 9>> "$ROOT/.lock"
     sweep_tests > /dev/null 2>&1
     return 0
