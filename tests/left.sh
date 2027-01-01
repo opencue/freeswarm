@@ -1,0 +1,191 @@
+#!/usr/bin/env bash
+# fcc-worker left: the branches whose work is not in the default branch, and what of origin may go. GitHub is a bare repository and a
+# stub `gh`: no network, no model.
+set -euo pipefail
+bin=$(realpath "$(dirname "$0")/../bin")
+tmp=$(mktemp -d); trap 'rm -rf -- "$tmp"' EXIT
+mkdir -p "$tmp/stub" "$tmp/home/.fcc/workers/.cloud" "$tmp/t"
+export HOME=$tmp/home FCC_BIN_DIR=$bin FCC_LANG=en FCC_SESSION_ID=me LC_ALL=C.UTF-8 TMPDIR=$tmp/t FCC_STATUS_TTL=0 T=$tmp
+export GIT_CONFIG_GLOBAL="$tmp/gitconfig" PATH="$tmp/stub:$PATH"; unset FCC_HOME FCC_WORKER_DIR FREESWARM_BIN
+hub=$tmp/hub.git repo=$tmp/repo
+# The address is GitHub's, the place behind it is a folder here.
+printf '[user]\n name = t\n email = t@t\n[init]\n defaultBranch = main\n[url "%s"]\n insteadOf = https://github.com/o/r.git\n' "$hub" > "$tmp/gitconfig"
+cat > "$tmp/stub/gh" <<'STUB'
+#!/usr/bin/env python3
+import json, os, sys
+T, words = os.environ["T"], sys.argv[1:]
+open(T + "/asked", "a").write(" ".join(w for w in words if not w.startswith("query=")) + "\n")
+if os.path.exists(T + "/gh-fails"): sys.exit("gh: HTTP 502")
+prs = [json.loads(l) for l in open(T + "/prs")]
+if "graphql" in words:
+    query = next(w for w in words if w.startswith("query="))
+    if "states:[OPEN]" in query:
+        prs = [p for p in prs if p["state"] == "OPEN"]
+        if os.path.exists(T + "/meanwhile"): os.system(open(T + "/meanwhile").read())
+    at = next((int(w[6:]) for w in words if w.startswith("after=")), 0)
+    size = 2
+    if at and os.path.exists(T + "/page-fails"): print('{"data":null,"errors":[{"message":"timeout"}]}'); sys.exit(1)
+    print(json.dumps({"data": {"repository": {"defaultBranchRef": {"name": "main"}, "pullRequests": {"nodes": prs[at:at + size],
+          "pageInfo": {"hasNextPage": at + size < len(prs), "endCursor": str(at + size)}}}}}))
+else:
+    print(json.dumps([{"name": l.strip()} for l in open(T + "/protected")]))
+STUB
+chmod +x "$tmp/stub/gh"; : > "$tmp/prs"; : > "$tmp/protected"; rc=0
+fail() { echo "FAIL: $*; exit $rc: $(cat "$tmp/out")"; exit 1; }
+left() { rc=0; "$bin/fcc-worker" left "$@" > "$tmp/out" 2>&1 || rc=$?; }
+says() { grep -qF -- "$1" "$tmp/out"; }
+# The state of a branch, or "done" when it is not listed.
+state() {
+  python3 -I -c 'import json,sys; print(" ".join(r["state"] for r in json.load(open(sys.argv[1]))["left"] if r["name"]==sys.argv[2]) or "done")' "$tmp/out" "$1"
+}
+is() { local s; left --json; [[ $rc == 0 ]] || fail "left --json"; s=$(state "$1"); [[ $s == "$2" ]] || fail "$1 is $s, not $2"; }   # BRANCH STATE
+field() { python3 -I -c 'import json,sys; print(next(r for r in json.load(open(sys.argv[1]))["left"] if r["name"]==sys.argv[2])[sys.argv[3]])' "$tmp/out" "$1" "$2"; }
+pr() {  # NUMBER STATE BRANCH SHA [BASE] [TITLE] [FORK]
+  python3 -I -c 'import json,sys; n,s,b,h,base,title,fork=sys.argv[1:]; print(json.dumps(dict(number=int(n),state=s,title=title,url="https://github.com/o/r/pull/"+n,headRefName=b,headRefOid=h,baseRefName=base,isCrossRepository=bool(fork))))' \
+    "$1" "$2" "$3" "$4" "${5:-main}" "${6:-title $1}" "${7:-}" >> "$tmp/prs"
+}
+there() { git --git-dir="$hub" rev-parse -q --verify "refs/heads/$1" > /dev/null; }
+at() { git --git-dir="$hub" rev-parse "refs/heads/$1"; }
+
+git init -q --bare "$hub"; git init -q "$repo"; cd "$repo"
+git remote add origin https://github.com/o/r.git
+seq 1 40 > file; git add -A; git commit -qm first; git push -q origin main
+first=$(git rev-parse main)
+git clone -q "$hub" "$tmp/other"   # somebody else's clone: what it pushes this one has never seen
+branch() {  # NAME COMMAND...: one commit for each, from main, pushed from the other clone; without a command it stands at main
+  local name=$1 c; shift
+  ( cd "$tmp/other"; git fetch -q; git checkout -q --detach origin/main
+    for c; do bash -c "$c"; git add -A; git commit -q -m "$c"; done; git push -q origin "+HEAD:refs/heads/$name" )
+}
+more() { ( cd "$tmp/other"; git fetch -q; git checkout -q --detach "origin/$1"; bash -c "$2"; git add -A; git commit -qm more; git push -q origin "HEAD:refs/heads/$1" ); }   # BRANCH COMMAND
+
+odd="-x';\$(touch pwned)"
+branch squashed 'echo a > a' 'echo b >> a'; branch exact 'echo c > c'; branch late 'echo d > d'
+branch nopr 'echo e > e' 'echo f > f'; branch open 'echo g > g'; branch closed 'echo h > h'; branch conflict 'sed -i s/^5$/five/ file'
+branch stacked 'echo st > st'; branch ancestor; branch fcc-cloud/0101-000000-x-0001 'echo i > i'; branch fcc-cloud/0101-000000-x-0001-start 'echo s > s'
+branch --all 'echo j > j'
+# git itself makes no such name with a blank; quotes and a command are possible.
+odd=${odd// /\$\{IFS\}}; git check-ref-format "refs/heads/$odd" 2> /dev/null || odd="-x';\$(touch>pwned)"
+branch "$odd" 'echo k > k'
+pr 1 MERGED exact "$(at exact)"; pr 2 MERGED late "$(at late)"; pr 3 OPEN open "$(at open)" main $'bad \e[31m\u202etitle'; pr 4 CLOSED closed "$(at closed)"
+pr 5 MERGED stacked "$(at stacked)" feature; pr 6 OPEN nopr "$(at nopr)" main fork yes
+more main 'echo a > a; echo b >> a'; more main 'sed -i s/^5$/FIVE/ file'; more main 'echo other > c'; more late 'echo more >> d'
+git checkout -q -b only; echo l > l; git add l; git commit -qm l; git checkout -q main
+before=$(git for-each-ref; git status --porcelain)
+is main done
+for pair in squashed:done exact:done ancestor:done late:after-merge nopr:no-pr open:pr-open closed:pr-closed conflict:no-pr only:local-only stacked:after-merge \
+  fcc-cloud/0101-000000-x-0001:answer fcc-cloud/0101-000000-x-0001-start:done --all:no-pr "$odd:no-pr"; do
+  [[ $(state "${pair%:*}") == "${pair##*:}" ]] || fail "${pair%:*} is $(state "${pair%:*}"), not ${pair##*:}"
+done
+[[ $(field late commits)/$(field late files) == 1/1 && $(field nopr commits)/$(field nopr files) == 2/2 && $(field only worktree) == None ]] || fail "the numbers"
+[[ $(grep -c graphql "$tmp/asked") == 3 ]] || fail "not one call for each page"   # 6 pull requests, 2 in a page
+left; [[ $rc == 0 ]] && says '#3 “bad [31m title”' && says 'merged into feature, not into main' && ! grep -q $'\e' "$tmp/out" || fail "the list"
+says "  '-x'\"'\"';" && says '  --all  ' || fail "names that begin with a dash"
+[[ $(git for-each-ref; git status --porcelain) == "$before" && ! -e pwned && ! -e .git/FETCH_HEAD ]] || fail "reading has changed something"
+echo "ok: each branch has its state, and reading moves no ref"
+
+# A merge driver of the clone must not make a branch look done.
+git config merge.mine.driver true; echo 'file merge=mine' > .git/info/attributes; is conflict no-pr; rm .git/info/attributes
+for bad in gh-fails page-fails; do
+  touch "$tmp/$bad"
+  "$bin/fcc-worker" left clean --yes > "$tmp/cleaned" 2>&1 & other=$!   # each asks three times: both at once
+  left; [[ $rc == 1 ]] && says 'nothing is called done' || fail "$bad"
+  rc=0; wait "$other" || rc=$?; [[ $rc == 1 && ! -e $HOME/.fcc/left ]] && grep -q 'nothing is called done' "$tmp/cleaned" && there exact || fail "$bad and clean"
+  rm "$tmp/$bad"
+done
+git remote set-url origin https://example.com/o/r.git; left; [[ $rc == 1 ]] && says 'no repository on GitHub' || fail "another host"
+git remote set-url origin https://github.com/o/r.git
+echo "ok: without an answer nothing is done"
+
+# ── a local branch and its own on origin ──
+git fetch -q; git checkout -q -b nopr origin/nopr; echo z > z; git add z; git commit -qm z; git checkout -q main
+is nopr no-pr; [[ $(field nopr unpushed) == 1 && $(field nopr commits) == 3 ]] || fail "not pushed"
+left finish nopr; [[ $rc == 1 ]] && says 'git push first' || fail "finish of what is not pushed"
+git branch -q -D nopr; git branch -q renamed origin/nopr; is renamed done; git branch -q -D renamed
+git branch -q old origin/exact; is old done; git branch -q -D old
+git merge -q --ff-only origin/main; echo m > m; git add m; git commit -qm m; is main local-only; git reset -q --hard origin/main
+echo "ok: what is only here is told apart from what is on origin too"
+
+# ── given up ──
+left drop nopr; [[ $rc == 2 ]] || fail "drop without a reason"
+left drop nothing why; [[ $rc == 1 ]] || fail "drop of nothing"
+left drop nopr $'no longer\e[1m needed'; [[ $rc == 0 ]] || fail "drop"
+is nopr done; left --all; says 'given up: no longer [1m needed' && there nopr || fail "left --all"
+more nopr 'echo n > n'
+is nopr no-pr; left drop nopr again; is nopr done; left undrop nopr; is nopr no-pr; left undrop nopr; [[ $rc == 1 ]] || fail "undrop twice"
+for name in "$odd" --all; do left drop "$name" odd; [[ $rc == 0 ]] || fail "drop of $name"; is "$name" done; done
+echo "ok: a tip that was given up stays away until it moves"
+
+# ── clean ──
+for name in wt up safe production base moved fcc-cloud/0101-000000-y-0002 "-q'"; do branch "$name"; done
+old=$(GIT_COMMITTER_DATE='2020-01-01T00:00Z' git commit-tree -p "$first" -m old "$first^{tree}"); git push -q origin "$old:refs/heads/fcc-cloud/0101-000000-o-0004" "$old:refs/heads/fcc-cloud/0101-000000-z-0003"
+mkdir -p "$HOME/.fcc/workers/.cloud/0101-000000-z-0003"; echo session=x > "$HOME/.fcc/workers/.cloud/0101-000000-z-0003/job"
+git fetch -q; git worktree add -q -b wt "$tmp/wt" origin/wt > /dev/null; git worktree add -q -b mine "$tmp/up" origin/up > /dev/null
+echo safe > "$tmp/protected"; pr 7 OPEN topic "$(at nopr)" base
+all=$(git --git-dir="$hub" for-each-ref); mine=$(git for-each-ref refs/heads; git worktree list)
+left clean; [[ $rc == 0 && $(git --git-dir="$hub" for-each-ref) == "$all" ]] && says 'can be deleted on origin: 6' || fail "clean without --yes"
+says '1 (open pull request)' && says '1 (protected)' && says '2 (worktree)' && says '1 (branch people deploy' && says '1 (cloud job younger' && says '1 (cloud job of this' || fail "what stays"
+sha=$(at exact) was=$(at moved)
+# Between the test and the deletion somebody pushes to one of them: in the last question to GitHub.
+new=$(git commit-tree -p "$was" -m new "$was^{tree}"); git push -q origin "$new:refs/heads/spare"; git push -q origin :refs/heads/spare
+echo "git --git-dir='$hub' update-ref refs/heads/moved $new" > "$tmp/meanwhile"
+left clean --yes; rm "$tmp/meanwhile"
+[[ $rc == 1 && $(at moved) == "$new" ]] && says 'moved: [rejected] (stale info)' && says 'deleted on origin: 5' || fail "a tip that moved"
+for b in squashed exact ancestor "-q'" fcc-cloud/0101-000000-o-0004; do ! there "$b" || fail "$b is still there"; done
+for b in main wt up safe production base late nopr open closed conflict stacked "$odd" --all fcc-cloud/0101-000000-{x-0001,x-0001-start,y-0002,z-0003}; do
+  there "$b" || fail "$b is gone"
+done
+[[ $(git for-each-ref refs/heads; git worktree list) == "$mine" && ! -e pwned ]] || fail "something of this computer went"
+record=$(echo "$HOME"/.fcc/left/deleted-o.r-*.tsv); grep -qxF "exact	$sha" "$record" || fail "the record"
+git push -q origin "$sha:refs/heads/exact"; there exact || fail "it does not come back"
+echo "ok: only what is done, free and unmoved goes from origin, and it can come back"
+
+# More than one group: one that fails is told and the others go on. The record is there before the first push.
+for i in $(seq 100 160); do echo "create refs/heads/many-$i $was"; done | git --git-dir="$hub" update-ref --stdin
+printf '#!/bin/sh\ngrep -q many-160 "%s" || exit 1\n! grep -q many-120\n' "$record" > .git/hooks/pre-push; chmod +x .git/hooks/pre-push
+left clean --yes; [[ $rc == 1 ]] && says 'group 1: 50 branches were not deleted' && there many-120 && ! there many-160 || fail "groups"
+rm .git/hooks/pre-push; left clean --yes; [[ $rc == 0 ]] && ! there many-120 || fail "the second time"
+branch again; git config remote.origin.pushurl https://github.com/o/fork.git; left clean --yes; [[ $rc == 1 ]] && there again || fail "pushed to another place"
+git config --unset remote.origin.pushurl
+echo "ok: groups, and a hook that says no"
+
+# ── finish: what it hands to swarm ──
+mkdir "$tmp/bin"; cp "$bin/fcc-left" "$tmp/bin/"
+cat > "$tmp/bin/fcc-worker" <<'STUB'
+#!/usr/bin/env bash
+echo "$*" > "$T/swarm"; cat "${@: -1}" > "$T/rows"
+while IFS='|' read -r _ _ dir _ task; do git -C "${dir// /}" rev-parse HEAD >> "$T/heads"; cat "${task# @}" >> "$T/briefs"; done < "$T/rows"
+exit "$(cat "$T/swarm-rc" 2> /dev/null || echo 0)"
+STUB
+chmod +x "$tmp/bin/fcc-worker"
+finish() { rc=0; python3 -I "$tmp/bin/fcc-left" finish "$@" > "$tmp/out" 2>&1 || rc=$?; }
+finish only; [[ $rc == 1 ]] || fail "finish of a local one"
+finish exact; [[ $rc == 1 ]] || fail "finish of a done one"
+finish 1 2 3 4 5 6; [[ $rc == 2 ]] || fail "six at once"
+finish late only; [[ $rc == 1 && ! -e $tmp/swarm ]] || fail "one of two started"
+finish late open; [[ $rc == 0 && $(cat "$tmp/heads") == "$(at late)"$'\n'"$(at open)" && $(grep -c '^cloud:sonnet | left-[12]-[a-z]* | [^|]* | write | @/' "$tmp/rows") == 2 ]] || fail "finish"
+grep -q '"branch": "late"' "$tmp/briefs" && grep -q 'NEVER: merge, close' "$tmp/briefs" && ! grep -q $'\e' "$tmp/briefs" && says 'FETCH_HEAD:refs/heads/late' || fail "the brief"
+echo 1 > "$tmp/swarm-rc"; finish late; [[ $rc == 1 ]] || fail "swarm said no"
+[[ $(git worktree list | wc -l) == 3 && -z $(ls .git/fcc-left | grep start-) ]] || fail "a start folder is left"
+echo "ok: finish starts from the very tip, and leaves no folder"
+
+# ── status ──
+export FCC_WORKER_DIR=$tmp/jobs; mkdir "$tmp/jobs"   # not the usual folder: nothing is asked in the background
+status() { rc=0; (cd "$1" && "$bin/fcc-worker" status) > "$tmp/out" 2>&1 || rc=$?; [[ $rc == 0 ]] || fail status; }
+cache=.git/fcc-left/status now=$(date +%s)
+left; : > "$tmp/asked"
+status "$repo"; grep -qE '^left: [0-9]+ works not merged \(oldest 0 hours\): fcc-worker left$' "$tmp/out" || fail "the line"
+status "$tmp/wt"; says 'left: ' || fail "in a worktree"; mkdir -p sub/dir; status sub/dir; says 'left: ' || fail "in a folder of it"
+echo "$now 1 $((now - 3 * 86400 - 60)) $now" > "$cache"; status "$repo"; says 'left: 1 work not merged (oldest 3 days)' || fail "the age"
+FCC_LANG=hu status "$repo"; says '3 napos' || fail "in Hungarian"
+for c in "$now 0 0 $now" "$((now - 3700)) 4 $now $now" 'x[$(touch pwned)] 1 1 1' ''; do echo "$c" > "$cache"; status "$repo"; ! says 'left: ' || fail "a line for '$c'"; done
+status "$tmp"; ! says 'left: ' || fail "outside a repository"
+[[ ! -s $tmp/asked && ! -e pwned ]] || fail "status asked GitHub"
+# In the usual folder an old answer is made new behind it, once. One that fails is not asked for again at once.
+unset FCC_WORKER_DIR; rm -f "$cache"; status "$repo"; ! says 'left: ' || fail "it waited"
+for _ in $(seq 100); do [[ $(cat "$cache" 2> /dev/null) != [1-9]* ]] || break; sleep .1; done
+: > "$tmp/asked"; status "$repo"; says 'left: ' && sleep 1 && [[ ! -s $tmp/asked ]] || fail "the new answer"
+touch "$tmp/gh-fails"; rm "$cache"; "$bin/fcc-left" _refresh > /dev/null 2>&1 || true; : > "$tmp/asked"
+status "$repo"; sleep 1; [[ $(cat "$cache") == "0 0 0 "* && ! -s $tmp/asked ]] || fail "asked again at once"
+[[ -z $(ls -A "$TMPDIR") ]] || fail "something is left in the temporary folder"
+echo "ok: status has one line from the last answer, and never waits"
