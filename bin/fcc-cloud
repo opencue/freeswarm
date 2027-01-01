@@ -447,10 +447,16 @@ pull() {  # ID
 
 # Once for each test, when its result is first seen: what its machine has used so far, and since when it has been free.
 seen_result() {  # ID
-  local told host at secs
+  local told host at secs mb key like
   told=$(git --git-dir="$(get "$1" store)" log -1 --no-show-signature --format='%at%n%b' "refs/fcc-cloud/$1" 2>/dev/null)
   grep -q '^exit=' <<< "$told" && ( set -C; : > "$ROOT/$1/seen" ) 2>/dev/null || return 0
-  host=$(get "$1" host)
+  host=$(get "$1" host) mb=$(sed -nE 's/^peak=([0-9]{1,5})$/\1/p' <<< "$told" | head -n 1)
+  # A red one may have ended before its work began. One that was stopped for want of memory took at least this: it can only raise its plan.
+  if [[ -n $mb && -n $(get "$1" keys) ]]; then
+    read -r key like <<< "$(get "$1" keys)"
+    if grep -qx 'exit=0' <<< "$told"; then learn_mb "$mb" "$key" "$like"
+    elif grep -qx 'oom=1' <<< "$told" && (( 10#$mb > $(get "$1" mem) )); then learn_mb "$mb" "$key"; fi
+  fi
   grep -xE 'USAGE( [a-z_]+=[0-9]+)+' <<< "$told" |
     awk -F'[ =]' -v host="$host" '{ for (i = 2; i < NF; i += 2) if ($i != "messages") n += $(i + 1); printf "%s %d\n", host, n }' >> "$ROOT/.tokens-$(date +%F)"
   [[ -d $ROOT/$host ]] || return 0
@@ -1716,6 +1722,24 @@ wake() {
   # The loop serves every window, so it goes by the kept number, not by that of one command.
   setsid -f env -u FCC_CLOUD_MAX bash "$0" _pump > /dev/null 2>&1 < /dev/null || true
 }
+# A test machine without a test gives its place to the job that waits for one. Not at once: the next test often comes in a moment.
+idle_machine() (  # ID of the job → the machine, closed in the records; 1 none, or it would not help
+  flock 9; survey; [[ $NEXT == "$1" && -z $PLACE ]] || exit 1
+  account_of_job "$1"; account=$REPLY now=$(date +%s) busy=" "; focus "$account"; limit=$(job_limit "$account")
+  kept=$((CEILING / 4)); (( kept <= 3 )) || kept=3
+  (( NOW >= PAUSE && JOBS < ${limit%% *} && MACHINES > kept && JOBS + kept < CEILING )) || exit 1   # the last ones are kept for tests anyway
+  for d in "$ROOT"/*-test-*/; do d=${d%/}; ! active "${d##*/}" || busy+="$(get "${d##*/}" host) "; done
+  for d in "$ROOT"/*-host-*/; do
+    d=${d%/} h=${d##*/}; [[ ! -s $d/state && -n $(get "$h" session) && $(get "$h" account) == "$account" && $busy != *" $h "* ]] || continue
+    (( now - $(stat -c %Y "$d/last" 2> /dev/null || get "$h" started) >= ${FCC_CLOUD_YIELD:-120} )) || continue
+    echo lost > "$d/state"; echo "$h"; exit 0
+  done
+  exit 1
+) 9>> "$ROOT/.lock"
+yield_machine() {  # ID of the job
+  local h; h=$(idle_machine "$1") || return 1
+  ( cmd_clean "$h" ) > /dev/null 2>&1 < /dev/null || true   # the machine ends when its branch is gone; the next test tries that again
+}
 start_some() {  # → 0 something was started or refused, 75 there is no place now, 76 one has to come again later. Three at a time: a start is mostly waiting.
   local id n rc=75 one
   local -a pids=()
@@ -1741,6 +1765,7 @@ cmd__pump() {
     # A free place is filled first. The running ones are looked at when none is free, and every half a minute.
     rc=75
     if [[ -n $id ]]; then rc=0; start_some || rc=$?; fi
+    (( rc != 75 )) || [[ -z $id ]] || ! yield_machine "$id" 8>&- || continue
     (( rc )) || (( SECONDS - looked >= ${FCC_CLOUD_PUMP:-30} )) || continue
     # shellcheck disable=SC2046  # ids hold no spaces
     look_around $(open_jobs) 8>&-
@@ -2016,7 +2041,8 @@ cmd__own() { own "$1" "$2"; }
 # for the tests that follow. The tested commit gets a folder of its own.
 # 75: no place now, 96: no result (not started, no answer); any other code is the command's own.
 test_script() {  # ID SHA COMMAND SECONDS
-  printf '#!/usr/bin/env bash\nid=%q sha=%q cmd=%q secs=%q every=%q\n' "$1" "$2" "$3" "$4" "${FCC_CLOUD_TEST_GONE:-30}"
+  local need; need=$(get "$1" mem)
+  printf '#!/usr/bin/env bash\nneed=%q lone=%q id=%q sha=%q cmd=%q secs=%q every=%q\n' "${need:-4500}" "${detach:-0}" "$1" "$2" "$3" "$4" "${FCC_CLOUD_TEST_GONE:-30}"
   cat <<'SCRIPT'
 work=$PWD
 number=$1 apart=$2 last=$3 repo=$4
@@ -2055,22 +2081,69 @@ if timeout 600 flock "$repo/fcc-cloud.lock" git --git-dir="$repo" -c gc.auto=0 -
       (( SECONDS >= end )) || ! gone || break
     done
     kill -TERM -- "-$run"; sleep 15; kill -KILL -- "-$run" ) 2>/dev/null & watch=$!
+  # Its most memory goes back with the result, for the next time. When the machine runs short of it, the test that takes more than was
+  # planned for it ends before the kernel picks one, which may be a neighbour; below 500 MB any. One at a time, and then a look at what
+  # that has brought. Not one whose caller does not wait (`lone`): nobody would repeat it.
+  python3 -I - "$run" "$([ "$lone" = 1 ] && echo 15000 || echo "$need")" "$work" "$repo/fcc-memory.lock" <<'MEMORY' 2> /dev/null & memory=$!
+import fcntl, glob, os, signal, sys, time
+run, need, work, lock = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3], open(sys.argv[4], "a")
+def read(path, *names):   # the sum of these lines, in MB
+    try: return sum(int(l.split()[1]) for l in open(path, errors="replace") if l.split(":")[0] in names) / 1024
+    except OSError: return 0
+def free(): return read(os.environ.get("FCC_CLOUD_MEMINFO", "/proc/meminfo"), "MemAvailable")
+def used():
+    parents = {}
+    for path in glob.glob("/proc/[0-9]*/stat"):
+        try: parents.setdefault(int(open(path, errors="replace").read().rsplit(")", 1)[1].split()[1]), []).append(int(path.split("/")[2]))
+        except (OSError, IndexError): pass
+    left, mb, shared, disks = [run], 0, 0, {}
+    while left:
+        pid = left.pop(); left += parents.get(pid, [])
+        # What several share counts once. Files that it has read are not its memory: the kernel gives that back.
+        mb += read(f"/proc/{pid}/smaps_rollup", "Pss_Anon") or read(f"/proc/{pid}/status", "RssAnon")
+        shared += read(f"/proc/{pid}/smaps_rollup", "Pss_Shmem")
+        try:   # files in the /dev/shm of its own are memory too, also when nobody has them open
+            shm = f"/proc/{pid}/root/dev/shm"; disk = os.stat(shm).st_dev
+            if disk != os.stat("/dev/shm").st_dev: v = os.statvfs(shm); disks[disk] = (v.f_blocks - v.f_bfree) * v.f_frsize / 2**20
+        except OSError: pass
+    return mb + max(shared, sum(disks.values()))
+peak, start = -1, time.monotonic()
+while os.path.exists(f"/proc/{run}"):
+    now = used()
+    if now > peak:
+        peak = now
+        with open(work + "/peak.new", "w") as f: f.write(str(round(peak)))
+        os.replace(work + "/peak.new", work + "/peak")
+    low = free()
+    if need < 15000 and (low < 1000 and now > need or low < 500):
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        low = free()
+        if low < 1000 and now > need or low < 500:
+            open(work + "/full", "w").close()
+            try: os.killpg(run, signal.SIGKILL)
+            except OSError: pass
+            time.sleep(2)
+            break
+        fcntl.flock(lock, fcntl.LOCK_UN)
+    time.sleep(.3 if time.monotonic() - start < 10 else 1)
+MEMORY
   wait "$run"; rc=$?
-  kill "$watch" 2>/dev/null; kill -KILL -- "-$run" 2>/dev/null   # nothing of it stays behind
+  kill "$watch" 2>/dev/null; [ -e "$work/full" ] || kill "$memory" 2>/dev/null; kill -KILL -- "-$run" 2>/dev/null   # nothing of it stays behind
   [ ! -e "$work/gone" ] || exit 1
-  [ -s "$work/ready" ] || { echo "[fcc-cloud] it could not be kept apart from the other tests, so it did not run: no result"; rc=none; }
+  [ -s "$work/ready" ] || [ -e "$work/full" ] || { echo "[fcc-cloud] it could not be kept apart from the other tests, so it did not run: no result"; rc=none; }
   (( SECONDS <= end )) && [ ! -e "$work/late" ] || { echo "[fcc-cloud] stopped after $secs s: no result"; rc=none; }
   # Red while the machine ran out of memory, its own fault or that of a neighbour: that says nothing about the code.
   # 137 alone is a sign of it only where the kernel does not count: a test may end its own program that way.
   case $rc in
     0 | none) ;;
-    *) [ "$(killed)" = "$kills" ] && { [ -n "$kills" ] || [ "$rc" != 137 ]; } || { echo "[fcc-cloud] the machine ran out of memory: no result"; rc=none oom=1; } ;;
+    *) [ ! -e "$work/full" ] && [ "$(killed)" = "$kills" ] && { [ -n "$kills" ] || [ "$rc" != 137 ]; } || { echo "[fcc-cloud] the machine ran out of memory: no result"; rc=none oom=1; } ;;
   esac
 else echo "[fcc-cloud] the commit could not be checked out: no result"; fi
 state=failed; [ "$rc" != 0 ] || state=done
 usage=$(python3 -c 'import glob,json,os;u={};[u.__setitem__(m["id"],m["usage"]) for f in glob.glob((os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"))+"/projects/**/*.jsonl",recursive=True) for l in open(f) for m in [json.loads(l).get("message")] if isinstance(m,dict) and m.get("usage") and m.get("id")];s=lambda k:sum(x.get(k) or 0 for x in u.values());print("USAGE messages=%d output=%d input=%d cache_write=%d cache_read=%d"%(len(u),s("output_tokens"),s("input_tokens"),s("cache_creation_input_tokens"),s("cache_read_input_tokens")))' 2>/dev/null)
 text=$(printf 'exit=%s\nhead=%s\nseconds=%s\nnumber=%s\n%s' "$rc" "$sha" "$SECONDS" "$number" "${oom:+oom=1
-}$usage")
+}$(! grep -qx '[0-9]*' "$work/peak" 2> /dev/null || sed 's/^/peak=/' "$work/peak")
+$usage")
 size=$(stat -c %s "$work/log")
 { [ "$size" -le 5000000 ] || echo "[fcc-cloud] the first $((size - 5000000)) bytes of the output are left out"; tail -c 5000000 "$work/log"; } > "$work/told"
 for try in 1 2 3 4 5 6; do
@@ -2178,7 +2251,7 @@ mkdir -p "$base/$host-try/tmp"   # beside the others, as a test is
     /usr/sbin/iptables -w -t nat -A PREROUTING -s "10.$net.0.0/16" -p tcp -m addrtype --dst-type LOCAL --dport "$proxy" -j DNAT --to-destination "127.0.0.1:$proxy"; }; }; } &&
   bash "$home/apart" "$base/$host-try" "timeout 30 git --git-dir=$(printf %q "$repo") ls-remote origin HEAD > /dev/null" 0 && apart=$home/apart
 rm -rf "$base/$host-try"
-declare -A seen jobs
+declare -A seen jobs needs
 count=0 last=0 start=0 beat=0 own=$(git rev-parse HEAD) sent=
 # The callers see by a new commit on this branch that the machine is still there.
 pulse() {
@@ -2215,10 +2288,13 @@ while :; do
     id=${ref##*/}
     [[ $id =~ ^[0-9]{4}-[0-9]{6}-test-[a-f0-9]{4}-[a-f0-9]{4}$ && -z ${seen[$id]:-} ]] || continue
     (( SECONDS < life && busy < per )) || break
-    (( ! busy || (SECONDS - start >= 5 && $(awk '/^MemAvailable:/ {print $2}' /proc/meminfo) > 4500*1024) )) || break
+    room() { (( ! busy || (SECONDS - start >= 5 && $(awk '/^MemAvailable:/ {print $2}' /proc/meminfo) > ($1 + 1000) * 1024) )); }
+    room "${needs[$id]:-700}" || break
     work=$base/$id
     if prepare; then
       (( SECONDS < life )) || { rm -rf -- "$work"; break; }
+      needs[$id]=$(sed -nE '2s/^need=([0-9]{1,5}) .*/\1/p' "$work/run.sh")
+      room "${needs[$id]:-4500}" || { rm -rf -- "$work"; break; }   # others have taken more than was planned for them
       seen[$id]=1 start=$SECONDS
       ((++count))
       ( cd "$work" && bash run.sh "$count" "$apart" "$tip" "$repo" > log 2>&1; rm -rf -- "$work" ) &
@@ -2291,8 +2367,38 @@ MACHINE_MB=15000
 need_mb() {  # COMMAND
   local heavy='(^|[^a-z])(gate|build|typecheck|tsc|(pnpm|npm|yarn)( -[^ ]+( [^- ][^ ]*)?| run)* test)([^a-z]|$)'
   if [[ ${FCC_CLOUD_WHOLE:-} == 1 ]]; then echo "$MACHINE_MB"
-  elif [[ $1 =~ $heavy ]]; then echo 6500   # measured on 2027-01-01 in the Haszno repository: typecheck 5600, build 5200
-  else echo 4500; fi
+  elif [[ $1 =~ $heavy ]]; then learned_mb "$1" 6500   # measured on 2027-01-01 in the Haszno repository: typecheck 5600, build 5200
+  else learned_mb "$1" 4500; fi
+}
+# What a command has really taken goes before the guess: the most of its last ten times and a tenth more. One that is new here is
+# judged by its like, the same words with as many test files, once there are three of them: half as much more, and a heavy one not below the guess.
+mem_keys() {  # URL COMMAND → KEYS: what it took is kept under these two names
+  local word words="" paths=0
+  while read -r word; do
+    case $word in
+      *.test.* | *.spec.*) paths=$((paths + 1)) ;;   # which test file it is makes no other kind, which script does
+      *) words+=" ${word##*/}" ;;
+    esac
+  done < <(tr -s '[:space:]' '\n' <<< "$2")
+  KEYS=("$(sha256sum <<< "$1 = $2" | cut -c1-24)" "$(sha256sum <<< "$1 ~$words $((paths < 4 ? paths : 4))" | cut -c1-24)")
+}
+most_of() { tail -n "$2" "$ROOT/.mem/$1" 2> /dev/null | grep -xE '[0-9]{1,5}' | sort -n | tail -n 1; }   # KEY LINES
+learned_mb() {  # COMMAND GUESS
+  local KEYS most
+  mem_keys "${url:-}" "$1"; most=$(most_of "${KEYS[0]}" 10)
+  if [[ -n $most ]]; then most=$((10#$most * 11 / 10 + 300))
+  elif (( $(wc -l 2> /dev/null < "$ROOT/.mem/${KEYS[1]}" || echo 0) >= 3 )); then most=$(most_of "${KEYS[1]}" 30); most=$((10#${most:-$2} * 3 / 2 + 300)); (( $2 <= 4500 || most >= $2 )) || most=$2
+  else most=$2; fi
+  echo $((most < MACHINE_MB ? most : MACHINE_MB))
+}
+learn_mb() {  # MB KEY...
+  local key
+  mkdir -p "$ROOT/.mem" || return 0
+  for key in "${@:2}"; do
+    key=$ROOT/.mem/$key; echo "$1" >> "$key"
+    (( $(wc -l < "$key") < 500 )) || { tail -n 30 "$key" > "$key.$BASHPID" && mv -f "$key.$BASHPID" "$key"; }
+  done
+  find "$ROOT/.mem" -type f -mtime +30 -delete
 }
 
 # No test goes to a machine that ends in a moment.
@@ -2390,7 +2496,8 @@ take_test() (  # attempt → test host new
       { [[ $(get "$h" account) == "$account" ]] || { [[ -n $repo ]] && shares "$(get "$h" account)"; }; }; then
       (( n < ${most:-5} && n < per && ${mem[$h]:-0} + want <= MACHINE_MB )) || continue
       # Below two tests the fullest one is filled first: the others stay idle and can be replaced. Then the least loaded.
-      if (( n < 2 )); then (( n <= fill )) || { fill=$n; low=$h; }
+      # While jobs wait for a place, the fullest one always: fifteen tests held thirteen machines on 2027-01-01, and twenty jobs waited.
+      if (( n < 2 || CROWD )); then (( n <= fill )) || { fill=$n; low=$h; }
       else (( n >= least )) || { least=$n; host=$h; }; fi
     elif (( ! n )); then
       # The place of an idle machine of another account is no place for this one.
@@ -2400,7 +2507,7 @@ take_test() (  # attempt → test host new
   done
   [[ -z $low ]] || { host=$low; least=$fill; }
   (( open >= limit || mine >= cap )) || ! may_add_machine || may=1
-  if [[ -z $host ]] || (( least >= 2 && may )); then
+  if [[ -z $host ]] || (( least >= 2 && may && ! CROWD )); then
     spent
     if (( ! may )); then
       # An idle machine gives up its place. With the share of this clone used up, only one of its own can.
@@ -2427,6 +2534,7 @@ take_test() (  # attempt → test host new
     printf 'kind=test\nname=test\ncaller=%s\nsince=%s\nurl=%s\nstore=%s\nbase=%s\ntime=%s\nstarted=%s\nhost=%s\nmem=%s\n' \
       "$$" "$(since "$$")" "$url" "$store" "$sha" "$secs" "$(date +%s)" "$host" "$want" > "$ROOT/$id/job" || exit 96
   { printf 'owner=%s\ncmd=%s\n' "$(owner)" "$(shown "$2")"; source_line; } >> "$ROOT/$id/job"
+  mem_keys "$url" "$2"; echo "keys=${KEYS[*]}" >> "$ROOT/$id/job"
   find "$ROOT" -maxdepth 1 \( -name '.tests-20*' -o -name '.tokens-20*' \) -mtime +30 -delete
   [[ ! -d $ROOT/.plan ]] || find "$ROOT/.plan" -name '.seen-*' -mtime +8 -delete
   echo "$id $host $new"
@@ -2495,11 +2603,11 @@ cmd_test() {
   local NO_RESULT=96 want="" secs=1800 url sha id dir job="" state rc told store nap="" begun="" red=""
   local -A load=() mem=()
   local -a machines=()
-  local host new choice attempt session config account asked seen sign model=${FCC_CLOUD_TEST_MODEL:-haiku} idle=${FCC_CLOUD_MACHINE_IDLE:-1200} life=${FCC_CLOUD_MACHINE_LIFE:-10800} beat=${FCC_CLOUD_MACHINE_BEAT:-120} per=${FCC_CLOUD_PER_MACHINE:-5} limit avoid="" noted="" patience=${FCC_CLOUD_PLACE_WAIT:-0} waited=0 warm=${FCC_CLOUD_TEST_WARM:-45}
+  local host new choice attempt session config account asked seen sign model=${FCC_CLOUD_TEST_MODEL:-haiku} idle=${FCC_CLOUD_MACHINE_IDLE:-1200} life=${FCC_CLOUD_MACHINE_LIFE:-10800} beat=${FCC_CLOUD_MACHINE_BEAT:-120} per=${FCC_CLOUD_PER_MACHINE:-6} limit avoid="" noted="" patience=${FCC_CLOUD_PLACE_WAIT:-0} waited=0 warm=${FCC_CLOUD_TEST_WARM:-45}
   [[ $idle =~ ^[1-9][0-9]*$ ]] || idle=1200
   [[ $life =~ ^[1-9][0-9]*$ ]] || life=10800
   [[ $beat =~ ^[1-9][0-9]*$ ]] || beat=120
-  [[ $per =~ ^[1-9][0-9]*$ ]] || per=5
+  [[ $per =~ ^[1-9][0-9]*$ ]] || per=6
   [[ $patience =~ ^[1-9][0-9]{0,5}$ ]] || patience=0
   if [[ $detach == 0 && ${1:-} == --machines && $# -le 2 && ${2:-1} =~ ^([1-9]|1[0-9]|2[0-5])$ ]]; then
     mkdir -p "$ROOT" || return 96
@@ -2633,14 +2741,15 @@ cmd_test() {
     echo "[fcc-cloud] ${sha:0:12} ran out of memory there: once more, on a machine for itself" >&2
     ( cmd_clean "$id" ) > /dev/null
     trap - INT TERM HUP
-    rc=0; FCC_CLOUD_WHOLE=1 cmd_test -s "$sha" -t "$secs" "$1" || rc=$?
+    # With many tests at work there is often no machine for it at once: it waits for one, its time so far is not thrown away.
+    rc=0; FCC_CLOUD_WHOLE=1 FCC_CLOUD_PLACE_WAIT=$((patience > 900 ? patience : 900)) cmd_test -s "$sha" -t "$secs" "$1" || rc=$?
     return "$rc"
   fi
   if [[ $rc =~ ^[0-9]+$ && $state == $( (( rc )) && echo failed || echo done) ]] && (( rc < 256 )) && [[ $(sed -n 's/^head=//p' <<< "$told") == "$sha" ]] &&
     [[ $(git --git-dir="$store" log -1 --no-show-signature --format='%P %s' "refs/fcc-cloud/$id~1") == "$job FCC-CLOUD $id started" ]] &&
     git --git-dir="$store" cat-file blob "refs/fcc-cloud/$id:log" > "$dir/log" 2>/dev/null; then
     < "$dir/log" LC_ALL=C tr -d '\000-\010\013-\037\177'
-    echo "[fcc-cloud] ${sha:0:12} exit=$rc ($(sed -nE 's/^seconds=([0-9]+)$/\1/p' <<< "$told") s in the cloud, test $(sed -nE 's/^number=([0-9]+)$/\1/p' <<< "$told") of this machine, $(grep -xE 'USAGE( [a-z_]+=[0-9]+)+' <<< "$told"))" >&2
+    echo "[fcc-cloud] ${sha:0:12} exit=$rc ($(sed -nE 's/^seconds=([0-9]+)$/\1/p' <<< "$told") s in the cloud, test $(sed -nE 's/^number=([0-9]+)$/\1/p' <<< "$told") of this machine, $(grep -xE 'USAGE( [a-z_]+=[0-9]+)+' <<< "$told")$(sed -nE 's/^peak=([0-9]+)$/, \1 MB memory/p' <<< "$told"))" >&2
     red=$(mktemp) && cp "$dir/log" "$red" || red=""
   else
     git --git-dir="$store" cat-file blob "refs/fcc-cloud/$id:log" 2>/dev/null | LC_ALL=C tr -d '\000-\010\013-\037\177'
