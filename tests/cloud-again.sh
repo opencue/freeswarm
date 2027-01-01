@@ -132,6 +132,12 @@ done
 rm "$tmp/claude_says"
 echo "ok: claude's passing breaks wait too"
 
+# One that may have a session fails at once too, but it keeps its record and the owner is told to look.
+doubtful() {  # WHAT
+  ! swarm "maybe" || fail "$1: it did not fail"
+  grep -q 'nobody knows whether a cloud session was started' "$tmp/err" && ! grep -q 'tries again' "$tmp/err" || fail "$1: $(cat "$tmp/err")"
+  [[ $(cat "$cloud"/*-maybe-*/state) == failed ]] || fail "$1: no record of it"; rm -rf "$cloud"/*-maybe-*
+}
 # A real no fails at once, as ever.
 refused() {  # WHAT
   ! swarm "no" || fail "$1: it did not fail"
@@ -146,14 +152,14 @@ echo 'Not logged in. Please run /login' > "$tmp/claude_says"; refused "not signe
 echo "ok: a real no fails at once"
 
 # claude ended by the time limit may have made a session: never a second one.
-touch "$tmp/hangs"; n=$(starts); FCC_CLOUD_START=1 refused "time limit"; rm "$tmp/hangs"
+touch "$tmp/hangs"; n=$(starts); FCC_CLOUD_START=1 doubtful "time limit"; rm "$tmp/hangs"
 [[ $(($(starts) - n)) == 1 ]] || fail "started $(($(starts) - n)) times"
 grep -q 'claude was cut after 1 s (exit code 124) and gave no session address (there may be a session' "$tmp/err" || fail "the reason: $(cat "$tmp/err")"
 # Nor one whose line broke on the way, or that says nothing: only the answer may be lost.
 for said in 'API Error: 500 internal server error' 'API Error: 503' 'socket hang up' 'read ECONNRESET' 'Connection reset by peer' 'fatal: early EOF' 'API Error: Unable to connect to API (ECONNRESET)' \
   'OpenSSL SSL_connect: SSL_ERROR_SYSCALL in connection to claude.ai:443' 'Empty reply from server' 'gnutls_handshake() failed: The TLS connection was non-properly terminated.' \
   $'read ECONNRESET\ngetaddrinfo ENOTFOUND api.anthropic.com' ''; do
-  echo "$said" > "$tmp/claude_says"; [[ -n $said ]] || touch "$tmp/claude_silent"; n=$(starts); refused "${said:-silence}"
+  echo "$said" > "$tmp/claude_says"; [[ -n $said ]] || touch "$tmp/claude_silent"; n=$(starts); doubtful "${said:-silence}"
   [[ $(($(starts) - n)) == 1 ]] || fail "$said: started $(($(starts) - n)) times"
   grep -q 'claude broke (exit code 1) and gave no session address (there may be a session, so it is not started again)' "$tmp/err" || fail "$said: $(cat "$tmp/err")"
 done

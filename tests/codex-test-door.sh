@@ -211,6 +211,7 @@ echo cipher > locked
 mkdir part
 echo mine > part/mine
 cat > "$tmp/fcc-cloud" <<'CLOUD'
+[[ $2 == --again ]] || exit 91; shift
 [[ $6 == 'cd -- part/ || exit 96; 0' ]] && git cat-file -e "$3:part/mine" && ! git cat-file -e "$3:new file" 2>/dev/null
 CLOUD
 cd part
