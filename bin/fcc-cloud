@@ -985,7 +985,7 @@ survey() {
     # The window by the record that `own` changes; before there is one, by what the start noted.
     while IFS= read -r line || [[ -n $line ]]; do [[ $line != session=* ]] || window=${line#*=}; done 2> /dev/null < "${ROOT%/*}/.server/$id"
     if [[ -e $d/queued ]]; then
-      [[ ! $retry =~ ^[1-9][0-9]{0,11}$ ]] || (( NOW >= retry )) || continue   # it blocks nobody until its next try
+      [[ ! $retry =~ ^[1-9][0-9]{0,11}$ ]] || (( NOW >= retry )) || { N["$account later"]=$((${N["$account later"]:-0} + 1)); continue; }   # it blocks nobody until its next try
       # One that waits for others (AFTER:) is passed over; only `cloud-state` says how many they are.
       [[ -z $after || -n $took ]] || { N["$account later"]=$((${N["$account later"]:-0} + 1)); continue; }
       ! cleaning "$id" || continue
@@ -2104,7 +2104,7 @@ launch() {  # ID → 0 started, 75 later, 1 refused
   (( ! rc )) || [[ -z $(get "$1" crew) ]] || alone "$1"
   if (( ! rc )); then
     [[ -z $(get "$1" tries) ]] || { printf 'tries=\nretry=\n' >> "$ROOT/$1/job"; rm -f "$ROOT/$1/why"; }
-  elif (( rc != 75 )) && [[ $(get "$1" share) != moved ]] && again_later "$1"; then rc=75; fi   # a moved one first goes home (below)
+  elif (( rc != 75 )) && [[ -z $moved ]] && again_later "$1"; then rc=75; fi   # a moved one first goes home (below)
   # Sharing never costs a job: what another account did not start goes back to its own one, and stays there when it was refused.
   if [[ -n $moved ]]; then goes_home "$1" "$( (( rc == 75 )) || echo own)"; rc=75; fi
   # Back into the line only now: whoever takes it next makes the start branch anew.
