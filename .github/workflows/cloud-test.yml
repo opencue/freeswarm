@@ -12,6 +12,7 @@ on:
       - tests/cloud-crew.sh
       - tests/cloud-crew-size.sh
       - tests/cloud-memory.sh
+      - tests/cloud-pack.sh
       - tests/cloud-model.sh
       - bin/fcc-model
       - bin/fcc-worker
@@ -52,4 +53,5 @@ jobs:
       - run: bash tests/cloud-reuse.sh
       - run: bash tests/cloud-trouble.sh
       - run: bash tests/cloud-tidy.sh
+      - run: sudo bash tests/cloud-pack.sh
       - run: sudo bash tests/cloud-test.sh

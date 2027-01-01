@@ -118,7 +118,7 @@ two_of; echo "jobs $B" > "$cloud/.use"; machine; at "$A" "$one" "a test beside t
 two_of; echo "jobs $A" > "$cloud/.use"; machine; at "$B" "$two" "a test makes room for the jobs"
 two_of; echo "jobs $A" > "$cloud/.use"; works 10 "$two"; machine; at "$A" "$one" "the others are full"
 two_of; echo "jobs $B" > "$cloud/.use"; plan "$A" 5 50 3600 475200; plan "$B" 5 82 3600 80000; machine; at "$A" "$one" "the week that ends first is for the jobs"
-two_of; echo "jobs $B" > "$cloud/.use"; works 10 "$two"; for n in 1 2 3 4 5 6; do host "$one" "$A"; busy "$id"; busy "$id"; busy "$id"; busy "$id"; done; waits q "$one"; machine; at "$A" "$one" "jobs that wait for the other account take no place from the tests"
+two_of; echo "jobs $B" > "$cloud/.use"; works 10 "$two"; for n in 1 2 3 4 5 6; do host "$one" "$A"; busy "$id"; busy "$id"; busy "$id"; busy "$id"; busy "$id"; done; waits q "$one"; machine; at "$A" "$one" "jobs that wait for the other account take no place from the tests"
 two_of; printf 'jobs %s\ntests %s\n' "$B" "$B" > "$cloud/.use"; host "$one" "$A"; x=$id; machine; at "$B" "$two" "all: not on a machine that is open here"
 [[ ! -s $cloud/$x/state ]] || fail "all: the machine here was closed for nothing"
 two_of; printf 'jobs %s\ntests %s\n' "$B" "$B" > "$cloud/.use"; works 10 "$two"; machine; [[ $rc == 75 ]] && grep -q 'no place now' "$tmp/err" && ! compgen -G "$cloud/*-host-*" > /dev/null || fail "all: that one is full: $rc $(cat "$tmp/err")"
