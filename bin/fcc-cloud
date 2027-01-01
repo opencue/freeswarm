@@ -41,6 +41,7 @@
 #                    once: one above that is there and does nothing. It is told once to begin, then another takes its place;
 #                    FCC_CLOUD_STARTS  sessions that are tried so, each for longer than the one before (default 4)
 #   FCC_CLOUD_RESTART=0  nothing is told or started again, only marked and given up
+#   FCC_CLOUD_REUSE=0  each job gets a new chat (else a small one that writes may take over the chat of one that has just ended)
 #   FCC_CLOUD_END    seconds after which a session is given up though it works (default and least: 7200, and three times its time)
 #   FCC_CLAUDE_BIN   the claude program (default ~/.local/bin/claude, never a wrapper that rebuilds its login)
 set -uo pipefail
@@ -433,6 +434,12 @@ count_usage() {  # ID COMMIT
   sha=$(git --git-dir="$store" rev-parse -q --verify "$2^{commit}" 2>/dev/null) || return 0
   line=$(git --git-dir="$store" log -1 --no-show-signature --format=%b "$sha" 2>/dev/null | grep -xE 'USAGE( [a-z_]+=[0-9]{1,12})+' | tail -n 1)
   [[ -n $line ]] && ( set -C; : > "$dir/used-$sha" ) 2>/dev/null || return 0
+  # A chat that was taken over counts from its first job on: what it had used before is not this job's.
+  echo "$(get "$1" session) $line" > "$dir/chat-used"
+  if [[ -s $dir/chat-before && $(< "$dir/chat-before") == "$(get "$1" session) "* ]]; then
+    line=$(awk 'NR == FNR { for (i = 3; i <= NF; i++) { split($i, p, "="); was[p[1]] = p[2] } next }
+      { for (i = 2; i <= NF; i++) { split($i, p, "="); n = p[2] - was[p[1]]; $i = p[1] "=" (n > 0 ? n : 0) } print }' "$dir/chat-before" - <<< "$line")
+  fi
   echo "$line" >> "$dir/usage"
   echo "$(get "$1" model) $1 ${line#USAGE }" >> "$ROOT/.usage-$(date +%F)"
   find "$ROOT" -maxdepth 1 -name '.usage-20*' -mtime +30 -delete
@@ -1108,14 +1115,53 @@ no_github() {  # ID: without GitHub claude would upload the clone, and that sess
   [[ $folder != *@* ]] || folder=redacted
   echo "This Claude account (${folder:-.claude}) cannot start this repository from GitHub. Connect GitHub for this account at https://claude.ai/code, then try again. The upload of the local repository to Anthropic was declined." > "$dir/start.log"
 }
+# A small job takes over the chat of one that has just ended well, when it fits: same repository, account and model, both write, and its
+# talk is still short, for each message reads the whole of it again. So no new machine has to start. It does not get past the number of
+# sessions that Claude lets work at once: one that goes on counts like a new one. A job that only reads (mostly a review) gets a fresh
+# head, and a second try a new session. At most four jobs for one chat.
+free_chat() (  # ID → the job whose chat it takes; 1 none
+  [[ ${FCC_CLOUD_REUSE:-1} != 0 && -z $(get "$1" kind)$(get "$1" helper) && $(get "$1" lean) == 1 && $(get "$1" access) == write ]] || exit 1
+  seconds_or "$(get "$1" time)" 9999; (( REPLY <= 900 )) && [[ $(get "$1" round) =~ ^1?$ && $(get "$1" unstarted) =~ ^0?$ ]] || exit 1
+  (( $(stat -c %s "$ROOT/$1/brief") < 60000 )) || exit 1   # it goes in one argument
+  flock 9
+  while read -r _ old; do
+    old=${old%/state} old=${old##*/}
+    [[ $(< "$ROOT/$old/state") == done && ! -e $ROOT/$old/chat-taken && -s $ROOT/$old/chat-used && -z $(get "$old" kind)$(get "$old" helper) ]] || continue
+    for key in url config model lean access; do [[ $(get "$old" "$key") == "$(get "$1" "$key")" ]] || continue 2; done
+    seconds_or "$(get "$old" chat)" 1; (( REPLY < 4 )) || continue
+    awk -v now="$(get "$old" session)" '{ for (i = 3; i <= NF; i++) { split($i, p, "="); n[p[1]] = p[2] } }
+      END { exit !(now != "" && $1 == now && n["messages"] > 0 && (n["cache_write"] + n["cache_read"]) / n["messages"] <= 50000) }' "$ROOT/$old/chat-used" || continue
+    echo "$1" > "$ROOT/$old/chat-taken" && echo "$old" && exit 0
+  done < <(find "$ROOT" -mindepth 2 -maxdepth 2 -name state -mmin -10 -printf '%T@ %p\n' | sort -rn)
+  exit 1
+) 9>> "$ROOT/.lock"
+take_chat() {  # ID OLD, after account_of and publish_start → 0 the chat has the job
+  local dir=$ROOT/$1 session start n
+  session=$(get "$2" session) start=$(get "$1" start)
+  cp "$ROOT/$2/chat-used" "$dir/chat-before" && say "$session" "Your task before is finished and handed in. This is a new one in the same chat. What you know of the repository may help you, but the old task, its branch and its limits are over, and the files are those of another commit: read again what you change.
+
+First of all, in the folder in which you worked, as one command of its own:
+  cd \"\$(git rev-parse --path-format=absolute --git-common-dir)/..\" && { git worktree remove --force job; git worktree prune; git fetch -q origin $start && git checkout -q -f --detach $start; }
+Then do what follows, from its START on.
+
+$(< "$dir/brief")" "$dir/start.log" || { rm -f "$dir/chat-before"; return 1; }
+  seconds_or "$(get "$2" chat)" 1; n=$((REPLY + 1))
+  printf 'chat=%s\nchat_of=%s\nsession=%s\n' "$n" "$2" "$session" >> "$dir/job"
+}
 start_session() {  # ID
-  local dir=$ROOT/$1 session rc=1 pid as tree
+  local dir=$ROOT/$1 session rc=1 pid as tree old
   printf '%s\n' 'exec "$1" --model "$2" --cloud "$(cat "$3")" --name "$4"' > "$dir/start.sh"
   tree=$(get "$1" tree)
   if account_of "$1" > "$dir/start.log" && {
       [[ -n $(get "$1" kind) || $(get "$1" lean) != 1 ]] || {
         drop_start "$1"; tree=$(get "$1" store)/fcc-cloud/$1-start; publish_start "$1" >> "$dir/start.log" 2>&1; }
     } && cd -- "$tree" 2>> "$dir/start.log"; then
+    if old=$(free_chat "$1"); then
+      ! take_chat "$1" "$old" || return 0
+      # Perhaps it arrived all the same. The new session gets a start of its own, by which the old chat sees that the job is not its (beat).
+      cd / && drop_start "$1"; sleep 1
+      publish_start "$1" >> "$dir/start.log" 2>&1 && cd -- "$tree" 2>> "$dir/start.log" || return 1
+    fi
     # One plain command, so that $! is timeout itself and a kill reaches everything under it.
     "${as[@]}" TERM=xterm-256color timeout -k 5 "${FCC_CLOUD_START:-90}" script -qec \
       "$(printf '%q ' bash "$dir/start.sh" "$CLAUDE" "$(get "$1" model)" "$dir/brief" "$(title "$1")")" /dev/null < /dev/null > "$dir/start.log" 2>&1 &
@@ -2332,5 +2378,5 @@ case ${1:-} in
   status) rc=0; cmd_status || rc=$?; cmd__places >&2; exit "$rc" ;;   # stdout is read by programs, a line for each job
   partial) known "${2:-}"; partial "$2" ;;
   waiting) known "${2:-}"; waits_for "$2" ;;   # the names it waits for
-  *) sed -n '2,45p' "$0"; exit 2 ;;
+  *) sed -n '2,46p' "$0"; exit 2 ;;
 esac; exit   # read at once: the file may be replaced while a test runs
