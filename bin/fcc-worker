@@ -1776,8 +1776,11 @@ $(shots_note "$shots")"
   fi
   [[ $lane != gpt-cloud ]] || actual_route=gpt-cloud
   meta_set "$w" actual_route "$actual_route" || { ATTEMPT_REASON=metadata; return 0; }
+  local grace=0
   if [[ $lane == gpt-cloud ]]; then
-    stall=$timeout
+    # The helper keeps the time itself and ends first; it may wait for a place before.
+    stall=$((timeout + 86400)) grace=30
+    rm -f "$w/began"
     local access=read
     can_edit "$allow" && access=write
     PATH=$(codex_path) setsid "$HELPERS/fcc-codex-cloud" run -d . -a "$access" -t "$timeout" \
@@ -1864,6 +1867,7 @@ $task" > "$w/out.json" 2>> "$w/stderr.log" &
   while kill -0 "$child" 2>/dev/null; do
     sleep 2
     prev=$now; now=$(date +%s); last=$(stat -c %Y "$w/out.json" 2>/dev/null || echo "$now")
+    [[ $lane != gpt-cloud || -f $w/began ]] || start=$now last=$now
     if [[ $lane != gpt-cloud ]] && (( now >= sample_at )) && adaptive_ram && [[ -f $HELPERS/fcc_resources.py ]] && kill -0 "$child" 2>/dev/null; then
       sample_at=$((now + 10))
       sample=$(timeout 2 python3 -I "$HELPERS/fcc_resources.py" sample "$FCC_HOME" "$ram_kind" "$child" "$peak" 2>/dev/null) || sample=""
@@ -1880,7 +1884,7 @@ $task" > "$w/out.json" 2>> "$w/stderr.log" &
     if [ -f "$w/ctl.stop" ]; then ATTEMPT_REASON=stopped
     elif [ -f "$w/ctl.takeover" ] && [ "$lane" = fcc ] && [ "$(meta_get "$w" takeover)" != off ]; then ATTEMPT_REASON=manual; rm -f "$w/ctl.takeover"
     # -t is always a wall-clock deadline. Backoff only grants silence credit.
-    elif [ $((now - start)) -ge "$timeout" ]; then ATTEMPT_REASON=timeout
+    elif [ $((now - start)) -ge $((timeout + grace)) ]; then ATTEMPT_REASON=timeout
     elif [[ $lane == fcc ]] && (( now > last && backoff_used < backoff_max )) && provider_backing_off "$prov"; then
       # Count only silence during this poll, even before the normal timeout.
       credit=$((now - (prev > last ? prev : last)))
@@ -2013,7 +2017,7 @@ print(o+i, 1 if hit else 0, 1 if think else 0)' "$w/out.json" "$off" "$fast" 2>/
 
 # Cloud reports have no local tool events. Serialize returning writers per checkout.
 cloud_result() {
-  local w=$1 error="" top clean
+  local w=$1 error="" top clean prefix outside
   [[ ! -f $w/ctl.stop ]] || ATTEMPT_REASON=stopped
   if [[ -n $ATTEMPT_REASON || $ATTEMPT_CODE != 0 ]]; then
     ATTEMPT_REASON=${ATTEMPT_REASON:-failed}
@@ -2021,9 +2025,17 @@ cloud_result() {
     error=${error:-$ATTEMPT_REASON}
   elif [[ $2 == write && -s $w/patch ]]; then
     if ! (
-      same_task_dir "$w" "$dir" && top=$(git rev-parse --show-toplevel) && cd "$top" &&
+      same_task_dir "$w" "$dir" && prefix=$(git rev-parse --show-prefix) && top=$(git rev-parse --show-toplevel) && cd "$top" &&
         exec 8<. && flock -n 8 && clean=$(git status --porcelain -uall) &&
         [[ -z $clean && -s $w/head && $(git rev-parse HEAD) == "$(<"$w/head")" ]] &&
+        if [[ $prefix ]]; then
+          # Nothing outside the folder of the task, the old name of a moved file included.
+          export GIT_INDEX_FILE=$w/index
+          git read-tree HEAD && git apply --cached "$w/patch" &&
+            outside=$(git diff --cached --no-renames --name-only HEAD -- . ":(exclude,top,literal)$prefix") || exit 1
+          unset GIT_INDEX_FILE
+          [[ -z $outside ]] || { echo "outside $prefix: $outside" >&2; exit 1; }
+        fi &&
         git apply "$w/patch"
     ) 2>> "$w/stderr.log"; then
       ATTEMPT_REASON=patch

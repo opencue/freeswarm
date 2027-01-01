@@ -12,7 +12,9 @@ echo 'MemAvailable: 1024 kB' > mem
 ln -s /bin/false systemd-run
 git init -q origin
 echo old > origin/file
-git -C origin add file
+mkdir origin/sub
+echo sub > origin/sub/file
+git -C origin add .
 git -C origin -c user.name=test -c user.email=test@example.org commit -qm base
 git clone -q origin repo
 echo new > repo/file
@@ -24,6 +26,7 @@ set -eu
 [[ $1 == exec && $2 == --cloud && $4 == -o ]]
 case $6 in
   *slow-test*) sleep 30 ;;
+  *place-test*) sleep 4; echo reviewed > "$5"; exit ;;
   *quota-test*) echo 429; exit 1 ;;
   *login-test*) echo 'thread/start failed code: 7'; exit 1 ;;
   *read-test*) [[ $6 != *BEGIN* ]]; echo reviewed > "$5"; exit ;;
@@ -77,3 +80,32 @@ for mode in dirty move; do
   grep -qx old repo/file
   rm -f repo/untracked
 done
+# A patch of a task in a folder stays in that folder.
+id=$("$worker" run -e gpt-cloud -d repo/sub -a write -t 30 outside)
+w=$FCC_WORKER_DIR/$id
+for _ in {1..100}; do [[ ! -s $w/exit ]] || break; sleep .1; done
+[[ $(cat "$w/exit") == 1 ]]
+grep -q '^outside sub/' "$w/stderr.log"
+grep -qx old repo/file
+sed 's#\([ab]\)/file#\1/sub/file#; s/^-old/-sub/' change > inner
+git -C repo apply --check ../inner
+mv change outer
+git -C repo apply ../inner
+git -C repo diff > change
+git -C repo restore .
+id=$("$worker" run -e gpt-cloud -d repo/sub -a write -t 30 inside)
+w=$FCC_WORKER_DIR/$id
+for _ in {1..100}; do [[ ! -s $w/exit ]] || break; sleep .1; done
+[[ $(cat "$w/exit") == 0 ]]
+grep -qx new repo/sub/file
+git -C repo restore .
+# Waiting for a place takes nothing from the time of the task.
+export FCC_CODEX_CLOUD_MAX=1
+a=$("$worker" run -e gpt-cloud -d repo -a read -t 6 place-test)
+b=$("$worker" run -e gpt-cloud -d repo -a read -t 6 place-test)
+for id in "$a" "$b"; do
+  w=$FCC_WORKER_DIR/$id
+  for _ in {1..200}; do [[ ! -s $w/exit ]] || break; sleep .1; done
+  [[ $(cat "$w/exit") == 0 ]]
+done
+echo ok

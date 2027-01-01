@@ -50,7 +50,7 @@ mkdir -p -- "$out"
 cd "$dir"
 exec 8<"$out"
 flock -n 8 || die 'output directory busy'
-rm -f "$out"/{patch,report.md,thread,log,state}
+rm -f "$out"/{patch,report.md,thread,log,state,began}
 log=$out/log
 : > "$log"
 tmp=$(mktemp -d "$out/.run.XXXXXXXX")
@@ -116,6 +116,9 @@ while :; do
   sleep .2
 done
 
+# The time of the job begins here, not while it waits for a place.
+: > "$out/began"
+
 # A repository that the first GitHub account in ChatGPT cannot see needs its saved environment.
 environment=()
 id=$(git config --get fcc.codexEnv) && environment=(--env "$id")
@@ -123,7 +126,7 @@ id=$(git config --get fcc.codexEnv) && environment=(--env "$id")
 # Give only this job a new process group.
 setsid "$codex" exec --cloud "${environment[@]}" --json -o "$tmp/message" "$prompt" </dev/null >"$log" 2>&1 8>&- 9>&- &
 child=$!
-sleep "$seconds" &
+sleep "$seconds" 8>&- 9>&- &
 timer=$!
 rc=0
 wait -n -p ended "$child" "$timer" || rc=$?
