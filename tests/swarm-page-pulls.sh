@@ -10,7 +10,7 @@ fail() { echo "FAIL: $*"; cat "$tmp/out" "$tmp/err" 2>/dev/null; exit 1; }
 mkdir -p "$tmp/fake" "$tmp/jobs"
 cat > "$tmp/fake/haszno" <<'SH'
 #!/bin/sh
-[ -e "$FAKE/refuses" ] && { cat "$FAKE/refuses" >&2; exit 1; }
+[ "$2" = get ] && [ -e "$FAKE/refuses" ] && { cat "$FAKE/refuses" >&2; exit 1; }
 if [ "$2" = get ]; then [ -e "$FAKE/sent.json" ] && echo '{"revision":3}' || exit 1
 else echo put >> "$FAKE/puts"; for last in "$@"; do case $last in @*) cp "${last#@}" "$FAKE/sent.json";; esac; done; echo '{"url":"https://haszno.com/app/sajat-oldalak?ownPage=x"}'; fi
 SH
@@ -94,7 +94,8 @@ note tried null; FCC_SESSION_ID=stranger "$here/fcc-swarm-page" --refresh
 note pulls '[["acme/shop", 7, "open", 0, 0]]'; before=$(puts)
 echo '{"error":"down","status":503}' > "$tmp/refuses"; "$here/fcc-swarm-page" --refresh
 [[ $(puts) == "$before" && $(note session) == '"owner"' && $(note tried) == null ]] || fail "forgot a page that could not be asked about"
-echo '{"error":"no such page","status":404}' > "$tmp/refuses"; "$here/fcc-swarm-page" --refresh; rm "$tmp/refuses"
-"$here/fcc-swarm-page" --refresh; [[ $(puts) == "$before" ]] || fail "a deleted page came back"
-! note session > /dev/null 2>&1 || fail "a deleted page is still known"
+echo '{"error":"no such page","status":404}' > "$tmp/refuses"; "$here/fcc-swarm-page" --refresh
+[[ $(puts) == "$before" && $(note tried) != null ]] || fail "a deleted page came back"
+rm "$tmp/refuses"; note tried null; "$here/fcc-swarm-page" --refresh
+[[ $(puts) == $((before + 1)) ]] || fail "it is there again, and yet not renewed"
 echo "ok: the pull request on the page, and it keeps up"
