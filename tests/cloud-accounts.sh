@@ -222,11 +222,11 @@ signed "$two" private-b false; fresh; share "$A" "$B"; number "$A" 10; works 10 
 [[ $rc == 75 ]] && ! compgen -G "$cloud/*-host-*" > /dev/null || fail "it opens on a full account by the figures of another: $rc $h"; signed "$two" private-b
 echo "ok: test machines go by the same rule"
 
-# While jobs wait for a place: tests fill the fullest machine, and one without a test makes room for a job.
+# Tests fill the fullest machine, whether jobs wait for a place or not, and a machine without a test makes room for a job.
 busy() { i=$((i + 1)); mkdir "$cloud/$(printf '0101-%06d-test-%04x' "$i" "$i")"; printf 'kind=test\nhost=%s\nmem=900\ncaller=%s\nsince=%s\nstarted=%s\n' "$1" "$$" "$(lib since "$$")" "$now" > "$cloud/$(printf '0101-%06d-test-%04x' "$i" "$i")/job"; }   # HOST
 fresh; number "$A" 20; host "$one" "$A"; x=$id; host "$one" "$A"; y=$id; for n in 1 2 3; do busy "$x"; done; busy "$y"; busy "$y"
-machine; [[ $rc == 0 && $new == 1 ]] || fail "no job waits, a third test beside two: $rc $h $(cat "$tmp/err")"
-rm -r "${cloud:?}/$h" "$cloud/$(cut -d' ' -f1 "$tmp/out")"; waits q "$one"
+machine; [[ $rc == 0 && $new == 0 && $h == "$x" ]] || fail "no job waits, and not the fullest: $rc $h $(cat "$tmp/err")"
+rm -r "$cloud/$(cut -d' ' -f1 "$tmp/out")"; waits q "$one"
 machine; [[ $rc == 0 && $new == 0 && $h == "$x" ]] || fail "a job waits, and not the fullest: $rc $h $(cat "$tmp/err")"
 export FCC_CLOUD_YIELD=120
 fresh; number "$A" 12; works 7 "$one"; for n in 1 2 3 4 5; do host "$one" "$A"; done; y=$id; busy "$y"; clock 119; waits q "$one"

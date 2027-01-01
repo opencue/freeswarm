@@ -2972,10 +2972,10 @@ pulse() {
   new=$(git -c user.name=fcc-cloud -c user.email=fcc-cloud@localhost commit-tree "$own^{tree}" -p "$own" -m "FCC-CLOUD $host open" -m "held=$held") &&
     timeout 30 git push -q --no-verify --force-with-lease="refs/heads/fcc-cloud/$host:$own" origin "$new:refs/heads/fcc-cloud/$host" && own=$new told=$held || sent=$new
 }
-# Is there memory for a test that may need so much? Each running one may still grow to what it was planned with. Of the rest 500 MB
-# stay free: below that the tests end themselves.
+# Is there memory for a test that may need so much? Each running one may still grow to what it was planned with. 200 MB stay
+# free; should they all take that much, the one over its plan ends itself before the kernel picks one.
 room() {  # MB
-  local id now more=500
+  local id now more=200
   (( busy )) || return 0
   for id in "${!jobs[@]}"; do
     now=$(cat "$base/$id/now" 2> /dev/null); [[ $now =~ ^[0-9]{1,6}$ ]] || now=0
@@ -3090,6 +3090,7 @@ arriving() {
 # one comes says little: on 2027-01-01 eighteen tests began within a minute, five on a machine, and the kernel killed some.
 # A machine has 16 GB and no swap. FCC_CLOUD_WHOLE=1: a machine for itself.
 MACHINE_MB=15000
+SHARED_MB=15200   # the plans of tests that share one: two that took 6.6 GB fit. It looks itself whether the memory is there (`room` in host_script).
 SMALL_MB=500   # a test planned with less does not count among the big ones of a machine
 need_mb() {  # COMMAND
   local heavy='(^|[^a-z])(gate|build|typecheck|tsc|(pnpm|npm|yarn)( -[^ ]+( [^- ][^ ]*)?| run)* test)([^a-z]|$)'
@@ -3249,7 +3250,7 @@ take_test() (  # attempt → test host new
       took=${mem[$h]:-0}
       # The fullest one where it fits: the others stay idle and can be replaced. On 2027-01-01 sixteen tests held fifteen machines
       # while up to twenty-seven waited.
-      if (( took + want <= MACHINE_MB )); then (( took <= fill )) || { fill=$took; host=$h; }
+      if (( took + want <= SHARED_MB )); then (( took <= fill )) || { fill=$took; host=$h; }
       # Two more may wait on a machine until it has the memory. Not one that did so already, nor beside one that needs it all.
       elif [[ -z $avoid ]] && (( want < MACHINE_MB && ${held[$h]:-0} < 2 )) && ! whole "$h"; then
         [[ -n $extra ]] && (( took >= least )) || { extra=$h; least=$took; }
@@ -3393,6 +3394,7 @@ cmd_test() {
   [[ $life =~ ^[1-9][0-9]*$ ]] || life=10800
   [[ $beat =~ ^[1-9][0-9]*$ ]] || beat=120
   [[ $per =~ ^[1-9][0-9]*$ ]] || per=8 big=4
+  [[ $hold =~ ^[1-9][0-9]{0,4}$ ]] || hold=240
   [[ $patience =~ ^[1-9][0-9]{0,5}$ ]] || patience=0
   if [[ $detach == 0 && ${1:-} == --machines && $# -le 2 && ${2:-1} =~ ^([1-9]|1[0-9]|2[0-5])$ ]]; then
     mkdir -p "$ROOT" || return 96
@@ -3505,12 +3507,13 @@ cmd_test() {
         (( SECONDS - seen < 4 * beat )) || { state=lost; echo lost > "$ROOT/$host/state"; break 2; }
       fi
       # A new machine begins within half a minute, or not at all: on 2026-12-29 the cloud left one session in four without a start.
-      # One that is held there waits for memory: that is no silence. After some minutes it is taken back all the same.
+      # One that is held there waits for memory: that is no silence. After some minutes it is taken back all the same,
+      # and sooner when another machine may open.
       if [[ -z $begun$kept ]] && (( SECONDS >= 5 )) && held_there; then
         kept=$SECONDS; echo "[fcc-cloud] ${sha:0:12} is held there until the tests beside it leave it memory, at most $hold s" >&2
       fi
       if [[ -z $begun ]] && { [[ -s $ROOT/$host/state ]] || (( ${kept:-0} && SECONDS - ${kept:-0} >= hold )) || { [[ -z $kept ]] && (( SECONDS >= ${FCC_CLOUD_TEST_WAIT:-150} )); } ||
-          { [[ -z $kept && -e $ROOT/$host/up ]] && (( SECONDS >= warm )) && { ! busy_elsewhere || { (( SECONDS >= 2 * warm )) && room; }; }; }; }; then
+          { [[ -e $ROOT/$host/up ]] && (( SECONDS >= warm )) && { { [[ -z $kept ]] && ! busy_elsewhere; } || { (( SECONDS >= 2 * warm )) && room; }; }; }; }; then
         # The lease and the machine's started push race. Only one can win.
         if withdraw; then
           # A machine that is only full goes on, without this test; one that says nothing is given up.
