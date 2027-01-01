@@ -36,6 +36,7 @@ PULL = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)([/?#].*)?",
 KEY = re.compile(r"([\w.-]+/[\w.-]+)(?:#(\d{1,10})|:((?!-)[^\s\x00-\x1f\x7f\ud800-\udfff]{1,250}))", re.A)
 PUSHED = re.compile(r" ([ +*!=-]) (\[[^]]+\]|[0-9a-f]+\.{2,3}[0-9a-f]+) +\S+ +-> (\S+)(?: \(.*\))?")   # a row under `To ADDRESS`
 when = lambda text: datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
+LANDS = re.compile(r"\[gx land\] \S+ ([0-9a-f]{12}): .*")   # gx says which commit it lands; it pushes without a word
 CREATE = re.compile(r"\bgh\b[^;|&\n]*?\bpr\s+create\b")
 
 
@@ -92,6 +93,9 @@ def origin_of(where):
     return repo_in(git(where, "remote", "get-url", "origin")) if where else ""
 
 
+home_of = functools.lru_cache(None)(origin_of)   # for folders that are met again at every look
+
+
 def left_here(p):
     """What stands on this computer and not in the pull request: (folder, whether the branch stands in it, commits, changed files), a number None
     when it cannot be told. In a fork the same name is another branch."""
@@ -112,10 +116,13 @@ def left_here(p):
 
 # ---- whose it is ------------------------------------------------------------------------
 def printed(text, creates):
-    """The keys of what git says it pushed, and gh that it opened. None of them when it names two branches or two pull requests."""
-    branches, pushed, pulls, repo, before = set(), set(), set(), "", ""
+    """The keys of what git says it pushed, and gh that it opened: none of them when it names two branches or two pull requests. And `@commit` of
+    what gx lands: a head commit is that of one pull request only."""
+    branches, pushed, pulls, lands, repo, before = set(), set(), set(), set(), "", ""
     for row in (r.rstrip("\r") for r in text.split("\n")):
-        m, link = PUSHED.fullmatch(row), PULL.fullmatch(row)
+        m, link, gx = PUSHED.fullmatch(row), PULL.fullmatch(row), LANDS.fullmatch(row)
+        if gx:
+            lands.add("@" + gx[1])
         if row.startswith("To "):
             repo = repo_in(row[3:])
         elif m and repo and m[2] != "[new tag]":
@@ -128,12 +135,12 @@ def printed(text, creates):
         if creates and link and not link[3] and not before.endswith("already exists:"):
             pulls.add(f"{link[1].lower()}#{link[2]}")
         before = row
-    return [] if len(branches) > 1 or len(pulls) > 1 else [k for k in pushed | pulls if split(k)]
+    return [*lands] + ([] if len(branches) > 1 or len(pulls) > 1 else [k for k in pushed | pulls if split(k)])
 
 
 def read_line(seen, line):
     creates = b'"tool_use"' in line and b"create" in line
-    if not creates and not (b'"tool_result"' in line and (b" -> " in line or b"/pull/" in line)):
+    if not creates and not (b'"tool_result"' in line and (b" -> " in line or b"/pull/" in line or b"[gx land] " in line)):
         return
     d = json.loads(line)
     session, at = d.get("sessionId"), min(when(d["timestamp"]), time.time())
@@ -182,7 +189,6 @@ def ties():
     """{key: [(1 a push or `gh pr create`, 2 a job, 3 said by hand; when; session; folder; whether it is its own)]}: from transcripts, from the
     records of the jobs, where ship and gather note the pull request that they made of a job, and from `mine` and `not-mine`."""
     who, root = {k: [(1, *w, True)] for k, w in scan().items()}, os.path.abspath(G.workers_root())
-    origin = functools.lru_cache(None)(origin_of)
     for path in glob.glob(glob.escape(root) + "/.server/*") + glob.glob(glob.escape(root) + "/.c[lo]*/*/gathered"):   # .cloud, .codex, .codex-missions
         *_, above, job = path.split("/")
         gathered, job = job == "gathered", above if job == "gathered" else job
@@ -194,15 +200,15 @@ def ties():
                     j.update({k: v for k, v in G.record(os.path.join(root, name)).items() if v})
             session, where = j.get("owner") or j.get("session"), j.get("dir", "")
             if session:
-                who.setdefault(f"{link[1].lower()}#{link[2]}" if link else f"{origin(where)}:fcc-cloud/{job}", []).append((2, at, session, where, True))
+                who.setdefault(f"{link[1].lower()}#{link[2]}" if link else f"{home_of(where)}:fcc-cloud/{job}", []).append((2, at, session, where, True))
     for key, said in kept("mine.json").items():
         who.setdefault(key, []).extend((3, at, session, where, yes) for session, (at, where, yes) in said.items())
-    return {k: found for k, found in who.items() if split(k)}
+    return {k: found for k, found in who.items() if k[0] == "@" or split(k)}
 
 
 def settle(key, p, who):
     """Notes its window, None without one, and the folders where it was worked on. The same branch name in a fork is another branch."""
-    found = sorted(t for name in [key] + [f"{p['repo']}:{p['branch']}"] * (not p["fork"]) for t in who.get(name, ()))
+    found = sorted(t for name in [key, "@" + p["head"][:12]] + [f"{p['repo']}:{p['branch']}"] * (not p["fork"]) for t in who.get(name, ()))
     said = {session: yes for rank, _, session, _, yes in found if rank == 3}   # the last word of each
     window = ([p["window"]] + [t[2] for t in found if t[0] < 3])[-1]
     p["window"] = next((t[2] for t in reversed(found) if t[0] == 3 and said[t[2]]), None if window in said else window)
@@ -329,7 +335,8 @@ def look(tell=False):
     """One round. Only the listener tells. Gives whether GitHub answered anything of what it was asked."""
     state, who, now, whole = saved(), ties(), time.time(), {}
     prs = state["prs"]
-    named = {split(k) for k, found in who.items() if any(yes and now - at < RECENT for _, at, _, _, yes in found)}
+    recent = {k: found for k, found in who.items() if any(yes and now - at < RECENT for _, at, _, _, yes in found)}
+    named = {split(k) for k in recent if k[0] != "@"} | {(repo, None) for k in recent if k[0] == "@" for repo in [home_of(recent[k][-1][3])] if repo}
     repos = {repo for repo, _ in named} | {p["repo"] for p in prs.values() if p["window"]}
     turn = {} if is_off() or state["rest"] > now else {repo: sorted(
         {p["number"] for p in prs.values() if p["repo"] == repo and p["window"] and (p["state"] != "merged" or waiting(p))}

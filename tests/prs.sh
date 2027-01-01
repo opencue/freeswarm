@@ -165,6 +165,9 @@ fresh; pushed $A x; gh_has 5 "{\"headRefName\": \"fcc-cloud/$job\"}"; printf 'se
 fresh; n=20; for name in '#feature+' '#foo)' '#+foo' 'a(b' '[x' 'ű*'; do gh_has $n "{\"headRefName\": \"$name\"}"; pushed $A "$name" $n; n=$((n + 1)); done; pushed $B feat; look
 for n in {20..25}; do is $A "a branch with a strange name" "o/r#$n"; done; is $B "the scan went on"
 gh_has 13 '{"headRefName": "other"}'; pushed $A other 300; ran $B 'gh pr create -H feat; gh pr create -H other' $'https://github.com/o/r/pull/12\npull request create failed' 200; look; is $B "the one that was opened"; is $A "the one that was not" 'o/r#13'
+# gx pushes without a word, and says which commit it lands: here in a folder of the repository, without any other trace.
+fresh; gh_has 12 '{}'; ran $B 'gx land --check x' $'[gx land] feat aaaaaaaaaaaa: 2 check(s) and the review\n[gx land] review: clean'; look; is $B "who lands it with gx"
+ran $A 'cat land.log' '[gx land] feat bbbbbbbbbbbb: 2 check(s)' 10; look; is $B "another commit under the same branch name"
 echo "ok: whose it is"
 
 # ---- A transcript is read on from where it was left.

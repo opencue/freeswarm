@@ -615,7 +615,7 @@ fcc-worker prs off|on              # nothing looks and nobody is told (FCC_PRS=0
 ```
 
 - **Whose it is:** of the window that said `mine`; else of the one whose job it was made of (`ship`, `gather`, a cloud job); else of the last
-  one in which git printed a push of its branch, or `gh pr create` its address. A command that names two branches or two pull
+  one in which git printed a push of its branch, `gh pr create` its address, or `gx land` the commit that it lands. A command that names two branches or two pull
   requests counts for nobody. A quiet `git push -q`, or one cut by `| tail -1`, shows nothing: then say `mine`.
 - **News:** merged, closed without a merge, checks red, conflict. Each is told once, red and conflict once for each head commit, also when the
   window did it itself. Green checks, comments and reviews are no news.
