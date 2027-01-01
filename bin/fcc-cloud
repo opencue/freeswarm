@@ -654,6 +654,12 @@ count_usage() {  # ID COMMIT
   echo "$line" >> "$dir/usage"
   echo "$(get "$1" model) $1 ${line#USAGE }" >> "$ROOT/.usage-$(date +%F)"
   find "$ROOT" -maxdepth 1 -name '.usage-20*' -mtime +30 -delete
+  drop_parts
+}
+# What a process that broke off left behind: NAME.PID beside the file it should have become. After a day nobody writes to it.
+drop_parts() {
+  find "$ROOT" -maxdepth 2 -type f -mmin +1440 -regextype posix-extended \
+    -regex '.*/(\.(times|whose|usual|max|crew|here|machines|day|progress|beat)|\.mem/[0-9a-f]{24}|\.plan/\.week-[^/.]+)\.[0-9]+' -delete 2> /dev/null || true
 }
 
 cmd_usage() {
@@ -1831,7 +1837,8 @@ took_time() {  # ID, just done
   [[ -n $began && $end =~ ^[1-9][0-9]*$ ]] || return 0
   began=$(( (end - began) / 60 )); (( began >= 0 && began < 1440 )) || return 0
   class_of "$1"; echo "$REPLY $began" >> "$ROOT/.times"
-  (( $(wc -l < "$ROOT/.times") < 6000 )) || { tail -n 2000 "$ROOT/.times" > "$ROOT/.times.$BASHPID" && mv -f "$ROOT/.times.$BASHPID" "$ROOT/.times"; }
+  local part=$ROOT/.times.$BASHPID   # kept: where `tail` is redirected it would be another number
+  (( $(wc -l < "$ROOT/.times") < 6000 )) || { tail -n 2000 "$ROOT/.times" > "$part" && mv -f "$part" "$ROOT/.times"; }
 }
 # A machine has 4 cores and 16 GB. A job that is over in a quarter of an hour counts once, one of half an hour twice, a longer one four
 # times; eight are the whole machine.
@@ -3248,11 +3255,12 @@ learned_mb() {  # COMMAND GUESS
   echo $((most < MACHINE_MB ? most : MACHINE_MB))
 }
 learn_mb() {  # MB KEY...
-  local key
+  local key part
   mkdir -p "$ROOT/.mem" || return 0
   for key in "${@:2}"; do
     key=$ROOT/.mem/$key; echo "$1" >> "$key"
-    (( $(wc -l < "$key") < 500 )) || { tail -n 30 "$key" > "$key.$BASHPID" && mv -f "$key.$BASHPID" "$key"; }
+    part=$key.$BASHPID   # kept, as in took_time
+    (( $(wc -l < "$key") < 500 )) || { tail -n 30 "$key" > "$part" && mv -f "$part" "$key"; }
   done
   find "$ROOT/.mem" -type f -mtime +30 -delete
 }
@@ -3415,17 +3423,21 @@ take_test() (  # attempt → test host new
   mem_keys "$url" "$2"; echo "keys=${KEYS[*]}" >> "$ROOT/$id/job"
   find "$ROOT" -maxdepth 1 \( -name '.tests-20*' -o -name '.tokens-20*' \) -mtime +30 -delete
   [[ ! -d $ROOT/.plan ]] || find "$ROOT/.plan" -name '.seen-*' -mtime +8 -delete
+  drop_parts
   echo "$id $host $new"
 ) 9>> "$ROOT/.lock"
 
 # The commit of a test stands alone: three small objects. From the big store git first walks all that GitHub has (thousands of branches),
 # which took 9 seconds on 2027-01-01 and under load more than the minute it may have; from a store of its own 3 seconds.
-small_store() {  # ID COMMIT → REPLY: what git pushes from, nothing when it could not be made
-  local small=$ROOT/$1/push.git all
+# It has the clone's config, not what git gives the clone alone (`includeIf "gitdir:"`, the settings of its work tree): where that
+# changes how GitHub is reached or who asks, the clone pushes. The two are only compared, so no secret of theirs is written anywhere.
+small_store() {  # ID COMMIT → REPLY: what git pushes from, nothing when the clone has to
+  local small=$ROOT/$1/push.git all net='^(url|credential|http|ssh|push|protocol)\.|^core\.(sshcommand|askpass|gitproxy)$'
   REPLY=""
   all=$(git rev-list --objects "$2" | cut -d' ' -f1) && (( $(wc -l <<< "$all") < 20 )) || return 0
   git init -q --bare "$small" && { [[ -z ${store:-} || ! -f $store/config ]] || git --git-dir="$small" config include.path "$store/config"; } &&
-    git pack-objects -q --stdout <<< "$all" | git --git-dir="$small" unpack-objects -q && REPLY=$small || rm -rf -- "$small"
+    git pack-objects -q --stdout <<< "$all" | git --git-dir="$small" unpack-objects -q &&
+    [[ $(git --git-dir="$small" config --get-regexp "$net") == "$(git config --get-regexp "$net")" ]] && REPLY=$small || rm -rf -- "$small"
 }
 publish() {  # ID [SHA COMMAND SECONDS]
   local ref=refs/heads/fcc-cloud/$1 tip rc from=()
