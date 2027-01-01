@@ -47,7 +47,11 @@ push() {  # VM ID SUBJECT [FILE]
   git -C "$tmp/$1/job" commit -q --allow-empty -m "$3" -m "${5:-the body}" && git -C "$tmp/$1/job" push -q ${6:-} origin "HEAD:refs/heads/fcc-cloud/$2" 2> /dev/null
 }
 aged() { sed -i "s/^began=.*/began=$(($(date +%s) - $2))/" "$cloud/$1/beat"; }   # ID SECONDS since its first sign
-renewed() { soon '[[ -n $(last "'"$1"'" session) && $(last "'"$1"'" session) != "'"$2"'" ]]' || fail "$3: $(cat "$cloud/$1/job" "$cloud/$1/restart.log")"; }  # ID OLD TEXT
+renewed() {  # ID OLD TEXT. Looked at again and again, as in life: one look may fall on a message that is still on its way.
+  local _ now
+  for _ in $(seq 60); do now=$(last "$1" session); [[ -z $now || $now == "$2" ]] || return 0; look; sleep .2; done
+  fail "$3: $(cat "$cloud/$1/job" "$cloud/$1/restart.log")"
+}
 told() { grep -c -- "$2.*--cloud $1 " "$tmp/messages" 2> /dev/null || true; }   # SESSION TEXT
 
 # 1. Past its time a job that gives signs goes on; its hard end comes all the same. The time runs from the first sign.
@@ -137,8 +141,8 @@ sleep .3; [[ $(why "$h") == "the next round did not start: too many at once" ]] 
 quiet_for "$h" 200; look; renewed "$h" "$was" "a next round that did not start is not tried again"
 grep -q 'left: the rest' "$cloud/$h/brief" || fail "the handover is lost"
 # The start was cut off after the job had left the line: no session at all.
-printf 'session=\nstarted=%s\n' "$(($(date +%s) - 900))" >> "$cloud/$h/job"; look; quiet_for "$h" 550; look; sleep .3; [[ -z $(last "$h" session) ]] || fail "a start that is under way is doubled"
-quiet_for "$h" 800; look; renewed "$h" "" "a start that was cut off is not made up for"
+printf 'session=\nstarted=%s\n' "$(($(date +%s) - 1500))" >> "$cloud/$h/job"; look; quiet_for "$h" 550; look; sleep .3; [[ -z $(last "$h" session) ]] || fail "a start that is under way is doubled"
+quiet_for "$h" 900; look; renewed "$h" "" "a start that was cut off is not made up for"
 echo "ok: a next round that did not start is tried again"
 
 # A fix of what a given-up session forced onto the branch: its answer holds no restart, and still counts.

@@ -90,7 +90,7 @@ r=$(start reader read); beaten old "$r"; was=$(last "$r" session)
 git -C "$tmp/old" worktree add -q --detach job origin/main
 quiet_for "$r" 800; look; soon '[[ -e $cloud/$r/.ask-$was ]]'; sleep .5; [[ $(stuck "$r") != 0 && ! -e $cloud/$r/restarted ]] || fail "started again before 15 minutes"
 quiet_for "$r" 400; look; bash "$src/fcc-cloud" _restart "$r" & a=$!; bash "$src/fcc-cloud" _restart "$r" & b=$!; wait "$a" "$b"
-soon '[[ -n $(last "$r" session) && $(last "$r" session) != "$was" ]]' || fail "not started again: $(cat "$cloud/$r/job" "$cloud/$r/restart.log")"
+soon 'now=$(last "$r" session); [[ -n $now && $now != "$was" ]]' || fail "not started again: $(cat "$cloud/$r/job" "$cloud/$r/restart.log")"
 [[ $(grep -c -- "Stop now.*--cloud $was " "$tmp/messages") == 1 && $(grep -c '^again=' "$cloud/$r/job") == 1 && $(briefs "$r") == 2 ]] || fail "more than once: $(cat "$tmp/messages")"
 again=$(last "$r" again); [[ $(on_hub "$r") == "$again" ]] || fail "its start commit is not on GitHub"
 grep -q "git fetch origin $again && git worktree add -B fcc-cloud/$r" "$tmp/briefs" || fail "it does not start from that commit"
