@@ -160,7 +160,7 @@ echo "ok: a refused start brings all of them back"
 
 # A line that broke on the way: there may be a session, and it has the tasks of all three. None is started again, each has the reason.
 trio; echo "$two" > "$tmp/refuse"; echo 1 > "$tmp/code"; echo "socket hang up" > "$tmp/why"; lib start_some || true; leader; number "$A" 9; lib start_some || true; asked "$two" "it may have a session"
-bash "$src/fcc-cloud" status > /dev/null 2>&1
+bash "$src/fcc-cloud" status > /dev/null 2>&1 || true
 for id in "$a" "$b" "$c"; do
   [[ $(cat "$cloud/$id/state") == failed && ! -e $cloud/$id/queued ]] && grep -q 'never started: claude broke (exit code 1).*there may be a session.*socket hang up' "$cloud/$id/why" || fail "it may have a session: $(record "$id")"
 done
