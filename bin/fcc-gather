@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # fcc-gather — `fcc-worker gather`: the finished write jobs of one swarm that ran in the Claude cloud, as one new branch
 # with one commit for each job, and one pull request. Nothing is merged, and no branch that exists is pushed to.
-#   fcc-gather ID|NAME|WORD ... [-b BRANCH] [-t TITLE] [--no-pr]   (in a clone or worktree of the repository)
+#   fcc-gather ID|NAME|WORD ... [-b BRANCH] [-t TITLE] [--onto BRANCH] [--no-pr]   (in a clone or worktree of the repository)
 #     ID a whole id; WORD the jobs of this session called WORD or WORD-... (a whole NAME is such a word too)
 #     --partial   go on while some of them still run or are queued
 #     --no-pr     push nothing, leave the branch here
+#     --onto      the commits go on a copy of that branch of origin instead of the default branch; it is never pushed to
 #   For fcc-ship: --list prints the ids that are meant, no more; --record DIR is --no-pr and writes there what became of each job.
 # A job is taken once (.cloud/ID/gathered); its whole id takes it again.
 # The commits are made in a repository of their own (TMP/git: the objects of yours, none of your settings) and in its
@@ -19,17 +20,18 @@ here=$(dirname "$(readlink -f "$0")")
 W=${FCC_WORKER_DIR:-${FCC_HOME:-$HOME/.fcc}/workers}
 ROOT=$W/.cloud
 ID='^[0-9]{4}-[0-9]{6}-[a-z0-9][a-z0-9-]{0,30}-[0-9a-f]{4}$'
-usage='usage: fcc-worker gather [--codex ID ... | ID|NAME|WORD ...] [-b BRANCH] [-t TITLE] [--no-pr] [--partial]'
+usage='usage: fcc-worker gather [--codex ID ... | ID|NAME|WORD ...] [-b BRANCH] [-t TITLE] [--onto BRANCH] [--no-pr] [--partial]'
 codex=0
 die() { echo "fcc-gather: $1" >&2; exit "${2:-2}"; }
 get() { sed -n "s/^$2=//p" "$ROOT/$1/job" 2>/dev/null | tail -n 1; }
-targets=() branch="" title="" pr=1 partial=0 list=0 record=""
+targets=() branch="" title="" onto="" pr=1 partial=0 list=0 record=""
 while (( $# )); do
   case $1 in
     --codex) codex=1 ;;
     -b) [[ $# -ge 2 && -n $2 ]] || die "$usage"; branch=$2; shift ;;
     -t) [[ $# -ge 2 && -n $2 ]] || die "$usage"; title=$2; shift ;;
     --no-pr) pr=0 ;;
+    --onto) [[ $# -ge 2 && -n $2 && $2 != -* ]] || die "$usage"; onto=$2; shift ;;
     --partial) partial=1 ;;
     --list) list=1 ;;
     --record) [[ -d ${2:-} ]] || die "$usage"; record=$(cd "$2" && pwd) pr=0; shift ;;
@@ -40,6 +42,7 @@ while (( $# )); do
 done
 (( ${#targets[@]} )) || die "$usage"
 if (( codex )); then
+  [[ -z $onto ]] || die "$usage"
   [[ -z $record && $partial == 0 ]] || die "$usage"
   exec {cleanup_fd}>>"$W/.cleanup.lock" && flock -sn "$cleanup_fd" || die "cleanup in progress" 75
   ROOT=$W/.codex
@@ -120,8 +123,10 @@ PY
     whole[$target]=1; match=("$target")
   else
     match=() mine=() sessions=()
-    for d in "$ROOT"/*/; do
-      id=$(basename "$d"); [[ $id =~ $ID && -f $d/job && -z $(get "$id" kind) && -z $(get "$id" helper) ]] || continue
+    # One grep for all records: only those that may have the name are looked at one by one.
+    mapfile -t found < <(grep -lF -- "name=$target" "$ROOT"/*/job 2>/dev/null)
+    for d in "${found[@]}"; do
+      d=${d%/job}; id=${d##*/}; [[ $id =~ $ID && -f $d/job && -z $(get "$id" kind) && -z $(get "$id" helper) ]] || continue
       name=$(get "$id" name); [[ $name == "$target" || $name == "$target"-* ]] || continue
       session=$(sed -n 's/^session=//p' "$W/.server/$id" 2>/dev/null | tail -n 1)
       match+=("$id"); sessions+=("$session")
@@ -183,6 +188,7 @@ fi
 word=${targets[0]}; [[ ! $word =~ $ID ]] || word=$(get "$word" name)
 if (( codex )) && [[ -z $branch ]]; then branch=swarm/${ids[0]//./-}; fi
 [[ -n $branch ]] || branch=swarm/$word-$(date +%m%d-%H%M)
+[[ $branch != "$onto" ]] || die "$branch is the branch of --onto, which is never pushed to"
 [[ $(git check-ref-format --branch "$branch" 2>/dev/null) == "$branch" ]] || die "not a branch name: $branch"
 free() {  # on origin
   local there
@@ -222,6 +228,11 @@ tmp=$(mktemp -d) && tmp=$(cd "$tmp" && pwd -P) || die "no temporary folder" 1
 isolate "$tmp/git" || die "no temporary repository" 1
 tip=$base
 remote_base=$base
+if [[ -n $onto ]]; then
+  git fetch -q --no-tags --recurse-submodules=no origin "refs/heads/$onto" 9>&- && tip=$(git rev-parse FETCH_HEAD) || die "no branch $onto on origin" 1
+  # What the new branch has that the default branch does not: this is what gets tested and reviewed.
+  base=$(git merge-base "$base" "$tip") || die "$onto and $def have no commit in common" 1
+fi
 if (( codex && ! pr )) && [[ -n ${FCC_PUBLISH_MISSION:-} && -n ${FCC_APPEND_TIP:-} ]]; then
   [[ $FCC_APPEND_TIP =~ ^[a-f0-9]{40}([a-f0-9]{24})?$ ]] || die "invalid prior tip"
   own merge-base --is-ancestor "$(get "${ids[0]}" head)" "$FCC_APPEND_TIP" || die "unrelated draft"
