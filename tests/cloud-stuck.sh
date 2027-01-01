@@ -68,6 +68,7 @@ call at; soon '[[ -n $(on_hub "$p-beat") ]]' || fail "no beat with a line"; look
 [[ $(shows) == *'2/5 writes the [31mtest · step 1 · 1 saved · sign just now'* ]] || fail "HUD at work: $(shows)"
 "$src/fcc-worker" status > "$tmp/seen"; grep -qF '· 2/5 writes the [31mtest, step 1, 1 saved' "$tmp/seen" || fail "status at work: $(cat "$tmp/seen")"
 was=$(cat "$cloud/$p/progress"); mv "$hub" "$hub.away"; look || true; mv "$hub.away" "$hub"; [[ $(cat "$cloud/$p/progress") == "$was" ]] || fail "without GitHub the last line is gone"
+[[ $(shows) == *'2/5 writes the [31mtest · step 1 · 1 saved'* && $(shows) != *'sign '* ]] || fail "HUD without an answer of GitHub: $(shows)"; look
 echo "started=$(($(date +%s) - 26000))" >> "$cloud/$p/job"; [[ $(shows) == *'min left at most · 2/5 writes'* ]] || fail "HUD near its end: $(shows)"
 echo "session=another" >> "$cloud/$p/job"; [[ $(shows) != *'2/5 writes'* ]] || fail "the line of the session before is shown for the new one"
 printf 'round=2\nrounds=3\n' >> "$cloud/$p/job"; sed -i 's/^state=.*/state=queued/' "$tmp/jobs/.server/$p"

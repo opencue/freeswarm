@@ -2983,8 +2983,9 @@ cloud_at() {  # ID; sets AT: what a running cloud job does now, by its last sign
   while IFS= read -r line; do
     case $line in looked=*) looked=${line#*=} ;; still=*) still=${line#*=} ;; began=*) began=${line#*=} ;; esac
   done 2>/dev/null < "$ROOT/.cloud/$1/beat"
-  [[ $looked =~ ^[1-9][0-9]{0,11}$ && $still =~ ^[0-9]{1,9}$ ]] || return 1
+  [[ $looked =~ ^[0-9]{1,12}$ && $still =~ ^[0-9]{1,9}$ ]] || return 1
   if [[ -z $began ]]; then
+    (( looked )) || return 1   # GitHub gave no answer just now
     printf -v now '%(%s)T' -1; still=$(( (still + now - looked) / 60 ))
     (( still > 0 )) || return 1
     AT=$(t "még nem kezdte el, $still perce vár" "not begun yet, waiting for $still min"); return 0

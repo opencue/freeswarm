@@ -1948,12 +1948,14 @@ def cloud_at(job, now):
     def number(info, key):
         return int(info[key]) if re.fullmatch(r"[0-9]{1,12}", info.get(key, "")) else 0
     looked = number(beat, "looked")
-    if not looked or not record.get("session") or beat.get("is", "").split(" ")[0] != record["session"]:
+    if not record.get("session") or beat.get("is", "").split(" ")[0] != record["session"]:
         return ""
     quiet = number(beat, "still") + max(0, now - looked)
     mins = int(quiet // 60)
     if not number(beat, "began"):
-        return L(f"még nem kezdte el · {mins} perce vár", f"not begun yet · waiting for {mins} min") if mins else L("most indul", "starting")
+        if not looked:
+            return ""
+        return L(f"még nem kezdte el · {mins} perce vár", f"not begun yet · waiting for {mins} min") if mins else L("most indul a felhőben", "starting in the cloud")
     told = meta(folder / "progress")
     step, saved = number(told, "step"), number(told, "saved")
     left = max(7200, 3 * number(record, "time")) - (now - number(record, "started"))   # hard_end in fcc-cloud
@@ -1962,7 +1964,8 @@ def cloud_at(job, now):
         clean(told.get("note", ""), 160) or L("dolgozik", "working"),
         L(f"{step}. lépés", f"step {step}") if step else "",
         L(f"{saved} mentés", f"{saved} saved") if saved else "",
-        L(f"jel {mins} perce", f"sign {mins} min ago") if mins else L("jel most", "sign just now"))))
+        # looked=0: GitHub gave no answer just now, so the age of the last sign is not known. What it did then still is.
+        "" if not looked else L(f"jel {mins} perce", f"sign {mins} min ago") if mins else L("jel most", "sign just now"))))
 
 
 def next_round(job):
