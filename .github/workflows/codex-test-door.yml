@@ -4,6 +4,9 @@ on:
     paths:
       - bin/fcc-testdoor
       - bin/fcc-worker
+      - bin/fcc-codex-cloud
+      - tests/codex-cloud.sh
+      - tests/gpt-cloud.sh
       - tests/codex-test-door.sh
       - .github/workflows/codex-test-door.yml
 permissions:
@@ -16,4 +19,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - run: bash tests/codex-cloud.sh
+      - run: bash tests/gpt-cloud.sh
       - run: bash tests/codex-test-door.sh

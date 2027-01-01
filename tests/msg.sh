@@ -7,7 +7,7 @@ tmp=$(mktemp -d)
 pids=()
 trap 'kill "${pids[@]}" 2>/dev/null || true; for f in "$tmp"/jobs/*/pid; do [[ -f ${f%pid}exit ]] || kill "$(cat "$f" 2>/dev/null)" 2>/dev/null || true; done; rm -rf -- "$tmp"' EXIT
 export HOME=$tmp FCC_HOME="$tmp/.fcc" FCC_WORKER_DIR="$tmp/jobs" FCC_BIN_DIR="$tmp/bin" FCC_CLAUDE_BIN="$tmp/bin/claude" FAKE=$tmp
-export PATH="$tmp/bin:$(getconf PATH)" FCC_SESSION_ID=mine FCC_SERVER_POLL=9999 FCC_MIN_FREE_MB=0 FCC_MSG_WAIT=1 FCC_LANG=en
+export PATH="$tmp/bin:$(getconf PATH)" FCC_SESSION_ID=mine FCC_SERVER_POLL=9999 FCC_MIN_FREE_MB=0 FCC_MSG_WAIT=1 FCC_LANG=en FCC_STATUS_TTL=0
 unset TMUX TMUX_PANE CODEX_THREAD_ID CLAUDE_CODE_SESSION_ID CLAUDE_CONFIG_DIR FCC_URL
 jobs=$FCC_WORKER_DIR; mkdir -p "$tmp/bin" "$jobs/.server" "$jobs/.cloud" "$tmp/proj"; touch "$jobs/.server/.asked"
 fail() { echo "FAIL: $*"; exit 1; }
