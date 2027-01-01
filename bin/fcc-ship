@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # fcc-ship — `fcc-worker ship`: the finished write jobs of one swarm become ONE tested and reviewed pull request; --merge merges it.
-#   fcc-ship WORD-or-ID ... [-c "TEST COMMAND"]... [-t TITLE] [-b BRANCH] [--rounds N] [--merge]   (in the repository)
+#   fcc-ship WORD-or-ID ... [-c "TEST COMMAND"]... [-t TITLE] [-b BRANCH] [--onto BRANCH] [--rounds N] [--merge] [--when-over]   (in the repository)
 #     the jobs are chosen as in fcc-gather; N checks (default 3, at most 5), so N - 1 repairs, as in fcc-loop
+#     --onto BRANCH  the commits go on a copy of that pushed branch, not of the default branch; the branch itself is never pushed to
+#     --when-over    returns at once; one process in the background waits until all jobs are over, ships, and tells the window once
+#                    (FCC_SHIP_WHEN_MAX seconds at most, default 43200; FCC_SHIP_LOOK seconds between two looks, default 5)
 #   FCC_LOOP_WAIT, FCC_LOOP_POLL  as in fcc-loop;  FCC_SHIP_SETTLE  seconds after a push before GitHub's checks count (default 60)
 # A patch that does not apply and what tests and review find goes to a cloud:opus session (the finisher) that works on from the
 # combined commit. Its state is kept in .cloud/.ship/KEY: started again it goes on from there and pays for nothing twice.
@@ -10,18 +13,62 @@
 set -uo pipefail
 unset CDPATH
 here=$(dirname "$(readlink -f "$0")")
-usage='usage: fcc-worker ship WORD-or-ID ... [-c "TEST COMMAND"]... [-t TITLE] [-b BRANCH] [--rounds N] [--merge], N from 1 to 5'
-die() { echo "fcc-ship: $1" >&2; exit "${2:-2}"; }
+usage='usage: fcc-worker ship WORD-or-ID ... [-c "TEST COMMAND"]... [-t TITLE] [-b BRANCH] [--onto BRANCH] [--rounds N] [--merge] [--when-over], N from 1 to 5'
+why="" link="" sha="" clean="" word="" merged_now=0 ids=() bad=() missing=()
+die() { why=$1; echo "fcc-ship: $1" >&2; exit "${2:-2}"; }
+t() { if [[ ${FCC_LANG:-} == hu* ]]; then printf '%s' "$1"; else printf '%s' "$2"; fi; }  # MAGYAR ENGLISH
 umask 077
 targets=() tests=() title="" want="" rounds=3 merge=0 locks=() round=1 dir="" tmp="" temp="" there="" tried=""
 . "$here/fcc-check" && . "$here/fcc-apart" || exit 2
 # The temporary branch goes with this run, before its locks do.
 tidy() {
+  local rc=$?
   end
   [[ -z $tried ]] || timeout 30 git push -q --no-verify "$url" ":refs/heads/$temp" 2> /dev/null
   [[ -z $tmp ]] || rm -rf -- "$tmp"
+  [[ -z $waiter ]] || tell "$rc"
 }
 trap tidy EXIT
+
+# --when-over: the process in the background holds the locks of the one that started it.
+over=0 onto="" waiter=${FCC_SHIP_WAITER:-} again=("$@")
+unset FCC_SHIP_WAITER
+[[ $waiter =~ ^[0-9\ ]*$ ]] || waiter=""
+read -ra locks <<< "$waiter"
+most=${FCC_SHIP_WHEN_MAX:-43200}; [[ $most =~ ^[1-9][0-9]{0,5}$ ]] || most=43200
+look_every=${FCC_SHIP_LOOK:-5}; [[ $look_every =~ ^[1-9][0-9]{0,2}$ ]] || look_every=5
+# The one message to the window that started --when-over: names, states and links, nothing of a task or a report.
+tell() {  # EXIT-CODE
+  local session=${FCC_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-}} id state i lost=()
+  for id in "${ids[@]}"; do
+    state=$(cat "$ROOT/$id/state" 2>/dev/null)
+    if [[ $state != done ]]; then lost+=("$(get "$id" name | clean) ($id): ${state:-$(t "még nem ért véget" "not over yet")}")
+    elif [[ " ${bad[*]} " == *" $id "* ]]; then lost+=("$(get "$id" name | clean) ($id): $(t "kimaradt" "left out")"); fi
+  done
+  for i in "${missing[@]}"; do lost+=("${i//\`/}"); done
+  {
+    printf '[freeswarm] ship --when-over %s: ' "$word"
+    if (( $1 == 143 && SECONDS >= most )); then t "letelt a várakozás ideje ($most mp), leállt." "the time to wait is up ($most s), it stopped."
+    elif (( merged_now )); then t "kész és beolvasztva." "done and merged."
+    elif (( ! $1 )); then t "kész, semmi nincs beolvasztva." "done, nothing is merged."
+    elif [[ -n $link ]]; then t "a pull request elkészült, de valami hiányzik vagy nem jó (kód $1). Nincs beolvasztva." "the pull request is there, but something is missing or not good (exit $1). It is not merged."
+    else t "nem sikerült (kód $1)." "it did not work (exit $1)."; fi
+    [[ -z $why ]] || printf '\n%s: %s' "$(t Ok Why)" "$(clean <<< "$why")"
+    printf '\n%s: %s' "$(t Link Link)" "${link:-$(t "nincs pull request" "no pull request")}"
+    printf '\n%s:' "$(t Tesztek Tests)"
+    for i in "${!tests[@]}"; do
+      if grep -qxsF "$sha $(sha256sum <<< "${tests[i]}")" "$dir/green"; then state=$(t zöld green); else state=$(t "nem zöld vagy nem futott le" "not green, or not run"); fi
+      printf '\n- %s: %s' "$(clean <<< "${tests[i]:0:80}")" "$state"
+    done
+    (( ${#tests[@]} )) || printf ' %s' "$(t "nem volt megadva" "none were named")"
+    [[ -z $sha || $clean != "$sha" ]] || printf '\n%s: CLEAN' "$(t Átnézés Review)"
+    printf '\n%s:' "$(t Hiányzik Missing)"
+    if (( ${#lost[@]} )); then printf '\n- %s' "${lost[@]:0:10}"; (( ${#lost[@]} <= 10 )) || printf '\n- +%s' "$((${#lost[@]} - 10))"
+    else printf ' %s' "$( (( $1 )) && t "nem ismert" "not known" || t semmi nothing)"; fi
+    [[ -z $dir ]] || printf '\n%s: %s' "$(t Napló Log)" "$dir/when-over.log"
+  } | head -c 1900 | iconv -c -f UTF-8 -t UTF-8 > "${dir:-$ROOT}/when-over.message"
+  [[ -z $session ]] || timeout 30 bash "$here/fcc-cue" send "$session" --from freeswarm < "${dir:-$ROOT}/when-over.message"
+}
 
 while (( $# )); do
   case $1 in
@@ -30,12 +77,17 @@ while (( $# )); do
     -b) [[ -n ${2:-} && $2 != -* ]] || die "$usage"; want=$2; shift ;;
     --rounds) [[ ${2:-} =~ ^[1-5]$ ]] || die "$usage"; rounds=$2; shift ;;
     --merge) merge=1 ;;
+    --onto) [[ -n ${2:-} && $2 != -* ]] || die "$usage"; onto=$2; shift ;;
+    --when-over) over=1 ;;
     -*|"") die "$usage" ;;
     *) targets+=("$1") ;;
   esac
   shift
 done
 (( ${#targets[@]} )) || die "$usage"
+[[ -z $onto || $onto != "$want" ]] || die "-b names the branch of --onto, which is never pushed to"
+(( over )) || waiter=""
+word=${targets[0]}
 settle=${FCC_SHIP_SETTLE:-60}; [[ $settle =~ ^[0-9]{1,4}$ ]] || settle=60
 top=$(git rev-parse --show-toplevel 2>/dev/null) || die "run it in a clone or worktree of the repository"
 for var in $(git rev-parse --local-env-vars); do [[ $var == GIT_CONFIG_* ]] || unset "$var"; done
@@ -46,6 +98,50 @@ repo=$(repo_of "$url")
 # ── The jobs, each of them held by this run only (the lock of fcc-loop and fix) ──
 list=$(bash "$here/fcc-gather" --list "${targets[@]}" < /dev/null) || exit
 mapfile -t ids <<< "$list"
+
+# ── --when-over ──
+# Returns when all are over: each record has its last state, or is gone. Only this function waits; `fcc-wait` can take its place.
+wait_over() {  # ID...
+  local id open asked=-60
+  while :; do
+    open=()
+    for id; do [[ ! -f $ROOT/$id/job || -s $ROOT/$id/state ]] || open+=("$id"); done
+    (( ${#open[@]} )) || return 0
+    # A record changes only when somebody asks, and the window may be closed: once a minute, shared with everybody who asks.
+    if (( SECONDS - asked >= 60 )); then
+      asked=$SECONDS
+      quiet bash "$here/fcc-worker" _server_refresh > /dev/null 2>&1 < /dev/null
+      for id in "${open[@]}"; do [[ -f ${ROOT%/.cloud}/.server/$id ]] || cloud _state "$id" > /dev/null 2>&1 < /dev/null; done
+    fi
+    quiet sleep "$look_every"
+  done
+}
+if (( over )); then
+  [[ -z $onto ]] || [[ -n $(git ls-remote origin "refs/heads/$onto") ]] || die "origin has no branch $onto"
+  log=$ROOT/.ship/$(sort <<< "$list" | sha256sum | cut -c1-12)
+  if [[ -z $waiter ]]; then
+    mkdir -p "$log" || die "no folder $log" 1
+    held=()
+    for id in $(sort <<< "$list"); do
+      exec {fd}>> "$ROOT/$id/.when-over" || die "no lock for $id" 1
+      flock -n "$fd" || { t "Erre a munkára már vár egy ship --when-over ($id), nem indul másik." "A ship --when-over waits for $id already, no second one is started."; echo; exit 0; }
+      held+=("$fd")
+    done
+    FCC_SHIP_WAITER="${held[*]}" setsid -f timeout -k 120 "$most" bash "$here/fcc-ship" "${again[@]}" < /dev/null >> "$log/when-over.log" 2>&1 ||
+      die "the waiting could not be started" 1
+    t "A háttérben vár ${#ids[@]} munkára, utána összerakja őket, és egy üzenetet küld. Napló: $log/when-over.log" \
+      "Waiting in the background for ${#ids[@]} job(s), then they are put together and one message is sent. Log: $log/when-over.log"; echo
+    exit 0
+  fi
+  dir=$log
+  while :; do
+    wait_over "${ids[@]}"
+    now=$(bash "$here/fcc-gather" --list "${targets[@]}" < /dev/null) || exit
+    [[ $now != "$list" ]] || break   # one more of this name was started meanwhile: it is waited for too
+    list=$now; mapfile -t ids <<< "$list"
+  done
+fi
+
 for id in $(sort <<< "$list"); do
   exec {fd}>> "$ROOT/$id/.loop" && flock -n "$fd" || die "another ship, loop or fix is at work on $id" 75
   locks+=("$fd")
@@ -53,18 +149,18 @@ done
 key=$(sort <<< "$list" | sha256sum | cut -c1-12)
 dir=$ROOT/.ship/$key temp=fcc-cloud/ship-$key
 mkdir -p "$dir" || die "no folder $dir" 1
-word=${targets[0]}; [[ ! $word =~ $ID ]] || word=$(get "$word" name)
+[[ ! $word =~ $ID ]] || word=$(get "$word" name)
 label=$word
 
 # asked: the name from -b; earlier: the branches of older combinations of these jobs; against: the -c commands a red test is of
-vars=(branch def base sha prev round joined found against clean helper helper_at helpers pushed link title asked earlier)
+vars=(onto branch def base sha prev round joined found against clean helper helper_at helpers pushed link title asked earlier)
 branch="" def="" base="" sha="" prev="" joined="" found="" against="" clean="" helper="" helper_at="" helpers="" pushed="" link="" asked="" earlier=""
 commands=$(printf '%s\n' "${tests[@]@Q}" | sha256sum | cut -c1-64)
 save() { local v; for v in "${vars[@]}"; do printf '%s=%s\n' "$v" "${!v}"; done > "$dir/state.new" && mv -f "$dir/state.new" "$dir/state" || die "the state could not be kept in $dir" 1; }
 if [[ -f $dir/state ]]; then
-  given=$title
+  given=$title given_onto=$onto
   for v in "${vars[@]}"; do printf -v "$v" '%s' "$(sed -n "s/^$v=//p" "$dir/state")"; done
-  title=${given:-$title}
+  title=${given:-$title} onto=${given_onto:-$onto}   # kept: started again without it, the prepared commits stay
   [[ $round =~ ^[1-9]$ ]] || die "the state in $dir is broken: remove that folder" 1
 fi
 
@@ -90,6 +186,8 @@ for id in "${ids[@]}"; do
   fi
   now+="$id $state $tip"$'\n'
 done
+[[ -z $onto ]] || now+="onto $onto"$'\n'
+
 until=""
 if [[ -s $dir/tip && $now != "$(cat "$dir/jobs" 2>/dev/null)"$'\n' ]]; then
   echo "the jobs have changed since they were combined on $branch: they are combined anew"
@@ -115,9 +213,10 @@ if [[ ! -s $dir/tip ]] || { [[ -z $sha ]] && ! here_is > /dev/null; }; then
   fi
   def=$(git ls-remote --symref origin HEAD | sed -n 's#^ref: refs/heads/\(.*\)\tHEAD$#\1#p')
   [[ -n $def && $branch != "$def" ]] || die "no default branch, or it is the one named with -b"
+  [[ $branch != "$onto" ]] || die "$branch is the branch of --onto, which is never pushed to: name another with -b"
   rm -f "$dir/tip"; save
   printf '%s' "$now" > "$dir/jobs" || die "the state could not be kept in $dir" 1   # before the patches are read: later work is then seen as new
-  quiet bash "$here/fcc-gather" "${targets[@]}" -b "$branch" --record "$dir"; rc=$?
+  quiet bash "$here/fcc-gather" "${targets[@]}" -b "$branch" ${onto:+--onto "$onto"} --record "$dir"; rc=$?
   [[ -s $dir/tip ]] && here_is > /dev/null || die "the jobs could not be gathered" "$(( rc ? rc : 1 ))"
 fi
 [[ -z $want || $want == "$branch" || $want == "$asked" ]] || die "these jobs are on $branch already ($dir)"
@@ -160,6 +259,7 @@ review_task() {
   cat <<TASK
 Review the combined change of several workers. Your checkout is the commit $sha; the change is
   git diff $base $sha
+$([[ -z $onto ]] || echo "It starts from the prepared branch $onto, whose own commits are part of the change.")
 Look for what is wrong with it: points of the tasks that are missing or done differently, work of one job that another one has
 undone, wrong results, broken callers, errors, empty input, two at once, rights and secrets, a change of behaviour without a test,
 a test that was weakened. No matters of taste.
@@ -282,6 +382,7 @@ check() {  # tests, then the review. Sets found when something is wrong
 code() { printf '`%s`' "$(clean | tr '`' "'")"; }   # nobody is called and nothing closed by a text in code
 pr_text() {
   local id t
+  [[ -z $onto ]] || printf 'Starts from the branch %s, its commits are part of this.\n\n' "$(code <<< "$onto")"
   printf '## Jobs\n\n'; [[ ! -s $dir/lines ]] || sed 's/^/- /' "$dir/lines"
   for id in "${clash[@]}"; do printf -- '- `%s` (`%s`): its patch did not apply, a finisher session brought it in: %s\n' "$(get "$id" name)" "$id" "$(code < "$ROOT/$id/answer.md")"; done
   [[ ! -s $dir/shared ]] || { printf '\n## Changed by several jobs\n\n'; sed 's/^/- /' "$dir/shared"; }
@@ -350,7 +451,7 @@ merged() {
   [[ $pr_base == "$def" ]] || die "$link goes into ${pr_base:0:100} and not into $def, against which it was tested: change that on GitHub" 1
   [[ $pr_state == MERGED ]] || return 1
   [[ $pr_head == "$sha" ]] || die "$link was merged by someone else, at ${pr_head:0:12}" 1
-  echo "merged: $link at ${sha:0:12}"; exit 0
+  echo "merged: $link at ${sha:0:12}"; merged_now=1; exit 0
 }
 still_open() {
   look_pr || die "GitHub did not say how $link stands" 96
@@ -392,7 +493,7 @@ bring_in() {
 # A red test speaks for its commands only, and so does the session that was to repair it.
 if [[ -n $found && -n $against && $against != "$commands" ]]; then drop "$helper"; found="" against="" helper="" helper_at=""; save; fi
 [[ -n $joined || ${#clash[@]} == 0 ]] || finish join
-[[ $sha != "$base" ]] || die "the finisher brought nothing in, there is nothing to ship; left out: ${bad[*]}" 1
+[[ $sha != "$base" ]] && { (( ${#taken[@]} + ${#clash[@]} )) || [[ $sha != "$(cat "$dir/tip")" ]]; } || die "the finisher brought nothing in, there is nothing to ship; left out: ${bad[*]}" 1
 auto="swarm $word: $((${#taken[@]} + ${#clash[@]})) job(s)"
 moves=0
 while :; do
