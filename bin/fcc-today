@@ -1,0 +1,351 @@
+#!/usr/bin/env python3
+"""fcc-worker today [--days N] [--json] [--html FILE] — the day of the cloud workers in plain Hungarian, for the owner.
+
+It only reads the records that fcc-cloud keeps, one folder for each job: no network, no git and no program per job,
+for there are thousands of them. A job that `clean` or `tidy` has removed is not seen any more. A job belongs to the
+day on which its `state` was written: that is when somebody first noticed its end.
+"""
+import argparse
+import datetime
+import html
+import json
+import math
+import os
+import re
+import sys
+import time
+from collections import Counter
+from pathlib import Path
+
+MEMINFO = "/proc/meminfo"
+# Without a sign of life this long, a job that still counts as running has not started (FCC_CLOUD_STUCK of fcc-cloud).
+SILENT = 1200
+UNKNOWN = "ismeretlen"
+
+
+def root():
+    home = os.environ.get("FCC_HOME") or os.path.join(os.path.expanduser("~"), ".fcc")
+    return Path(os.environ.get("FCC_WORKER_DIR") or os.path.join(home, "workers")) / ".cloud"
+
+
+def read(path):
+    """The text of a record, or None when there is none. Anything but a plain file would block or mislead."""
+    if not os.path.exists(path):
+        return None
+    if not os.path.isfile(path):
+        raise OSError("not a file")
+    with open(path, encoding="utf-8", errors="replace") as handle:
+        return handle.read(1 << 20)
+
+
+def clean(text):
+    """A name or a reason as it may be shown: one short line without addresses, accounts or paths."""
+    text = "".join(c if c.isprintable() else " " for c in text)
+    return " ".join(w for w in text.split() if not re.search(r"[@/\\]|www\.", w))[:60].strip()
+
+
+def stamp(text):
+    """A time of a record in seconds, or None: a half-written number must not become a date."""
+    return int(text) if text and re.fullmatch(r"[0-9]{9,10}", text) else None
+
+
+def silent(folder):
+    """Whether somebody looked for a sign of life of this session and saw none: no beat and no commit of its own."""
+    beat = read(folder / "beat")
+    if beat is None or os.path.exists(folder / "usage"):
+        return False
+    seen = next((line[3:] for line in beat.splitlines() if line.startswith("is=")), "")
+    return not any(seen.split(" ")[1:])   # "SESSION BEAT COMMIT"
+
+
+def job(folder, now):
+    """What one folder says, or None when it cannot be read or is only half written."""
+    text = read(folder / "job")
+    if text is None:
+        return None
+    last, starts = {}, []
+    for line in text.split("\n"):
+        key, mark, value = line.partition("=")
+        if mark:
+            last[key] = value
+            if key == "started" and stamp(value):
+                starts.append(stamp(value))
+    if not starts or not stamp(last.get("started")):
+        return None
+    words = (read(folder / "state") or "").split()
+    state = words[0] if words else ""
+    if state not in ("", "done", "failed", "lost", "stopped"):
+        return None
+    end = os.stat(folder / "state").st_mtime if state else None
+    session = bool(last.get("session"))
+    queued = not state and os.path.exists(folder / "queued")
+    # A handover or a fix puts the job into the line again: `queued_at` says since when, the last `started` until when.
+    launch = last_start = starts[-1] if session else None
+    wait = None
+    if launch and not queued:
+        wait = max(0, launch - (stamp(last.get("queued_at")) or starts[0]))
+    run = None
+    if session and state in ("done", "failed"):
+        # With handovers the owner waited from the first launch on; a fix begins long after the first answer.
+        if "fixed" not in last and len(starts) > 1:
+            launch = starts[1]
+        run = max(0, end - launch)
+    kind = last.get("kind", "")
+    never = bool(not kind and session and last.get("lean") == "1" and state != "done" and not queued
+                 and (end or now) - last_start >= (SILENT if state in ("", "stopped") else 0) and silent(folder))
+    lost = state == "lost" or (state == "failed" and not session)   # refused: no session ever answered
+    why = ""
+    if lost:
+        why = clean(((read(folder / "why") or "").strip().split("\n") or [""])[0]) or UNKNOWN
+    tokens = sum(int(n) for n in re.findall(r"\boutput=([0-9]{1,12})\b", read(folder / "usage") or ""))
+    since = stamp(last.get("queued_at")) or starts[0]
+    return {"kind": kind, "state": state, "end": end, "lost": lost, "why": why, "queued": queued, "since": since,
+            "launch": last_start, "wait": wait, "run": run, "never": never, "tokens": tokens,
+            "name": re.sub(r"(-[0-9]+)+$", "", clean(last.get("name", ""))) or UNKNOWN,
+            "model": clean(last.get("model", "")) or UNKNOWN}
+
+
+def jobs(base, now):
+    found, skipped = [], 0
+    try:
+        entries = list(os.scandir(base))
+    except FileNotFoundError:
+        return found, skipped
+    for entry in entries:
+        if entry.name.startswith(".") or not entry.is_dir():
+            continue
+        try:
+            one = job(Path(entry.path), now)
+        except (OSError, ValueError):
+            one = None
+        if one is None:
+            skipped += 1
+        else:
+            found.append(one)
+    return found, skipped
+
+
+def day(seconds):
+    return datetime.date.fromtimestamp(seconds)
+
+
+def minutes(values, share):
+    """The time within which this share of them was done, in whole minutes (nearest rank)."""
+    if not values:
+        return None
+    return round(sorted(values)[max(0, math.ceil(share * len(values)) - 1)] / 60)
+
+
+def counts(found, first, last):
+    """The jobs without a kind that ended from the day `first` to the day `last`."""
+    ended = [j for j in found if not j["kind"] and j["end"] and first <= day(j["end"]) <= last]
+    lost = sum(j["lost"] for j in ended)
+    failed = sum(j["state"] == "failed" and not j["lost"] for j in ended)
+    done = sum(j["state"] == "done" for j in ended) + failed
+    percent = round(100 * lost / (done + lost), 1) if done + lost else 0
+    return ended, {"finished": done, "failed": failed, "lost": lost, "lost_percent": percent,
+                   "stopped": sum(j["state"] == "stopped" for j in ended)}
+
+
+def memory():
+    try:
+        found = re.search(r"^MemAvailable:\s+([0-9]+) kB", read(MEMINFO) or "", re.M)
+    except OSError:
+        return None
+    return round(int(found.group(1)) / 1024 / 1024, 1) if found else None
+
+
+def plan(base, now):
+    """The use of the plan as the status line last kept it (claude-fcc-hud), for the account used last."""
+    try:
+        files = [p for p in (base / ".plan").iterdir() if not p.name.startswith(".")]
+        five, five_reset, week, week_reset = map(float, read(max(files, key=os.path.getmtime)).split())
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+    if not week_reset > now:
+        return None
+    left = (week_reset - now) / 86400
+    return {"week_percent": round(week), "days_left": round(left, 1), "five_hour_percent": round(five) if five_reset > now else 0,
+            "tight": (100 - week) / max(left, .25) < 6}
+
+
+def collect(base, days=1, now=None):
+    now = time.time() if now is None else now
+    found, skipped = jobs(base, now)
+    today = day(now)
+    first = today - datetime.timedelta(days=days - 1)
+    ended, totals = counts(found, first, today)
+    previous = counts(found, first - datetime.timedelta(days=days), first - datetime.timedelta(days=1))[1]
+    mine = [j for j in found if not j["kind"]]
+    launched = [j for j in mine if j["launch"] and first <= day(j["launch"]) <= today]
+    waits = [j["wait"] for j in launched if j["wait"] is not None]
+    runs = [j["run"] for j in ended if j["run"] is not None]
+    queued = [now - j["since"] for j in mine if j["queued"]]
+    # Those that ended in these days, and those that were launched in them and still seem to run.
+    never_running = sum(j["never"] and not j["state"] for j in launched)
+    never = sum(j["never"] for j in ended) + never_running
+    tests = [j for j in found if j["kind"] and j["kind"] != "host" and j["end"] and first <= day(j["end"]) <= today]
+    hours = [{"hour": h, "finished": 0, "lost": 0} for h in range(24)]
+    for j in ended:
+        if j["lost"] or j["state"] in ("done", "failed"):
+            hours[datetime.datetime.fromtimestamp(j["end"]).hour]["lost" if j["lost"] else "finished"] += 1
+    data = {
+        "date": today.isoformat(), "days": days, **totals, "previous": previous,
+        "lost_reasons": dict(Counter(j["why"] for j in ended if j["lost"]).most_common()),
+        "never_started": never, "never_started_running": never_running,
+        "wait_minutes": {"p50": minutes(waits, .5), "p90": minutes(waits, .9)},
+        "run_minutes": {"p50": minutes(runs, .5), "p90": minutes(runs, .9)},
+        "running": sum(not j["state"] and not j["queued"] for j in mine), "queued": len(queued),
+        "oldest_queued_minutes": round(max(queued) / 60) if queued else None,
+        "names": dict(Counter(j["name"] for j in ended).most_common(5)),
+        "models": dict(Counter(j["model"] for j in ended).most_common()),
+        "output_tokens": sum(j["tokens"] for j in ended),
+        "tests": {"finished": sum(j["state"] in ("done", "failed") for j in tests), "lost": sum(j["state"] == "lost" for j in tests)},
+        "hosts": sum(j["kind"] == "host" and first <= day(j["launch"] or j["since"]) <= today for j in found),
+        "hours": hours, "memory_gb": memory(), "plan": plan(base, now), "skipped": skipped,
+    }
+    data["advice"] = advice(data)
+    return data
+
+
+def advice(data):
+    out = []
+    if data["lost_percent"] > 5:
+        out.append("Sok munkás el sem indul: indíts egyszerre kevesebbet (fcc-worker cloud-max N)."
+                   if 2 * data["never_started"] >= data["lost"] else
+                   "Sok az elveszett munkás: nézd meg az okukat, mielőtt újraindítod őket.")
+    if (data["wait_minutes"]["p90"] or 0) > 15:
+        out.append("Sokat várnak az indulásra: ne adj ki egyszerre ennyi feladatot.")
+    if data["memory_gb"] is not None and data["memory_gb"] < 3:
+        out.append("Kevés a gép szabad memóriája: zárj be néhány ablakot vagy programot.")
+    return out[:2]
+
+
+def number(value):
+    return str(value).replace(".", ",")
+
+
+def listed(counter, top=3):
+    return ", ".join(f"{name} {n}" for name, n in list(counter.items())[:top])
+
+
+def when(data):
+    return ("Ma", "Tegnap (egész nap)") if data["days"] == 1 else (f"Az elmúlt {data['days']} napban", f"Az előző {data['days']} napban")
+
+
+def headline(data):
+    this = when(data)[0]
+    if not data["finished"] and not data["lost"]:
+        return f"{this} még egy munkás sem végzett."
+    return f"{this} {data['finished']} munkás végzett, {data['lost']} elveszett ({number(data['lost_percent'])}%)."
+
+
+def lines(data):
+    before, prev = when(data)[1], data["previous"]
+    out = [headline(data)]
+    if data["failed"]:
+        out.append(f"A végzettek közül {data['failed']} hibát jelentett.")
+    out.append(f"{before}: {prev['finished']} végzett, {prev['lost']} elveszett ({number(prev['lost_percent'])}%).")
+    if data["lost"]:
+        out.append(f"Az elveszés oka: {listed(data['lost_reasons'])}.")
+    if data["never_started"]:
+        still = f", ebből {data['never_started_running']} még futónak látszik" if data["never_started_running"] else ""
+        out.append(f"El sem indult (nem adott életjelet): {data['never_started']}{still}.")
+    wait, run = data["wait_minutes"], data["run_minutes"]
+    if wait["p50"] is not None:
+        out.append(f"Várakozás az indulásig: a fele legfeljebb {wait['p50']}, tízből kilenc legfeljebb {wait['p90']} perc.")
+    if run["p50"] is not None:
+        out.append(f"Futásidő: a fele legfeljebb {run['p50']}, tízből kilenc legfeljebb {run['p90']} perc.")
+    if data["running"] or data["queued"]:
+        oldest = f" (a legrégebbi {data['oldest_queued_minutes']} perce)" if data["queued"] else ""
+        out.append(f"Most fut {data['running']}, sorban áll {data['queued']}{oldest}.")
+    if data["names"]:
+        out.append(f"Leggyakoribb: {listed(data['names'])}. Modellek: {listed(data['models'])}.")
+    if data["tests"]["finished"] or data["tests"]["lost"]:
+        out.append(f"Tesztek külön: {data['tests']['finished']} lefutott, {data['tests']['lost']} elveszett.")
+    bears = []
+    if data["memory_gb"] is not None:
+        bears.append(f"Szabad memória: {number(data['memory_gb'])} GB.")
+    if data["plan"]:
+        p = data["plan"]
+        bears.append(f"A heti keret {p['week_percent']}%-a fogyott el, {number(p['days_left'])} nap van hátra"
+                     f"{' (szűkös)' if p['tight'] else ''}.")
+    if bears:
+        out.append(" ".join(bears))
+    if data["skipped"]:
+        out.append(f"Kihagyva {data['skipped']} olvashatatlan mappa.")
+    return out + data["advice"]
+
+
+PAGE = """<!doctype html>
+<html lang="hu"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>A munkások napja</title><style>
+:root{color-scheme:light dark;--bg:#fff;--card:#f2f4f7;--ink:#14171c;--dim:#4a5260;--ok:#1d5fd1;--bad:#b34700}
+@media (prefers-color-scheme:dark){:root{--bg:#101216;--card:#1b1f27;--ink:#f1f3f6;--dim:#b7bfcc;--ok:#6ea8ff;--bad:#ffa04d}}
+*{box-sizing:border-box}
+body{margin:0 auto;max-width:960px;padding:16px;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif;overflow-wrap:anywhere}
+h1{font-size:1.4rem;line-height:1.3}h2{font-size:1.1rem;margin-top:28px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px}
+.card{background:var(--card);border-radius:10px;padding:12px}
+.card b{display:block;font-size:2.2rem;line-height:1.1}.card span,.dim{color:var(--dim)}
+.chart{display:flex;align-items:flex-end;gap:2px;height:180px;border-bottom:1px solid var(--dim)}
+.col{flex:1;min-width:0;display:flex;flex-direction:column;justify-content:flex-end;height:100%}
+.ok{background:var(--ok)}.bad{background:var(--bad)}
+.axis{display:flex;justify-content:space-between;color:var(--dim);font-size:.8rem}
+.key i{display:inline-block;width:12px;height:12px;margin:0 4px 0 12px}.key i:first-child{margin-left:0}
+</style></head><body>
+"""
+
+
+def page(data):
+    e = html.escape
+    big = [(data["finished"], "végzett"), (data["lost"], f"elveszett ({number(data['lost_percent'])}%)"),
+           (data["never_started"], "el sem indult"),
+           ("–" if data["wait_minutes"]["p90"] is None else data["wait_minutes"]["p90"], "perc várakozás (tízből kilencnél legfeljebb ennyi)"),
+           ("–" if data["run_minutes"]["p50"] is None else data["run_minutes"]["p50"], "perc futás (a fele ennyi alatt végzett)")]
+    top = max([h["finished"] + h["lost"] for h in data["hours"]] + [1])
+    cols = []
+    for h in data["hours"]:
+        tip = f"{h['hour']} óra: {h['finished']} végzett, {h['lost']} elveszett"
+        bars = "".join(f'<div class="{cls}" style="height:{100 * h[key] / top:.1f}%"></div>'
+                       for cls, key in (("bad", "lost"), ("ok", "finished")) if h[key])
+        cols.append(f'<div class="col" title="{tip}">{bars}</div>')
+    text = [line for line in lines(data)[1:] if line not in data["advice"]]
+    return (PAGE + f"<h1>{e(headline(data))}</h1>\n<p class=\"dim\">{data['date']}</p>\n"
+            + "".join(f"<p><strong>{e(a)}</strong></p>\n" for a in data["advice"])
+            + '<div class="cards">' + "".join(f'<div class="card"><b>{v}</b><span>{e(t)}</span></div>' for v, t in big) + "</div>\n"
+            + f"<h2>Óránként</h2>\n<p class=\"key\"><i class=\"ok\"></i>végzett<i class=\"bad\"></i>elveszett "
+            + f"<span class=\"dim\">(a legmagasabb oszlop: {max(h['finished'] + h['lost'] for h in data['hours'])})</span></p>\n"
+            + f'<div class="chart" role="img" aria-label="Végzett és elveszett munkások óránként">{"".join(cols)}</div>\n'
+            + '<div class="axis"><span>0 óra</span><span>6</span><span>12</span><span>18</span><span>24</span></div>\n'
+            + "<h2>Részletek</h2>\n" + "".join(f"<p>{e(line)}</p>\n" for line in text)
+            + '<p class="dim">A már kitakarított munkások nem látszanak.</p>\n</body></html>\n')
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="fcc-worker today", description="The day of the cloud workers, in Hungarian.")
+    parser.add_argument("--days", type=int, default=1, metavar="N", help="the last N days, today included (1 to 365)")
+    parser.add_argument("--json", action="store_true", help="the raw numbers")
+    parser.add_argument("--html", metavar="FILE", help="write one page with the numbers and a chart")
+    args = parser.parse_args(argv)
+    if not 1 <= args.days <= 365:
+        parser.error("--days must be from 1 to 365")
+    sys.stdout.reconfigure(encoding="utf-8")
+    try:
+        data = collect(root(), args.days)
+        if args.html:
+            Path(args.html).write_text(page(data), encoding="utf-8")
+    except OSError as error:
+        print(f"fcc-worker today: {error}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(data, ensure_ascii=False, indent=1))
+    else:
+        print("\n".join(lines(data)))
+        if args.html:
+            print(f"Az oldal elkészült: {args.html}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
