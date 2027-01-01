@@ -141,11 +141,13 @@ Do not use the paid options below unless the user requests mixed mode.
    - `-t`: 600 for small tasks, 900–1200 for larger ones.
    - The task text names: goal, exact files it owns, files it must not touch, the
      check that proves it done, and "do not commit, do not push".
-4. **Wait** — with `swarm -w` this is already done. Otherwise, without polling in a tight
-   loop, one background wait:
+4. **Wait** — with `swarm -w` this is already done. Otherwise one background wait; never a loop around `fcc-worker status`
+   (one `status` costs seconds of CPU, and many windows would run it):
    ```bash
-   until ! fcc-worker status | grep -q running; do sleep 10; done; fcc-worker status
+   fcc-worker wait ID|NAME... [-t SECONDS] [--any]
    ```
+   It ends when all (`--any`: one) of them are over and prints `ID STATE` per job. Exit 0 = done, 1 = one ended otherwise,
+   124 = time-out, 2 = unknown job. Works for local, cloud and server jobs.
    Workers show live in the Claude status line — per worker: model, tool-call count,
    elapsed time and the current step (`⎿ olvas foo.ts`, `⎿ futtat npm test`), with a
    silence warning — and in tmux (`FCC ◯ N fut`).
@@ -164,6 +166,7 @@ running worker.
 |---|---|
 | See every worker live (all sessions) | `fcc-worker top` — tmux: `prefix + F` popup |
 | One-shot overview | `fcc-worker status` |
+| Wait for jobs (never loop around `status`) | `fcc-worker wait ID\|NAME... [-t SEC] [--any]` |
 | Launch a mixed swarm from a task file | `fcc-worker swarm -f FILE [-t SECONDS]` |
 | Launch and wait for all (results printed, exit 0 only if all done) | `fcc-worker swarm -f FILE -w` (`--wait`) |
 | Worker goes the wrong way / no longer needed | `fcc-worker stop <id\|all>` (no Claude takeover) |
