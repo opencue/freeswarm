@@ -29,7 +29,9 @@ export PATH="$tmp:$(getconf PATH)" HOME=$tmp FCC_WORKER_DIR="$tmp/jobs" FCC_BIN_
 export GIT_CONFIG_GLOBAL="$tmp/gitconfig" FCC_CLAUDE_BIN="$tmp/claude" FCC_CLOUD_ANY_REMOTE=1 FCC_CLOUD_TEST_POLL=.2 FCC_CLOUD_TEST_GONE=1
 # Three machines, of which one clone may have two: the last place is kept for another repository.
 export FCC_CLOUD_MACHINES=3 FCC_CLOUD_PER_MACHINE=2 FCC_CLOUD_MACHINE_IDLE=600 FCC_CLOUD_MACHINE_LIFE=3000 FCC_CLOUD_TEST_WARM=10 FCC_CLOUD_TEST_WAIT=25
-unset TMUX TMUX_PANE FCC_CLOUD_TESTS FCC_CLOUD_TESTS_DAY FCC_CLOUD_MACHINES_ALL FCC_CLOUD_TEST_MODEL CODEX_THREAD_ID CLAUDE_CONFIG_DIR
+# Sessions that stay silent are made here on purpose: what is learned from them has a test of its own below.
+export FCC_CLOUD_SESSIONS=28
+unset TMUX TMUX_PANE FCC_CLOUD_PLACE_WAIT FCC_CLOUD_TESTS FCC_CLOUD_TESTS_DAY FCC_CLOUD_MACHINES_ALL FCC_CLOUD_TEST_MODEL CODEX_THREAD_ID CLAUDE_CONFIG_DIR
 printf '[user]\n name = t\n email = t@t\n[init]\n defaultBranch = main\n' > "$tmp/gitconfig"
 fail() { echo "FAIL: $*"; exit 1; }
 branches() { git ls-remote origin 'refs/heads/fcc-cloud/*'; }
@@ -253,7 +255,13 @@ id=$(basename "$(ls -d "$cloud"/*-test-*)")
 FCC_SESSION_ID='' CLAUDE_CODE_SESSION_ID='' FCC_SOURCE=night "$worker" test "touch $tmp/second; until [ -e $tmp/release ]; do sleep .2; done" > /dev/null 2> "$tmp/second.err" & second=$!
 soon '[[ -e $tmp/second ]]' && [[ $(hosts | wc -l) == 1 ]] || fail "not beside the first"
 [[ $(grep -lx source=night "$cloud"/*-test-*/job | wc -l) == 1 ]] && ! grep -q '^source=' "$cloud/$id/job" || fail "who started a test of nobody"
-FCC_CLOUD_MACHINES=1 run true; [[ $rc == 75 ]] && grep -q 'no place now' "$tmp/err" || fail "machine limit"
+FCC_CLOUD_MACHINES=1 run true; [[ $rc == 75 ]] && grep -q 'no place now: 1 of 1 machines open, 2 tests on them' "$tmp/err" || fail "machine limit: $(cat "$tmp/err")"
+# Both machines may be open, but the jobs and the machines together are as many as may work.
+FCC_CLOUD_SESSIONS=1 run true; [[ $rc == 75 ]] && grep -q 'no place now: 1 machines and 0 jobs are open, at most 1 may' "$tmp/err" || fail "the ceiling: $rc $(cat "$tmp/err")"
+# While a job waits, the machines take at most half of the places: with one of two open there is none for another.
+mkdir "$cloud/0101-000000-waits-0000"; printf 'access=write\nlean=1\nqueued_at=%s\n' "$(date +%s)" > "$cloud/0101-000000-waits-0000/job"; : > "$cloud/0101-000000-waits-0000/queued"
+FCC_CLOUD_SESSIONS=2 run true; [[ $rc == 75 && $(hosts | wc -l) == 1 ]] && grep -q '1 machines and 0 jobs are open, .*, 1 jobs wait' "$tmp/err" || fail "the machines took the places of a job that waits: $rc $(cat "$tmp/err")"
+rm -r "$cloud/0101-000000-waits-0000"
 hud() { echo "{\"session_id\":\"$1\"}" | FCC_LANG=en NO_COLOR=1 COLUMNS=160 "$bin/claude-fcc-hud" > "$tmp/hud"; }
 hud test; grep -q 'waiting for a test machine · true' "$tmp/hud" || fail "a test that waits is not on the HUD: $(cat "$tmp/hud")"
 hud other; ! grep -q 'waiting for a test machine' "$tmp/hud" || fail "it is on the HUD of another window"
@@ -292,6 +300,36 @@ soon 'grep -q "has begun there" "$tmp/err2"' || fail "it did not start: $(cat "$
 [[ $(grep -h '^host=' "$cloud"/*-test-*/job | sort -u) == "host=$host" ]] || fail "the idle machine was preferred: $(grep -h '^host=' "$cloud"/*-test-*/job)"
 touch "$tmp/free"; wait "$pid" && wait "$second" || fail "the packed tests: $(cat "$tmp"/err[12])"
 echo "ok: the last place for another repository, and packing"
+
+# The number of machines is kept, and read at each try: a test that waits for a place follows it, and the lock is free meanwhile.
+close_hosts; rm -f "$tmp/free"
+"$worker" test "until [ -e $tmp/free ]; do sleep .2; done" > /dev/null 2> "$tmp/err1" & pid=$!
+soon 'grep -q "has begun there" "$tmp/err1"' || fail "it did not start: $(cat "$tmp/err1")"
+host=$(basename "$(ls -d "$cloud"/*-host-*)"); sed -i 's/^per=.*/per=1/' "$cloud/$host/job"
+( unset FCC_CLOUD_MACHINES
+  run --machines; [[ $rc == 0 && $(head -n1 "$tmp/out") == '1 of 16 test machines open' ]] || fail "the default: $rc $(cat "$tmp/out" "$tmp/err")"
+  for n in 0 26 x; do run --machines "$n"; [[ $rc == 96 && ! -e $cloud/.machines ]] || fail "machines $n: $rc"; done
+  run --machines 1; [[ $(head -n1 "$tmp/out") == '1 of 1 test machines open' ]] || fail "one: $(cat "$tmp/out")"
+  FCC_CLOUD_MACHINES=3 run --machines; grep -q '^1 of 3 .*goes before the kept' "$tmp/out" || fail "the variable: $(cat "$tmp/out")"
+  run true; [[ $rc == 75 ]] && grep -q '1 of 1 machines open' "$tmp/err" || fail "the kept number: $rc $(cat "$tmp/err")"
+  since=$(date +%s); FCC_CLOUD_PLACE_WAIT=2 run true
+  [[ $rc == 75 && $(grep -c 'no place now' "$tmp/err") == 1 ]] && (( $(date +%s) - since >= 2 )) || fail "it did not wait, or said it twice: $rc $(cat "$tmp/err")"
+  rc=0; FCC_CLOUD_PLACE_WAIT=60 "$worker" test 'echo got it' > "$tmp/out2" 2> "$tmp/err2" & later=$!
+  soon 'grep -qs "^cmd=echo got it$" "$cloud"/.waits/*' || fail "it does not wait"
+  sleep 1; flock -w 2 "$cloud/.lock" true || fail "it keeps the lock while it waits"
+  run --machines 3; wait "$later" || fail "it found no place: $(cat "$tmp/err2")"
+  [[ $(cat "$tmp/out2") == 'got it' ]] || fail "its output: $(cat "$tmp/out2")"
+  rm "$cloud/.machines" ) || exit 1
+touch "$tmp/free"; wait "$pid" || fail "the first one: $(cat "$tmp/err1")"
+echo "ok: the number of machines is kept, and a test can wait for a place"
+
+# Machines that never begin are sessions too: the two tries of one test lower what is learned, and the third is not made.
+close_hosts; touch "$tmp/silent"; starts=$(wc -l < "$tmp/briefs")
+FCC_CLOUD_SESSIONS='' FCC_CLOUD_TEST_WAIT=2 run true
+[[ $rc == 75 && $(( $(wc -l < "$tmp/briefs") - starts )) == 2 ]] && grep -q 'two sessions did not begin, nothing new before' "$tmp/err" || fail "silent machines: $rc $(cat "$tmp/err")"
+grep -qx sessions=10 "$cloud/.sessions" || fail "nothing was learned: $(cat "$cloud/.sessions")"
+rm "$tmp/silent" "$cloud/.sessions"
+echo "ok: machines that do not begin are learned from"
 
 # A test that could not be kept apart did not run. A machine that never can takes one test, and nobody waits for a second.
 close_hosts; run true; host=$(basename "$(ls -d "$cloud"/*-host-*)")

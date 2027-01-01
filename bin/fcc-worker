@@ -43,8 +43,10 @@
 #   fcc-worker test [-d DIR] [-s COMMIT] [-t SECONDS] "COMMAND"
 #                                # run one command (a test, a build) in a Claude cloud session and wait: prints its output and ends
 #                                #   with its exit code, both brought back by a script, not by the model. Only a commit that is on
-#                                #   GitHub; FCC_CLOUD_TESTS (25) at a time. 75 = no place now, 96 = no result
+#                                #   GitHub; FCC_CLOUD_TESTS (50) at a time. 75 = no place now (FCC_CLOUD_PLACE_WAIT=N waits up to
+#                                #   N seconds for one first), 96 = no result
 #                                #   A test that is red again at a later commit gets one cloud worker that repairs it (bin/fcc-red)
+#   fcc-worker test --machines [N]  # how many test machines may be open at a time (default 16); with N (1 to 25) this many from now on
 #   fcc-worker red [-d DIR] EXIT COMMIT LOG "COMMAND" | on | off
 #                                # the same for a test that ran elsewhere; on/off for this computer, FCC_RED=0 for one run
 #   fcc-worker shots URL DIR      # full-page DIR/mobile.png (375px) and DIR/desktop.png (1280px) of a file:// or
@@ -3774,6 +3776,7 @@ cmd_help() {  # short cheatsheet; the long version is the comment at the top of 
   printf '  %s\n' "$(t "KIND cloud[:MODELL] = saját gép a Claude felhőjében, a tesztjei is ott futnak (feltöltött kódból)" "KIND cloud[:MODEL] = a machine of its own in the Claude cloud, its tests run there too (code that is on GitHub)")"
   printf '\n%s\n' "$(t "Vezérlés (fcc-worker …):" "Control (fcc-worker …):")"
   help_row 'top' "$(t "minden worker élőben (tmux: prefix + F)" "live view of every worker (tmux: prefix + F)")"
+  help_row 'test --machines [N]' "$(t "hány tesztgép lehet nyitva egyszerre (1-25)" "how many test machines may be open at a time (1 to 25)")"
   help_row 'cloud-max [N|auto]' "$(t "hány munka fut egyszerre a felhőben (auto: a heti keret szerint)" "how many jobs run in the cloud at a time (auto: by the week's quota)")"
   help_row 'board [--watch|--json]' "$(t "projektek, keretek, modellranglista" "projects, quotas, model rankings")"
   help_row 'flow start|resume ID FILE' "$(t "függőségek, prioritás, független ellenőrzés" "dependencies, priorities, independent review")"
@@ -4631,7 +4634,7 @@ case "${1:-}" in
   pictures) shift; exec "$HELPERS/fcc-gallery" "$@" ;;
   page) shift; exec "$HELPERS/fcc-swarm-page" "$@" ;;
   asks) shift; exec "$HELPERS/fcc-asks" "$@" ;;
-  status) wake_asks; cmd_status ;;
+  status) wake_asks; cmd_status; bash "$HELPERS/fcc-cloud" _places 2>/dev/null || true ;;
   result) shift; cmd_result "$@" ;;
   log) shift; cmd_log "$@" ;;
   _server_refresh) server_refresh ;;

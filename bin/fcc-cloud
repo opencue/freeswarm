@@ -2,6 +2,7 @@
 # fcc-cloud — launcher of the `cloud` rows of fcc-worker: each row is a job with its own session, tests share sessions.
 # It speaks the language of a project's scripts/server-worker.sh, so fcc-worker treats both alike:
 #   fcc-cloud swarm -f FILE   one row `NAME | ACCESS,model=M,time=S | @task.md`, started from the repository in the current folder
+#                      `,priority=high|low` behind it, or a line `PRIORITY: high` in the task: its place in the line;
 #                      `,after=ID+ID` behind the time: it waits in the line until those write jobs are done, and starts from their changes
 #   fcc-cloud doctor | check | status | result ID | fetch ID | stop ID | clean ID | waiting ID
 #   fcc-cloud msg ID [--from LABEL]   send the text on stdin to a running job: 0 arrived, 75 not started yet, 1 not delivered, 2 no such running job
@@ -11,6 +12,7 @@
 #   fcc-cloud test [-s COMMIT] [-t SECONDS] "COMMAND"   run one command there and wait: its output, its exit code
 #   fcc-cloud test --detach [-s COMMIT] [-t SECONDS] "COMMAND"   return once it has begun there: `detached ID SHA URL`, not its result
 #   fcc-cloud test --day [N]   how many tests have started today and how many may; with N this many from now on
+#   fcc-cloud test --machines [N]   how many test machines may be open at a time (default 16); with N (1 to 25) this many from now on
 #   fcc-cloud max [N|auto]   how many cloud jobs run at a time, in all windows together; with N this many from now on, with
 #                      `auto` as many as the plan bears: the less of its week is left per day, the fewer
 #
@@ -23,9 +25,15 @@
 #   FCC_CLOUD_LEAN=0 start on the project's branch as before;  FCC_CLOUD_STEPS  tool calls of a lean session before it is
 #                    told to hand over (default 40, 0 = never);  FCC_CLOUD_ROUNDS  sessions of one job at most (default 3)
 #   FCC_CLOUD_MAX    decides only whether a new job starts at once; the line goes by what `max` has kept (default 15).
-#                    Jobs without a place wait as `queued`: those that only read (reviews) first, else in the order they came
-#   FCC_CLOUD_TESTS  tests that run at a time (default 25), beside those jobs; FCC_CLOUD_TESTS_DAY  that start in a day (default 1000,
+#                    Jobs without a place wait as `queued`: first what has waited two hours, then those that only read (reviews) and
+#                    the urgent ones, then the others, the window with the fewest running jobs first, at last those with low priority
+#   FCC_CLOUD_SESSIONS  sessions that work at a time, jobs and test machines together. Without it the number is learned (it begins with
+#                    28): Claude lets only so many begin and does not say how many. `max` above it changes nothing. A few of
+#                    these places are kept for test machines
+#   FCC_CLOUD_TESTS  tests that run at a time (default 50), beside those jobs; FCC_CLOUD_TESTS_DAY  that start in a day (default 1000,
 #                    or what `test --day N` has kept); FCC_CLOUD_TEST_MODEL their model (default haiku)
+#   FCC_CLOUD_MACHINES  test machines open at a time, for one command; for good: `test --machines N`
+#   FCC_CLOUD_PLACE_WAIT  seconds that a test without a place waits for one before it ends with 75 (default 0)
 #   FCC_CLOUD_MACHINES_ALL=1  test machines: one clone may also open the last free one, which is otherwise left to others
 #   FCC_CLOUD_STUCK  seconds without a sign of life after which a running job is marked as stuck (default 1200, 0 = never);
 #                    FCC_CLOUD_RESTART=0  a stuck job that only reads is not started again (else once, five minutes after the mark)
@@ -548,28 +556,149 @@ open_jobs() {  # those GitHub is asked about
   local d
   for d in "$ROOT"/*/; do d=${d%/}; [[ ! -f $d/job || -s $d/state || -e $d/queued ]] || echo "${d##*/}"; done
 }
-running_jobs() {  # [test]
-  local d n=0
-  for d in "$ROOT"/*/; do
-    d=${d%/}
-    [[ -f $d/job && ! -s $d/state && ! -e $d/queued && $(get "${d##*/}" kind) == "${1:-}" ]] || continue
-    [[ ${1:-} != test ]] || active "${d##*/}" || continue   # nobody waits for it any more
-    n=$((n + 1))
-  done
-  echo "$n"
-}
-next_job() {  # the one that has waited longest, those that only read (reviews) first: they are short, and finished work waits for them.
-  # What has waited two hours goes with them, so that it is not passed for ever. A test does not wait here, and one that waits for others (AFTER:) is passed over.
-  local d id since other=""
+# One look at the line and at all that is open, in this process and with each file read once: every start of every window asks for it.
+# Sets NOW; JOBS that take a place, BEGUN of them for certain; MACHINES for tests, UP of them with a test that has begun; WAITING,
+# the jobs in the line, and NEXT, the one whose turn it is; NEWEST, when the last one that has begun was started; NOBEAT, TIME:ID of
+# those that were started and never began: they take no place. Then what the ceiling is (known_ceiling).
+BEGIN=240   # seconds after which a session that has not beaten is taken for one that Claude did not let begin
+survey() {
+  local d id line kind access priority since started queued_at after took lean session window host idle life last beat looked is i n rank key
+  local best=9 least=0
+  local -A runs=() load=()
+  local -a line_ids=() line_rank=() line_since=() line_window=() hosts=()
+  NOW=$(date +%s) JOBS=0 BEGUN=0 MACHINES=0 UP=0 WAITING=0 NEXT="" NEWEST=0 NOBEAT=()
   for d in "$ROOT"/*/; do
     d=${d%/} id=${d##*/}
-    [[ ! -e $d/queued || -s $d/state || ! -f $d/job || -n $(get "$id" kind) ]] || waiting "$id" || {
-      since=$(get "$id" queued_at); since=${since:-$(get "$id" started)}
-      [[ $(get "$id" access) != read ]] && (( $(date +%s) - ${since:-0} < 7200 )) || { echo "$id"; return 0; }
-      other=${other:-$id}
-    }
+    [[ ! -s $d/state || $id == *-host-* ]] && [[ -r $d/job ]] || continue
+    kind="" access="" priority="" started="" queued_at="" after="" took="" lean="" session="" window="" host="" idle="" life=""
+    while IFS= read -r line || [[ -n $line ]]; do
+      case $line in
+        kind=*) kind=${line#*=} ;; access=*) access=${line#*=} ;; priority=*) priority=${line#*=} ;; started=*) started=${line#*=} ;;
+        queued_at=*) queued_at=${line#*=} ;; after=*) after=${line#*=} ;; took=*) took=${line#*=} ;; lean=*) lean=${line#*=} ;;
+        session=*) session=${line#*=} ;; window=*) window=${line#*=} ;; host=*) host=${line#*=} ;; idle=*) idle=${line#*=} ;; life=*) life=${line#*=} ;;
+      esac
+    done 2> /dev/null < "$d/job"
+    [[ $started =~ ^[1-9][0-9]{0,11}$ ]] || started=0
+    case $kind in
+      host) hosts+=("$id $started ${idle:-0} ${life:-0} ${session:--}"); continue ;;
+      test) [[ -z $host ]] || load[$host]=1; continue ;;
+      ?*) continue ;;
+    esac
+    [[ ! -s $d/state ]] || continue
+    # The window by the record that `own` changes; before there is one, by what the start noted.
+    while IFS= read -r line || [[ -n $line ]]; do [[ $line != session=* ]] || window=${line#*=}; done 2> /dev/null < "${ROOT%/*}/.server/$id"
+    if [[ -e $d/queued ]]; then
+      [[ -z $after || -n $took ]] || continue   # one that waits for others (AFTER:) is passed over
+      since=$queued_at; [[ $since =~ ^[1-9][0-9]{0,11}$ ]] || since=$started
+      if (( NOW - since >= 7200 )); then rank=0
+      elif [[ $priority == low ]]; then rank=3
+      elif [[ $priority == high || $access == read ]]; then rank=1
+      else rank=2; fi
+      WAITING=$((WAITING + 1)) line_ids+=("$id") line_rank+=("$rank") line_since+=("$since") line_window+=("x$window")
+      continue
+    fi
+    # Only a lean job beats, and its start has removed the beat of the session before. Nobody is judged by an old look.
+    if [[ $lean == 1 ]]; then
+      looked=0 is=""
+      while IFS= read -r line; do case $line in looked=*) looked=${line#*=} ;; is=*) is=${line#*=} ;; esac; done 2> /dev/null < "$d/beat"
+      beat=""; [[ -z $session || $is != "$session "* ]] || { beat=${is#"$session "}; beat=${beat%% *}; }
+      if [[ -z $beat && -n $session && $is == "$session "* && $looked =~ ^[1-9][0-9]{0,11}$ ]] && (( looked - started >= BEGIN )); then
+        NOBEAT+=("$started:$id"); continue
+      fi
+    else beat=unknown; fi
+    JOBS=$((JOBS + 1)) n=${runs["x$window"]:-0}; runs["x$window"]=$((n + 1))
+    [[ -n $beat ]] || continue
+    BEGUN=$((BEGUN + 1)); [[ $beat == unknown ]] || (( started <= NEWEST )) || NEWEST=$started
   done
-  [[ -n $other ]] && echo "$other"
+  # A machine that has ended by itself may stand here as open until the next test comes, and a closed one finishes its last tests.
+  for line in "${hosts[@]}"; do
+    read -r id started idle life session <<< "$line"; d=$ROOT/$id
+    [[ ! -s $d/state || -n ${load[$id]:-} ]] && [[ $idle$life =~ ^[0-9]+$ ]] && (( NOW - started < life )) || continue
+    [[ $session != - ]] || (( NOW - started <= 90 + ${FCC_CLOUD_START:-90} )) || continue
+    if [[ -z ${load[$id]:-} ]]; then last=$(stat -c %Y "$d/last" 2> /dev/null) || last=$started; (( NOW - last < idle )) || continue; fi
+    MACHINES=$((MACHINES + 1))
+    [[ -e $d/up ]] || continue
+    UP=$((UP + 1)); (( started <= NEWEST )) || NEWEST=$started
+  done
+  # First what has waited two hours, the oldest before the others, so that nobody is passed for ever. Then what finished work waits for:
+  # those that only read (reviews) and the urgent ones. Then the others, the window with the fewest running jobs first, so that forty
+  # rows of one window do not block the one row of another. At last those that may wait. Else by age, which is the order of the names.
+  for i in "${!line_ids[@]}"; do
+    rank=${line_rank[i]}
+    case $rank in 0) key=${line_since[i]} ;; 1) key=0 ;; *) key=${runs["${line_window[i]}"]:-0} ;; esac
+    if (( rank < best || (rank == best && key < least) )); then best=$rank least=$key NEXT=${line_ids[i]}; fi
+  done
+  known_ceiling
+}
+next_job() { survey; [[ -n $NEXT ]] && echo "$NEXT"; }
+
+# How many sessions Claude lets work at once, jobs and test machines together. Nothing official says the number: above it a session is
+# made and has an address, but it never begins (seen on 2027-01-01 at about 30). So it is learned, in $ROOT/.sessions: the number, when
+# it changed and why. Two sessions that did not begin within ten minutes lower it to what really worked then, and nothing new starts
+# for five minutes; one alone may be chance. A start that succeeds with all places taken raises it by one. After it was lowered it
+# stays for a quarter of an hour, for each try above the true number costs two sessions. FCC_CLOUD_SESSIONS=N fixes it.
+known_ceiling() {  # → CEILING, FIXED, PAUSE (nothing new before), KEPT (places that wait for a machine), and what `learn` needs
+  local line
+  CEILING="" FIXED="" PAUSE=0 CHANGED=0 LOWERED=0 WHY="" FAILED=""
+  if [[ ${FCC_CLOUD_SESSIONS:-} =~ ^[1-9][0-9]{0,2}$ ]]; then CEILING=$FCC_CLOUD_SESSIONS FIXED=1
+  else
+    while IFS= read -r line; do
+      case $line in
+        sessions=*) CEILING=${line#*=} ;; changed=*) CHANGED=${line#*=} ;; lowered=*) LOWERED=${line#*=} ;; why=*) WHY=${line#*=} ;; failed=*) FAILED=${line#*=} ;;
+      esac
+    done 2> /dev/null < "$ROOT/.sessions"
+    [[ $CEILING =~ ^[1-9][0-9]{0,2}$ ]] || CEILING=28
+    [[ $CHANGED =~ ^[1-9][0-9]{0,11}$ ]] || CHANGED=0
+    [[ $LOWERED =~ ^[1-9][0-9]{0,11}$ ]] || LOWERED=0
+    (( ! LOWERED )) || PAUSE=$((LOWERED + 300))
+  fi
+  # Three places are kept for test machines, so that the jobs cannot starve them; those that are open already count.
+  KEPT=$((CEILING / 4)); (( KEPT <= 3 )) || KEPT=3
+  KEPT=$((KEPT - MACHINES)); (( KEPT >= 0 )) || KEPT=0
+}
+learn() {  # after survey, under the lock
+  local one n=0 was=$FAILED all
+  [[ -z $FIXED ]] || return 0
+  # Who was started before it was lowered says nothing about the new number.
+  all=" $FAILED "; for one in "${NOBEAT[@]}"; do [[ $all == *" $one "* ]] || all+="$one "; done
+  FAILED=""
+  for one in $all; do
+    [[ $one =~ ^[0-9]{1,12}:[a-z0-9-]+$ ]] && (( ${one%%:*} > LOWERED && NOW - ${one%%:*} < BEGIN + 600 )) || continue
+    FAILED+="${FAILED:+ }$one" n=$((n + 1))
+  done
+  if (( n >= 2 )); then
+    n=$((BEGUN + UP)); (( n >= 10 )) || n=10
+    WHY="$((BEGUN + UP)) worked when two sessions did not begin"
+    (( n >= CEILING )) || CEILING=$n
+    CHANGED=$NOW LOWERED=$NOW PAUSE=$((NOW + 300)) FAILED=""
+  elif (( ! n && NEWEST >= CHANGED && BEGUN + UP + KEPT >= CEILING && NOW - LOWERED >= 900 && CEILING < 999 )); then
+    # The places kept for machines count as taken: the jobs never come nearer to the number than that.
+    CEILING=$((CEILING + 1)) CHANGED=$NOW WHY="a start succeeded with all places taken"
+  elif [[ $FAILED == "$was" ]]; then return 0; fi
+  # Renamed into place, for it is read without the lock too.
+  printf 'sessions=%s\nchanged=%s\nlowered=%s\nwhy=%s\nfailed=%s\n' "$CEILING" "$CHANGED" "$LOWERED" "$WHY" "$FAILED" > "$ROOT/.sessions.new" &&
+    mv -f "$ROOT/.sessions.new" "$ROOT/.sessions" || true
+}
+did_not_begin() {  # HOST: its caller gives it up and removes it, so it is noted here
+  local at; at=$(get "$1" started)
+  ( flock 9; survey; NOBEAT+=("$at:$1"); learn ) 9>> "$ROOT/.lock"
+}
+may_open() { (( JOBS + MACHINES < CEILING && NOW >= PAUSE )); }   # after survey: a place for one more session
+# The same for a test machine: while jobs wait, the machines take at most half of the places (16 may be open, and they once left five to the jobs).
+may_add_machine() { may_open && (( ! WAITING || MACHINES < (CEILING + 1) / 2 )); }
+may_start() {  # ID, after survey: the same for a job
+  local limit; limit=$(job_limit "$1")
+  may_open && (( JOBS < ${limit%% *} && JOBS + MACHINES + KEPT < CEILING ))
+}
+paused() { printf 'two sessions did not begin, nothing new before %s' "$(date -d "@$PAUSE" +%H:%M)"; }
+lets() { [[ -n $FIXED ]] && echo "at most $CEILING may work at once (FCC_CLOUD_SESSIONS)" || echo "Claude lets about $CEILING work at once"; }
+places() {  # after survey: one line for people
+  local new=$((JOBS - BEGUN + MACHINES - UP))
+  echo "$((BEGUN + UP)) work$( (( ! new )) || echo ", $new are starting")$( (( ! ${#NOBEAT[@]} )) || echo ", ${#NOBEAT[@]} never began"), $(lets), $WAITING wait for a place$( (( NOW >= PAUSE )) || echo " ($(paused))")"
+}
+cmd__places() {  # for `status`; nothing when there is nothing in the cloud
+  [[ -d $ROOT ]] || return 0
+  ( flock 9; survey; learn; (( JOBS + MACHINES + WAITING + ${#NOBEAT[@]} == 0 )) || places ) 9>> "$ROOT/.lock"
 }
 
 # Cloud jobs that may run at a time. The kept number is read at every start, so it also counts for a line that already waits.
@@ -597,20 +726,23 @@ auto_limit() {  # [ID] → N, then what it goes by
     }' "$ROOT/.plan/$(whose "$config")" 2>/dev/null || echo "15 auto: the plan's use is not known yet"
 }
 cmd_max() {  # [N|auto]
-  local limit
   [[ $# -le 1 && ${1:-1} =~ ^([1-9][0-9]{0,2}|auto)$ ]] || die "usage: fcc-cloud max [N|auto], N from 1 to 999"
   mkdir -p "$ROOT" || exit 1
   [[ -z ${1:-} ]] || { echo "$1" > "$ROOT/.max.$$" && mv -f "$ROOT/.max.$$" "$ROOT/.max"; } || die "the number could not be kept in $ROOT/.max"
-  limit=$(job_limit "$(next_job)")
-  echo "$(running_jobs) of ${limit%% *} cloud jobs run$([[ $limit != *' '* ]] || echo " (${limit#* })")"
+  (
+    flock 9; survey; learn; places
+    limit=$(job_limit "$NEXT")
+    (( ${limit%% *} <= CEILING )) || echo "${limit%% *} jobs are more than that, so the lower number counts"
+    echo "$JOBS of ${limit%% *} cloud jobs run$([[ $limit != *' '* ]] || echo " (${limit#* })")"
+  ) 9>> "$ROOT/.lock"
   wake
 }
 
 # Take a free place for a job, one caller at a time. Only the first of those that wait gets one.
 take() (  # ID
   flock 9
-  limit=$(job_limit "$1")
-  [[ $(next_job) == "$1" ]] && (( $(running_jobs) < ${limit%% *} )) || exit 1
+  survey; learn
+  [[ $NEXT == "$1" ]] && may_start "$1" || exit 1
   echo "started=$(date +%s)" >> "$ROOT/$1/job"; rm -f "$ROOT/$1/queued"
 ) 9>> "$ROOT/.lock"
 
@@ -817,7 +949,7 @@ cmd__pump() {
     (( rc )) || continue
     [[ -n $id ]] || (( ! moved )) || continue
     # A place that has just become free is not left empty for half a minute.
-    if [[ -n $id && $rc == 75 ]] && now=$(job_limit "$id") && (( $(running_jobs) < ${now%% *} )); then continue; fi
+    if [[ -n $id && $rc == 75 ]] && survey && [[ -n $NEXT ]] && may_start "$NEXT"; then continue; fi
     sleep "${FCC_CLOUD_PUMP:-30}" 8>&-
     [[ -z $id ]] || refresh "$id" > /dev/null 8>&-
   done
@@ -969,13 +1101,17 @@ cmd_swarm() {
   local want=""
   [[ ${1:-} != -s ]] || { want=${2:-}; [[ -n $want ]] || die "no commit"; shift 2; }   # start from this commit, not from HEAD
   [[ ${1:-} == -f && -f ${2:-} ]] || die "usage: fcc-cloud swarm [-s COMMIT] -f FILE"
-  local name opts task model access secs url sha id dir rc after p
+  local name opts task model access secs priority url sha id dir rc after p
   IFS='|' read -r name opts task < "$2"
   name=${name//[[:space:]]/} opts=${opts//[[:space:]]/} task=${task//[[:space:]]/}
   access=${opts%%,*}
   model=$(sed -nE 's/.*,model=([^,]+).*/\1/p' <<< "$opts") secs=$(sed -nE 's/.*,time=([0-9]+).*/\1/p' <<< "$opts")
   task=$(dirname "$2")/${task#@}
   [[ -f $task && $access =~ ^(read|write)$ ]] || die "bad row in $2"
+  # Its place in the line: the option of the row, else a line of the task.
+  priority=$(sed -nE 's/.*,priority=([^,]*).*/\1/p' <<< "$opts")
+  [[ $opts == *,priority=* ]] || priority=$(sed -nE 's/^PRIORITY:[[:space:]]*(high|normal|low)[[:space:]]*$/\1/p' "$task" | head -n 1)
+  [[ $opts != *,priority=* || $priority =~ ^(high|normal|low)$ ]] || die "bad priority in $2: high, normal or low"
   after=$(sed -nE 's/.*,after=([^,]+).*/\1/p' <<< "$opts"); after=${after//+/ }
   for p in $after; do
     known "$p"; [[ $access == write && -z $(get "$p" kind) && $(get "$p" access) == write ]] || die "only a write job can wait, and for write jobs only: $p"
@@ -995,6 +1131,7 @@ cmd_swarm() {
     "$(git rev-parse --path-format=absolute --git-common-dir)" "$PWD" "$sha" "$access" "${model:-sonnet}" "$(profile)" \
     "${secs:-1800}" "$(date +%s)" "$lean" "$((10#$steps))" "$rounds" "${FCC_CLOUD_HELPER:-}" > "$dir/job.new"
   [[ -z $after ]] || printf 'after=%s\n' "$after" >> "$dir/job.new"
+  printf 'priority=%s\nwindow=%s\n' "${priority:-normal}" "$(owner)" >> "$dir/job.new"
   [[ ${FCC_CLOUD_RESTART:-1} != 0 ]] || echo restart=off >> "$dir/job.new"
   touch "$dir/queued"; mv "$dir/job.new" "$dir/job"   # only whole jobs are seen by the loop
   # With a free place it starts at once, so that a refusal (not signed in, no access) is seen here.
@@ -1363,6 +1500,13 @@ look() {
   done
 }
 
+# Test machines that may be open at a time. Read at every try, so that a window that already waits follows a new number.
+machine_limit() {
+  local n
+  for n in "${FCC_CLOUD_MACHINES:-}" "$(cat "$ROOT/.machines" 2>/dev/null)" 16; do
+    [[ ! $n =~ ^[1-9][0-9]{0,2}$ ]] || { echo "$n"; return; }
+  done
+}
 # The machines one clone may have open: the last place is left for another repository.
 share() { (( limit < 2 )) || [[ ${FCC_CLOUD_MACHINES_ALL:-} == 1 ]] && echo "$limit" || echo $((limit - 1)); }
 
@@ -1401,9 +1545,10 @@ day_limit() {
 # A test does not stand in the line of the jobs: its caller waits elsewhere too, or comes back.
 take_test() (  # attempt → test host new
   flock 9 || exit 96
-  look
-  max=${FCC_CLOUD_TESTS:-25}; [[ $max =~ ^[1-9][0-9]*$ ]] || max=25
-  (( tests < max )) || { echo "[fcc-cloud] no place now: $max tests run already" >&2; exit 75; }
+  limit=$(machine_limit)
+  look; survey; learn
+  max=${FCC_CLOUD_TESTS:-50}; [[ $max =~ ^[1-9][0-9]*$ ]] || max=50
+  (( tests < max )) || { echo "[fcc-cloud] no place now: $tests tests run already, $max may" >&2; exit 75; }
   day=$(day_limit) book=$ROOT/.tests-$(date +%F)
   # A machine that was opened by another version of this program may not understand the tests of this one.
   version=$(declare -f host_script test_script | sha256sum | cut -c1-12)
@@ -1426,15 +1571,17 @@ take_test() (  # attempt → test host new
     fi
   done
   [[ -z $low ]] || { host=$low; least=$fill; }
-  (( open >= limit || mine >= cap )) || may=1
+  (( open >= limit || mine >= cap )) || ! may_add_machine || may=1
   if [[ -z $host ]] || (( least >= 2 && may )); then
     spent
     if (( ! may )); then
       # An idle machine gives up its place. With the share of this clone used up, only one of its own can.
       spare=$own; (( mine >= cap )) || spare=${own:-$other}
-      { [[ -n $spare ]] && (( open <= limit )) && echo lost > "$ROOT/$spare/state"; } || {
-        if (( open < limit )); then echo "[fcc-cloud] no place now: $mine machines of this clone open, the last place is kept for another repository (FCC_CLOUD_MACHINES_ALL=1 takes it)" >&2
-        else echo "[fcc-cloud] no place now: $open machines open" >&2; fi
+      { [[ -n $spare ]] && (( open <= limit && JOBS + MACHINES <= CEILING && NOW >= PAUSE )) && echo lost > "$ROOT/$spare/state"; } || {
+        if (( NOW < PAUSE )); then echo "[fcc-cloud] no place now: $(paused)" >&2
+        elif (( open < limit && mine < cap )); then echo "[fcc-cloud] no place now: $MACHINES machines and $JOBS jobs are open, $(lets)$( (( ! WAITING )) || echo ", $WAITING jobs wait for a place")" >&2
+        elif (( open < limit )); then echo "[fcc-cloud] no place now: $mine of $limit machines are open for this clone, the last place is kept for another repository (FCC_CLOUD_MACHINES_ALL=1 takes it)" >&2
+        else echo "[fcc-cloud] no place now: $open of $limit machines open, $tests tests on them" >&2; fi
         exit 75; }
     fi
     new=1
@@ -1502,7 +1649,8 @@ room() {
     n=$((n + 1)) id=${d%/}
     [[ $(get "${id##*/}" store) != "$store" ]] || m=$((m + 1))
   done
-  (( n < limit && m < $(share) ))
+  limit=$(machine_limit); survey
+  (( n < limit && m < $(share) )) && may_add_machine
 }
 
 # What the test machines have used today. Each line is a machine's sum so far: its highest one counts, without that of yesterday.
@@ -1517,12 +1665,21 @@ cmd_test() {
   local NO_RESULT=96 want="" secs=1800 url sha id dir job="" state rc told store nap="" begun="" red=""
   local -A load=() mem=()
   local -a machines=()
-  local host new choice attempt session config account asked seen sign model=${FCC_CLOUD_TEST_MODEL:-haiku} idle=${FCC_CLOUD_MACHINE_IDLE:-1200} life=${FCC_CLOUD_MACHINE_LIFE:-10800} beat=${FCC_CLOUD_MACHINE_BEAT:-120} per=${FCC_CLOUD_PER_MACHINE:-5} limit=${FCC_CLOUD_MACHINES:-16} avoid="" warm=${FCC_CLOUD_TEST_WARM:-45}
+  local host new choice attempt session config account asked seen sign model=${FCC_CLOUD_TEST_MODEL:-haiku} idle=${FCC_CLOUD_MACHINE_IDLE:-1200} life=${FCC_CLOUD_MACHINE_LIFE:-10800} beat=${FCC_CLOUD_MACHINE_BEAT:-120} per=${FCC_CLOUD_PER_MACHINE:-5} limit avoid="" patience=${FCC_CLOUD_PLACE_WAIT:-0} waited=0 warm=${FCC_CLOUD_TEST_WARM:-45}
   [[ $idle =~ ^[1-9][0-9]*$ ]] || idle=1200
   [[ $life =~ ^[1-9][0-9]*$ ]] || life=10800
   [[ $beat =~ ^[1-9][0-9]*$ ]] || beat=120
   [[ $per =~ ^[1-9][0-9]*$ ]] || per=5
-  [[ $limit =~ ^[1-9][0-9]*$ ]] || limit=16
+  [[ $patience =~ ^[1-9][0-9]{0,5}$ ]] || patience=0
+  if [[ $detach == 0 && ${1:-} == --machines && $# -le 2 && ${2:-1} =~ ^([1-9]|1[0-9]|2[0-5])$ ]]; then
+    mkdir -p "$ROOT" || return 96
+    [[ -z ${2:-} ]] || { echo "$2" > "$ROOT/.machines.$$" && mv -f "$ROOT/.machines.$$" "$ROOT/.machines"; } || die "the number could not be kept in $ROOT/.machines"
+    limit=$(machine_limit)
+    ( flock 9; survey; learn
+      echo "$MACHINES of $limit test machines open$([[ $limit != "${FCC_CLOUD_MACHINES:-}" ]] || echo " (FCC_CLOUD_MACHINES goes before the kept number)")"
+      places ) 9>> "$ROOT/.lock"
+    return 0
+  fi
   if [[ $detach == 0 && ${1:-} == --day && $# -le 2 && ${2:-0} =~ ^[0-9]{1,6}$ ]]; then
     # Renamed into place: a test that starts meanwhile never reads half a number.
     [[ -z ${2:-} ]] || { mkdir -p "$ROOT" && echo "$2" > "$ROOT/.day.$$" && mv -f "$ROOT/.day.$$" "$ROOT/.day"; } || die "the number could not be kept in $ROOT/.day"
@@ -1541,7 +1698,7 @@ cmd_test() {
     if [[ $1 == -s ]]; then want=$2; else secs=$2; fi; shift 2
   done
   # No command begins with a dash: `test --help` must not start a session.
-  [[ $# == 1 && -n $1 && $1 != -* && $secs =~ ^[1-9][0-9]{0,5}$ ]] || die 'usage: fcc-cloud test [--detach] [-s COMMIT] [-t SECONDS] "COMMAND" | --day [N]'
+  [[ $# == 1 && -n $1 && $1 != -* && $secs =~ ^[1-9][0-9]{0,5}$ ]] || die 'usage: fcc-cloud test [--detach] [-s COMMIT] [-t SECONDS] "COMMAND" | --day [N] | --machines [N], N from 1 to 25'
   cmd_check "$want"
   store=$(git rev-parse --path-format=absolute --git-common-dir)
   mkdir -p "$ROOT"
@@ -1551,8 +1708,16 @@ cmd_test() {
   config=${notes##*$'\n'}; notes=${notes%"$config"} account=$(whose "$config")
   for attempt in 0 1 2 3; do
     # A detached test that is over may still hold the place nobody got: the next caller finds it free.
-    choice=$(take_test "$attempt" "$1") || { rc=$?; (( rc != 75 )) || waits 1 "$1"; (( rc != 75 )) || sweep_tests > /dev/null 2>&1 < /dev/null & return "$rc"; }
-    waits 0 "$1"
+    # With FCC_CLOUD_PLACE_WAIT it waits for a place here, in short sleeps and without the lock; the last refusal is the one that is said.
+    while :; do
+      rc=0; choice=$(take_test "$attempt" "$1" 2>&1) || rc=$?
+      (( rc )) || break
+      if (( rc == 75 )); then waits 1 "$1"; sweep_tests > /dev/null 2>&1 < /dev/null & fi
+      (( rc == 75 && waited < patience )) || { echo "$choice" >&2; return "$rc"; }
+      nap=$((patience - waited)); (( nap <= 5 )) || nap=5
+      waited=$((waited + nap)); sleep "$nap" > /dev/null 2>&1 & nap=$!; wait "$nap"; nap=""
+    done
+    waits 0 "$1"; choice=${choice##*$'\n'}
     read -r id host new <<< "$choice"
     # Beside the test: a GitHub that is slow for others does not hold it up. A new machine may have taken the place of another.
     (( attempt && ! new )) || sweep_tests > /dev/null 2>&1 < /dev/null &
@@ -1613,6 +1778,7 @@ cmd_test() {
         if withdraw; then
           # A machine that is only full goes on, without this test; one that says nothing is given up.
           avoid+=" $host"
+          busy_elsewhere || [[ -e $ROOT/$host/up ]] || did_not_begin "$host"
           busy_elsewhere || { echo lost > "$ROOT/$host/state"; ( FCC_CLOUD_OWN=""; cmd_clean "$host" ) > /dev/null 2>&1; }
           (( attempt < 3 )) && continue 2
           die "no answer from https://claude.ai/code/$session: no result"
@@ -1898,11 +2064,11 @@ cmd_clean() {  # ID [COMMIT|none]
 }
 
 case ${1:-} in
-  swarm|test|max|result|blocked|fetch|fix|msg|stop|clean|usage|_pump|_state|_own|_source|_drop_start|_restart) c=$1; shift; "cmd_$c" "$@" ;;
+  swarm|test|max|result|blocked|fetch|fix|msg|stop|clean|usage|_places|_pump|_state|_own|_source|_drop_start|_restart) c=$1; shift; "cmd_$c" "$@" ;;
   check) cmd_check ;;
   doctor) cmd_doctor ;;
-  status) cmd_status ;;
+  status) rc=0; cmd_status || rc=$?; cmd__places >&2; exit "$rc" ;;   # stdout is read by programs, a line for each job
   partial) known "${2:-}"; partial "$2" ;;
   waiting) known "${2:-}"; waits_for "$2" ;;   # the names it waits for
-  *) sed -n '2,31p' "$0"; exit 2 ;;
+  *) sed -n '2,40p' "$0"; exit 2 ;;
 esac; exit   # read at once: the file may be replaced while a test runs
