@@ -28,7 +28,7 @@ case $6 in
   *slow-test*) sleep 30 ;;
   *place-test*) sleep 4; echo reviewed > "$5"; exit ;;
   *quota-test*) echo 429; exit 1 ;;
-  *begun-test*) echo '{"type":"thread.started","thread_id":"a"}'; echo 'thread/start failed code: 7'; echo 429; exit 1 ;;
+  *begun-test*) echo '{"type":"thread.started","thread_id":"a"}'; echo '{"type":"item.completed","text":"thread/start failed code: 7"}'; echo 429; exit 1 ;;
   *login-test*) echo 'thread/start failed code: 7'; exit 1 ;;
   *read-test*) [[ $6 != *BEGIN* ]]; echo reviewed > "$5"; exit ;;
   *dirty-test*) touch untracked ;;

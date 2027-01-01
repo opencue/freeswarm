@@ -150,8 +150,8 @@ while :; do
   await
 done
 if ((rc)); then
-  # Only when no task began: later lines can quote this text.
-  if ! grep -q '"type":"thread.started"' "$log" && grep -Eq 'thread/start failed.*code: *7\b' "$log"; then
+  # At the start of a line: what the task prints stands inside JSON and can quote this text.
+  if grep -Eq '^(Error: )?thread/start failed.*code: *7\b' "$log"; then
     fail "connect the repository's GitHub organisation in ChatGPT, Settings, Codex" 77
   fi
   if grep -Eiq 'quota|rate[ _-]?limit|usage[ _-]?limit|too many requests|\b429\b' "$log"; then
