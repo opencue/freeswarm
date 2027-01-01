@@ -1133,10 +1133,9 @@ may_add_machine() { may_open && (( ! CROWD || MACHINES < (CEILING + 1) / 2 )); }
 may_start() { account_of_job "$1"; rooms "$REPLY"; (( REPLY > 0 )); }  # ID, after survey: the same for a job, on its own account
 paused() { printf 'two sessions did not begin, nothing new before %s' "$(date -d "@$PAUSE" +%H:%M)"; }
 lets() { [[ -n $FIXED ]] && echo "at most $CEILING may work at once (FCC_CLOUD_SESSIONS)" || echo "Claude lets about $CEILING work at once"; }
-along() { local n=${N["$ACCOUNT along"]:-0}; (( ! n )) || echo ", and $n more on their machines"; }   # after focus
 places() {  # after focus: one line for people
   local new=$((JOBS - BEGUN + MACHINES - UP))
-  echo "$((BEGUN + UP)) work$( (( ! new )) || echo ", $new are starting")$( (( ! ${#NOBEAT[@]} )) || echo ", ${#NOBEAT[@]} never began"), $(lets), $WAITING wait for a place$( (( ! ${N["$ACCOUNT along"]:-0} )) || echo ", ${N["$ACCOUNT along"]} more jobs share a machine with another")$( (( NOW >= PAUSE )) || echo " ($(paused))")"
+  echo "$((BEGUN + UP)) work$( (( ! new )) || echo ", $new are starting")$( (( ! ${#NOBEAT[@]} )) || echo ", ${#NOBEAT[@]} never began"), $(lets), $WAITING wait for a place$( (( ! ${N["$ACCOUNT along"]:-0} )) || echo ", ${N["$ACCOUNT along"]} more on the same machines")$( (( NOW >= PAUSE )) || echo " ($(paused))")"
 }
 cmd__places() {  # for `status`; nothing when there is nothing in the cloud
   [[ -d $ROOT ]] || return 0
@@ -1184,11 +1183,11 @@ cmd_max() {  # [N|auto]
     if (( ${#ACCOUNTS[@]} < 2 )); then
       one_account; places; limit=$(job_limit "$ACCOUNT")
       (( ${limit%% *} <= CEILING )) || echo "${limit%% *} jobs are more than that, so the lower number counts"
-      echo "$JOBS of ${limit%% *} cloud jobs run$(along)$([[ $limit != *' '* ]] || echo " (${limit#* })")"
+      echo "$JOBS of ${limit%% *} cloud jobs run$([[ $limit != *' '* ]] || echo " (${limit#* })")"
     else
       for account in "${ACCOUNTS[@]}"; do
         focus "$account"; limit=$(job_limit "$account"); label "$account"
-        echo "$(places); $JOBS of ${limit%% *} cloud jobs run$(along)$([[ $limit != *' '* ]] || echo " (${limit#* })")$( (( ${limit%% *} <= CEILING )) || echo ", the lower number counts")"
+        echo "$(places); $JOBS of ${limit%% *} cloud jobs run$([[ $limit != *' '* ]] || echo " (${limit#* })")$( (( ${limit%% *} <= CEILING )) || echo ", the lower number counts")"
       done
     fi
   ) 9>> "$ROOT/.lock"
@@ -1257,6 +1256,7 @@ take() (  # ID
 crew_size() {  # → REPLY: 1 to 8, or auto
   local n kept=""
   read -r kept 2> /dev/null < "$ROOT/.crew"
+  [[ ${FCC_CLOUD_CREW:-} != 0 ]] || { REPLY=1; return; }
   for n in "${FCC_CLOUD_CREW:-}" "$kept" auto; do [[ ! $n =~ ^([1-8]|auto)$ ]] || { REPLY=$n; return; }; done
 }
 # The most that one machine takes now: as many as it needs to share the line out over the places that are free, this one included. With a
@@ -1285,13 +1285,17 @@ crew() (  # ID, just taken: notes in its record and in theirs which jobs go alon
   mates=""
   flock 9
   survey; account_of_job "$1"; account=$REPLY; rooms "$account"; (( REPLY > 0 )) || REPLY=0
-  free=$REPLY
-  # A place on another account that shares is one as well: nobody is packed together while that stands empty.
-  if shares "$account" && [[ $(get "$1" share) != own ]]; then
-    repo=$(get "$1" store); repo=${repo%/.git}; REPOS[$repo]=1 PROFILES=""
-    ! elsewhere "$account" "$repo" rooms || { rooms "$PLACE"; free=$((free + REPLY)); }
+  free=$REPLY waiting=${N["$account waiting"]:-0} away=0
+  # A place on another account that shares takes one of those that may go there, so they need no room here.
+  if shares "$account"; then
+    repo=$(get "$1" store); repo=${repo%/.git}; PROFILES=$(profiles "$repo")
+    for id in $SHARING; do
+      [[ $id != "$account" ]] && plan_bears "$id" && ! refused "$id" && grep -q "^$id"$'\x1f'".*"$'\x1f'"." <<< "$PROFILES" || continue
+      rooms "$id"; (( REPLY <= 0 )) || away=$((away + REPLY))
+    done
+    (( away <= ${N["$account free"]:-0} )) || away=${N["$account free"]:-0}
   fi
-  crew_most "$account" "$free" "${N["$account waiting"]:-0}"; size=$REPLY
+  crew_most "$account" "$free" "$((waiting - away))"; size=$REPLY
   (( size > 1 )) || exit 0
   weight "$1"; room=$((8 - REPLY))
   bytes=$(stat -c %s "$ROOT/$1/brief")   # all go in one argument, which Linux ends at 128 KB
@@ -1346,6 +1350,7 @@ You are one of $(wc -w <<< "$ids") workers on one machine. Each has a job of its
 - YOUR FOLDER, which the text below calls the folder you start in: @FOLDER@
   Every Bash call of yours begins somewhere else, so begin each one with: cd @FOLDER@ && (after START: cd @FOLDER@/job &&). Give Read, Edit and Write whole paths below it.
 - The machine is shared (about 4 cores, 16 GB, no swap). Put whatever is heavy (a test suite, typecheck, build, install, browser) behind the others: flock /tmp/fcc-heavy COMMAND
+- Do not write with > in a command that begins with cd, also not your line in progress: that may be refused. Use the Write tool, or cd @FOLDER@/job && COMMAND 2>&1 | tee FILE | tail
 - Use folders in /tmp, ports, databases and containers under names of your own (job $n: for example ports from $((20000 + n * 1000)) on). Stop only processes you started, by their number, never by name.
 - The .git folder is shared too: no git stash, no git gc, no change of another branch or folder.
 - The last line of your report, USAGE, comes from this command in place of the one below: python3 @TOP@/.claude/crew.py usage $m

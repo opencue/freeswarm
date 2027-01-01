@@ -73,7 +73,7 @@ one=$(last "$b" crew); chat=$(last "$b" session)
 [[ -e $cloud/$e/queued && -e $cloud/$f/queued ]] || fail "another model or a long job went along"
 [[ $(wc -w <<< "$(last "$one" mates)") == 2 ]] || fail "mates: $(last "$one" mates)"
 sleep 1.5; [[ -e $cloud/$e/queued ]] || fail "a crew takes no place"
-[[ $(bash "$src/fcc-cloud" max) == *"1 of 30 cloud jobs run, and 2 more on their machines"* ]] || fail "the count: $(bash "$src/fcc-cloud" max)"
+[[ $(bash "$src/fcc-cloud" max) == *", 2 more on the same machines"* ]] || fail "the count: $(bash "$src/fcc-cloud" max)"
 echo "ok: three that wait share one session, and only those that fit"
 
 # Its machine: settings with helpers for this one only, a folder and a task for each.
