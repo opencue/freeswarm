@@ -79,16 +79,24 @@ db = json.load(open(f)) if os.path.exists(f) else {}
 db.setdefault(repo, {}).setdefault(n, {}).update(json.loads(d)); json.dump(db, open(f, "w"))
 PY
 }
-# A Bash call in a transcript: ran SESSION COMMAND [SECONDS-AGO] [FOLDER] [BRANCH]; SAID: what it printed, FAILED=1, RUNS=1: no result yet
+# A Bash call in a transcript: ran SESSION COMMAND [SECONDS-AGO] [FOLDER] [BRANCH]; SAID: what it printed (else what git, gh and gx print when such
+# a command does it), FAILED=1, RUNS=1: no result yet, LATER=1: it runs on in the background
 ran() { python3 - "$tmp/.claude/projects/p/$1.jsonl" "$repo" "$@" <<'PY'
-import datetime as d, json, os, sys
+import datetime as d, json, os, re, subprocess, sys
 path, repo, session, command, ago, cwd, branch = (sys.argv[1:] + ["", "", ""][len(sys.argv) - 5:])[:7]
+said, push = os.environ.get("SAID"), re.match(r"git push (?:-u )?(\S+) (?:\S+:refs/heads/)?(\w\S*)", command)
+if said is None and "FAILED" not in os.environ:
+    if push:
+        known = subprocess.run(["git", "-C", cwd or repo, "remote", "get-url", push[1]], capture_output=True, text=True).stdout.strip()
+        said = f"To {known or push[1]}\n   1234567..89abcde  {push[2]} -> {push[2]}"
+    elif command.startswith("git commit"): said = f"[{branch or 'main'} 1234567] x\n 1 file changed"
+    elif command.startswith("gx land"): said = "https://github.com/o/r/pull/12"
 at = d.datetime.now(d.timezone.utc) - d.timedelta(seconds=float(ago or 1000))
 print(json.dumps({"type": "assistant", "sessionId": session, "cwd": cwd or repo, "gitBranch": branch or "main", "timestamp": at.isoformat().replace("+00:00", "Z"),
-  "message": {"content": [{"type": "tool_use", "id": "toolu_" + str(at.timestamp()), "name": "Bash", "input": {"command": command}}]}}, separators=(",", ":")), file=open(path, "a"))
+  "message": {"content": [{"type": "tool_use", "id": "toolu_" + str(at.timestamp()), "name": "Bash", "input": {"command": command, **({"run_in_background": True} if "LATER" in os.environ else {})}}]}}, separators=(",", ":")), file=open(path, "a"))
 if "RUNS" not in os.environ:
     print(json.dumps({"type": "user", "sessionId": session, "timestamp": at.isoformat().replace("+00:00", "Z"), "message": {"content": [{"type": "tool_result",
-      "tool_use_id": "toolu_" + str(at.timestamp()), "content": os.environ.get("SAID", ""), "is_error": "FAILED" in os.environ}]}}, separators=(",", ":")), file=open(path, "a"))
+      "tool_use_id": "toolu_" + str(at.timestamp()), "content": said or "", "is_error": "FAILED" in os.environ}]}}, separators=(",", ":")), file=open(path, "a"))
 PY
 }
 cat > "$tmp/look.py" <<'PY'
@@ -146,7 +154,7 @@ fresh; ran $A 'gx land' 20 "$tmp/wt/feat" feat; look; gh_has 12 "$(merged "$(now
 fresh; ran $A 'gx land' 20 "$tmp/wt/feat" feat; "$bin/fcc-worker" prs mine 12 --repo o/r > "$tmp/out" 2>&1 && fail "mine without a window"
 FCC_PRS=0 FCC_SESSION_ID=$B "$bin/fcc-worker" prs mine 12 --repo o/r > "$tmp/out"; look; gh_has 12 "$(merged "$(now)")"; look; told 1 "landed by another window"
 fresh; ran $A 'git commit -m x' 1000 "$tmp/wt/feat" feat; look; (cd "$tmp/wt/feat"; exec gx branch finish) & pids+=($!); until_true gx pgrep -f "fake/gx branch finish" > "$tmp/out"; look
-kill "${pids[-1]}"; gh_has 12 "$(merged "$(now)")"; look; told 0 "a landing that runs"
+kill "${pids[-1]}"; gh_has 12 "$(merged "$(now)")"; look; told 1 "a program that was seen running is no evidence"
 fresh; ran $A 'git push origin feat' 1000; look; gh_has 12 "$(merged "$(now '-10 minutes')")"; ran $A 'gx land' 300 "$tmp/wt/feat" feat; look; told 1 "a merge before it landed"
 fresh; ran $A 'git push origin feat' 1000; look; ship=$tmp/.fcc/workers/.cloud/.ship/k; mkdir -p "$ship"; printf 'branch=feat\nlink=https://github.com/o/r/pull/12\n' > "$ship/state"; : > "$ship/merge"
 gh_has 12 "$(merged "$(now)")"; look; told 0 "merged by ship"
@@ -163,9 +171,9 @@ echo "ok: each event once, and no text of a comment"
 
 # Whose it is.
 fresh; ran $A 'git push origin feat' 900; ran $B 'git log origin/feat; echo "git push origin feat"; gh pr view 12 # git push origin feat' 100
-ran $B $'cat > x <<\'EOT\'\ngit push origin feat\nEOT\ngit push origin other 2>&1 | tail; git -C '"$tmp/wt/feat"' status' 90; ran $B 'git push upstream feat; git push origin --delete feat' 80
+SAID=$'To https://github.com/o/r\n   1234567..89abcde  other -> other\n## feat' ran $B $'cat > x <<\'EOT\'\ngit push origin feat\nEOT\ngit push origin other 2>&1 | tail; git -C '"$tmp/wt/feat"' status' 90; ran $B 'git push upstream feat; git push origin --delete feat' 80
 look; [[ $(of) == "$A" ]] || fail "a window that only read it"
-ran $B "cd $tmp/wt/feat && git commit -qm \"\$(cat <<'EOT'
+SAID="[feat 1234567] it's" ran $B "cd $tmp/wt/feat && git commit -m \"\$(cat <<'EOT'
 it's a \"text\"
 EOT
 )\"" 50; look; [[ $(of) == "$B" ]] || fail "the newest writer"
@@ -216,9 +224,9 @@ FAILED=1 SAID=$'[feat 89abcde] x\n ! [rejected]        feat -> feat (fetch first
 FAILED=1 ran $A 'gh pr merge 12' 20; gh_has 12 "$(merged "$(now)")"; look; told 1 "its own merge failed, another one came"
 fresh; ran $A 'git push origin feat'; look; RUNS=1 ran $A 'gx land' 200 "$tmp/wt/feat" feat; gh_has 12 "$(merged "$(now)")"; look; told 0 "its landing still runs"
 # One commit is on one branch: as the record has it, else as the reflog has it.
-git -C "$tmp/wt/feat" branch -q -f late; fresh; gh_has 13 '{"headRefName": "late"}'; ran $A 'git commit -m x' 100 "$tmp/wt/feat" feat; ran $B "git -C $tmp/wt/feat commit -m x" 50
+git -C "$tmp/wt/feat" branch -q -f late; fresh; gh_has 13 '{"headRefName": "late"}'; ran $A 'git commit -m x' 100 "$tmp/wt/feat" feat; SAID='[feat 1234567] x' ran $B "git -C $tmp/wt/feat commit -m x" 50
 git -C "$tmp/wt/feat" switch -q late; look; [[ $(of) == "$B" && -z $(of 'o/r#13') ]] || fail "a commit on two branches"
-ran $A "git switch late && git commit -m x" 20 "$tmp/wt/feat" feat; look; [[ $(of) == "$B" && $(of 'o/r#13') == "$A" ]] || fail "switched in the same command"
+SAID='[late 1234567] x' ran $A "git switch late && git commit -m x" 20 "$tmp/wt/feat" feat; look; [[ $(of) == "$B" && $(of 'o/r#13') == "$A" ]] || fail "switched in the same command"
 git -C "$tmp/wt/feat" switch -q feat
 echo "ok: only what a command did, on its one branch"
 
@@ -271,6 +279,101 @@ fresh; ran $A 'git push origin feat'; look; gh_has 12 '{"checks": "red"}'; echo 
 fresh; ran $A 'git push origin feat'; echo low > "$tmp/mood"; look; look; [[ $(wc -l < "$tmp/gh.log") == 1 ]] || fail "it forgot the rate limit"
 for poll in 0 -1 nan inf x; do [[ $(FCC_PRS_POLL=$poll python3 -c 'from look import P; print(P.pause())') == 30.0 ]] || fail "a pause of $poll"; done
 echo "ok: each message whole, in time and to the right window"
+
+# The second review. Whose it is: only what git or gh printed as done, and no branch name crosses a repository or a fork.
+fresh; ran $A 'git push origin feat' 900; SAID= ran $B 'true || git push origin feat' 800; SAID='ok' ran $B 'false && git commit -m x; echo ok' 700 "$tmp/wt/feat" feat
+SAID=$'To https://github.com/up/r.git\n   1234567..89abcde  feat -> feat\nTo https://github.com/O/r.git\n ! [rejected]        feat -> feat (fetch first)' ran $B 'git push upstream feat; git push origin feat; true' 600
+SAID=$'From https://github.com/O/r\n   1234567..89abcde  feat -> feat\nEverything up-to-date' ran $B 'git fetch origin feat:feat; git push origin feat' 550
+FAILED=1 SAID=$'a pull request for branch "feat" into branch "main" already exists:\nhttps://github.com/o/r/pull/12' ran $B 'gh pr create --fill' 500 "$tmp/wt/feat" feat
+look; [[ $(of) == "$A" ]] || fail "a part that never ran made an owner"
+SAID=$'To https://github.com/O/r.git\n * [new branch]      feat -> feat\nhttps://github.com/O/r/pull/12' ran $B 'git push -q origin feat; gh pr create --fill' 400 "$tmp/wt/feat" feat; look; [[ $(of) == "$B" ]] || fail "who opened it"
+fresh; gh_has 12 '{"isCrossRepository": true}'; gh_has 13 '{"isCrossRepository": true}'; gh_has 14 '{}'
+FCC_PRS=0 FCC_SESSION_ID=$A "$bin/fcc-worker" prs mine feat > "$tmp/out"; FCC_PRS=0 FCC_SESSION_ID=$B "$bin/fcc-worker" prs mine 13 > "$tmp/out"; look
+[[ -z $(of) && $(of 'o/r#13') == "$B" && $(of 'o/r#14') == "$A" ]] || fail "a branch said by hand took the one of a fork"
+fresh; job=fcc-cloud/0101-000000-x-0001; gh_has 5 "{\"headRefName\": \"$job\"}"; ran $A 'git push origin x'; printf 'session=%s\ndir=%s\n' $B "$tmp/gone" > "$tmp/.fcc/workers/.server/${job#*/}"; look
+[[ -z $(of 'o/r#5') ]] || fail "a job of an unknown repository"
+echo "ok: an owner only by what was printed"
+
+# What the window did itself: a finished command that surely did it. One that still runs holds the news back until its result is here.
+fresh; ran $A 'git push origin feat'; ran $A 'gh pr merge 12' 20; ran $B 'gh pr merge 12' 2000; touch -d '-1 minute' "$tmp/.claude/projects/p/$B.jsonl"; look
+gh_has 12 "$(merged "$(now)")"; look; told 0 "the older merge of another window hid its own"
+ends() { python3 - "$tmp/.claude/projects/p/$A.jsonl" "$1" <<'PY'
+import json, sys
+call = json.loads(open(sys.argv[1]).readlines()[-1])
+print(json.dumps({"type": "user", "timestamp": call["timestamp"], "message": {"content": [{"type": "tool_result", "tool_use_id": call["message"]["content"][0]["id"], "content": "",
+      "is_error": sys.argv[2] == "failed"}]}}, separators=(",", ":")), file=open(sys.argv[1], "a"))
+PY
+}
+for end in failed done; do
+  fresh; ran $A 'git push origin feat'; look; RUNS=1 ran $A 'gh pr merge 12' 20; gh_has 12 "$(merged "$(now)")"; look; look; told 0 "its merge still runs"
+  ends $end; look; told "$([[ $end == failed ]] && echo 1 || echo 0)" "its merge has $end"
+done
+fresh; ran $A 'git push origin feat'; look; RUNS=1 ran $A 'gh pr merge 12' 1000; gh_has 12 "$(merged "$(now)")"; look; told 1 "a command without an end"
+fresh; ran $A 'git push origin feat'; look; ran $A $'true &&\n  gh pr merge 12 --squash' 20; gh_has 12 "$(merged "$(now)")"; look; told 0 "a chain that ran to its end"
+for command in 'gh pr merge 12 || true' 'gh pr merge 12; true' 'gh pr merge 12 | tail' '! gh pr merge 12' 'gh pr merge 12 --auto' 'gx land feat --dry-run'; do
+  fresh; ran $A 'git push origin feat'; look; ran $A "$command" 20; gh_has 12 "$(merged "$(now)")"; look; told 1 "no evidence: $command"
+done
+fresh; ran $A 'git push origin feat'; look; LATER=1 SAID='Command running in background with ID: x' ran $A 'gh pr merge 12' 20; gh_has 12 "$(merged "$(now)")"; look; told 1 "it runs on in the background"
+fresh; ran $A 'git push origin feat'; look; (cd "$tmp/other" 2> /dev/null || cd "$tmp/run"; exec gx land feat) & pids+=($!); until_true gx pgrep -f "$tmp/fake/gx land feat" > "$tmp/out"; look
+gh_has 12 "$(merged "$(now)")"; look; told 1 "a landing in another repository"; kill "${pids[-1]}"
+fresh; ran $A 'git push origin feat'; look; ship=$tmp/.fcc/workers/.cloud/.ship/k; mkdir -p "$ship"; printf 'branch=feat\nlink=https://github.com/o/r/pull/12\n' > "$ship/state"; echo refused > "$ship/merge"
+gh_has 12 "$(merged "$(now)")"; look; told 1 "GitHub refused the merge of ship"
+echo "ok: silent only with evidence"
+
+# What waits is made anew from how it stands now, event by event. What may lie in a mailbox stays as it is.
+fresh; : > "$tmp/windows"; ran $A 'git push origin feat'; look; gh_has 12 '{"mergeable": "CONFLICTING"}'; look; look; gh_has 12 '{"mergeable": "MERGEABLE"}'; look; echo $A > "$tmp/windows"; look; told 0 "a conflict that is solved"
+: > "$tmp/windows"; gh_has 12 '{"mergeable": "CONFLICTING"}'; look; look; gh_has 12 '{"mergeable": "UNKNOWN", "headRefOid": "d"}'; echo $A > "$tmp/windows"; look; told 0 "a conflict that is not known"; gh_has 12 '{"mergeable": "CONFLICTING"}'; look; told 1 "still in conflict"
+fresh; ran $A 'git push origin feat'; look; touch "$tmp/deaf"; gh_has 12 '{"checks": "red"}'; look; gh_has 12 "$(merged "$(now)")"; rm "$tmp/deaf"; sleep 0.5; look; told 1 "red, then merged"; has 'merged (squash)'; lacks 'went red'
+fresh; ran $A 'git push origin feat'; look; touch "$tmp/busy"; gh_has 12 '{"checks": "red"}'; look; gh_has 12 "$(merged "$(now)")"; sleep 0.3; look; told 1 "one lies in the mailbox"; rm "$tmp/busy"; sleep 0.3; look; look
+told 2 "the merge after it"; [[ $(sort "$tmp/sends" | uniq -c | awk '{print $1}' | sort | xargs) == '1 3' ]] || fail "names: $(cat "$tmp/sends")"
+older() { python3 - "$prs/state.json" "$1" <<'PY'
+import json, sys
+s = json.load(open(sys.argv[1]))
+for e in s["queue"] + [e for m in s["out"].values() for e in m["events"]]: e["time"] -= 4 * 86400 * (e["kind"] == sys.argv[2])
+json.dump(s, open(sys.argv[1], "w"))
+PY
+}
+fresh; : > "$tmp/windows"; ran $A 'git push origin feat'; look; gh_has 12 '{"comments": [{}]}'; look; gh_has 12 "$(merged "$(now)")"; touch "$tmp/deaf"; echo $A > "$tmp/windows"; look; older comments; rm "$tmp/deaf"; sleep 1; look; told 1 "a new merge beside an old comment"; has 'merged (squash)'; lacks comment
+python3 - <<'PY' || fail "a message that is too long"
+from look import P
+long = lambda n: "W" * n
+p = {"repo": long(39) + "/" + long(100), "n": 1234567, "title": long(100), "branch": long(250), "base": long(250), "by": long(40), "how": "squash", "commit": "c" * 40, "head": "a" * 40, "fork": False}
+P.left_here = lambda *_: ("/" + long(300), 12345, None, True)
+event = lambda n, kind: {"pr": f"{p['repo']}#{n}", "kind": kind, "id": str(n), "head": "a" * 40, "names": [long(60)] * 9, "who": [long(40)], "url": "https://github.com/" + long(170)}
+prs = {f"{p['repo']}#{n}": p for n in range(99)}
+for kinds in (["merged"], ["merged"] * 99, ["red"] * 99, ["changes", "merged", "red"]):
+    text, told = P.message([event(n, k) for n, k in enumerate(kinds)], lambda _: [], prs)
+    assert len(text) <= P.CUE_MAX and told, (len(text), kinds)
+    assert len(told) == len(kinds) or text.count(f"and {len(kinds) - len(told)} more"), text
+P.q = lambda text, limit: long(1500)   # whatever a sentence grows to
+text, told = P.message([event(1, "merged"), event(2, "red")], lambda _: [], prs); assert len(text) <= P.CUE_MAX and len(told) == 1, len(text)
+PY
+echo "ok: news as it stands now"
+
+# Nothing is lost between two looks.
+fresh; ran $A 'git push origin feat'; look; gh_has 12 "{\"state\": \"CLOSED\", \"closedAt\": \"$(now)\"}"; look; gh_has 12 '{"old": 1}'; look; gh_has 12 '{"state": "OPEN", "closedAt": null}'; look; told 2 "opened again behind the lists"; has 'open again'
+fresh; ran $A 'git push origin feat'; look; ran $A 'git push origin b2' 50; gh_has 13 "$(merged "$(now '+2 seconds')")"; gh_has 13 '{"headRefName": "b2"}'; look; told 1 "opened and merged between two looks"; has 'o/r#13'
+fresh; ran $A 'git push origin x' 50; FCC_PRS_POLL=1 python3 - "$tmp/github.json" "$tmp/.fcc/workers/.server/0101-000000-x-0001" $B "$repo" <<'PY' || fail "a look"
+import json, sys, time
+from look import P
+def has(**what):
+    d = json.load(open(sys.argv[1])); d["o/r"].setdefault("5", {"headRefName": "fcc-cloud/0101-000000-x-0001"}).update(what); json.dump(d, open(sys.argv[1], "w"))
+P.look(); open(sys.argv[2], "w").write(f"session={sys.argv[3]}\ndir={sys.argv[4]}\n"); has(); P.look()
+has(state="MERGED", mergedAt=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())); P.look(); P.JOBS["at"] -= 9; P.look()
+PY
+told 1 "its job was noted down after the last reading"; has "$B [fcc-pr]"
+fresh; for n in {1..23}; do git init -q "$tmp/many/$n"; git -C "$tmp/many/$n" remote add origin "https://github.com/many/r$n"; gh_has 1 '{}' "many/r$n"; ran $A 'true' $((n * 1000)) "$tmp/many/$n"; done
+python3 -c 'import time; from look import P; P.look(); time.sleep(2.1); P.look()'; [[ $(sort -u "$tmp/gh.log" | wc -l) == 23 && $(wc -l < "$tmp/gh.log") == 40 ]] || fail "a repository that is never asked: $(sort "$tmp/gh.log" | uniq -c)"
+fresh; git init -q "$tmp/other"; git -C "$tmp/other" remote add origin https://github.com/o/other 2> /dev/null || true; gh_has 7 '{}' o/other; ran $A 'git push origin feat'; ran $A 'git push origin feat' 900 "$tmp/other"; look
+python3 -c 'import json, sys; f = sys.argv[1]; d = json.load(open(f)); del d["o/other"]; json.dump(d, open(f, "w"))' "$tmp/github.json"; look
+touch "$prs/off"; "$bin/fcc-prs" --json > "$tmp/out"; python3 -c 'import json, sys; d = {p["repo"]: p for p in json.load(open(sys.argv[1]))}; assert d["o/other"]["stale"] and d["o/other"]["error"] and d["o/other"]["as_of"] and not d["o/r"]["stale"], d' "$tmp/out" || fail "an old state looks fresh in json"
+rm "$prs/off"; FCC_PRS_POLL=30 python3 -c 'from look import P; s = P.saved(); s["fresh"] = dict.fromkeys(s["fresh"], 1e9); s["prs"] = {}; P.saved = lambda: s; P.look = P.wake = lambda: 0; P.show(False, False)' > "$tmp/err"
+grep -q 'no fresh answer from GitHub, this is as of' "$tmp/err" || fail "an empty list of a listener that died"
+"$bin/fcc-prs" list > "$tmp/out"; grep -q 'no fresh answer from GitHub: o/other, .*not found' "$tmp/out" && ! grep -q 'GitHub: o/r,' "$tmp/out" || fail "an old state looks fresh"
+touch "$prs/off"; until_true "the listener of the list runs on" flock -n "$prs/.listener" true
+fresh; git config status.showUntrackedFiles no; mkdir "$tmp/wt/feat/new"; touch "$tmp/wt/feat/new/"{1,2}; ran $A 'git push origin feat'; gh_has 12 "{\"headRefOid\": \"$head\"}"; look; gh_has 12 "$(merged "$(now)")"; look; has 'NOT merged: 2 uncommitted files'
+git config --unset status.showUntrackedFiles; rm -r "$tmp/wt/feat/new"
+echo "ok: nothing lost, and what is old is called old"
 
 # The listener: one per computer, outlives broken answers, tells nobody a secret, ends at `off`.
 fresh; ran $A 'git push origin feat'; "$bin/fcc-worker" status > "$tmp/out"; until_true "status does not start it" test -s "$prs/state.json"

@@ -613,11 +613,14 @@ One listener per computer looks every 30 seconds (`FCC_PRS_POLL`), with one ques
 `fcc-worker status` and `swarm` and after `ship` and `gather`, and ends when no pull request of a window is open or younger than 3 days.
 The repositories are the GitHub `origin` of the folders that windows worked in during the last 7 days; a fork's upstream is never asked.
 A pull request belongs to the window that said `mine`, else to the one whose cloud jobs it was made of, else to the one that last
-committed, pushed or landed on its branch. For that the transcripts of Claude Code are read on from where they were left; only branch,
+committed, pushed or landed on its branch, as git or gh printed it there (a quiet `git push -q` shows nothing: then say `mine`). For that the transcripts of Claude Code are read on from where they were left; only branch,
 folder, session and time are kept. What nobody wrote on stands in `prs --all` as "no window", and nobody is told.
 
 A message (`[fcc-pr] …`) says what happened and, after a merge, which commits and files of the folder are not in it. The text of a comment is never
-passed on. What a window landed itself is not told to it. Messages need cue and `gh`; one for a closed window waits up to 3 days.
+passed on. Messages need cue and `gh`; one for a closed window waits up to 3 days.
+A window is not told what it did itself when that is sure: a command that succeeded as a whole, or `ship`. In doubt it is told.
+A repository that GitHub did not answer for is named under the list (`stale`, `as_of` and `error` in `--json`).
+
 This only reads: it never merges, closes, comments, pushes, fetches or deletes. Notes are in `~/.fcc/workers/.prs`; with workers in
 another folder (`FCC_HOME`, `FCC_WORKER_DIR`) the listener does not start by itself, `fcc-worker prs listen` runs it there.
 
