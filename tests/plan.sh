@@ -80,6 +80,10 @@ grep -qx 'plan: starts at once: a' "$tmp/err" && grep -qx 'plan: waits: b after 
 { brief a 'OWNS: ./file'; brief b y; } > "$tmp/tasks"; swarm --plan
 [[ $rc == 0 && $(grep -c '^warning' "$tmp/err") == 1 ]] && grep -q '^warning: line 2 (b) writes without OWNS' "$tmp/err" || fail "no single warning"
 brief b y > "$tmp/tasks"; swarm --plan; ! grep -q '^warning' "$tmp/err" || fail "a warning for a row alone"
+# The default time ends a long writing task of this computer, not one of the cloud.
+long=$(printf 'x%.0s' $(seq 1600)); { brief a "OWNS: ./file\n$long"; printf 'free | f | %s | write | %s\n' "$repo" "$long"; } > "$tmp/tasks"; swarm --plan
+[[ $(grep -c 'is ended after 15 minutes' "$tmp/err") == 1 ]] && grep -q '^warning: line 2 (f): a long task' "$tmp/err" || fail "no warning about the time"
+swarm --plan -t 3600; ! grep -q 'is ended after' "$tmp/err" || fail "a warning though the time was given"
 printf 'cloud | r | %s | read | q\n' "$repo" > "$tmp/tasks"; swarm --plan; [[ $rc == 0 ]] || fail "--plan of a read row"
 [[ $(records) == 0 && ! -e $tmp/jobs/.server/.asked ]] && ! ls "$tmp" | grep -q '^brief\.' && [[ -z $(git ls-remote origin 'refs/heads/fcc-cloud/*') ]] || fail "--plan started something"
 echo "ok: overlap only in order, and --plan starts nothing"

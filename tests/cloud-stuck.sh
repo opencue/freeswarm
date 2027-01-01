@@ -10,6 +10,7 @@ trap 'rm -f "$tmp/jobs/.cloud"/*/queued; pkill -f "$src/fcc-cloud _pump" || true
 export FCC_GALLERY=off; unset FCC_GALLERY_DIR FCC_HOME FCC_LOOP_ID FCC_HUD_ALL FCC_CLOUD_STUCK FCC_CLOUD_BEGIN FCC_CLOUD_STARTS FCC_CLOUD_END FCC_CLOUD_RESTART FCC_CLOUD_HELPER CLAUDE_PROJECT_DIR
 export PATH="$tmp:$(getconf PATH)" HOME=$tmp FCC_WORKER_DIR="$tmp/jobs" FCC_BIN_DIR="$src" FCC_SESSION_ID=test FCC_SERVER_POLL=0 FCC_LANG=en
 export GIT_CONFIG_GLOBAL="$tmp/gitconfig" FCC_CLAUDE_BIN="$tmp/claude" FCC_CLOUD_ANY_REMOTE=1 FCC_CLOUD_PUMP=1 FAKE=$tmp
+export FCC_STATUS_TTL=0   # the records are changed by hand here
 unset CLAUDE_CONFIG_DIR TMUX TMUX_PANE FCC_CLOUD_MODEL FCC_CLOUD_MAX FCC_CLOUD_LEAN FCC_CLOUD_STEPS FCC_CLOUD_ROUNDS CODEX_THREAD_ID
 printf '[user]\n name = t\n email = t@t\n[init]\n defaultBranch = main\n' > "$tmp/gitconfig"
 cloud=$tmp/jobs/.cloud; mkdir -p "$cloud"; echo 9 > "$cloud/.max"
@@ -58,6 +59,53 @@ soon '[[ -e $(echo "$tmp"/vm-tmp/*.arrived) ]]'; over vm; call vm failed
 soon '[[ $(on_hub "$w-beat") != "$one" ]]' || fail "no second beat"
 [[ $(git -C "$hub" log -1 --format=%s "fcc-cloud/$w-beat") == 'beat 2' ]] || fail "a failed call counts as a step"
 echo "ok: a beat, every five minutes at most"
+
+# Where it stands: its line, its commits and its steps come with the beat, and are shown. Nothing of it is a file of the repository.
+shows() { echo '{"session_id":"test"}' | NO_COLOR=1 COLUMNS=200 LC_ALL=C.UTF-8 XDG_STATE_HOME="$tmp/state" "$src/claude-fcc-hud"; }
+p=$(start places write); look; quiet_for "$p" 130; look; "$src/fcc-worker" _server_refresh
+[[ $(shows) == *'not begun yet · waiting for 2 min'* ]] || fail "HUD before the first sign: $(shows)"
+"$src/fcc-worker" status > "$tmp/seen"; grep -q "^$p .*not begun yet, waiting for 2 min" "$tmp/seen" || fail "status before the first sign: $(cat "$tmp/seen")"
+# `status` and the HUD look in the background too, and would write over what is set here by hand: not from here to the end of this part.
+export FCC_SERVER_POLL=600; flock "$tmp/jobs/.server/.asking" true
+session at "$p"; git -C "$tmp/at" fetch -q origin main; git -C "$tmp/at" worktree add -q --detach job origin/main
+git -C "$tmp/at/job" commit -q --allow-empty -m "part one"; printf '2/5 writes the \033[31mtest\nstep=999\n' > "$tmp/at/progress"
+[[ -z $(git -C "$tmp/at" status --porcelain) ]] || fail "progress is no ignored file: $(git -C "$tmp/at" status --porcelain)"
+call at; soon '[[ -n $(on_hub "$p-beat") ]]' || fail "no beat with a line"; look
+[[ $(grep -v '^at=' "$cloud/$p/progress") == $'step=1\nsaved=1\nnote=2/5 writes the [31mtest' ]] || fail "progress: $(cat -v "$cloud/$p/progress")"
+[[ $(shows) == *'2/5 writes the [31mtest · step 1 · 1 saved · sign just now'* ]] || fail "HUD at work: $(shows)"
+"$src/fcc-worker" status > "$tmp/seen"; grep -qF '· 2/5 writes the [31mtest, step 1, 1 saved' "$tmp/seen" || fail "status at work: $(cat "$tmp/seen")"
+was=$(cat "$cloud/$p/progress"); grep -qF '1 saved, sign 0 min ago' "$tmp/seen" || fail "status tells no age: $(cat "$tmp/seen")"
+mv "$hub" "$hub.away"; look || true; mv "$hub.away" "$hub"; [[ $(cat "$cloud/$p/progress") == "$was" ]] || fail "without GitHub the last line is gone"
+[[ $(shows) == *'2/5 writes the [31mtest · step 1 · 1 saved'* && $(shows) != *'sign '* ]] || fail "HUD without an answer of GitHub: $(shows)"; look
+echo "started=$(($(date +%s) - 26000))" >> "$cloud/$p/job"; [[ $(shows) == *'min left at most · 2/5 writes'* ]] || fail "HUD near its end: $(shows)"
+sed -i 's/^at=.*/at=0123/' "$cloud/$p/progress"; "$src/fcc-worker" status > "$tmp/seen"
+grep -q "^$p " "$tmp/seen" || fail "status does not show the job: $(cat "$tmp/seen")"
+[[ $(shows) != *'2/5 writes'* ]] && ! grep -q '2/5 writes' "$tmp/seen" || fail "the line of another beat is shown"
+look; [[ $(cat "$cloud/$p/progress") == "$was" && $(shows) == *'2/5 writes'* ]] || fail "the line is not read again"
+echo secret-thing > "$tmp/secret"; ln -sf "$tmp/secret" "$tmp/at/progress"; over at; call at
+soon '[[ $(git -C "$hub" log -1 --format=%s "fcc-cloud/$p-beat") == "beat 2" ]]' || fail "no beat beside a link"
+[[ $(git -C "$hub" log --format=%B "fcc-cloud/$p-beat") != *secret-thing* ]] || fail "what a link points to was published"
+sleep .5; rm "$tmp/at/progress"; ln "$tmp/secret" "$tmp/at/progress"; soon '[[ -e $(echo "$tmp"/at-tmp/*.arrived) ]]'; over at; call at
+soon '[[ $(git -C "$hub" log -1 --format=%s "fcc-cloud/$p-beat") == "beat 3" ]]' || fail "no beat beside a second name"
+[[ $(git -C "$hub" log --format=%B "fcc-cloud/$p-beat") != *secret-thing* ]] || fail "a file with a second name was published"
+sleep .5; rm "$tmp/at/progress"; mkfifo "$tmp/at/progress"; soon '[[ -e $(echo "$tmp"/at-tmp/*.arrived) ]]'; over at; call at
+soon '[[ $(git -C "$hub" log -1 --format=%s "fcc-cloud/$p-beat") == "beat 4" ]]' || fail "a pipe holds the beat up"
+sleep .5; rm "$tmp/at/progress"; printf 'sends API_\001TOK\033EN=abcdef123456 to me@example.com%0150d https://me:QQ%0280d@host/x\n' 0 0 > "$tmp/at/progress"; soon '[[ -e $(echo "$tmp"/at-tmp/*.arrived) ]]'; over at; call at
+soon '[[ $(git -C "$hub" log -1 --format=%s "fcc-cloud/$p-beat") == "beat 5" ]]' || fail "no beat with a secret in the line"
+[[ $(git -C "$hub" log -1 --format=%b "fcc-cloud/$p-beat") == *'note=sends API_TOKEN=••• to •••'* && $(git -C "$hub" log -1 --format=%b "fcc-cloud/$p-beat") != *QQ* ]] || fail "a secret in the line: $(git -C "$hub" log -1 --format=%b "fcc-cloud/$p-beat")"
+sleep .5; printf 'sends \377 https://me:QQ%04000d@host/x\n' 0 > "$tmp/at/progress"; soon '[[ -e $(echo "$tmp"/at-tmp/*.arrived) ]]'; over at; call at
+soon '[[ $(git -C "$hub" log -1 --format=%s "fcc-cloud/$p-beat") == "beat 6" ]]' || fail "no beat with a line that is no text"
+[[ $(git -C "$hub" log -1 --format=%B "fcc-cloud/$p-beat") != *note=* ]] || fail "a line that is no text was sent"
+git -C "$hub" update-ref "refs/heads/fcc-cloud/$p-beat" "$(sed -n 's/^at=//p' <<< "$was")"; look
+[[ $(shows) == *'2/5 writes'* ]] || fail "the first beat is not shown again: $(shows)"
+# A new session: the sign of the one before is taken off GitHub, its line is still noted here.
+git -C "$hub" update-ref -d "refs/heads/fcc-cloud/$p-beat"; echo "session=another" >> "$cloud/$p/job"; "$src/fcc-worker" status > "$tmp/seen"
+[[ $(shows) != *'2/5 writes'* ]] && ! grep -q '2/5 writes' "$tmp/seen" || fail "the line of the session before is shown for the new one"
+printf 'round=2\nrounds=3\n' >> "$cloud/$p/job"; sed -i 's/^state=.*/state=queued/' "$tmp/jobs/.server/$p"
+[[ $(shows) == *'round 2 of 3 is next'* ]] || fail "HUD between two rounds: $(shows)"
+echo stopped > "$cloud/$p/state"; sed -i 's/^state=.*/state=stopped/' "$tmp/jobs/.server/$p"
+export FCC_SERVER_POLL=0
+echo "ok: where a job stands is shown"
 
 # A push that is refused, or a slow one, is no matter of the session.
 session refused "$w"; git -C "$tmp/refused" remote set-url origin "$tmp/nowhere"

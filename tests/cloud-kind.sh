@@ -134,7 +134,7 @@ d=json.load(sys.stdin)
 assert sorted(d["ids"]) == sorted(sys.argv[1:]) and not d["finished"], d
 assert d["counts"] == {"cloud": 2, "queued": 2, "FCC": 1}, d' "$a" "$b" "$q" local-active local-waiting
 rm -r "$FCC_WORKER_DIR/local-active" "$FCC_WORKER_DIR/local-waiting"
-grep -q 'Opus · ☁️' "$tmp/out" && grep -q 'dolgozik a felhőben' "$tmp/out" && grep -q '2 Claude · 1 sorban vár' "$tmp/out" && grep -q 'sorban vár a felhőre' "$tmp/out" || fail "hud: $(cat "$tmp/out")"
+grep -q 'Opus · ☁️' "$tmp/out" && grep -q 'most indul a felhőben' "$tmp/out" && grep -q '2 Claude · 1 sorban vár' "$tmp/out" && grep -q 'sorban vár a felhőre' "$tmp/out" || fail "hud: $(cat "$tmp/out")"
 echo "ok: status, limit and HUD"
 
 answer "$a" done

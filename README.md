@@ -576,7 +576,13 @@ With GitGuardex configured, FCC also respects its reserve plus active estimates
 (cached for 30 seconds; override with `FCC_GX_RESERVE_MB`). This is one-way.
 The active tmux pane can get one turn ahead in the free queue, never ahead of
 manual priority. The live HUD shows sampled worker RSS where space permits.
-The HUD and `fcc-worker status` show headroom and bookings. Status flags
+The HUD and `fcc-worker status` show headroom and bookings. `status` lists what
+is open in any window and what this window started today or yesterday; `--all`
+lists every kept record. A running cloud job shows the line its worker wrote
+about itself ("3/7 the test for merged orders"), its steps, its saved commits and
+its last sign of life (sent every five minutes at most), or that it has not begun
+yet. A swarm that ends says how many of its jobs are done, and why the others are
+not. Status flags
 possible surviving children of lost workers without killing them.
 
 ## How routing works

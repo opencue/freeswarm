@@ -164,7 +164,7 @@ cat > "$tmp/claude" <<'STUB'
 #!/usr/bin/env bash
 [[ $1 != -p ]] || { echo '{"ok": true}'; exit; }
 echo "${CLAUDE_CONFIG_DIR:-none}" >> "$FAKE/profiles"
-[[ ! -e $FAKE/refuse || $(< "$FAKE/refuse") != "${CLAUDE_CONFIG_DIR:-}" ]] || { echo "Error: $(cat "$FAKE/why")"; exit 1; }
+[[ ! -e $FAKE/refuse || $(< "$FAKE/refuse") != "${CLAUDE_CONFIG_DIR:-}" ]] || { echo "Error: $(cat "$FAKE/why")"; printf 'Ask your admin.\n\e[>4m\e[<u\e7 \e8\n'; exit 1; }  # claude ends with codes for the terminal
 echo "View: https://claude.ai/code/session_01Fake$RANDOM$RANDOM?from=cli"
 STUB
 chmod +x "$tmp/claude"
