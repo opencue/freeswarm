@@ -43,8 +43,10 @@
 #   fcc-worker test [-d DIR] [-s COMMIT] [-t SECONDS] "COMMAND"
 #                                # run one command (a test, a build) in a Claude cloud session and wait: prints its output and ends
 #                                #   with its exit code, both brought back by a script, not by the model. Only a commit that is on
-#                                #   GitHub; FCC_CLOUD_TESTS (25) at a time. 75 = no place now, 96 = no result
+#                                #   GitHub; FCC_CLOUD_TESTS (50) at a time. 75 = no place now (FCC_CLOUD_PLACE_WAIT=N waits up to
+#                                #   N seconds for one first), 96 = no result
 #                                #   A test that is red again at a later commit gets one cloud worker that repairs it (bin/fcc-red)
+#   fcc-worker test --machines [N]  # how many test machines may be open at a time (default 16); with N (1 to 25) this many from now on
 #   fcc-worker red [-d DIR] EXIT COMMIT LOG "COMMAND" | on | off
 #                                # the same for a test that ran elsewhere; on/off for this computer, FCC_RED=0 for one run
 #   fcc-worker shots URL DIR      # full-page DIR/mobile.png (375px) and DIR/desktop.png (1280px) of a file:// or
@@ -122,8 +124,8 @@
 #   FCC_BIG_TASK       a cloud task that writes and is longer than this many characters gets a hint to split it (default 6000)
 #   FCC_OPUS_REASON    0: a cloud:opus row that writes needs no `MODEL: opus, because <reason>` in its task
 #   FCC_CLOUD_MODEL    the model of `cloud` rows that name none (default sonnet); FCC_CLOUD_MAX: how many run at a time (default 15, or `cloud-max N|auto`; the variable only decides whether a new row starts at once)
-#   FCC_CLOUD_STUCK    seconds without a sign of life after which a cloud job is marked `no progress` (default 1200, 0 = never);
-#                      FCC_CLOUD_RESTART=0: one that only reads is then not started again (else once, five minutes later)
+#   FCC_CLOUD_STUCK    seconds without a sign of life after which a cloud job is marked `no progress` and asked (default 600, 0 = never);
+#                      FCC_CLOUD_RESTART=0: it is then not started again (else once, five minutes later); the others: head of fcc-cloud
 #   FCC_MAX_ACTIVE   free attempts across providers and sessions in one FCC_WORKER_DIR (default 6);
 #                    the rest wait as `queued`. Claude workers do not count.
 #   FCC_CLAUDE_MAX_USE  an account this % used (5-hour or weekly window) counts as out of usage (default 90)
@@ -2976,6 +2978,12 @@ cloud_still() {  # ID; sets STILL: the minutes a running cloud job has given no 
   done 2>/dev/null < "$ROOT/.cloud/$1/beat"
   (( ${STILL:-0} > 0 ))
 }
+cloud_why() {  # ID; sets CLOUD_WHY: why a cloud job was given up, has failed or did not start. Builtins only
+  CLOUD_WHY=""
+  read -r CLOUD_WHY 2>/dev/null < "$ROOT/.cloud/$1/why" || true
+  [[ $CLOUD_WHY != "did not start: too many at once" ]] || CLOUD_WHY=$(t "nem indult el: egyszerre túl sok" "$CLOUD_WHY")
+  [[ -n $CLOUD_WHY ]]
+}
 
 cmd_status() {
   local any=0 st w line f why ask place name reason
@@ -3032,6 +3040,7 @@ cmd_status() {
       esac
     done 2>/dev/null < "$f" || true
     if [[ $st != lost ]] && ! server_open "$st"; then
+      [[ $st != failed || $place != cloud ]] || ! cloud_why "${f##*/}" || name+=" ($CLOUD_WHY)"
       printf '%-34s %-11s[%s] %s%s\n' "${f##*/}" "$st" "$place" "$name" "${reason:+ (opus: $reason)}"
       continue
     fi
@@ -3043,13 +3052,16 @@ cmd_status() {
       server_silent "${f##*/}" 300 && why+=" (no answer from the $(server_place "${f##*/}") for $(( SILENT / 60 )) min)"
       [[ ! -f $ROOT/.cloud/${f##*/}/question || $(server_place "${f##*/}") != cloud ]] ||
         ! msg_tool question "$ROOT/.cloud/${f##*/}" >/dev/null 2>&1 || why+=" ❓"
-      [[ $st != running || $why == *❓ ]] || ! cloud_still "${f##*/}" || why+=" $(t "⚠ $STILL perce nem halad" "⚠ no progress for $STILL min")"
+      if [[ $st != checking && $place == cloud ]] && cloud_why "${f##*/}"; then why+=" ⚠ $CLOUD_WHY"
+      elif [[ $st != running || $why == *❓ ]]; then :
+      else ! cloud_still "${f##*/}" || why+=" $(t "⚠ $STILL perce nem halad" "⚠ no progress for $STILL min")"; fi
     fi
+    [[ $st != lost || $place != cloud ]] || ! cloud_why "${f##*/}" || name+=" ($CLOUD_WHY)"
     if [[ $st == lost && $(server_place "${f##*/}") == cloud ]] && bash "$HELPERS/fcc-cloud" partial "${f##*/}" 2>/dev/null; then
       why=" ($(t "részmunka van az ágon" "partial work is on the branch"): git fetch origin fcc-cloud/${f##*/})"
     fi
     [[ -z $(server_get "${f##*/}" reason) ]] || why+=" (opus: $(server_get "${f##*/}" reason))"
-    printf '%-34s %-11s[%s] %s%s\n' "${f##*/}" "$st" "$(server_place "${f##*/}")" "$(server_get "${f##*/}" name)" "$why"
+    printf '%-34s %-11s[%s] %s%s\n' "${f##*/}" "$st" "$(server_place "${f##*/}")" "$name" "$why"
   done
   [ $any = 1 ] || echo "no workers"
 }
@@ -3774,6 +3786,7 @@ cmd_help() {  # short cheatsheet; the long version is the comment at the top of 
   printf '  %s\n' "$(t "KIND cloud[:MODELL] = saját gép a Claude felhőjében, a tesztjei is ott futnak (feltöltött kódból)" "KIND cloud[:MODEL] = a machine of its own in the Claude cloud, its tests run there too (code that is on GitHub)")"
   printf '\n%s\n' "$(t "Vezérlés (fcc-worker …):" "Control (fcc-worker …):")"
   help_row 'top' "$(t "minden worker élőben (tmux: prefix + F)" "live view of every worker (tmux: prefix + F)")"
+  help_row 'test --machines [N]' "$(t "hány tesztgép lehet nyitva egyszerre (1-25)" "how many test machines may be open at a time (1 to 25)")"
   help_row 'cloud-max [N|auto]' "$(t "hány munka fut egyszerre a felhőben (auto: a heti keret szerint)" "how many jobs run in the cloud at a time (auto: by the week's quota)")"
   help_row 'board [--watch|--json]' "$(t "projektek, keretek, modellranglista" "projects, quotas, model rankings")"
   help_row 'flow start|resume ID FILE' "$(t "függőségek, prioritás, független ellenőrzés" "dependencies, priorities, independent review")"
@@ -3791,6 +3804,7 @@ cmd_help() {  # short cheatsheet; the long version is the comment at the top of 
   help_row 'tell <window> "text"' "$(t "üzenet egy nyitott Claude-ablaknak" "message an open Claude window")"
   help_row 'red on|off' "$(t "másodszor is piros teszt: felhős munkás javítja" "a test that is red again: a cloud worker repairs it")"
   help_row 'usage-cloud' "$(t "a mai felhős feladatok tokenjei modellenként" "tokens of today's cloud jobs, by model")"
+  help_row 'today [--html FILE]' "$(t "a felhős munkások napja röviden" "the day of the cloud workers, in Hungarian")"
   help_row 'takeover <id|all>' "$(t "futó ingyenes workert most átad Claude-nak" "hand a running free worker to Claude now")"
   help_row 'adopt [<id|name>|--here]' "$(t "gazdátlan vagy bezárt ablakhoz tartozó munkák átvétele ebbe az ablakba" "take over jobs of nobody or of a closed window")"
   help_row 'main [take|drop]' "$(t "a main hibája: melyik ablak javítja; take: ez, drop: visszaadás" "a broken main: which window repairs it; take: this one, drop: give it back")"
@@ -4624,6 +4638,7 @@ case "${1:-}" in
   sites) shift; FCC_LANG=$(ui_lang) exec "$HELPERS/fcc-sites" "$@" ;;
   cloud-max) shift; exec bash "$HELPERS/fcc-cloud" max "$@" ;;
   usage-cloud) exec bash "$HELPERS/fcc-cloud" usage ;;
+  today) shift; exec python3 -I "$HELPERS/fcc-today" "$@" ;;
   _exec) shift; cmd_exec "$@" ;;
   review) shift; cmd_review "$@" ;;
   diag) shift; exec "$HELPERS/fcc-diag" "$@" ;;
@@ -4631,7 +4646,7 @@ case "${1:-}" in
   pictures) shift; exec "$HELPERS/fcc-gallery" "$@" ;;
   page) shift; exec "$HELPERS/fcc-swarm-page" "$@" ;;
   asks) shift; exec "$HELPERS/fcc-asks" "$@" ;;
-  status) wake_asks; cmd_status ;;
+  status) wake_asks; cmd_status; bash "$HELPERS/fcc-cloud" _places 2>/dev/null || true ;;
   result) shift; cmd_result "$@" ;;
   log) shift; cmd_log "$@" ;;
   _server_refresh) server_refresh ;;
