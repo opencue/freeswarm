@@ -31,7 +31,9 @@ case $1 in
   _room_gpt) [[ -e $FAKE/room ]] ;;
   run) echo "$FCC_SESSION_ID $*" >> "$FAKE/runs"; [[ ! -e $FAKE/refuse ]] || exit 2
     while (( $# )); do [[ $1 != -d ]] || dir=$2; shift; done
-    w=$jobs/0101-local-$RANDOM; mkdir "$w"; echo "dir=$dir" > "$w/meta"
+    w=$jobs/0101-local-$RANDOM; mkdir "$w"
+    [[ ! -e $FAKE/lost ]] || exit 0
+    if [[ -e $FAKE/late ]]; then ( sleep .5; echo "dir=$dir" > "$w/meta" ) > /dev/null 2>&1 & else echo "dir=$dir" > "$w/meta"; fi
     ( echo $BASHPID > "$w/pid"; until [[ -e $FAKE/go || -e $w/ctl.stop ]]; do sleep .1; done
       [[ ! -e $w/ctl.stop ]] || { echo 130 > "$w/exit"; exit; }
       echo "${FAKE_TEXT:-made}" > "$dir/$(cat "$FAKE/file")"; echo {} > "$w/out.json"; cat "$FAKE/code" > "$w/exit" ) > /dev/null 2>&1 &
@@ -119,6 +121,13 @@ echo .env > "$tmp/file"; l=$(start lambda write); soon '[[ $(state "$l") == fail
 grep -q "refusing possible secret .env" "$cloud/$l/here.log" && [[ -e $cloud/$l/tree/.env ]] && ! git -C "$hub" rev-parse -q --verify "refs/heads/fcc-cloud/$l" || fail "a secret went to GitHub: $(cat "$cloud/$l/why")"
 echo made > "$tmp/file"
 touch "$tmp/mute"; r=$(start rho write); soon '[[ $(state "$r") == done && -z $(last "$r" here) ]]' || fail "a start that did not tell its name: $(state "$r")"; rm "$tmp/mute"
+touch "$tmp/late"; r=$(start rho2 write); soon '[[ $(state "$r") == done && -z $(last "$r" here) ]]' || fail "a start that was noted late: $(state "$r")"; rm "$tmp/late"
+touch "$tmp/lost"; r=$(start rho3 write); soon '[[ $(state "$r") == lost ]]' || fail "a start nobody knows of: $(state "$r")"; rm "$tmp/lost"
+[[ -d $cloud/$r/tree && ! -e $cloud/$r/queued ]] || fail "a start nobody knows of is done twice"
+rm "$tmp/room"; r=$(start rho4 write); mv "$hub" "$hub.away"
+! bash "$src/fcc-cloud" clean "$r" 2> /dev/null && [[ -e $cloud/$r/queued ]] || fail "a clean that failed took it out of the line"
+mv "$hub.away" "$hub"; bash "$src/fcc-cloud" clean "$r" && [[ ! -d $cloud/$r ]] || fail "clean of one that waits"
+touch "$tmp/room"
 printf 'sk-ant-%s' aaaaaaaaaaaaaaaaaaaaaaaa > "$tmp/says"; q=$(start xi read); soon '[[ $(state "$q") == done && -z $(last "$q" here) ]]' || fail "xi: $(state "$q")"
 git -C "$hub" log -1 --format=%B "fcc-cloud/$q" > "$tmp/out"; grep -q "stays on this computer" "$tmp/out" && ! grep -q sk-ant "$tmp/out" || fail "a key in the report went to GitHub"
 rm "$tmp/says"
