@@ -15,6 +15,8 @@
 #   fcc-cloud test --machines [N]   how many test machines may be open at a time (default 16); with N (1 to 25) this many from now on
 #   fcc-cloud max [N|auto]   how many cloud jobs run at a time, in all windows together; with N this many from now on, with
 #                      `auto` as many as the plan bears: the less of its week is left per day, the fewer
+#   fcc-cloud accounts [on ID...|off ID...]   the Claude accounts signed in here, and which of them share their jobs and test machines:
+#                      with two or more on, what has no place on its own account goes to another one that has room
 #
 # Real Claude, on the quota of the signed-in account; the machine itself costs nothing extra. A session has its own machine
 # (about 4 cores, 16 GB) and its own clone, so its tests run there. It only sees what is on GitHub.
@@ -29,7 +31,8 @@
 #                    the urgent ones, then the others, the window with the fewest running jobs first, at last those with low priority
 #   FCC_CLOUD_SESSIONS  sessions that work at a time, jobs and test machines together. Without it the number is learned (it begins with
 #                    28): Claude lets only so many begin and does not say how many. `max` above it changes nothing. A few of
-#                    these places are kept for test machines
+#                    these places are kept for test machines. Each Claude account has this number, and that of `max`, for itself
+#   FCC_CLOUD_ACCOUNT=own  this job or test stays with the account it is asked with, though accounts are shared
 #   FCC_CLOUD_TESTS  tests that run at a time (default 50), beside those jobs; FCC_CLOUD_TESTS_DAY  that start in a day (default 1000,
 #                    or what `test --day N` has kept); FCC_CLOUD_TEST_MODEL their model (default haiku)
 #   FCC_CLOUD_MACHINES  test machines open at a time, for one command; for good: `test --machines N`
@@ -41,6 +44,7 @@
 #                    once: one above that is there and does nothing. It is told once to begin, then another takes its place;
 #                    FCC_CLOUD_STARTS  sessions that are tried so, each for longer than the one before (default 4)
 #   FCC_CLOUD_RESTART=0  nothing is told or started again, only marked and given up
+#   FCC_CLOUD_REUSE=0  each job gets a new chat (else a small one that writes may take over the chat of one that has just ended)
 #   FCC_CLOUD_END    seconds after which a session is given up though it works (default and least: 7200, and three times its time)
 #   FCC_CLAUDE_BIN   the claude program (default ~/.local/bin/claude, never a wrapper that rebuilds its login)
 set -uo pipefail
@@ -145,6 +149,49 @@ whose() {  # CONFIG
   python3 -I -c 'import hashlib, json, os, sys
 with open(os.path.join(sys.argv[1] or os.path.expanduser("~"), ".claude.json")) as f: a = json.load(f)["oauthAccount"]
 print(hashlib.sha256((a["accountUuid"] + str(a.get("organizationUuid"))).encode()).hexdigest()[:16])' "$1" 2> /dev/null || echo "unknown:$$:$RANDOM"
+}
+# The same, kept in $ROOT/.whose as TIME ACCOUNT CONFIG, for the loops over all jobs: a record from before has no account=.
+declare -A WHOSE=()
+account_id() {  # CONFIG, after survey has set NOW → REPLY: the account, or `unknown`
+  local at id config kept=""
+  REPLY=${WHOSE["x$1"]:-}; [[ -z $REPLY ]] || return 0
+  while read -r at id config; do
+    [[ $at =~ ^[1-9][0-9]{0,11}$ && $id =~ ^([0-9a-f]{16}|unknown)$ ]] && (( at <= NOW && NOW - at < (${#id} == 16 ? 86400 : 300) )) || continue
+    WHOSE["x$config"]=$id kept+="$at $id $config"$'\n'
+  done 2> /dev/null < "$ROOT/.whose"
+  REPLY=${WHOSE["x$1"]:-}; [[ -z $REPLY ]] || return 0
+  id=$(whose "$1"); counted "$id"; id=$REPLY
+  WHOSE["x$1"]=$id
+  { printf '%s%s %s %s\n' "$kept" "$NOW" "$id" "$1" > "$ROOT/.whose.$BASHPID" && mv -f "$ROOT/.whose.$BASHPID" "$ROOT/.whose"; } 2> /dev/null || true
+}
+counted() { REPLY=$1; [[ $REPLY =~ ^[0-9a-f]{16}$ ]] || REPLY=unknown; }   # ACCOUNT → REPLY: under which name it is counted
+# The profiles signed in on this computer, where `profile` looks: a line ACCOUNT, CONFIG and nothing for each, and one with the
+# repository for each REPO that its owner trusts there. One program for all. \x1f stands between, for CONFIG may be empty.
+profiles() {  # [REPO...]
+  python3 -I - "${FCC_CLAUDE_PROFILES:-$HOME/.config/cue/runtime/*/claude}" "${CLAUDE_CONFIG_DIR:-}" "$@" 2> /dev/null <<'PY'
+import glob, hashlib, json, os, sys
+others, now, repos = sys.argv[1], sys.argv[2], sys.argv[3:]
+home = os.path.expanduser("~")
+folders = [""] + sorted(glob.glob(glob.escape(home) + "/.claude-accounts/*")) + sorted(glob.glob(others)) + ([now] if now else [])
+for folder in dict.fromkeys(f and os.path.abspath(f) for f in folders):
+    try:
+        if "\n" in folder or "\x1f" in folder or not os.path.getsize(os.path.join(folder or home + "/.claude", ".credentials.json")):
+            continue
+        with open(os.path.join(folder or home, ".claude.json")) as f:
+            d = json.load(f)
+        a, known = d["oauthAccount"], d.get("projects") or {}
+        account = hashlib.sha256((a["accountUuid"] + str(a.get("organizationUuid"))).encode()).hexdigest()[:16]
+        ready = [r for r in repos if d.get("hasCompletedOnboarding") is True and (known.get(r) or {}).get("hasTrustDialogAccepted") is True]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        continue
+    for repo in [""] + ready:
+        print(account, folder, repo, sep="\x1f")
+PY
+}
+name_of() {  # CONFIG → REPLY: a name for people, never an address
+  REPLY=${1%/}; [[ ${REPLY##*/} != claude ]] || REPLY=${REPLY%/*}
+  REPLY=${REPLY##*/}; REPLY=${REPLY//[[:cntrl:]]/}; REPLY=${REPLY:-.claude}
+  [[ $REPLY != *@* ]] || REPLY=redacted
 }
 export GIT_TERMINAL_PROMPT=0
 umask 077   # an address of a repository can hold a token
@@ -442,6 +489,12 @@ count_usage() {  # ID COMMIT
   sha=$(git --git-dir="$store" rev-parse -q --verify "$2^{commit}" 2>/dev/null) || return 0
   line=$(git --git-dir="$store" log -1 --no-show-signature --format=%b "$sha" 2>/dev/null | grep -xE 'USAGE( [a-z_]+=[0-9]{1,12})+' | tail -n 1)
   [[ -n $line ]] && ( set -C; : > "$dir/used-$sha" ) 2>/dev/null || return 0
+  # A chat that was taken over counts from its first job on: what it had used before is not this job's.
+  echo "$(get "$1" session) $line" > "$dir/chat-used"
+  if [[ -s $dir/chat-before && $(< "$dir/chat-before") == "$(get "$1" session) "* ]]; then
+    line=$(awk 'NR == FNR { for (i = 3; i <= NF; i++) { split($i, p, "="); was[p[1]] = p[2] } next }
+      { for (i = 2; i <= NF; i++) { split($i, p, "="); n = p[2] - was[p[1]]; $i = p[1] "=" (n > 0 ? n : 0) } print }' "$dir/chat-before" - <<< "$line")
+  fi
   echo "$line" >> "$dir/usage"
   echo "$(get "$1" model) $1 ${line#USAGE }" >> "$ROOT/.usage-$(date +%F)"
   find "$ROOT" -maxdepth 1 -name '.usage-20*' -mtime +30 -delete
@@ -775,35 +828,45 @@ open_jobs() {  # those GitHub is asked about
   for d in "$ROOT"/*/; do d=${d%/}; [[ ! -f $d/job || -s $d/state || -e $d/queued ]] || echo "${d##*/}"; done
 }
 # One look at the line and at all that is open, in this process and with each file read once: every start of every window asks for it.
-# Sets NOW; JOBS that take a place, BEGUN of them for certain; MACHINES for tests, UP of them with a test that has begun; WAITING,
-# the jobs in the line, and NEXT, the one whose turn it is; NEWEST, when the last one that has begun was started; NOBEAT, TIME:ID of
-# those that were started and never began: they take no place. Then what the ceiling is (known_ceiling).
+# Each Claude account is counted for itself, and `focus ACCOUNT` sets its numbers: JOBS that take a place, BEGUN of them for certain;
+# MACHINES for tests, UP of them with a test that has begun; WAITING, its jobs in the line; NEWEST, when the last one that has begun
+# was started; NOBEAT, TIME:ID of those that were started and never began: they take no place. Then its ceiling (known_ceiling).
+# ACCOUNTS are those in use, OPEN the machines of all. At the end `choose` says whose turn it is.
+declare -A N=() LOST=() CONFIGS=() RUNS=() ROOMS=() REPOS=()
 seconds_or "${FCC_CLOUD_BEGIN:-}" 240; BEGIN=$REPLY   # a session without a sign after that is one that Claude did not let begin
 (( BEGIN )) || BEGIN=999999999
 survey() {
-  local d id line kind access priority since started queued_at after took lean session window host idle life last beat began looked is i n rank key
-  local best=9 least=0
-  local -A runs=() load=()
-  local -a line_ids=() line_rank=() line_since=() line_window=() hosts=()
-  NOW=$(date +%s) JOBS=0 BEGUN=0 MACHINES=0 UP=0 WAITING=0 NEXT="" NEWEST=0 NOBEAT=()
+  local d id line kind access priority since started queued_at after took lean session window host idle life last beat began looked is rank
+  local config account store had share newest=0
+  local -A load=()
+  local -a hosts=()
+  NOW=$(date +%s) OPEN=0 LEGACY="" PROFILES="" ACCOUNTS=() WHOSE=() N=() LOST=() CONFIGS=() RUNS=() REPOS=()
+  LINE=() LINE_RANK=() LINE_SINCE=() LINE_WINDOW=() LINE_ACCOUNT=() LINE_REPO=()
+  known_sharing
   for d in "$ROOT"/*/; do
     d=${d%/} id=${d##*/}
     [[ ! -s $d/state || $id == *-host-* ]] && [[ -r $d/job ]] || continue
     kind="" access="" priority="" started="" queued_at="" after="" took="" lean="" session="" window="" host="" idle="" life=""
+    config="" account="" store="" had="" share=""
     while IFS= read -r line || [[ -n $line ]]; do
       case $line in
         kind=*) kind=${line#*=} ;; access=*) access=${line#*=} ;; priority=*) priority=${line#*=} ;; started=*) started=${line#*=} ;;
         queued_at=*) queued_at=${line#*=} ;; after=*) after=${line#*=} ;; took=*) took=${line#*=} ;; lean=*) lean=${line#*=} ;;
-        session=*) session=${line#*=} ;; window=*) window=${line#*=} ;; host=*) host=${line#*=} ;; idle=*) idle=${line#*=} ;; life=*) life=${line#*=} ;;
+        session=*) session=${line#*=} had+=$session ;; config=*) config=${line#*=} ;; account=*) account=${line#*=} ;;
+        store=*) store=${line#*=} ;; share=*) share=${line#*=} ;; window=*) window=${line#*=} ;; host=*) host=${line#*=} ;; idle=*) idle=${line#*=} ;; life=*) life=${line#*=} ;;
       esac
     done 2> /dev/null < "$d/job"
     [[ $started =~ ^[1-9][0-9]{0,11}$ ]] || started=0
     case $kind in
-      host) hosts+=("$id $started ${idle:-0} ${life:-0} ${session:--}"); continue ;;
       test) [[ -z $host ]] || load[$host]=1; continue ;;
-      ?*) continue ;;
+      ''|host) ;;
+      *) continue ;;
     esac
-    [[ ! -s $d/state ]] || continue
+    [[ -n $kind || ! -s $d/state ]] || continue
+    if [[ $account =~ ^[0-9a-f]{16}$ ]]; then :; elif [[ $account == unknown:* ]]; then account=unknown; else account_id "$config"; account=$REPLY; fi
+    [[ -n ${CONFIGS[$account]+x} ]] || CONFIGS[$account]=$config
+    (( started < newest )) || newest=$started LEGACY=$account
+    [[ -z $kind ]] || { hosts+=("$id $started ${idle:-0} ${life:-0} $account ${session:--}"); continue; }
     # The window by the record that `own` changes; before there is one, by what the start noted.
     while IFS= read -r line || [[ -n $line ]]; do [[ $line != session=* ]] || window=${line#*=}; done 2> /dev/null < "${ROOT%/*}/.server/$id"
     if [[ -e $d/queued ]]; then
@@ -813,7 +876,10 @@ survey() {
       elif [[ $priority == low ]]; then rank=3
       elif [[ $priority == high || $access == read ]]; then rank=1
       else rank=2; fi
-      WAITING=$((WAITING + 1)) line_ids+=("$id") line_rank+=("$rank") line_since+=("$since") line_window+=("x$window")
+      add waiting
+      # One that had a session stays with its account: its rounds, its restart and its messages are there.
+      if [[ -z $had && $share != own && -n $store ]] && shares "$account"; then store=${store%/.git}; REPOS[$store]=1; add free; N[free]=$((${N[free]:-0} + 1)); else store=""; fi
+      LINE+=("$id") LINE_RANK+=("$rank") LINE_SINCE+=("$since") LINE_WINDOW+=("x$window") LINE_ACCOUNT+=("$account") LINE_REPO+=("$store")
       continue
     fi
     # Only a lean job beats, and its start has removed the beat of the session before. Nobody is judged by an old look.
@@ -822,42 +888,128 @@ survey() {
       while IFS= read -r line; do case $line in looked=*) looked=${line#*=} ;; is=*) is=${line#*=} ;; began=*) began=${line#*=} ;; esac; done 2> /dev/null < "$d/beat"
       beat=""; [[ -z $session || $is != "$session "* ]] || { beat=${is#"$session "}; beat=${beat%% *}; beat=${beat:-$began}; }   # a commit is a sign too
       if [[ -z $beat && -n $session && $is == "$session "* && $looked =~ ^[1-9][0-9]{0,11}$ ]] && (( looked - started >= BEGIN )); then
-        NOBEAT+=("$started:$id"); continue
+        never_began "$account" "$started:$id"; continue
       fi
     else beat=unknown; fi
-    JOBS=$((JOBS + 1)) n=${runs["x$window"]:-0}; runs["x$window"]=$((n + 1))
+    add jobs; RUNS["x$window"]=$((${RUNS["x$window"]:-0} + 1))
     [[ -n $beat ]] || continue
-    BEGUN=$((BEGUN + 1)); [[ $beat == unknown ]] || (( started <= NEWEST )) || NEWEST=$started
+    add begun; [[ $beat == unknown ]] || newest_of
   done
   # A machine that has ended by itself may stand here as open until the next test comes, and a closed one finishes its last tests.
   for line in "${hosts[@]}"; do
-    read -r id started idle life session <<< "$line"; d=$ROOT/$id
+    read -r id started idle life account session <<< "$line"; d=$ROOT/$id
     [[ ! -s $d/state || -n ${load[$id]:-} ]] && [[ $idle$life =~ ^[0-9]+$ ]] && (( NOW - started < life )) || continue
     [[ $session != - ]] || (( NOW - started <= 90 + ${FCC_CLOUD_START:-90} )) || continue
     if [[ -z ${load[$id]:-} ]]; then last=$(stat -c %Y "$d/last" 2> /dev/null) || last=$started; (( NOW - last < idle )) || continue; fi
-    MACHINES=$((MACHINES + 1))
+    add machines; OPEN=$((OPEN + 1))
     [[ -e $d/up ]] || continue
-    UP=$((UP + 1)); (( started <= NEWEST )) || NEWEST=$started
+    add up; newest_of
   done
+  known_legacy
+  choose
+}
+add() { [[ -n ${N["$account used"]:-} ]] || { N["$account used"]=1 ACCOUNTS+=("$account"); }; N["$account $1"]=$((${N["$account $1"]:-0} + 1)); }   # for survey: one more of `account`
+newest_of() { (( started <= ${N["$account newest"]:-0} )) || N["$account newest"]=$started; }
+never_began() { local account=$1; LOST[$1]+="${LOST[$1]:+ }$2"; add lost; }   # ACCOUNT TIME:ID
+focus() {  # ACCOUNT, after survey
+  ACCOUNT=$1 JOBS=${N["$1 jobs"]:-0} BEGUN=${N["$1 begun"]:-0} MACHINES=${N["$1 machines"]:-0} UP=${N["$1 up"]:-0}
+  WAITING=${N["$1 waiting"]:-0} NEWEST=${N["$1 newest"]:-0}
+  read -ra NOBEAT <<< "${LOST[$1]:-}"
+  CROWD=$WAITING; ! shares "$1" || CROWD=$((WAITING + ${N[free]:-0} - ${N["$1 free"]:-0}))   # all that may come to this account
+  known_ceiling
+}
+# Accounts of one owner that share (`accounts on`), kept in $ROOT/.accounts, an id on a line. One alone shares with nobody.
+known_sharing() {  # → SHARING
+  local id n=0
+  SHARING=""
+  while read -r id; do
+    [[ $id =~ ^[0-9a-f]{16}$ && " $SHARING " != *" $id "* ]] && SHARING+="${SHARING:+ }$id" n=$((n + 1))
+  done 2> /dev/null < "$ROOT/.accounts"
+  (( n >= 2 )) || SHARING=""
+}
+shares() { [[ " $SHARING " == *" $1 "* ]]; }  # ACCOUNT
+# Whose turn it is: NEXT, and PLACE, the account it goes to, with PLACE_CONFIG when that is not its own. One that no account has room
+# for now is passed over. With an empty PLACE there is room for none, and NEXT is the first of them.
+choose() {
+  local i rank key best=9 least=0 first="" low=9 few=0 to="" config=""
+  ROOMS=() NEXT=""
   # First what has waited two hours, the oldest before the others, so that nobody is passed for ever. Then what finished work waits for:
   # those that only read (reviews) and the urgent ones. Then the others, the window with the fewest running jobs first, so that forty
   # rows of one window do not block the one row of another. At last those that may wait. Else by age, which is the order of the names.
-  for i in "${!line_ids[@]}"; do
-    rank=${line_rank[i]}
-    case $rank in 0) key=${line_since[i]} ;; 1) key=0 ;; *) key=${runs["${line_window[i]}"]:-0} ;; esac
-    if (( rank < best || (rank == best && key < least) )); then best=$rank least=$key NEXT=${line_ids[i]}; fi
+  for i in "${!LINE[@]}"; do
+    rank=${LINE_RANK[i]}
+    case $rank in 0) key=${LINE_SINCE[i]} ;; 1) key=0 ;; *) key=${RUNS["${LINE_WINDOW[i]}"]:-0} ;; esac
+    if (( rank < low || (rank == low && key < few) )); then low=$rank few=$key first=${LINE[i]}; fi
+    if (( rank < best || (rank == best && key < least) )) && place_for "${LINE_ACCOUNT[i]}" "${LINE_REPO[i]}"; then
+      best=$rank least=$key NEXT=${LINE[i]} to=$PLACE config=$PLACE_CONFIG
+    fi
   done
-  known_ceiling
+  NEXT=${NEXT:-$first} PLACE=$to PLACE_CONFIG=$config
 }
+place_for() {  # ACCOUNT REPO → PLACE, PLACE_CONFIG; REPO is empty for a job that stays with its account
+  PLACE=$1 PLACE_CONFIG=""
+  rooms "$1"; (( REPLY <= 0 )) || return 0
+  [[ -n $2 ]] && elsewhere "$1" "$2" rooms
+}
+rooms() {  # ACCOUNT → REPLY: jobs that may start there now
+  local limit
+  REPLY=${ROOMS[$1]:-}; [[ -z $REPLY ]] || return 0
+  focus "$1"; REPLY=0
+  if may_open; then
+    limit=$(job_limit "$1"); limit=$((${limit%% *} - JOBS)) REPLY=$((CEILING - JOBS - MACHINES - KEPT))
+    (( REPLY <= limit )) || REPLY=$limit
+  fi
+  ROOMS[$1]=$REPLY
+}
+machine_rooms() { focus "$1"; REPLY=0; ! may_add_machine || REPLY=$((CEILING - JOBS - MACHINES)); }  # ACCOUNT → REPLY
+# Another account that shares and has the most room, is not near the end of its plan, and has a profile whose owner trusts the repository.
+elsewhere() {  # ACCOUNT REPO rooms|machine_rooms → PLACE, PLACE_CONFIG; 1 none
+  local one config repo id most=0
+  PLACE=""
+  for id in $SHARING; do
+    [[ $id != "$1" ]] && plan_bears "$id" && ! refused "$id" || continue
+    "$3" "$id"; (( REPLY > most )) || continue
+    [[ -n $PROFILES ]] || PROFILES=$(profiles "${!REPOS[@]}")$'\n'
+    while IFS=$'\x1f' read -r one config repo; do
+      [[ $one == "$id" && $repo == "$2" ]] || continue
+      most=$REPLY PLACE=$id PLACE_CONFIG=$config; break
+    done <<< "$PROFILES"
+  done
+  [[ -n $PLACE ]]
+}
+plan_use() {  # ACCOUNT → HOURS, WEEK in whole percent; empty: not known, or from a time that is over
+  local hours reset week until=""
+  HOURS="" WEEK=""
+  read -r hours reset week until 2> /dev/null < "$ROOT/.plan/$1" || [[ -n $until ]] || return 0
+  hours=${hours%%.*} reset=${reset%%.*} week=${week%%.*} until=${until%%.*}
+  [[ $hours =~ ^[0-9]{1,3}$ && $reset =~ ^[0-9]{1,12}$ && $week =~ ^[0-9]{1,3}$ && $until =~ ^[0-9]{1,12}$ ]] || return 0
+  (( 10#$reset <= NOW )) || HOURS=$((10#$hours))
+  (( 10#$until <= NOW )) || WEEK=$((10#$week))
+}
+# An account that refused a job of another one gets none of them for an hour, and `accounts` says why. `accounts on ID` ends that.
+refused() {  # ACCOUNT → 0, AGE in minutes, WHY
+  local at=""; WHY=""
+  read -r at WHY 2> /dev/null < "$ROOT/.refused-$1" || [[ -n $at ]] || return 1
+  [[ $at =~ ^[1-9][0-9]{0,11}$ ]] && (( at <= NOW && NOW - at < 3600 )) || return 1
+  AGE=$(( (NOW - at) / 60 ))
+}
+note_refusal() {  # ID, of which claude itself said no: the last line of its start, without an address, token or anything a terminal would act on
+  [[ -e $ROOT/$1/refused ]] || return 0
+  printf '%s %s\n' "$(date +%s)" "$(tr -d '\r' < "$ROOT/$1/start.log" 2> /dev/null | LC_ALL=C sed -E 's/\x1b\[[0-9;?]*[a-zA-Z]//g; s/[^ -~]//g; s/[^ ]*@[^ ]*/redacted/g; s/(bearer |token[=:] *)[^ ]+/\1redacted/Ig; s/[A-Za-z0-9_+=-]{24,}/redacted/g' |
+    grep -v '^ *$' | tail -n 1 | cut -c1-240)" > "$ROOT/.refused-$(get "$1" account)"
+}
+plan_bears() { plan_use "$1"; (( ${HOURS:-0} < 90 && ${WEEK:-0} < 90 )); }  # ACCOUNT
 next_job() { survey; [[ -n $NEXT ]] && echo "$NEXT"; }
 
 # How many sessions Claude lets work at once, jobs and test machines together. Nothing official says the number: above it a session is
-# made and has an address, but it never begins (seen on 2027-01-01 at about 30). So it is learned, in $ROOT/.sessions: the number, when
-# it changed and why. Two sessions that did not begin within ten minutes lower it to what really worked then, and nothing new starts
-# for five minutes; one alone may be chance. A start that succeeds with all places taken raises it by one. After it was lowered it
-# stays for a quarter of an hour, for each try above the true number costs two sessions. FCC_CLOUD_SESSIONS=N fixes it.
-known_ceiling() {  # → CEILING, FIXED, PAUSE (nothing new before), KEPT (places that wait for a machine), and what `learn` needs
-  local line
+# made and has an address, but it never begins (seen on 2027-01-01 at about 30). So it is learned, for each account in
+# $ROOT/.sessions-ACCOUNT: the number, when it changed and why. Two sessions that did not begin within ten minutes lower it to what really
+# worked then, and nothing new starts for five minutes; one alone may be chance. A start that succeeds with all places taken raises it by
+# one. After it was lowered it stays for a quarter of an hour, for each try above the true number costs two sessions. FCC_CLOUD_SESSIONS=N
+# fixes it.
+known_ceiling() {  # of ACCOUNT → CEILING, FIXED, PAUSE (nothing new before), KEPT (places that wait for a machine), and what `learn` needs
+  local line file=$ROOT/.sessions-$ACCOUNT
+  [[ $LEGACY != "$ACCOUNT" ]] || file=$ROOT/.sessions
   CEILING="" FIXED="" PAUSE=0 CHANGED=0 LOWERED=0 WHY="" FAILED=""
   if [[ ${FCC_CLOUD_SESSIONS:-} =~ ^[1-9][0-9]{0,2}$ ]]; then CEILING=$FCC_CLOUD_SESSIONS FIXED=1
   else
@@ -865,7 +1017,7 @@ known_ceiling() {  # → CEILING, FIXED, PAUSE (nothing new before), KEPT (place
       case $line in
         sessions=*) CEILING=${line#*=} ;; changed=*) CHANGED=${line#*=} ;; lowered=*) LOWERED=${line#*=} ;; why=*) WHY=${line#*=} ;; failed=*) FAILED=${line#*=} ;;
       esac
-    done 2> /dev/null < "$ROOT/.sessions"
+    done 2> /dev/null < "$file"
     [[ $CEILING =~ ^[1-9][0-9]{0,2}$ ]] || CEILING=28
     [[ $CHANGED =~ ^[1-9][0-9]{0,11}$ ]] || CHANGED=0
     [[ $LOWERED =~ ^[1-9][0-9]{0,11}$ ]] || LOWERED=0
@@ -875,7 +1027,28 @@ known_ceiling() {  # → CEILING, FIXED, PAUSE (nothing new before), KEPT (place
   KEPT=$((CEILING / 4)); (( KEPT <= 3 )) || KEPT=3
   KEPT=$((KEPT - MACHINES)); (( KEPT >= 0 )) || KEPT=0
 }
-learn() {  # after survey, under the lock
+# The one number from before goes once to the account of the newest job. Its file stays, for a version from before beside this one.
+known_legacy() {  # → LEGACY: that account, as long as no account has a number
+  local d at config account newest=0
+  [[ -e $ROOT/.sessions && -z $(compgen -G "$ROOT/.sessions-*") ]] || { LEGACY=""; return 0; }
+  [[ -z $LEGACY ]] || return 0
+  for d in "$ROOT"/*/; do   # nothing is open
+    d=${d%/} d=${d##*/}; look_up "$d" kind; [[ -r $ROOT/$d/job && $REPLY =~ ^(host)?$ ]] || continue
+    look_up "$d" started; at=$REPLY; [[ $at =~ ^[1-9][0-9]{0,11}$ ]] && (( at >= newest )) || continue
+    look_up "$d" config; config=$REPLY; look_up "$d" account; account=$REPLY
+    newest=$at; [[ $account =~ ^[0-9a-f]{16}$ ]] || { account_id "$config"; account=$REPLY; }
+    LEGACY=$account
+  done
+}
+learn() {  # after survey, under the lock: each account for itself, and then whose turn it is now
+  local account
+  if [[ -n $LEGACY && ! ${FCC_CLOUD_SESSIONS:-} =~ ^[1-9][0-9]{0,2}$ ]]; then
+    cp "$ROOT/.sessions" "$ROOT/.sessions.new" && mv -f "$ROOT/.sessions.new" "$ROOT/.sessions-$LEGACY" && LEGACY=""
+  fi
+  for account in "${ACCOUNTS[@]}"; do focus "$account"; learn_one; done
+  choose
+}
+learn_one() {  # after focus
   local one n=0 was=$FAILED all
   [[ -z $FIXED ]] || return 0
   # Who was started before it was lowered says nothing about the new number.
@@ -896,46 +1069,52 @@ learn() {  # after survey, under the lock
   elif [[ $FAILED == "$was" ]]; then return 0; fi
   # Renamed into place, for it is read without the lock too.
   printf 'sessions=%s\nchanged=%s\nlowered=%s\nwhy=%s\nfailed=%s\n' "$CEILING" "$CHANGED" "$LOWERED" "$WHY" "$FAILED" > "$ROOT/.sessions.new" &&
-    mv -f "$ROOT/.sessions.new" "$ROOT/.sessions" || true
+    mv -f "$ROOT/.sessions.new" "$ROOT/.sessions-$ACCOUNT" || true
 }
 did_not_begin() {  # HOST: its caller gives it up and removes it, so it is noted here
   local at; at=$(get "$1" started)
-  ( flock 9; survey; NOBEAT+=("$at:$1"); learn ) 9>> "$ROOT/.lock"
+  ( flock 9; survey; account_of_job "$1"; never_began "$REPLY" "$at:$1"; learn ) 9>> "$ROOT/.lock"
 }
 # A job whose session did not begin (note_life tells it once): learned at once, not only when the next one wants a place.
 not_started() { ( flock 9; survey; learn ) 9>> "$ROOT/.lock"; }   # ID
-may_open() { (( JOBS + MACHINES < CEILING && NOW >= PAUSE )); }   # after survey: a place for one more session
+account_of_job() { look_up "$1" account; [[ $REPLY =~ ^[0-9a-f]{16}$ || $REPLY == unknown:* ]] && counted "$REPLY" || { look_up "$1" config; account_id "$REPLY"; }; }  # ID, after survey → REPLY
+may_open() { (( JOBS + MACHINES < CEILING && NOW >= PAUSE )); }   # after focus: a place for one more session
 # The same for a test machine: while jobs wait, the machines take at most half of the places (16 may be open, and they once left five to the jobs).
-may_add_machine() { may_open && (( ! WAITING || MACHINES < (CEILING + 1) / 2 )); }
-may_start() {  # ID, after survey: the same for a job
-  local limit; limit=$(job_limit "$1")
-  may_open && (( JOBS < ${limit%% *} && JOBS + MACHINES + KEPT < CEILING ))
-}
+may_add_machine() { may_open && (( ! CROWD || MACHINES < (CEILING + 1) / 2 )); }
+may_start() { account_of_job "$1"; rooms "$REPLY"; (( REPLY > 0 )); }  # ID, after survey: the same for a job, on its own account
 paused() { printf 'two sessions did not begin, nothing new before %s' "$(date -d "@$PAUSE" +%H:%M)"; }
 lets() { [[ -n $FIXED ]] && echo "at most $CEILING may work at once (FCC_CLOUD_SESSIONS)" || echo "Claude lets about $CEILING work at once"; }
-places() {  # after survey: one line for people
+places() {  # after focus: one line for people
   local new=$((JOBS - BEGUN + MACHINES - UP))
   echo "$((BEGUN + UP)) work$( (( ! new )) || echo ", $new are starting")$( (( ! ${#NOBEAT[@]} )) || echo ", ${#NOBEAT[@]} never began"), $(lets), $WAITING wait for a place$( (( NOW >= PAUSE )) || echo " ($(paused))")"
 }
 cmd__places() {  # for `status`; nothing when there is nothing in the cloud
   [[ -d $ROOT ]] || return 0
-  ( flock -w 2 9 || exit 0; survey; learn; (( JOBS + MACHINES + WAITING + ${#NOBEAT[@]} == 0 )) || places ) 9>> "$ROOT/.lock"
+  ( flock -w 2 9 || exit 0; survey; learn; (( ! ${#ACCOUNTS[@]} )) || all_places ) 9>> "$ROOT/.lock"
+}
+label() { name_of "${CONFIGS[$1]:-}"; printf '%s %s: ' "$1" "$REPLY"; }  # ACCOUNT
+all_places() {  # after survey: a line for each account in use; with one, or none, the line alone
+  local account
+  if (( ${#ACCOUNTS[@]} < 2 )); then one_account; places; return; fi
+  for account in "${ACCOUNTS[@]}"; do focus "$account"; label "$account"; places; done
+}
+one_account() {  # the one in use, else that of the caller
+  if (( ${#ACCOUNTS[@]} )); then focus "${ACCOUNTS[0]}"; else counted "$(whose "${CLAUDE_CONFIG_DIR:-}")"; focus "$REPLY"; fi
 }
 
-# Cloud jobs that may run at a time. The kept number is read at every start, so it also counts for a line that already waits.
-job_limit() {  # [ID]
-  local n
-  for n in "${FCC_CLOUD_MAX:-}" "$(cat "$ROOT/.max" 2>/dev/null)" 15; do
-    [[ $n != auto ]] || { auto_limit "${1:-}"; return; }
+# Cloud jobs that may run at a time on one account. The kept number is read at every start, so it also counts for a line that already waits.
+job_limit() {  # ACCOUNT
+  local n kept=""
+  [[ ! -r $ROOT/.max ]] || kept=$(< "$ROOT/.max")
+  for n in "${FCC_CLOUD_MAX:-}" "$kept" 15; do
+    [[ $n != auto ]] || { auto_limit "$1"; return; }
     [[ ! $n =~ ^[1-9][0-9]{0,2}$ ]] || { echo "$n"; return; }
   done
 }
 # `auto`: what is left of the plan's week, per day until it starts again, says how many. So the week is never used up long before
 # its end, and what is left on the last day may go. Near the end of the 5-hour window only few start: past it every window of the
 # account stands still. The numbers come from the status line (claude-fcc-hud keeps them), for the account of the job.
-auto_limit() {  # [ID] → N, then what it goes by
-  local config=${CLAUDE_CONFIG_DIR:-}
-  [[ -z ${1:-} ]] || config=$(get "$1" config)
+auto_limit() {  # ACCOUNT → N, then what it goes by
   awk -v now="$(date +%s)" '
     NF == 4 { h = $2 > now ? $1 : 0; if ($4 > now) { week = $3; left = ($4 - now) / 86400; known = 1 } }
     END {
@@ -944,26 +1123,81 @@ auto_limit() {  # [ID] → N, then what it goes by
       n = day >= 14 ? 25 : day >= 10 ? 16 : day >= 6 ? 8 : day >= 3 ? 4 : 2
       if (h >= 90) n = 2; else if (h >= 75 && n > 4) n = 4
       printf "%d auto: %d %% of the week used, %.1f days left; %d %% of the 5 hours\n", n, week, left, h
-    }' "$ROOT/.plan/$(whose "$config")" 2>/dev/null || echo "15 auto: the plan's use is not known yet"
+    }' "$ROOT/.plan/$1" 2>/dev/null || echo "15 auto: the plan's use is not known yet"
 }
 cmd_max() {  # [N|auto]
   [[ $# -le 1 && ${1:-1} =~ ^([1-9][0-9]{0,2}|auto)$ ]] || die "usage: fcc-cloud max [N|auto], N from 1 to 999"
   mkdir -p "$ROOT" || exit 1
   [[ -z ${1:-} ]] || { echo "$1" > "$ROOT/.max.$$" && mv -f "$ROOT/.max.$$" "$ROOT/.max"; } || die "the number could not be kept in $ROOT/.max"
   (
-    flock 9; survey; learn; places
-    limit=$(job_limit "$NEXT")
-    (( ${limit%% *} <= CEILING )) || echo "${limit%% *} jobs are more than that, so the lower number counts"
-    echo "$JOBS of ${limit%% *} cloud jobs run$([[ $limit != *' '* ]] || echo " (${limit#* })")"
+    flock 9; survey; learn
+    if (( ${#ACCOUNTS[@]} < 2 )); then
+      one_account; places; limit=$(job_limit "$ACCOUNT")
+      (( ${limit%% *} <= CEILING )) || echo "${limit%% *} jobs are more than that, so the lower number counts"
+      echo "$JOBS of ${limit%% *} cloud jobs run$([[ $limit != *' '* ]] || echo " (${limit#* })")"
+    else
+      for account in "${ACCOUNTS[@]}"; do
+        focus "$account"; limit=$(job_limit "$account"); label "$account"
+        echo "$(places); $JOBS of ${limit%% *} cloud jobs run$([[ $limit != *' '* ]] || echo " (${limit#* })")$( (( ${limit%% *} <= CEILING )) || echo ", the lower number counts")"
+      done
+    fi
   ) 9>> "$ROOT/.lock"
   wake
 }
 
-# Take a free place for a job, one caller at a time. Only the first of those that wait gets one.
+# Who shares. The plan's use, and the sessions at work, are those this computer knows of.
+cmd_accounts() {  # [on|off ID...]
+  local usage="usage: fcc-cloud accounts [on ID...|off ID...]" way=${1:-} id config repo all="" line
+  [[ $way =~ ^(on|off)?$ ]] && { [[ -z $way ]] || (( $# > 1 )); } || die "$usage"
+  mkdir -p "$ROOT" || exit 1
+  all=$(profiles)
+  if [[ -n $way ]]; then
+    shift
+    for id in "$@"; do
+      [[ $id =~ ^[0-9a-f]{16}$ ]] || die "$usage"
+      [[ $way == off || $'\n'$all == *$'\n'"$id"$'\x1f'* ]] || die "no account $id is signed in here: fcc-cloud accounts"
+    done
+    (
+      flock 9
+      { while read -r id; do [[ " $* " == *" $id "* ]] || echo "$id"; done 2> /dev/null < "$ROOT/.accounts"
+        [[ $way == off ]] || printf '%s\n' "$@" | sort -u; } > "$ROOT/.accounts.new" && mv -f "$ROOT/.accounts.new" "$ROOT/.accounts"
+    ) 9>> "$ROOT/.lock" || die "it could not be kept in $ROOT/.accounts" 1
+    for id in "$@"; do rm -f "$ROOT/.refused-$id"; done
+  fi
+  [[ -n $all ]] || { echo "no Claude account is signed in here"; return 0; }
+  (
+    flock 9; survey; learn
+    declare -A listed=() on=()
+    while read -r id; do [[ -z $id ]] || on[$id]=1; done 2> /dev/null < "$ROOT/.accounts"
+    while IFS=$'\x1f' read -r id config repo; do
+      [[ -z ${listed[$id]:-} ]] || continue
+      listed[$id]=1; name_of "$config"; line="$id $REPLY: "
+      plan_use "$id"; focus "$id"
+      if [[ -n $HOURS$WEEK ]]; then line+="${WEEK:-?} % of the week and ${HOURS:-?} % of the 5 hours used"; else line+="the plan's use is not known"; fi
+      echo "$line, $((JOBS + MACHINES)) at work, $(lets), $([[ -n ${on[$id]:-} ]] && echo shares || echo "does not share")"
+      ! refused "$id" || echo "  it refused a job $AGE min ago and gets none of another account for an hour: ${WHY:-no reason given}"
+    done <<< "$all"
+    (( ${#on[@]} != 1 )) || echo "one account alone shares with nobody: switch on another one too"
+  ) 9>> "$ROOT/.lock"
+  [[ -z $way ]] || wake
+}
+
+# Take a free place for a job, one caller at a time. Only the first of those that there is room for gets one.
 take() (  # ID
   flock 9
   survey; learn
-  [[ $NEXT == "$1" ]] && may_start "$1" || exit 1
+  [[ $NEXT == "$1" && -n $PLACE ]] || exit 1
+  account_of_job "$1"; account=$REPLY config=$(get "$1" config)
+  # Another account may have signed in to this profile since it was asked. That one may not share: the next round decides.
+  counted "$(whose "$config")"; now=$REPLY
+  [[ $now == unknown || $now == "$(get "$1" account)" ]] || echo "account=$now" >> "$ROOT/$1/job"
+  [[ $now == unknown || $now == "$account" ]] || exit 1
+  if [[ $PLACE != "$account" ]]; then
+    # It keeps its age in the line, should it have to come back (launch).
+    at=$(get "$1" queued_at)
+    printf 'queued_at=%s\nshare=moved\nasked_config=%s\nasked_account=%s\nconfig=%s\naccount=%s\n' \
+      "${at:-$(get "$1" started)}" "$config" "$account" "$PLACE_CONFIG" "$PLACE" >> "$ROOT/$1/job" || exit 1
+  fi
   echo "started=$(date +%s)" >> "$ROOT/$1/job"; rm -f "$ROOT/$1/queued"
 ) 9>> "$ROOT/.lock"
 
@@ -1109,6 +1343,11 @@ launch() {  # ID → 0 started, 75 later, 1 refused
   local rc=0
   ( start_session "$1" ) || rc=$?   # it goes into the start folder, which must not be under the feet of the one who removes it
   (( ! rc )) || drop_start "$1"
+  # Sharing never costs a job: what another account did not start goes back to its own one, and stays there when it was refused.
+  if (( rc )) && [[ $(get "$1" share) == moved ]] && ! grep -q '^session=.' "$ROOT/$1/job"; then
+    note_refusal "$1"
+    printf 'config=%s\naccount=%s\nshare=%s\n' "$(get "$1" asked_config)" "$(get "$1" asked_account)" "$( (( rc == 75 )) || echo own)" >> "$ROOT/$1/job"; rc=75
+  fi
   # Back into the line only now: whoever takes it next makes the start branch anew.
   [[ $rc != 75 || $(get "$1" kind) == host ]] || touch "$ROOT/$1/queued"
   return "$rc"
@@ -1119,14 +1358,53 @@ no_github() {  # ID: without GitHub claude would upload the clone, and that sess
   [[ $folder != *@* ]] || folder=redacted
   echo "This Claude account (${folder:-.claude}) cannot start this repository from GitHub. Connect GitHub for this account at https://claude.ai/code, then try again. The upload of the local repository to Anthropic was declined." > "$dir/start.log"
 }
+# A small job takes over the chat of one that has just ended well, when it fits: same repository, account and model, both write, and its
+# talk is still short, for each message reads the whole of it again. So no new machine has to start. It does not get past the number of
+# sessions that Claude lets work at once: one that goes on counts like a new one. A job that only reads (mostly a review) gets a fresh
+# head, and a second try a new session. At most four jobs for one chat.
+free_chat() (  # ID → the job whose chat it takes; 1 none
+  [[ ${FCC_CLOUD_REUSE:-1} != 0 && -z $(get "$1" kind)$(get "$1" helper) && $(get "$1" lean) == 1 && $(get "$1" access) == write ]] || exit 1
+  seconds_or "$(get "$1" time)" 9999; (( REPLY <= 900 )) && [[ $(get "$1" round) =~ ^1?$ && $(get "$1" unstarted) =~ ^0?$ ]] || exit 1
+  (( $(stat -c %s "$ROOT/$1/brief") < 60000 )) || exit 1   # it goes in one argument
+  flock 9
+  while read -r _ old; do
+    old=${old%/state} old=${old##*/}
+    [[ $(< "$ROOT/$old/state") == done && ! -e $ROOT/$old/chat-taken && -s $ROOT/$old/chat-used && -z $(get "$old" kind)$(get "$old" helper) ]] || continue
+    for key in url config model lean access; do [[ $(get "$old" "$key") == "$(get "$1" "$key")" ]] || continue 2; done
+    seconds_or "$(get "$old" chat)" 1; (( REPLY < 4 )) || continue
+    awk -v now="$(get "$old" session)" '{ for (i = 3; i <= NF; i++) { split($i, p, "="); n[p[1]] = p[2] } }
+      END { exit !(now != "" && $1 == now && n["messages"] > 0 && (n["cache_write"] + n["cache_read"]) / n["messages"] <= 50000) }' "$ROOT/$old/chat-used" || continue
+    echo "$1" > "$ROOT/$old/chat-taken" && echo "$old" && exit 0
+  done < <(find "$ROOT" -mindepth 2 -maxdepth 2 -name state -mmin -10 -printf '%T@ %p\n' | sort -rn)
+  exit 1
+) 9>> "$ROOT/.lock"
+take_chat() {  # ID OLD, after account_of and publish_start → 0 the chat has the job
+  local dir=$ROOT/$1 session start n
+  session=$(get "$2" session) start=$(get "$1" start)
+  cp "$ROOT/$2/chat-used" "$dir/chat-before" && say "$session" "Your task before is finished and handed in. This is a new one in the same chat. What you know of the repository may help you, but the old task, its branch and its limits are over, and the files are those of another commit: read again what you change.
+
+First of all, in the folder in which you worked, as one command of its own:
+  cd \"\$(git rev-parse --path-format=absolute --git-common-dir)/..\" && { git worktree remove --force job; git worktree prune; git fetch -q origin $start && git checkout -q -f --detach $start; }
+Then do what follows, from its START on.
+
+$(< "$dir/brief")" "$dir/start.log" || { rm -f "$dir/chat-before"; return 1; }
+  seconds_or "$(get "$2" chat)" 1; n=$((REPLY + 1))
+  printf 'chat=%s\nchat_of=%s\nsession=%s\n' "$n" "$2" "$session" >> "$dir/job"
+}
 start_session() {  # ID
-  local dir=$ROOT/$1 session rc=1 pid as tree
+  local dir=$ROOT/$1 session rc=1 pid as tree old; rm -f "$dir/refused"
   printf '%s\n' 'exec "$1" --model "$2" --cloud "$(cat "$3")" --name "$4"' > "$dir/start.sh"
   tree=$(get "$1" tree)
   if account_of "$1" > "$dir/start.log" && {
       [[ -n $(get "$1" kind) || $(get "$1" lean) != 1 ]] || {
         drop_start "$1"; tree=$(get "$1" store)/fcc-cloud/$1-start; publish_start "$1" >> "$dir/start.log" 2>&1; }
     } && cd -- "$tree" 2>> "$dir/start.log"; then
+    if old=$(free_chat "$1"); then
+      ! take_chat "$1" "$old" || return 0
+      # Perhaps it arrived all the same. The new session gets a start of its own, by which the old chat sees that the job is not its (beat).
+      cd / && drop_start "$1"; sleep 1
+      publish_start "$1" >> "$dir/start.log" 2>&1 && cd -- "$tree" 2>> "$dir/start.log" || return 1
+    fi
     # One plain command, so that $! is timeout itself and a kill reaches everything under it.
     "${as[@]}" TERM=xterm-256color timeout -k 5 "${FCC_CLOUD_START:-90}" script -qec \
       "$(printf '%q ' bash "$dir/start.sh" "$CLAUDE" "$(get "$1" model)" "$dir/brief" "$(title "$1")")" /dev/null < /dev/null > "$dir/start.log" 2>&1 &
@@ -1136,7 +1414,7 @@ start_session() {  # ID
       if grep -aiqE 'choose.{0,50}(theme|text style)|ctrl\+t to disable highlighting' "$dir/start.log"; then
         kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
         echo "Claude onboarding required: open Claude interactively and finish theme setup, then retry" > "$dir/start.log"
-        return 1
+        : > "$dir/refused"; return 1
       fi
       if grep -aqE 'trust.{1,12}this.{1,12}(folder|repository)' "$dir/start.log"; then
         kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
@@ -1145,22 +1423,24 @@ start_session() {  # ID
         else
           echo "claude does not trust this folder yet: open claude once in $(get "$1" tree) and inspect the folder before deciding" > "$dir/start.log"
         fi
-        return 1
+        : > "$dir/refused"; return 1
       fi
       if grep -aiqE 'upload.{1,12}this.{1,12}repository.{1,12}to.{1,12}anthropic' "$dir/start.log"; then
         kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
         no_github "$1"
-        return 1
+        : > "$dir/refused"; return 1
       fi
       sleep .5
     done
     wait "$pid"; rc=$?
     # The start folder lies inside .git, and from there claude (2.1.358) refuses the upload by itself, without the question.
-    ! grep -aiqE 'upload.{1,12}does.{1,12}not.{1,12}take.{1,12}a.{1,12}repository' "$dir/start.log" || { no_github "$1"; return 1; }
+    ! grep -aiqE 'upload.{1,12}does.{1,12}not.{1,12}take.{1,12}a.{1,12}repository' "$dir/start.log" || { no_github "$1"; : > "$dir/refused"; return 1; }
   fi
   session=$(grep -aoE 'claude\.ai/code/session_[A-Za-z0-9]+' "$dir/start.log" | head -n 1); session=${session##*/}
   if [[ -z $session ]]; then
     [[ $rc == 75 ]] && return 75
+    # A no of the account, not a start that took too long or a line that was down.
+    [[ -z ${pid:-} ]] || (( rc >= 124 )) || grep -aiqE 'time(d )?.?out|network|overloaded|ECONN|ENOTFOUND|EAI_AGAIN|fetch failed|connection error|unable to connect|socket hang up|\b(429|50[0-9])\b' "$dir/start.log" || : > "$dir/refused"
     return 1
   fi
   echo "session=$session" >> "$dir/job"
@@ -1207,7 +1487,7 @@ cmd__pump() {
     (( rc )) || continue
     [[ -n $id ]] || (( ! moved )) || continue
     # A place that has just become free is not left empty for half a minute.
-    if [[ -n $id && $rc == 75 ]] && survey && [[ -n $NEXT ]] && may_start "$NEXT"; then continue; fi
+    if [[ -n $id && $rc == 75 ]] && survey && [[ -n $NEXT && -n $PLACE ]]; then continue; fi
     sleep "${FCC_CLOUD_PUMP:-30}" 8>&-
     [[ -z $id ]] || refresh "$id" > /dev/null 8>&-
   done
@@ -1366,7 +1646,7 @@ cmd_swarm() {
   local want=""
   [[ ${1:-} != -s ]] || { want=${2:-}; [[ -n $want ]] || die "no commit"; shift 2; }   # start from this commit, not from HEAD
   [[ ${1:-} == -f && -f ${2:-} ]] || die "usage: fcc-cloud swarm [-s COMMIT] -f FILE"
-  local name opts task model access secs priority url sha id dir rc after p
+  local name opts task model access secs priority url sha id dir rc after p config account
   IFS='|' read -r name opts task < "$2"
   name=${name//[[:space:]]/} opts=${opts//[[:space:]]/} task=${task//[[:space:]]/}
   access=${opts%%,*}
@@ -1392,17 +1672,20 @@ cmd_swarm() {
   [[ $steps =~ ^[0-9]{1,6}$ ]] || steps=40
   [[ $rounds =~ ^[1-9][0-9]{0,2}$ ]] || rounds=3
   cp -- "$task" "$dir/task" && brief "$id" "$sha" "$access" "${secs:-1800}" "$lean" "$((steps > 0 && rounds > 1))" < "$dir/task" > "$dir/brief"
-  printf 'name=%s\nurl=%s\nstore=%s\ntree=%s\nbase=%s\naccess=%s\nmodel=%s\nconfig=%s\ntime=%s\nstarted=%s\nlean=%s\nsteps=%s\nrounds=%s\nhelper=%s\n' "$name" "$url" \
-    "$(git rev-parse --path-format=absolute --git-common-dir)" "$PWD" "$sha" "$access" "${model:-sonnet}" "$(profile)" \
+  config=$(profile); counted "$(whose "$config")"; account=${REPLY#unknown}
+  printf 'name=%s\nurl=%s\nstore=%s\ntree=%s\nbase=%s\naccess=%s\nmodel=%s\nconfig=%s\naccount=%s\ntime=%s\nstarted=%s\nlean=%s\nsteps=%s\nrounds=%s\nhelper=%s\n' "$name" "$url" \
+    "$(git rev-parse --path-format=absolute --git-common-dir)" "$PWD" "$sha" "$access" "${model:-sonnet}" "$config" "$account" \
     "${secs:-1800}" "$(date +%s)" "$lean" "$((10#$steps))" "$rounds" "${FCC_CLOUD_HELPER:-}" > "$dir/job.new"
   [[ -z $after ]] || printf 'after=%s\n' "$after" >> "$dir/job.new"
   printf 'signs=1\npriority=%s\nwindow=%s\n' "${priority:-normal}" "$(owner)" >> "$dir/job.new"
   [[ ${FCC_CLOUD_RESTART:-1} != 0 ]] || echo restart=off >> "$dir/job.new"
+  [[ ${FCC_CLOUD_ACCOUNT:-} != own ]] || echo share=own >> "$dir/job.new"
   touch "$dir/queued"; mv "$dir/job.new" "$dir/job"   # only whole jobs are seen by the loop
   # With a free place it starts at once, so that a refusal (not signed in, no access) is seen here.
   if take "$id"; then
     launch "$id"; rc=$?
-    (( rc != 75 )) || { echo "fcc-cloud: $id waits, this computer has no memory for the start just now" >&2; wake; }
+    (( rc != 75 )) || { if [[ -n $(get "$id" asked_config)$(get "$id" asked_account) && $(get "$id" share) == own ]]; then echo "fcc-cloud: $id waits for its own account, the other one did not start it" >&2
+      else echo "fcc-cloud: $id waits, this computer has no memory for the start just now" >&2; fi; wake; }
     (( rc == 0 || rc == 75 )) || { why_not "$id" >&2
       # With its start branch still on GitHub the record stays, for `clean`.
       if drop_start "$id"; then rm -rf -- "$dir"; else echo failed > "$dir/state"; fi; die "no cloud session was started" 1; }
@@ -1809,10 +2092,18 @@ day_limit() {
 }
 
 # A test does not stand in the line of the jobs: its caller waits elsewhere too, or comes back.
+other_account() { REPOS[$repo]=1 PROFILES=""; elsewhere "$account" "$repo" machine_rooms; }
 take_test() (  # attempt → test host new
   flock 9 || exit 96
-  limit=$(machine_limit)
-  look; survey; learn
+  limit=$(machine_limit) repo=""
+  look; survey; learn; counted "$account"; focus "$REPLY"
+  if [[ ${FCC_CLOUD_ACCOUNT:-} != own ]] && shares "$account"; then
+    repo=${store%/.git}
+    if ! may_add_machine; then
+      other_account && account=$PLACE config=$PLACE_CONFIG
+      focus "$account"
+    fi
+  fi
   max=${FCC_CLOUD_TESTS:-50}; [[ $max =~ ^[1-9][0-9]*$ ]] || max=50
   (( tests < max )) || { echo "[fcc-cloud] no place now: $tests tests run already, $max may" >&2; exit 75; }
   day=$(day_limit) book=$ROOT/.tests-$(date +%F)
@@ -1827,12 +2118,15 @@ take_test() (  # attempt → test host new
     [[ ! -s $ROOT/$h/state && " $avoid " != *" $h "* ]] || continue
     n=${load[$h]:-0} most=$(get "$h" per)
     # Of this clone alone: whether Claude may work in another folder is for its owner to say, and only a start asks that.
-    if [[ $(get "$h" store) == "$store" && $(get "$h" url) == "$url" && $(get "$h" account) == "$account" && $(get "$h" model) == "$model" && $(get "$h" version) == "$version" ]]; then
+    if [[ $(get "$h" store) == "$store" && $(get "$h" url) == "$url" && $(get "$h" model) == "$model" && $(get "$h" version) == "$version" ]] &&
+      { [[ $(get "$h" account) == "$account" ]] || { [[ -n $repo ]] && shares "$(get "$h" account)"; }; }; then
       (( n < ${most:-5} && n < per && ${mem[$h]:-0} + want <= MACHINE_MB )) || continue
       # Below two tests the fullest one is filled first: the others stay idle and can be replaced. Then the least loaded.
       if (( n < 2 )); then (( n <= fill )) || { fill=$n; low=$h; }
       else (( n >= least )) || { least=$n; host=$h; }; fi
     elif (( ! n )); then
+      # The place of an idle machine of another account is no place for this one.
+      counted "$(get "$h" account)"; [[ $REPLY == "$ACCOUNT" ]] || may_open || continue
       if [[ $(get "$h" store) == "$store" ]]; then own=$h; else other=$h; fi
     fi
   done
@@ -1887,6 +2181,7 @@ start_host() (
     ( flock 7; echo "started=$(date +%s)" >> "$dir/job"; launch "$host" 7>&- ) 7>> "$ROOT/.start$((RANDOM % 3))" || rc=$?
   (( rc )) || exit 0
   why_not "$host" >&2
+  [[ $(get "$host" account) == "$account" ]] || note_refusal "$host"
   echo lost > "$dir/state"
   ( cmd_clean "$host" ) > /dev/null 2>&1
   (( rc == 75 )) && exit 75
@@ -1915,8 +2210,9 @@ room() {
     n=$((n + 1)) id=${d%/}
     [[ $(get "${id##*/}" store) != "$store" ]] || m=$((m + 1))
   done
-  limit=$(machine_limit); survey
-  (( n < limit && m < $(share) )) && may_add_machine
+  limit=$(machine_limit); survey; counted "$account"; focus "$REPLY"
+  (( n < limit && m < $(share) )) || return 1
+  may_add_machine || { local repo=${store%/.git}; [[ ${FCC_CLOUD_ACCOUNT:-} != own ]] && shares "$account" && other_account; }
 }
 
 # What the test machines have used today. Each line is a machine's sum so far: its highest one counts, without that of yesterday.
@@ -1942,8 +2238,8 @@ cmd_test() {
     [[ -z ${2:-} ]] || { echo "$2" > "$ROOT/.machines.$$" && mv -f "$ROOT/.machines.$$" "$ROOT/.machines"; } || die "the number could not be kept in $ROOT/.machines"
     limit=$(machine_limit)
     ( flock 9; survey; learn
-      echo "$MACHINES of $limit test machines open$([[ $limit != "${FCC_CLOUD_MACHINES:-}" ]] || echo " (FCC_CLOUD_MACHINES goes before the kept number)")"
-      places ) 9>> "$ROOT/.lock"
+      echo "$OPEN of $limit test machines open$([[ $limit != "${FCC_CLOUD_MACHINES:-}" ]] || echo " (FCC_CLOUD_MACHINES goes before the kept number)")"
+      all_places ) 9>> "$ROOT/.lock"
     return 0
   fi
   if [[ $detach == 0 && ${1:-} == --day && $# -le 2 && ${2:-0} =~ ^[0-9]{1,6}$ ]]; then
@@ -1998,7 +2294,11 @@ cmd_test() {
       die "the job could not be pushed to GitHub"
     fi
     if (( new )); then
-      start_host || { rc=$?; ( cmd_clean "$id" ) > /dev/null 2>&1; return "$rc"; }
+      asked=$(get "$host" account)
+      start_host || { rc=$?; ( cmd_clean "$id" ) > /dev/null 2>&1
+        # Another account did not start it: once more, on its own one.
+        [[ $asked == "$account" || $rc == 75 ]] || (( attempt == 3 )) || { local FCC_CLOUD_ACCOUNT=own; continue; }
+        return "$rc"; }
     fi
     while [[ -f $ROOT/$host/job && ! -s $ROOT/$host/state ]] && arriving "$host"; do sleep 1; done
     session=$(get "$host" session)
@@ -2340,11 +2640,11 @@ cmd_clean() {  # ID [COMMIT|none]
 }
 
 case ${1:-} in
-  swarm|test|max|result|blocked|fetch|fix|msg|stop|clean|usage|_places|_pump|_state|_own|_source|_drop_start|_restart) c=$1; shift; "cmd_$c" "$@" ;;
+  swarm|test|max|result|blocked|fetch|fix|msg|stop|clean|usage|accounts|_places|_pump|_state|_own|_source|_drop_start|_restart) c=$1; shift; "cmd_$c" "$@" ;;
   check) cmd_check ;;
   doctor) cmd_doctor ;;
   status) rc=0; cmd_status || rc=$?; cmd__places >&2; exit "$rc" ;;   # stdout is read by programs, a line for each job
   partial) known "${2:-}"; partial "$2" ;;
   waiting) known "${2:-}"; waits_for "$2" ;;   # the names it waits for
-  *) sed -n '2,45p' "$0"; exit 2 ;;
+  *) sed -n '2,49p' "$0"; exit 2 ;;
 esac; exit   # read at once: the file may be replaced while a test runs

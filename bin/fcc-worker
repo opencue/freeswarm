@@ -39,6 +39,7 @@
 #                                #   tests run too; only code that is on GitHub. Started by fcc-cloud, 15 at a time in all windows together, the rest wait
 #                                #   Sonnet (the default) writes code; cloud:haiku for lookups, cloud:opus for security, money and hard bugs
 #   fcc-worker cloud-max [N|auto] # how many cloud rows run at a time; with N this many from now on, `auto`: as many as the plan bears
+#   fcc-worker cloud-accounts [on ID...|off ID...] # the Claude accounts signed in here, and which of them share their cloud rows and test machines
 #   fcc-worker usage-cloud       # what the cloud jobs seen today have used, by model
 #   fcc-worker sites [check|add|probe] [NAME...]  # websites that cloud workers may open. A swarm sees to the ones its cloud tasks name
 #                                #   (a line `SITES: a.com, b.org`): missing ones are added in the browser before it starts
@@ -197,7 +198,8 @@ status_file() {  # sets STATUS_DIR, STATUS_KEY, STATUS_FILE. Windows whose answe
   STATUS_KEY=$_UI_LANG
   for v in 0 HOME FCC_HOME FCC_WORKER_DIR FCC_BIN_DIR FREESWARM_BIN FCC_URL XDG_CONFIG_HOME LC_ALL LC_CTYPE LANG FCC_MIN_FREE_MB \
     FCC_GX_RESERVE_MB FCC_RAM_KIND FCC_RAM_PATH FCC_MAX_LOAD_PER_CPU FCC_NPROC FCC_PROC FCC_PROC_DISK FCC_PROC_MEMINFO \
-    FCC_PROC_PRESSURE FCC_PROC_VMSTAT FCC_PROC_LOADAVG FCC_CLOUD_SESSIONS FCC_CLOUD_BEGIN FCC_CLOUD_START TZ; do
+    FCC_PROC_PRESSURE FCC_PROC_VMSTAT FCC_PROC_LOADAVG FCC_CLOUD_SESSIONS FCC_CLOUD_BEGIN FCC_CLOUD_START FCC_CLOUD_MACHINES \
+    FCC_CLAUDE_PROFILES TZ; do
     STATUS_KEY+="|${!v-unset}"
   done
   if [[ "$0$root${FCC_HOME:-/}${FCC_BIN_DIR:-/}" != /*/* || -n ${FCC_RAM_PATH:-} ]] || [[ $0 != /* || $root != /* || ${FCC_HOME:-/} != /* || ${FCC_BIN_DIR:-${FREESWARM_BIN:-/}} != /* ]]; then
@@ -232,7 +234,7 @@ status_kept() {  # SECONDS: prints the kept answer when it is younger and nothin
     (( ${EPOCHREALTIME//[!0-9]/} - STATUS_MADE < $1 * 1000000 )) || return 1
   STATUS_LINES=("${STATUS_LINES[@]:1:STATUS_COUNT}")
   exec 9>&-   # a reader that does not read must not hold up the other windows
-  printf '%s\n' "${STATUS_LINES[@]#?}"
+  printf '%s\n' "${STATUS_LINES[@]#?}" || exit 1   # not a look without the lock
 }
 status_changed() {  # the next `status` looks again
   local dir=${ROOT:-}/.status
@@ -3242,7 +3244,7 @@ status_look() {  # RAM → STATUS_OUT, STATUS_REFS. KEPT, REFS: what the last an
       case $st in
         'failed(75)') st+=" ($(t "elfogyott a kvóta vagy túl sok kérés" "quota or rate limit reached"))" ;;
         'failed(77)') st+=" ($(t "Kapcsold össze a GitHub-tárhelyet a ChatGPT-ben" "connect the GitHub repository in ChatGPT Settings, Codex"))" ;;
-        *) meta_read "$w" reason || true; st+=" ($REPLY)" ;;
+        *) meta_read "$w" reason || true; [[ -z $REPLY ]] || st+=" ($REPLY)" ;;
       esac
     fi
     if [[ $why == "low memory"* && $st != failed* ]]; then
@@ -3332,7 +3334,7 @@ cmd_status() {
   (( ${#STATUS_OUT[@]} )) && [[ ${#STATUS_OUT[@]} != 1 || ${STATUS_OUT[0]} != "-RAM: "* ]] || STATUS_OUT+=("-no workers")
   # A line for people: whatever it waits for, the rows come without it.
   line=$(timeout -k 1 4 bash "$HELPERS/fcc-cloud" _places 2>/dev/null 9>&-) || line=""
-  [[ -z $line ]] || STATUS_OUT+=("-$line")
+  [[ -z $line ]] || while IFS= read -r line; do STATUS_OUT+=("-$line"); done <<< "$line"   # one for each account
   if [[ -n $STATUS_LOCKED ]]; then
     { printf '%s\n' "${EPOCHREALTIME//[!0-9]/} ${#STATUS_OUT[@]} $STATUS_KEY" "${STATUS_OUT[@]}" "${STATUS_REFS[@]}" . > "$new" &&
       touch -r "$STATUS_DIR/start" "$new" && mv -f -- "$new" "$STATUS_FILE"; } 2>/dev/null || true
@@ -4069,6 +4071,7 @@ cmd_help() {  # short cheatsheet; the long version is the comment at the top of 
   help_row 'run -e gpt-cloud' "$(t "KIND gpt-cloud, fizetős Codex a felhőben" "KIND gpt-cloud, paid Codex in its own cloud") (read|write)"
   help_row 'codex-quota' "$(t "Codex keret" "Codex plan usage")"
   help_row 'cloud-max [N|auto]' "$(t "hány munka fut egyszerre a felhőben (auto: a heti keret szerint)" "how many jobs run in the cloud at a time (auto: by the week's quota)")"
+  help_row 'cloud-accounts' "$(t "a felhős munkát megosztó Claude-fiókok (on ID... | off ID...)" "the Claude accounts that share the cloud work (on ID... | off ID...)")"
   help_row 'board [--watch|--json]' "$(t "projektek, keretek, modellranglista" "projects, quotas, model rankings")"
   help_row 'flow start|resume ID FILE' "$(t "függőségek, prioritás, független ellenőrzés" "dependencies, priorities, independent review")"
   help_row 'hud [--watch|--open]' "$(t "saját munkamenet (élőben vagy a Codex alatt)" "this session only (live or below Codex)")"
@@ -4922,6 +4925,7 @@ case "${1:-}" in
   red) shift; cmd_red "$@" ;;
   sites) shift; FCC_LANG=$(ui_lang) exec "$HELPERS/fcc-sites" "$@" ;;
   cloud-max) shift; exec bash "$HELPERS/fcc-cloud" max "$@" ;;
+  cloud-accounts) shift; exec bash "$HELPERS/fcc-cloud" accounts "$@" ;;
   usage-cloud) exec bash "$HELPERS/fcc-cloud" usage ;;
   today) shift; exec python3 -I "$HELPERS/fcc-today" "$@" ;;
   _exec) shift; cmd_exec "$@" ;;
