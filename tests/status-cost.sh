@@ -55,16 +55,17 @@ cpu() {  # COMMAND… → ms of processor time, its children included
 }
 older() { touch -d '-1 minute' "$jobs"/.status/[0-9]*; }   # not read again by its time, but by what stands in it
 
-n=$(cost "$worker" status); cp "$tmp/out" "$tmp/first"
+n=$(cost "$worker" status --all); cp "$tmp/out" "$tmp/first"
 [[ $(wc -l < "$tmp/first") == 1600 ]] || fail "lines: $(wc -l < "$tmp/first")"
 (( n < 60 )) || fail "the first look started $n processes"
 echo "ok: the first look, $n processes"
-n=$(cost "$worker" status); cmp "$tmp/out" "$tmp/first" || fail "another answer"
+n=$(cost "$worker" status --all); cmp "$tmp/out" "$tmp/first" || fail "another answer"
 (( n < 10 )) || fail "the kept answer took $n processes"
 echo "ok: the kept answer, $n processes"
-n=$(FCC_STATUS_TTL=0 cost "$worker" status); cmp "$tmp/out" "$tmp/first" || fail "the second look says something else"
+n=$(FCC_STATUS_TTL=0 cost "$worker" status --all); cmp "$tmp/out" "$tmp/first" || fail "the second look says something else"
 (( n < 60 )) || fail "a second look started $n processes"
-ms=99999; for _ in 1 2 3; do m=$(FCC_STATUS_TTL=0 cpu "$worker" status); (( m >= ms )) || ms=$m; done   # the best: a busy computer makes all slower
+n=$(FCC_STATUS_TTL=0 cost "$worker" status); (( n < 60 )) || fail "the short list started $n processes"
+ms=99999; for _ in 1 2 3; do m=$(FCC_STATUS_TTL=0 cpu "$worker" status --all); (( m >= ms )) || ms=$m; done   # the best: a busy computer makes all slower
 (( ms < 500 )) || fail "a look took $ms ms of processor time"
 echo "ok: a look at 1600 records, $n processes, $ms ms of processor time"
 [[ ! -s $tmp/asked ]] || fail "the server was asked though it was not due"
@@ -72,7 +73,7 @@ echo "ok: a look at 1600 records, $n processes, $ms ms of processor time"
 # What is over is not opened again before it changes: a mark that only the kept answer has is still told. What changed is.
 kept=$(echo "$jobs"/.status/[0-9]*); [[ -f $kept ]] || fail "one answer expected: $kept"
 sed -i '/^S0101-110000-far-ab12 /s/job .*/KEPT/; /^L0101-101001-old /s/task .*/KEPT/' "$kept"; touch "$kept"
-look() { FCC_STATUS_TTL=0 "$worker" status > "$tmp/out"; }
+look() { FCC_STATUS_TTL=0 "$worker" status --all > "$tmp/out"; }
 look; [[ $(grep -c KEPT "$tmp/out") == 2 ]] || fail "opened again: $(grep -E '^0101-(110000|101001)' "$tmp/out")"
 record 0101-110000-far-ab12 failed; echo 124 > "$jobs/0101-101001-old/exit"; look
 grep -q '^0101-110000-far-ab12 .*failed .*\[server\] job 0101-110000' "$tmp/out" && grep -q '^0101-101001-old .*timeout .* task 1001' "$tmp/out" ||
@@ -83,11 +84,11 @@ rm -r "$jobs"/0101-101[1-9]* "$jobs"/0101-1010[1-9]* "$list"/0101-1[1-9]*   # a 
 touch "$jobs/.status/changed"
 
 # A change made here is in the next answer, without any wait.
-"$worker" status > "$tmp/out"; grep -q '^0101-210010-far.*running' "$tmp/out" || fail "running: $(grep 210010 "$tmp/out")"
+"$worker" status --all > "$tmp/out"; grep -q '^0101-210010-far.*running' "$tmp/out" || fail "running: $(grep 210010 "$tmp/out")"
 printf '#!/bin/sh\nexit 0\n' > "$launcher"
-"$worker" stop 0101-210010-far-ab12 > /dev/null; "$worker" status > "$tmp/out"
+"$worker" stop 0101-210010-far-ab12 > /dev/null; "$worker" status --all > "$tmp/out"
 grep -q '^0101-210010-far.*stopped' "$tmp/out" || fail "stopped: $(grep 210010 "$tmp/out")"
-echo 0 > "$jobs/0101-201001-open/exit"; "$worker" clean --days 0 > /dev/null 2>&1; "$worker" status > "$tmp/out"
+echo 0 > "$jobs/0101-201001-open/exit"; "$worker" clean --days 0 > /dev/null 2>&1; "$worker" status --all > "$tmp/out"
 ! grep -q -- '-old ' "$tmp/out" && grep -q -- '-open .*running' "$tmp/out" || fail "clean: $(head -5 "$tmp/out")"
 echo "ok: a change of ours is seen at once"
 
@@ -95,11 +96,11 @@ echo "ok: a change of ours is seen at once"
 worker 0101-300001-held 75 "held task"; printf 'waiting_reason=low memory: 5 MiB free\n' >> "$jobs/0101-300001-held/meta"
 touch "$jobs/.status/changed"
 for _ in 1 2; do
-  [[ $(FCC_LANG=hu FCC_STATUS_TTL=60 "$worker" status) == *"újra lehet próbálni"* ]] || fail "Hungarian"
-  [[ $(FCC_LANG=en FCC_STATUS_TTL=60 "$worker" status) == *"can be retried"* ]] || fail "English"
+  [[ $(FCC_LANG=hu FCC_STATUS_TTL=60 "$worker" status --all) == *"újra lehet próbálni"* ]] || fail "Hungarian"
+  [[ $(FCC_LANG=en FCC_STATUS_TTL=60 "$worker" status --all) == *"can be retried"* ]] || fail "English"
 done
 mkdir "$tmp/.claude"; echo '{"env": {"language": "x"}, "language": "Magyar"}' > "$tmp/.claude/settings.json"
-[[ $(env -u FCC_LANG "$worker" status) == *"újra lehet próbálni"* ]] || fail "the language of the settings"
+[[ $(env -u FCC_LANG "$worker" status --all) == *"újra lehet próbálni"* ]] || fail "the language of the settings"
 echo "ok: the words of one window do not get into another"
 
 # Word for word what `status` has always said, of records that need more than one look.
@@ -133,17 +134,17 @@ echo "ok: the words of one window do not get into another"
 0101-100005-five-0005              running    [cloud] five ⚠ no progress for 21 min
 0101-100006-six-0006               lost       [cloud] six
 WANT
-  for _ in 1 2; do FCC_STATUS_TTL=0 "$worker" status > "$tmp/out"; diff "$tmp/words.want" "$tmp/out" || fail "other words"; done
+  for _ in 1 2; do FCC_STATUS_TTL=0 "$worker" status --all > "$tmp/out"; diff "$tmp/words.want" "$tmp/out" || fail "other words"; done
   # `result` fetches the branch of a lost job: its line changes though its record does not.
   echo x > "$tmp/store/f"; git -C "$tmp/store" add f; commit; git -C "$tmp/store" update-ref refs/fcc-cloud/0101-100006-six-0006 HEAD
-  FCC_STATUS_TTL=0 "$worker" status > "$tmp/out"; grep -q 'six (partial work is on the branch: git fetch origin fcc-cloud/0101-100006-six-0006)$' "$tmp/out" || fail "the branch is not seen"
+  FCC_STATUS_TTL=0 "$worker" status --all > "$tmp/out"; grep -q 'six (partial work is on the branch: git fetch origin fcc-cloud/0101-100006-six-0006)$' "$tmp/out" || fail "the branch is not seen"
 )
 echo "ok: the same words as before"
 
 # Somebody keeps the lock of the cloud jobs: the rows come all the same, only without the line about places.
 (
   export FCC_WORKER_DIR=$tmp/words; exec 7>> "$tmp/words/.cloud/.lock"; flock 7
-  FCC_STATUS_TTL=0 timeout 20 "$worker" status > "$tmp/out" 7>&- || fail "status hangs on the lock of the cloud jobs"
+  FCC_STATUS_TTL=0 timeout 20 "$worker" status --all > "$tmp/out" 7>&- || fail "status hangs on the lock of the cloud jobs"
   grep -q '^0101-100005-five-0005 ' "$tmp/out" || fail "no rows while the lock of the cloud jobs is held"
 )
 # A record written by fcc-cloud itself: no window gets the answer from before it.
@@ -155,23 +156,23 @@ echo "ok: the same words as before"
 # Nobody reads what one window prints: the others do not wait for it.
 (
   export FCC_WORKER_DIR=$tmp/words FCC_STATUS_TTL=0; for i in {1..700}; do printf 'name=%0100d\nstate=done\n' 1 > "$tmp/words/.server/0101-2$(printf %05d "$i")-many-0001"; done
-  mkfifo "$tmp/pipe"; exec 6<> "$tmp/pipe"; "$worker" status > "$tmp/pipe" 6>&- & reader=$!
+  mkfifo "$tmp/pipe"; exec 6<> "$tmp/pipe"; "$worker" status --all > "$tmp/pipe" 6>&- & reader=$!
   until_true test -s "$tmp/words/.status/start"; sleep 4
   kill -0 "$reader" || fail "the pipe took everything: the check says nothing"
-  took=$(date +%s%N); "$worker" status > /dev/null 6>&-; took=$((($(date +%s%N) - took) / 1000000)); kill "$reader"
+  took=$(date +%s%N); "$worker" status --all > /dev/null 6>&-; took=$((($(date +%s%N) - took) / 1000000)); kill "$reader"
   (( took < 8000 )) || fail "a window waited for the reader of another: $took ms"
 )
 echo "ok: a held lock of the cloud jobs, a record that fcc-cloud writes"
 
 # Somebody looks (holds the lock): the last answer at once, also an older one; none that is too old or from before a change.
-"$worker" status > "$tmp/first"
+"$worker" status --all > "$tmp/first"
 exec 8>> "$jobs/.status/lock"; flock 8
 kept=$(grep -l '|\?en|' "$jobs"/.status/[0-9]* | head -n 1)
 age() { python3 -c 'import sys,time; p=sys.argv[1]; b=open(p).read().split(" ",1)[1]; open(p,"w").write("%d %s" % ((time.time()-int(sys.argv[2]))*1e6, b))' "$kept" "$1"; }
 worker 0101-300002-new 0 "new task"
-age 30; took=$(date +%s%N); "$worker" status > "$tmp/out" 8>&-; took=$((($(date +%s%N) - took) / 1000000))
+age 30; took=$(date +%s%N); "$worker" status --all > "$tmp/out" 8>&-; took=$((($(date +%s%N) - took) / 1000000))
 cmp "$tmp/out" "$tmp/first" && (( took < 3000 )) || fail "the last answer did not come at once: $took ms"
-age 61; "$worker" status > "$tmp/out" 8>&-
+age 61; "$worker" status --all > "$tmp/out" 8>&-
 grep -q '^0101-300002-new .*done' "$tmp/out" || fail "an answer from a minute ago"
 exec 8>&-
 echo "ok: while somebody looks the last answer is good enough, for a minute"
@@ -180,7 +181,7 @@ echo "ok: while somebody looks the last answer is good enough, for a minute"
 rm -f "$FCC_BIN_DIR/fcc_ram.py"; mkdir -p "$FCC_HOME"; touch "$FCC_HOME/adaptive-memory"
 printf 'import os,time\nopen(os.environ["HOME"]+"/looks","a").write("x\\n")\ntime.sleep(float(os.environ.get("LOOK_TIME") or 1))\nprint("made up")\n' > "$FCC_BIN_DIR/fcc_ram.py"
 rm -rf "$jobs/.status"; pids=()
-for i in {1..12}; do "$worker" status > "$tmp/par-$i" & pids+=($!); done
+for i in {1..12}; do "$worker" status --all > "$tmp/par-$i" & pids+=($!); done
 for p in "${pids[@]}"; do wait "$p" || fail "one of twelve failed"; done
 for i in {1..12}; do cmp "$tmp/par-1" "$tmp/par-$i" || fail "answer $i differs"; done
 [[ $(head -n 1 "$tmp/par-1") == "RAM: made up" && $(wc -l < "$tmp/par-1") -gt 15 ]] || fail "the answer: $(head -3 "$tmp/par-1")"
@@ -189,30 +190,30 @@ echo "ok: twelve windows, one look"
 
 # The one who looks is killed in the middle. Its helper lives on, yet nobody waits for it and nothing half-written is shown.
 rm -rf "$jobs/.status" "$tmp/looks"
-LOOK_TIME=30 "$worker" status > /dev/null 2>&1 & maker=$!
+LOOK_TIME=30 "$worker" status --all > /dev/null 2>&1 & maker=$!
 until_true test -s "$tmp/looks"
 kill -9 "$maker"; wait "$maker" 2>/dev/null || true
 echo '123 9 half' > "$jobs/.status/new"
-took=$(date +%s%N); LOOK_TIME=0 "$worker" status > "$tmp/out"; took=$((($(date +%s%N) - took) / 1000000))
+took=$(date +%s%N); LOOK_TIME=0 "$worker" status --all > "$tmp/out"; took=$((($(date +%s%N) - took) / 1000000))
 cmp "$tmp/out" "$tmp/par-1" || fail "the answer after a killed one"
 (( took < 5000 )) || fail "a killed one held up the next: $took ms"
 pkill -f "$FCC_BIN_DIR/fcc_ram.py" || true
 kept=$(echo "$jobs"/.status/[0-9]*)
 for half in '' 'x' "$(head -n 4 "$kept")"; do
-  printf '%s' "$half" > "$kept"; LOOK_TIME=0 "$worker" status > "$tmp/out"; cmp "$tmp/out" "$tmp/par-1" || fail "a broken file was shown"
+  printf '%s' "$half" > "$kept"; LOOK_TIME=0 "$worker" status --all > "$tmp/out"; cmp "$tmp/out" "$tmp/par-1" || fail "a broken file was shown"
 done
 echo "ok: a killed look holds up nobody"
 
 # Nowhere to keep it, or the disk is full: as it was before. (A test that runs as root can write everywhere, hence the files in the way.)
 export LOOK_TIME=0
 rm -rf "$jobs/.status"; : > "$jobs/.status"
-"$worker" status > "$tmp/out" 2> "$tmp/err"; cmp "$tmp/out" "$tmp/par-1" && [[ ! -s $tmp/err ]] || fail "no folder: $(cat "$tmp/err")"
+"$worker" status --all > "$tmp/out" 2> "$tmp/err"; cmp "$tmp/out" "$tmp/par-1" && [[ ! -s $tmp/err ]] || fail "no folder: $(cat "$tmp/err")"
 rm "$jobs/.status"; mkdir -p "$jobs/.status/lock"
-"$worker" status > "$tmp/out" 2> "$tmp/err"; cmp "$tmp/out" "$tmp/par-1" && [[ ! -s $tmp/err ]] || fail "no lock: $(cat "$tmp/err")"
+"$worker" status --all > "$tmp/out" 2> "$tmp/err"; cmp "$tmp/out" "$tmp/par-1" && [[ ! -s $tmp/err ]] || fail "no lock: $(cat "$tmp/err")"
 rm -r "$jobs/.status"; mkdir "$jobs/.status"
 for f in new start; do
   ln -sf /dev/full "$jobs/.status/$f"
-  for _ in 1 2; do "$worker" status > "$tmp/out" 2> "$tmp/err"; cmp "$tmp/out" "$tmp/par-1" && [[ ! -s $tmp/err ]] || fail "full disk ($f): $(cat "$tmp/err")"; done
+  for _ in 1 2; do "$worker" status --all > "$tmp/out" 2> "$tmp/err"; cmp "$tmp/out" "$tmp/par-1" && [[ ! -s $tmp/err ]] || fail "full disk ($f): $(cat "$tmp/err")"; done
   ! ls "$jobs"/.status/[0-9]* > /dev/null 2>&1 || fail "a cut answer was kept"
   rm "$jobs/.status/$f"
 done
@@ -246,7 +247,7 @@ hud 8>&-; started 1 "started while one asks"
 exec 8>&-; hud; started 2 "nobody asks any more"
 touch -d '-2 minutes' "$list/.begun" "$list/.asked"; hud; started 3 "due again"
 # `status` goes by the same mark.
-echo 0 > "$tmp/slow"; due; touch "$list/.begun"; FCC_STATUS_TTL=0 "$worker" status > /dev/null; sleep 1
+echo 0 > "$tmp/slow"; due; touch "$list/.begun"; FCC_STATUS_TTL=0 "$worker" status --all > /dev/null; sleep 1
 [[ ! -s $tmp/asked ]] || fail "status asked though a HUD had just started it"
-due; FCC_STATUS_TTL=0 "$worker" status > /dev/null; until_true test -s "$tmp/asked"
+due; FCC_STATUS_TTL=0 "$worker" status --all > /dev/null; until_true test -s "$tmp/asked"
 echo "ok: one question for all windows"

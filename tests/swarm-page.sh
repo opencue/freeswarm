@@ -66,6 +66,17 @@ for text in ("api_token: Bearer QQabcdef0123456", "AWS_SECRET_ACCESS_KEY=QQalrXU
              "redis://:QQsecret1@host", "**Password:** QQhunter2", "| password | QQhunter2 |", "password=abc,QQdefghij", "DB_PASSWORD=ab;QQword123456", 'password: "QQab def ghi"',
              "pwd=QQ12345678", "Cookie: session=QQabc123", "secret key: QQabcdef", "a jelszava: QQabcdef", "password is QQhunter2", "run8 --password=QQhunter2"):
     assert "QQ" not in p.black_out(text), (text, p.black_out(text))
+import os
+os.makedirs(os.path.join(p.G.workers_root(), ".cloud", "b"), exist_ok=True)
+open(os.path.join(p.G.workers_root(), ".cloud", "b", "why"), "w").write("did not start\nmore")
+assert p.over({"a": "done", "c": "done"}) == "The swarm is over, all 2 jobs are done", p.over({"a": "done", "c": "done"})
+assert p.over({"a": "done", "b": "lost"}) == "The swarm is over: 1 of 2 jobs are done (b: lost, did not start)", p.over({"a": "done", "b": "lost"})
+assert p.over({"b": "failed"}) == "The worker ended without finishing (b: failed, did not start)", p.over({"b": "failed"})
+assert p.over({"a": "done"}) == "The worker is done"
+open(os.path.join(p.G.workers_root(), ".cloud", "b", "why"), "w").write("git: https://me:QQpass@host/x refused, to\x01ken=QQabcdef0123456")
+assert "QQ" not in p.over({"b": "failed"}), p.over({"b": "failed"})
+open(os.path.join(p.G.workers_root(), ".cloud", "b", "why"), "w").write("git: https://me:QQ" + "x" * 2000 + "@host/x")
+assert "QQ" not in p.over({"b": "failed"}), p.over({"b": "failed"})
 for text in ("the token is read once", "a secret page for the owner", "skeleton-loading-state-is-fine", "basic information about", "haszno_market_prices"):
     assert p.black_out(text) == text, p.black_out(text)
 import time
