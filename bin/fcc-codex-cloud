@@ -1,0 +1,180 @@
+#!/usr/bin/env bash
+# Run one task on the signed-in plan. Keep the answer here for review.
+set -euo pipefail
+unset OPENAI_API_KEY OPENAI_BASE_URL
+codex=${FCC_CODEX:-codex}
+root=${FCC_WORKER_DIR:-${FCC_HOME:-$HOME/.fcc}/workers}/.codex-cloud
+max=${FCC_CODEX_CLOUD_MAX:-5}
+
+quota() {
+  local file line
+  while IFS= read -r -d '' file; do
+    line=$(tac "${file#* }" | grep -F rate_limits | jq -Rr '
+      fromjson? | (.payload.rate_limits // .rate_limits) | (.primary // .)
+      | select(.used_percent != null and .resets_at != null)
+      | "\(.used_percent) % used, until \(.resets_at | todate)"' | head -1) || :
+    if [[ $line ]]; then echo "$line"; return; fi
+  done < <(find "${CODEX_HOME:-$HOME/.codex}/sessions" -type f -name '*.jsonl' -printf '%T@ %p\0' 2>/dev/null | sort -zrn | head -z -n 20)
+  echo 'not known'
+}
+
+die() { echo "fcc-codex-cloud: $1" >&2; exit "${2:-1}"; }
+case ${1:-} in
+  quota) quota; exit ;;
+  say) [[ $# == 3 ]] || die 'say THREAD TEXT'
+       exec "$codex" exec --cloud resume "$2" "$3" ;;
+  run) shift ;;
+  *) die 'expected run, say or quota' ;;
+esac
+dir=. access=write seconds=3600 out= name=task
+while getopts d:a:t:o:n: opt; do
+  case $opt in
+    d) dir=$OPTARG ;; a) access=$OPTARG ;; t) seconds=$OPTARG ;;
+    o) out=$OPTARG ;; n) name=$OPTARG ;; *) exit 1 ;;
+  esac
+done
+shift "$((OPTIND-1))"
+[[ $# == 1 && -f $1 && -r $1 ]] || die 'expected a task file'
+[[ $access == read || $access == write ]] || die 'expected read or write'
+[[ $seconds =~ ^[1-9][0-9]*$ && $max =~ ^[1-9][0-9]*$ ]] || die 'expected positive time and slot count'
+task=$(cat -- "$1")
+dir=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) || die 'expected a git clone'
+mkdir -p -- "$root"
+if [[ ! $out ]]; then
+  out=$(mktemp -d "$root/${name//[^a-zA-Z0-9_-]/_}.XXXXXXXX")
+  echo "$out"
+fi
+out=$(realpath -m -- "$out")
+[[ $out/ != "$dir/"* ]] || die 'keep results outside the clone'
+mkdir -p -- "$out"
+cd "$dir"
+exec 8<"$out"
+flock -n 8 || die 'output directory busy'
+rm -f "$out"/{patch,report.md,thread,log,state,began}
+log=$out/log
+: > "$log"
+tmp=$(mktemp -d "$out/.run.XXXXXXXX")
+child= timer=
+finish() {
+  local rc=$? state=failed
+  trap '' TERM INT HUP
+  if [[ $child ]]; then
+    kill -TERM -- "-$child" 2>/dev/null || kill "$child" 2>/dev/null || :
+    sleep .2
+    kill -KILL -- "-$child" 2>/dev/null || :
+    wait "$child" 2>/dev/null || :
+  fi
+  if [[ $timer ]]; then kill "$timer" 2>/dev/null || :; wait "$timer" 2>/dev/null || :; fi
+  case $rc in
+    0) state=done ;; 75|77) state=blocked ;; 124|143) state=lost ;; *) rc=1 ;;
+  esac
+  jq -Rr 'fromjson? | select(.type=="thread.started") | .thread_id' "$log" | head -1 > "$out/thread"
+  rm -rf "$tmp"
+  echo "$state" > "$out/state"
+  exit "$rc"
+}
+trap finish EXIT
+trap 'exit 143' TERM INT HUP
+echo running > "$out/state"
+fail() { echo "$1" >> "$log"; die "$@"; }
+
+# Only trust branches still advertised by origin.
+published() {
+  local refs tip
+  refs=$(timeout 60 git ls-remote origin) || return 1
+  grep -q "^$head[[:space:]]" <<< "$refs" && return 0
+  timeout 120 git fetch -q --no-tags --no-write-fetch-head --no-recurse-submodules origin --stdin < <(awk 'index($2, "refs/heads/")==1 {print $2}' <<< "$refs") || return 1
+  while read -r tip ref; do
+    if [[ $ref == refs/heads/* ]] && git merge-base --is-ancestor "$head" "$tip"; then return 0; fi
+  done <<< "$refs"
+  return 1
+}
+clean=$(git --no-optional-locks status --porcelain -uall 2>/dev/null) && [[ ! $clean ]] || fail 'expected a clean clone'
+head=$(git rev-parse HEAD 2>/dev/null) && published 2>/dev/null || fail 'cannot verify HEAD on origin'
+
+mark=FCC-$(openssl rand -hex 16)
+answer='Read only. Return only a report.'
+if [[ $access == write ]]; then
+  answer="Commit nothing. Finish with git add -A. Your final message must be a report of at most 40 lines, then exactly these lines, replacing placeholders with actual values:
+HEAD=$head
+SHA256=<sha256 of the raw git diff --cached --binary HEAD>
+$mark BEGIN
+<output of git diff --cached --binary HEAD | gzip -9 | base64 -w 76>
+$mark END"
+fi
+prompt="First run git fetch origin $head && git checkout --detach $head. Work from exactly that commit.
+Push nothing and open no pull request. $answer
+
+Task ($name):
+$task"
+
+while :; do
+  for ((i=0; i<max; i++)); do
+    exec 9>"$root/$i"
+    if flock -n 9; then break 2; fi
+  done
+  sleep .2
+done
+
+# The time of the job begins here, not while it waits for a place.
+: > "$out/began"
+
+# A repository that the first GitHub account in ChatGPT cannot see needs its saved environment.
+environment=()
+id=$(git config --get fcc.codexEnv) && environment=(--env "$id")
+
+sleep "$seconds" 8>&- 9>&- &
+timer=$!
+await() {  # the child's end, within the time of the job
+  local ended
+  rc=0
+  wait -n -p ended "$child" "$timer" || rc=$?
+  if [[ $ended == "$child" ]]; then child=; fi
+  [[ ! $child ]] || fail 'time limit reached' 124
+}
+ask=("${environment[@]}" --json -o "$tmp/message" "$prompt")
+while :; do
+  from=$(stat -c %s "$log")
+  # Give only this job a new process group.
+  setsid "$codex" exec --cloud "${ask[@]}" </dev/null >>"$log" 2>&1 8>&- 9>&- &
+  child=$!
+  await
+  ((rc)) || break
+  # The line broke, not the task: it goes on in the cloud. Ask for its answer once it has ended.
+  tail -c "+$((from+1))" "$log" | grep -Eq '^Error: .*(stream disconnected|stream ended|already has an active turn)' || break
+  id=$(jq -Rr 'fromjson? | select(.type=="thread.started") | .thread_id' "$log" | head -1)
+  [[ $id ]] || break
+  ask=(--json -o "$tmp/message" resume "$id" "The connection was lost. Finish the task if it is not done, then give its complete final message again, exactly in the form the task asks for.")
+  sleep "${FCC_CODEX_CLOUD_AGAIN:-30}" 8>&- 9>&- &
+  child=$!
+  await
+done
+if ((rc)); then
+  if grep -Eq 'thread/start failed.*code: *7\b' "$log"; then
+    fail "connect the repository's GitHub organisation in ChatGPT, Settings, Codex" 77
+  fi
+  if grep -Eiq 'quota|rate[ _-]?limit|usage[ _-]?limit|too many requests|\b429\b' "$log"; then
+    fail 'quota or rate limit reached' 75
+  fi
+  fail "codex exited $rc"
+fi
+msg=$tmp/message
+[[ -s $msg ]] || fail 'missing final message'
+if [[ $access == read ]]; then mv "$msg" "$out/report.md"; exit 0; fi
+
+# Keep all patch bytes private until every check passes.
+[[ $(tail -1 "$msg") == "$mark END" ]] || fail 'missing END'
+grep -Fxq "$mark BEGIN" "$msg" || fail 'missing BEGIN'
+sed "/^$mark BEGIN\$/q" "$msg" | head -n -1 > "$tmp/header"
+[[ $(tail -2 "$tmp/header" | head -1) == "HEAD=$head" ]] || fail 'wrong HEAD'
+sed "1,/^$mark BEGIN\$/d" "$msg" | head -n -1 |
+  base64 -d | gzip -dc > "$tmp/patch" || fail 'damaged patch'
+sum=$(sha256sum < "$tmp/patch")
+[[ $(tail -1 "$tmp/header") == "SHA256=${sum%% *}" ]] || fail 'wrong SHA256'
+if [[ -s $tmp/patch ]]; then
+  export GIT_INDEX_FILE=$tmp/index
+  git read-tree "$head" && git apply --cached --check "$tmp/patch" 2>>"$log" || fail 'patch does not apply'
+fi
+head -n -2 "$tmp/header" > "$out/report.md"
+echo "$head" > "$out/head"
+mv "$tmp/patch" "$out/patch"
