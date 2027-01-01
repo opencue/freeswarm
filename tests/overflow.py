@@ -107,5 +107,22 @@ with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, FCC_CLAUDE_MAX
         cache("codex:a", "ok 81")
         assert overflow("write") == "reserved overflow"
         assert pick("codex:auto") == "ok codex:a 81"
+        # One good login that answers only the second, longer question, beside an expired one.
+        cache("codex:a", "unknown")
+        asked = []
+        pick_globals = pick.__globals__
+        real = {name: pick_globals[name] for name in ("every", "ask_codex")}
+        login = root / "login.json"
+        login.write_text("x")
+        os.utime(login, (1, 1))
+        cache("codex:old", "login")
+        pick_globals["every"] = lambda codex=True, claude=True: [("codex:old", login), ("codex:a", login)]
+        pick_globals["ask_codex"] = lambda kind, file, timeout=30: asked.append((kind, timeout)) or "ok 1"
+        assert pick("codex:auto") == "ok codex:a 1" and asked == [("codex:a", 90)]
+        cache("codex:a", "unknown")
+        pick_globals["ask_codex"] = lambda kind, file, timeout=30: "unknown"
+        assert pick("codex:auto") == "unknown codex:auto"  # not "login": nobody has to sign in for that one
+        pick_globals.update(real)
+        cache("codex:a", "ok 81")
         os.environ["FCC_OVERFLOW_RESERVE"] = "bad"
         assert overflow("read") == "reserved overflow"

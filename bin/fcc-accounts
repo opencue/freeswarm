@@ -211,13 +211,13 @@ def ask_claude(kind):
     return judge(windows, info.get("status") == "rejected")
 
 
-def ask_codex(kind, login):
+def ask_codex(kind, login, timeout=30):
     home = codex_home(kind, login)
     start = time.time()
     with tempfile.TemporaryDirectory() as work:
         run = subprocess.run([os.environ.get("FCC_CODEX_BIN") or "codex", "exec", "--json", "--skip-git-repo-check", "-C", work, "-s", "read-only",
                               "-c", 'approval_policy="never"', "-c", 'model_reasoning_effort="low"', "-"],
-                             input="Reply with: ok", capture_output=True, text=True, timeout=30,
+                             input="Reply with: ok", capture_output=True, text=True, timeout=timeout,
                              env={"HOME": str(HOME), "PATH": cli_path(), "LANG": "C.UTF-8", "CODEX_HOME": str(home)})
     codex_home(kind, login)
     limits = None
@@ -270,13 +270,13 @@ def forecast(previous, current, elapsed, now):
     return seconds if now + seconds < int(new[2]) else None
 
 
-def usage(kind, login):
-    text = cached(kind, login)
+def usage(kind, login, again=False):
+    text = None if again else cached(kind, login)
     if text:
         return text
     cache = ROOT / f".quota-{slug(kind)}"
     try:
-        text = ask_codex(kind, login) if kind.startswith("codex:") else ask_claude(kind)
+        text = ask_codex(kind, login, 90 if again else 30) if kind.startswith("codex:") else ask_claude(kind)
     except Exception:  # one odd account must not stop the others from being picked
         text = "unknown"
     try:
@@ -379,12 +379,15 @@ def pick(kind, exact=False):
     codex = kind == "codex:auto"
     accounts = [a for a in every(codex=codex, claude=not codex) if codex or a[0] != own_account()]
     states = list(zip([a[0] for a in accounts], ask_all(accounts)))
+    if codex and not any(s.startswith("ok") for _, s in states):
+        # A busy computer can make a good login miss its 30 seconds. Ask those once more, one by one, before giving up on Codex.
+        states = [(k, usage(k, f, again=True) if s == "unknown" else s) for (k, f), (_, s) in zip(accounts, states)]
     free = [(score(k, s), k, s.split()[1]) for k, s in states if s.startswith("ok")]
     if free:  # most usage left; each worker already on it counts as 15 %, so a swarm spreads out
         _, best, used = min(free)
         return f"ok {best} {used}"
     full = [int(s.split()[1]) for _, s in states if s.startswith("full")]
-    return f"full {kind} {min(full)}" if full else f"{'login' if any(s == 'login' for _, s in states) else 'unknown'} {kind}"
+    return f"full {kind} {min(full)}" if full else f"{next((w for w in ('unknown', 'login', 'plan') if any(s == w for _, s in states)), 'unknown')} {kind}"
 
 
 def rotation(marker):

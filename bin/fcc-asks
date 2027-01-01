@@ -112,11 +112,14 @@ def cards_of(key):
     return read_json(os.path.join(folder(), key.partition("/")[2] + ".cards"))
 
 
-def remember(key, session, ids, title, url, replies, cards):
+def remember(key, session, ids, title, url, replies, cards, pulls=None, pictures=0):
     with alone(".lock"):
         G.write_file(os.path.join(folder(), key.partition("/")[2] + ".cards"), json.dumps(cards).encode())
         known = pages()
-        known[key] = {"session": session, "ids": ids, "title": title, "url": url, "replies": replies, "at": time.time()}
+        old = known.get(key) or {}
+        # `pulls`: where the pull requests stood on the page. None: nobody could tell; what it said before is out of date then.
+        known[key] = {"session": session, "ids": ids, "title": title, "url": url, "replies": replies, "at": time.time(),
+                      "made": old.get("made") or time.time(), "pulls": [["", "", "unknown", 0, 0]] if pulls is None else pulls, "pictures": pictures}
         newest = sorted(known.items(), key=lambda p: p[1].get("at") or 0)[-PAGES:]
         G.write_file(os.path.join(folder(), "pages.json"), json.dumps(dict(newest)).encode())
         for gone in known.keys() - dict(newest).keys():
@@ -534,6 +537,27 @@ def pause():
     return float(os.environ.get("FCC_ASKS_POLL") or 60)
 
 
+def tried(key, mark):
+    """A renewal that did not work is tried again after an hour, not at every look."""
+    with alone(".lock"):
+        known = pages()
+        if key in known:
+            known[key]["tried"] = [mark, time.time()]
+            G.write_file(os.path.join(folder(), "pages.json"), json.dumps(known).encode())
+
+
+LOOKED = {"at": 0.0, "by": None}
+
+
+def look_at_pulls():
+    """Every three minutes the pages with an open pull request are brought up to date, aside: it must not hold up the asks."""
+    busy = LOOKED["by"] and LOOKED["by"].poll() is None
+    if busy or time.monotonic() - LOOKED["at"] < 180 or not any(p.get("pulls") for p in pages().values()):
+        return
+    LOOKED["at"] = time.monotonic()
+    LOOKED["by"] = subprocess.Popen([os.path.join(HERE, "fcc-swarm-page"), "--refresh"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+
+
 def listen():
     while someone_may_ask() and not is_off():
         with alone(".listener", wait=False) as ours:
@@ -542,6 +566,7 @@ def listen():
             failed, last = 0, ""
             while someone_may_ask() and not is_off():
                 try:
+                    look_at_pulls()
                     look()
                     failed, last = 0, ""
                 except Exception as error:   # it works unseen and must outlive whatever comes from outside
