@@ -1046,7 +1046,8 @@ beat() {  # STEP
   elif [[ -s $count.sent ]]; then grep -qxF "$there" "$count.sent" || return; fi
   # Where it stands, for who waits: its commits so far, and the line it wrote itself (the brief asks for it).
   saved=$(git -C job rev-list --count --first-parent --no-merges "$base..HEAD" 2> /dev/null) || saved=
-  note=$(head -n 1 progress 2> /dev/null | head -c 400 | tr -d '\000-\037\177')
+  # An ordinary file only: what a link points to would be published, and a pipe would hold this up for ever.
+  note=; [[ ! -f progress || -L progress ]] || note=$(timeout 2 head -c 400 progress 2> /dev/null | head -n 1 | tr -d '\000-\037\177')
   new=$(GIT_AUTHOR_NAME=fcc-cloud GIT_AUTHOR_EMAIL=fcc-cloud@localhost GIT_COMMITTER_NAME=fcc-cloud GIT_COMMITTER_EMAIL=fcc-cloud@localhost \
     git commit-tree $([[ -z $there || ! -s $count.sent ]] || echo "-p $there") -m "beat $1${saved:+$'\n\n'saved=$saved}${note:+$'\n\n'note=$note}" "$(git hash-object -w -t tree /dev/null)") || return
   echo "$new" >> "$count.sent"

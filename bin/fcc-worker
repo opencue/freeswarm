@@ -2979,23 +2979,28 @@ cloud_still() {  # ID; sets STILL: the minutes a running cloud job has given no 
   (( ${STILL:-0} > 0 ))
 }
 cloud_at() {  # ID; sets AT: what a running cloud job does now, by its last sign of life, or that it has not begun. Builtins only
-  local line began="" looked="" still=0 step="" saved="" note="" now; AT=""
+  local line began="" looked="" still=0 step="" saved="" note="" now is="" at="" session="" beat; AT=""
   while IFS= read -r line; do
-    case $line in looked=*) looked=${line#*=} ;; still=*) still=${line#*=} ;; began=*) began=${line#*=} ;; esac
+    case $line in is=*) is=${line#*=} ;; looked=*) looked=${line#*=} ;; still=*) still=${line#*=} ;; began=*) began=${line#*=} ;; esac
   done 2>/dev/null < "$ROOT/.cloud/$1/beat"
   [[ $looked =~ ^[0-9]{1,12}$ && $still =~ ^[0-9]{1,9}$ ]] || return 1
+  while IFS= read -r line; do [[ $line != session=* ]] || session=${line#*=}; done 2>/dev/null < "$ROOT/.cloud/$1/job"
+  [[ -n $session && $is == "$session "* ]] || return 1   # the signs of a session before this one
+  beat=${is#* }; beat=${beat%% *}; printf -v now '%(%s)T' -1
   if [[ -z $began ]]; then
     (( looked )) || return 1   # GitHub gave no answer just now
-    printf -v now '%(%s)T' -1; still=$(( (still + now - looked) / 60 ))
+    still=$(( (still + now - looked) / 60 ))
     (( still > 0 )) || return 1
     AT=$(t "még nem kezdte el, $still perce vár" "not begun yet, waiting for $still min"); return 0
   fi
   while IFS= read -r line; do
-    case $line in step=*) step=${line#*=} ;; saved=*) saved=${line#*=} ;; note=*) note=${line#*=} ;; esac
+    case $line in at=*) at=${line#*=} ;; step=*) step=${line#*=} ;; saved=*) saved=${line#*=} ;; note=*) note=${line#*=} ;; esac
   done 2>/dev/null < "$ROOT/.cloud/$1/progress"
-  [[ -n $step ]] || return 1
+  [[ -n $step && $at == "$beat" ]] || return 1
   AT="${note:+$note, }$(t "$step. lépés" "step $step")"
   [[ ! $saved =~ ^[1-9] ]] || AT+=", $(t "$saved mentés" "$saved saved")"
+  (( looked )) || return 0
+  still=$(( (still + now - looked) / 60 )); AT+=", $(t "jel $still perce" "sign $still min ago")"
 }
 # Two thousand lines hid the few that matter. Shown: what is open in any window, and what this window started today or yesterday (without
 # a window: whoever did). The rest is counted. An id without a date is always shown.
@@ -3006,14 +3011,16 @@ status_short() {  # < the lines of cmd_status
     sed -E 's#/meta$##; s#.*/##; s#\.owner$##') || true   # grep fails for a folder that is not there
   OWN=$own awk -v me="$me" -v today="$(date +%m%d)" -v before="$(date -d yesterday +%m%d)" \
     -v word="$(t "régebbi vagy más ablaké, befejezve" "finished ones of other windows or older")" '
-    BEGIN { n = split(ENVIRON["OWN"], ids, "\n"); for (i = 1; i <= n; i++) mine[ids[i]] = 1; n = 0 }
+    BEGIN { n = split(ENVIRON["OWN"], ids, "\n"); }
     /^[0-9][0-9][0-9][0-9]-[0-9]+-/ {
-      # A name may hold blanks: the state comes after the first "-hex" that ends before one.
-      found = match($0, /-[0-9a-f]+ +[a-z]/)
-      rest = found ? substr($0, RSTART + RLENGTH - 1) : ""
-      id = found ? substr($0, 1, RSTART + RLENGTH - 2) : $1; sub(/ +$/, "", id)
+      # A name may hold blanks, so nothing is cut out of the line: in doubt a job is shown.
+      keep = $0 ~ /-[0-9a-f]+ +(running|queued|checking)([ (\[]|$)/ || $0 ~ /❓/
       day = substr($0, 1, 4)
-      if (rest !~ /^(running|queued|checking)/ && $0 !~ /❓/ && !((day == today || day == before) && (me == "" || id in mine))) { hidden++; next }
+      if (!keep && (day == today || day == before)) {
+        keep = me == ""
+        for (i = 1; i <= n && !keep; i++) keep = ids[i] != "" && index($0, ids[i] " ") == 1
+      }
+      if (!keep) { hidden++; next }
     }
     { print }
     END { if (hidden) printf "(+ %d %s: fcc-worker status --all)\n", hidden, word }'

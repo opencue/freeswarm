@@ -1957,6 +1957,8 @@ def cloud_at(job, now):
             return ""
         return L(f"még nem kezdte el · {mins} perce vár", f"not begun yet · waiting for {mins} min") if mins else L("most indul a felhőben", "starting in the cloud")
     told = meta(folder / "progress")
+    if told.get("at") != (beat["is"].split(" ") + [""])[1]:
+        told = {}   # of a beat before this one, perhaps of another session
     step, saved = number(told, "step"), number(told, "saved")
     left = max(7200, 3 * number(record, "time")) - (now - number(record, "started"))   # hard_end in fcc-cloud
     return " · ".join(filter(None, (
