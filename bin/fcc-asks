@@ -416,6 +416,9 @@ def message(j):
     return f"{head}\nIt is too long for a message. Read the whole of it in this file and do what it says there: {path_of(j['ref'], '.txt')}"
 
 
+NOWHERE = "no mailbox: "   # cue did not take it
+
+
 def hand_over(session, sender, text, name):
     """Whether the window has the text, and why not. cue takes the same NAME only once."""
     try:
@@ -425,7 +428,7 @@ def hand_over(session, sender, text, name):
         return False, "fcc-cue did not end"
     # `waiting`: it lies in the mailbox, which goes when the window closes. Sent again until the window has it.
     return (done.returncode == 0 and done.stdout.startswith("delivered"),
-            "it waits in the mailbox" if done.returncode == 0 else done.stderr or f"exit {done.returncode}")
+            "it waits in the mailbox" if done.returncode == 0 else NOWHERE + done.stderr if done.returncode == 3 else done.stderr or f"exit {done.returncode}")
 
 
 def deliver(j, windows):

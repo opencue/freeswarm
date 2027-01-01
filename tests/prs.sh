@@ -79,16 +79,24 @@ db = json.load(open(f)) if os.path.exists(f) else {}
 db.setdefault(repo, {}).setdefault(n, {}).update(json.loads(d)); json.dump(db, open(f, "w"))
 PY
 }
-# A Bash call in a transcript: ran SESSION COMMAND [SECONDS-AGO] [FOLDER] [BRANCH]; SAID: what it printed, FAILED=1, RUNS=1: no result yet
+# A Bash call in a transcript: ran SESSION COMMAND [SECONDS-AGO] [FOLDER] [BRANCH]; SAID: what it printed (else what git, gh and gx print when such
+# a command does it), FAILED=1, RUNS=1: no result yet, LATER=1: it runs on in the background
 ran() { python3 - "$tmp/.claude/projects/p/$1.jsonl" "$repo" "$@" <<'PY'
-import datetime as d, json, os, sys
+import datetime as d, json, os, re, subprocess, sys
 path, repo, session, command, ago, cwd, branch = (sys.argv[1:] + ["", "", ""][len(sys.argv) - 5:])[:7]
+said, push = os.environ.get("SAID"), re.match(r"git push (?:-u )?(\S+) (?:\S+:refs/heads/)?(\w\S*)", command)
+if said is None and "FAILED" not in os.environ:
+    if push:
+        known = subprocess.run(["git", "-C", cwd or repo, "remote", "get-url", push[1]], capture_output=True, text=True).stdout.strip()
+        said = f"To {known or push[1]}\n   1234567..89abcde  {push[2]} -> {push[2]}"
+    elif command.startswith("git commit"): said = f"[{branch or 'main'} 1234567] x\n 1 file changed"
+    elif command.startswith("gx land"): said = "https://github.com/o/r/pull/12"
 at = d.datetime.now(d.timezone.utc) - d.timedelta(seconds=float(ago or 1000))
 print(json.dumps({"type": "assistant", "sessionId": session, "cwd": cwd or repo, "gitBranch": branch or "main", "timestamp": at.isoformat().replace("+00:00", "Z"),
-  "message": {"content": [{"type": "tool_use", "id": "toolu_" + str(at.timestamp()), "name": "Bash", "input": {"command": command}}]}}, separators=(",", ":")), file=open(path, "a"))
+  "message": {"content": [{"type": "tool_use", "id": "toolu_" + str(at.timestamp()), "name": "Bash", "input": {"command": command, **({"run_in_background": True} if "LATER" in os.environ else {})}}]}}, separators=(",", ":")), file=open(path, "a"))
 if "RUNS" not in os.environ:
     print(json.dumps({"type": "user", "sessionId": session, "timestamp": at.isoformat().replace("+00:00", "Z"), "message": {"content": [{"type": "tool_result",
-      "tool_use_id": "toolu_" + str(at.timestamp()), "content": os.environ.get("SAID", ""), "is_error": "FAILED" in os.environ}]}}, separators=(",", ":")), file=open(path, "a"))
+      "tool_use_id": "toolu_" + str(at.timestamp()), "content": said or "", "is_error": "FAILED" in os.environ}]}}, separators=(",", ":")), file=open(path, "a"))
 PY
 }
 cat > "$tmp/look.py" <<'PY'
@@ -146,7 +154,7 @@ fresh; ran $A 'gx land' 20 "$tmp/wt/feat" feat; look; gh_has 12 "$(merged "$(now
 fresh; ran $A 'gx land' 20 "$tmp/wt/feat" feat; "$bin/fcc-worker" prs mine 12 --repo o/r > "$tmp/out" 2>&1 && fail "mine without a window"
 FCC_PRS=0 FCC_SESSION_ID=$B "$bin/fcc-worker" prs mine 12 --repo o/r > "$tmp/out"; look; gh_has 12 "$(merged "$(now)")"; look; told 1 "landed by another window"
 fresh; ran $A 'git commit -m x' 1000 "$tmp/wt/feat" feat; look; (cd "$tmp/wt/feat"; exec gx branch finish) & pids+=($!); until_true gx pgrep -f "fake/gx branch finish" > "$tmp/out"; look
-kill "${pids[-1]}"; gh_has 12 "$(merged "$(now)")"; look; told 0 "a landing that runs"
+kill "${pids[-1]}"; gh_has 12 "$(merged "$(now)")"; look; told 1 "a program that was seen running is no evidence"
 fresh; ran $A 'git push origin feat' 1000; look; gh_has 12 "$(merged "$(now '-10 minutes')")"; ran $A 'gx land' 300 "$tmp/wt/feat" feat; look; told 1 "a merge before it landed"
 fresh; ran $A 'git push origin feat' 1000; look; ship=$tmp/.fcc/workers/.cloud/.ship/k; mkdir -p "$ship"; printf 'branch=feat\nlink=https://github.com/o/r/pull/12\n' > "$ship/state"; : > "$ship/merge"
 gh_has 12 "$(merged "$(now)")"; look; told 0 "merged by ship"
@@ -163,9 +171,9 @@ echo "ok: each event once, and no text of a comment"
 
 # Whose it is.
 fresh; ran $A 'git push origin feat' 900; ran $B 'git log origin/feat; echo "git push origin feat"; gh pr view 12 # git push origin feat' 100
-ran $B $'cat > x <<\'EOT\'\ngit push origin feat\nEOT\ngit push origin other 2>&1 | tail; git -C '"$tmp/wt/feat"' status' 90; ran $B 'git push upstream feat; git push origin --delete feat' 80
+SAID=$'To https://github.com/o/r\n   1234567..89abcde  other -> other\n## feat' ran $B $'cat > x <<\'EOT\'\ngit push origin feat\nEOT\ngit push origin other 2>&1 | tail; git -C '"$tmp/wt/feat"' status' 90; ran $B 'git push upstream feat; git push origin --delete feat' 80
 look; [[ $(of) == "$A" ]] || fail "a window that only read it"
-ran $B "cd $tmp/wt/feat && git commit -qm \"\$(cat <<'EOT'
+SAID="[feat 1234567] it's" ran $B "cd $tmp/wt/feat && git commit -m \"\$(cat <<'EOT'
 it's a \"text\"
 EOT
 )\"" 50; look; [[ $(of) == "$B" ]] || fail "the newest writer"
@@ -216,9 +224,9 @@ FAILED=1 SAID=$'[feat 89abcde] x\n ! [rejected]        feat -> feat (fetch first
 FAILED=1 ran $A 'gh pr merge 12' 20; gh_has 12 "$(merged "$(now)")"; look; told 1 "its own merge failed, another one came"
 fresh; ran $A 'git push origin feat'; look; RUNS=1 ran $A 'gx land' 200 "$tmp/wt/feat" feat; gh_has 12 "$(merged "$(now)")"; look; told 0 "its landing still runs"
 # One commit is on one branch: as the record has it, else as the reflog has it.
-git -C "$tmp/wt/feat" branch -q -f late; fresh; gh_has 13 '{"headRefName": "late"}'; ran $A 'git commit -m x' 100 "$tmp/wt/feat" feat; ran $B "git -C $tmp/wt/feat commit -m x" 50
+git -C "$tmp/wt/feat" branch -q -f late; fresh; gh_has 13 '{"headRefName": "late"}'; ran $A 'git commit -m x' 100 "$tmp/wt/feat" feat; SAID='[feat 1234567] x' ran $B "git -C $tmp/wt/feat commit -m x" 50
 git -C "$tmp/wt/feat" switch -q late; look; [[ $(of) == "$B" && -z $(of 'o/r#13') ]] || fail "a commit on two branches"
-ran $A "git switch late && git commit -m x" 20 "$tmp/wt/feat" feat; look; [[ $(of) == "$B" && $(of 'o/r#13') == "$A" ]] || fail "switched in the same command"
+SAID='[late 1234567] x' ran $A "git switch late && git commit -m x" 20 "$tmp/wt/feat" feat; look; [[ $(of) == "$B" && $(of 'o/r#13') == "$A" ]] || fail "switched in the same command"
 git -C "$tmp/wt/feat" switch -q feat
 echo "ok: only what a command did, on its one branch"
 
