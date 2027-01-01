@@ -618,7 +618,15 @@ def refresh():
             last, at = noted.get("tried") or [None, 0]
             if marked is None or marked == shown or marked == last and time.time() - at < 3600:
                 continue
+            try:
+                there, said = G.haszno("get", f"/api/agent/pages/{key}", "--query", "offset=0")
+            except (ValueError, OSError, subprocess.SubprocessError):
+                continue
+            if not there and A.status_in(said) != 404:
+                continue
             A.tried(key, marked)   # a page that was renewed forgets it again
+            if not there:   # the owner deleted it: an upload would bring it back. The note stays: another account may be signed in.
+                continue
             with contextlib.suppress(OSError, subprocess.SubprocessError):
                 subprocess.run([os.path.realpath(__file__), "--no-wait", "--no-show", "--quiet", "--title=" + noted["title"], "--", *noted["ids"]],
                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, timeout=900)
