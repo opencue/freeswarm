@@ -1435,7 +1435,7 @@ start_session() {  # ID
   if [[ -z $session ]]; then
     [[ $rc == 75 ]] && return 75
     # A no of the account, not a start that took too long or a line that was down.
-    [[ -z ${pid:-} ]] || (( rc >= 124 )) || grep -aiqE 'time(d )?.?out|network|overloaded|ECONN|ENOTFOUND|EAI_AGAIN|fetch failed|\b(429|50[0-9])\b' "$dir/start.log" || : > "$dir/refused"
+    [[ -z ${pid:-} ]] || (( rc >= 124 )) || grep -aiqE 'time(d )?.?out|network|overloaded|ECONN|ENOTFOUND|EAI_AGAIN|fetch failed|connection error|unable to connect|socket hang up|\b(429|50[0-9])\b' "$dir/start.log" || : > "$dir/refused"
     return 1
   fi
   echo "session=$session" >> "$dir/job"
