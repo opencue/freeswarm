@@ -962,7 +962,7 @@ elsewhere() {  # ACCOUNT REPO rooms|machine_rooms → PLACE, PLACE_CONFIG; 1 non
   local one config repo id most=0
   PLACE=""
   for id in $SHARING; do
-    [[ $id != "$1" ]] && plan_bears "$id" || continue
+    [[ $id != "$1" ]] && plan_bears "$id" && ! refused "$id" || continue
     "$3" "$id"; (( REPLY > most )) || continue
     [[ -n $PROFILES ]] || PROFILES=$(profiles "${!REPOS[@]}")$'\n'
     while IFS=$'\x1f' read -r one config repo; do
@@ -980,6 +980,17 @@ plan_use() {  # ACCOUNT → HOURS, WEEK in whole percent; empty: not known, or f
   [[ $hours =~ ^[0-9]{1,3}$ && $reset =~ ^[0-9]{1,12}$ && $week =~ ^[0-9]{1,3}$ && $until =~ ^[0-9]{1,12}$ ]] || return 0
   (( 10#$reset <= NOW )) || HOURS=$((10#$hours))
   (( 10#$until <= NOW )) || WEEK=$((10#$week))
+}
+# An account that refused a job of another one gets none of them for an hour, and `accounts` says why. `accounts on ID` ends that.
+refused() {  # ACCOUNT → 0, AGE in minutes, WHY
+  local at=""; WHY=""
+  read -r at WHY 2> /dev/null < "$ROOT/.refused-$1" || [[ -n $at ]] || return 1
+  [[ $at =~ ^[1-9][0-9]{0,11}$ ]] && (( at <= NOW && NOW - at < 3600 )) || return 1
+  AGE=$(( (NOW - at) / 60 ))
+}
+note_refusal() {  # ID: the last line of its start, without an address, token or anything a terminal would act on
+  printf '%s %s\n' "$(date +%s)" "$(tr -d '\r' < "$ROOT/$1/start.log" 2> /dev/null | LC_ALL=C sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g; s/[^ -~]//g; s/[^ ]*@[^ ]*/redacted/g' |
+    grep -v '^ *$' | tail -n 1 | cut -c1-240)" > "$ROOT/.refused-$(get "$1" account)"
 }
 plan_bears() { plan_use "$1"; (( ${HOURS:-0} < 90 && ${WEEK:-0} < 90 )); }  # ACCOUNT
 next_job() { survey; [[ -n $NEXT ]] && echo "$NEXT"; }
@@ -1145,6 +1156,7 @@ cmd_accounts() {  # [on|off ID...]
       { while read -r id; do [[ " $* " == *" $id "* ]] || echo "$id"; done 2> /dev/null < "$ROOT/.accounts"
         [[ $way == off ]] || printf '%s\n' "$@" | sort -u; } > "$ROOT/.accounts.new" && mv -f "$ROOT/.accounts.new" "$ROOT/.accounts"
     ) 9>> "$ROOT/.lock" || die "it could not be kept in $ROOT/.accounts" 1
+    for id in "$@"; do rm -f "$ROOT/.refused-$id"; done
   fi
   [[ -n $all ]] || { echo "no Claude account is signed in here"; return 0; }
   (
@@ -1157,6 +1169,7 @@ cmd_accounts() {  # [on|off ID...]
       plan_use "$id"; focus "$id"
       if [[ -n $HOURS$WEEK ]]; then line+="${WEEK:-?} % of the week and ${HOURS:-?} % of the 5 hours used"; else line+="the plan's use is not known"; fi
       echo "$line, $((JOBS + MACHINES)) at work, $(lets), $([[ -n ${on[$id]:-} ]] && echo shares || echo "does not share")"
+      ! refused "$id" || echo "  it refused a job $AGE min ago and gets none of another account for an hour: ${WHY:-no reason given}"
     done <<< "$all"
     (( ${#on[@]} != 1 )) || echo "one account alone shares with nobody: switch on another one too"
   ) 9>> "$ROOT/.lock"
@@ -1169,16 +1182,15 @@ take() (  # ID
   survey; learn
   [[ $NEXT == "$1" && -n $PLACE ]] || exit 1
   account_of_job "$1"; account=$REPLY config=$(get "$1" config)
+  # Another account may have signed in to this profile since it was asked. That one may not share: the next round decides.
+  counted "$(whose "$config")"; now=$REPLY
+  [[ $now == unknown || $now == "$(get "$1" account)" ]] || echo "account=$now" >> "$ROOT/$1/job"
+  [[ $now == unknown || $now == "$account" ]] || exit 1
   if [[ $PLACE != "$account" ]]; then
     # It keeps its age in the line, should it have to come back (launch).
     at=$(get "$1" queued_at)
     printf 'queued_at=%s\nshare=moved\nasked_config=%s\nasked_account=%s\nconfig=%s\naccount=%s\n' \
       "${at:-$(get "$1" started)}" "$config" "$account" "$PLACE_CONFIG" "$PLACE" >> "$ROOT/$1/job" || exit 1
-  else
-    # Another account may have signed in to this profile since it was asked.
-    counted "$(whose "$config")"; now=$REPLY
-    [[ $now == unknown || $now == "$(get "$1" account)" ]] || echo "account=$now" >> "$ROOT/$1/job"
-    [[ $now == unknown || $now == "$account" ]] || exit 1
   fi
   echo "started=$(date +%s)" >> "$ROOT/$1/job"; rm -f "$ROOT/$1/queued"
 ) 9>> "$ROOT/.lock"
@@ -1327,6 +1339,7 @@ launch() {  # ID → 0 started, 75 later, 1 refused
   (( ! rc )) || drop_start "$1"
   # Sharing never costs a job: what another account did not start goes back to its own one, and stays there when it was refused.
   if (( rc )) && [[ $(get "$1" share) == moved ]] && ! grep -q '^session=.' "$ROOT/$1/job"; then
+    (( rc == 75 )) || note_refusal "$1"
     printf 'config=%s\naccount=%s\nshare=%s\n' "$(get "$1" asked_config)" "$(get "$1" asked_account)" "$( (( rc == 75 )) || echo own)" >> "$ROOT/$1/job"; rc=75
   fi
   # Back into the line only now: whoever takes it next makes the start branch anew.
