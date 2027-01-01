@@ -606,8 +606,7 @@ flowchart LR
 
 ## Pull requests
 
-Every Claude window knows which pull requests are its own and is told when one is merged or closed, goes red (and green again),
-gets a review, comments or a conflict, or is opened again.
+Every Claude window knows which pull requests are its own and hears at once when one is merged; `fcc-worker status` has a line on how they stand.
 
 ```bash
 fcc-worker prs                     # those of this window: open, or merged or closed in the last 3 days (--all, --json)
@@ -615,20 +614,26 @@ fcc-worker prs mine 12             # this one is ours, whatever was found: NUMBE
 fcc-worker prs off|on              # nothing looks and nobody is told (FCC_PRS=0: for one call)
 ```
 
-One listener per computer looks every 30 seconds (`FCC_PRS_POLL`), with one question to GitHub for each repository where a window has something open, and every 5 minutes for the others. It starts by itself at
-`fcc-worker status` and `swarm` and after `ship` and `gather`, and ends when no pull request of a window is open or younger than 3 days.
-The repositories are the GitHub `origin` of the folders that windows worked in during the last 7 days; a fork's upstream is never asked.
-A pull request belongs to the window that said `mine`, else to the one whose cloud jobs it was made of, else to the one that last
-committed, pushed or landed on its branch, as git or gh printed it there (a quiet `git push -q` shows nothing: then say `mine`). For that the transcripts of Claude Code are read on from where they were left; only branch,
-folder, session and time are kept. What nobody wrote on stands in `prs --all` as "no window", and nobody is told.
+- **Whose it is:** of the window that said `mine`; else of the one whose job it was made of (`ship`, `gather`, a cloud job); else of the last
+  one in which git printed a push of its branch, or `gh pr create` its address. A command that names two branches or two pull
+  requests counts for nobody. A quiet `git push -q`, or one cut by `| tail -1`, shows nothing: then say `mine`.
+- **News:** merged, closed without a merge, checks red, conflict. Each is told once, red and conflict once for each head commit, also when the
+  window did it itself. Green checks, comments and reviews are no news.
+- **Messages:** each news is one message (`[fcc-pr] …`), made from what GitHub said at that look. What could not be delivered is made anew at the next
+  one, or dropped when it is no longer so, older than 3 days or of another window. What was so at the first look at a repository
+  is not told, but for an end in the 10 minutes before it.
+- **After a merge** it says the number, the title, the commit, to start the next work from a fresh base, and which commits and files of the branch
+  are not in it, when the folder of the push shows that.
+- **What is asked:** each repository where a window has a pull request, or pushed, had a job or said `mine` in the last 7 days, every 30 seconds
+  (`FCC_PRS_POLL`) in one call. When GitHub answers nothing at all the pause doubles, up to 10 minutes; near the end of its rate limit nothing is asked.
+- **Old answers:** a repository is fresh only when its whole answer was read without an error. Else the list and `--json` (`stale`, `as_of`,
+  `error`) name it, also when none of its pull requests can be shown: in `--json` as a row whose `number` is `null`.
+- **Who tells:** one listener per computer, only for `~/.fcc/workers`. It starts by itself at `status` and `swarm` and after `ship` and `gather`, and
+  ends when no pull request of a window is open or younger than 3 days. The list never tells a window anything.
 
-A message (`[fcc-pr] …`) says what happened and, after a merge, which commits and files of the folder are not in it. The text of a comment is never
-passed on. Messages need cue and `gh`; one for a closed window waits up to 3 days.
-A window is not told what it did itself when that is sure: a command that succeeded as a whole, or `ship`. In doubt it is told.
-A repository that GitHub did not answer for is named under the list (`stale`, `as_of` and `error` in `--json`).
-
-This only reads: it never merges, closes, comments, pushes, fetches or deletes. Notes are in `~/.fcc/workers/.prs`; with workers in
-another folder (`FCC_HOME`, `FCC_WORKER_DIR`) the listener does not start by itself, `fcc-worker prs listen` runs it there.
+What nobody was found for stands in `prs --all` as "no window". One that is not among the 40 open or 20 ended ones that changed last is found
+with `mine NUMBER`; one that a window has is always asked for. Messages need cue and `gh`.
+This only reads: it never merges, closes, comments, pushes, fetches or deletes. Of transcripts it keeps branch or number, folder, session and time, in `~/.fcc/workers/.prs`.
 
 ## Pictures
 

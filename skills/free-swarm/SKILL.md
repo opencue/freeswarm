@@ -162,7 +162,7 @@ free | test | /path/to/test-copy | write | Create only tests/retry.sh with Write
    run required checks through the repo's queue and keep its review gates.
    Report verified results and any unfinished work, not raw worker logs.
    `fcc-worker prs` shows the pull requests of this window; a Claude window gets
-   a `[fcc-pr]` message when one is merged, closed, red, reviewed or in conflict.
+   a `[fcc-pr]` message when one is merged, closed, red or in conflict.
 
 ## Swarm guards (brief the coordinator)
 
