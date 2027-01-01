@@ -27,6 +27,7 @@ TAIL_OF = 8 << 20                 # what is read of a transcript met for the fir
 # Transcripts and windows are one per computer: a listener with another folder (a test) would tell the real windows everything twice.
 USUAL = os.path.realpath(G.workers_root()) == os.path.realpath(os.path.expanduser("~/.fcc/workers"))
 ROWS, LOW = 20, 500               # lines of the list; what of GitHub's rate limit is left to others
+SAID = {}                         # what stands last in the log, for each thing that goes wrong
 ME = os.environ.get("FCC_SESSION_ID") or os.environ.get("CLAUDE_CODE_SESSION_ID") or ""
 POLL = os.environ.get("FCC_PRS_POLL") or ""   # not 0, a negative one, nan or inf: it would ask without a pause or never
 PAUSE = float(POLL) if re.fullmatch(r"\d{1,5}(\.\d+)?", POLL, re.A) and float(POLL) >= 0.1 else 30.0
@@ -154,7 +155,8 @@ def scan():
     """{key: [when, session, folder]}: in which window it was pushed or opened last. Each transcript of all profiles is read on from where it was left."""
     seen, files, now, home = kept("read.json", files={}, writes={}, creates={}), {}, time.time(), os.path.expanduser("~")
     homes = [os.environ.get("CLAUDE_CONFIG_DIR") or home + "/.claude", home + "/.claude", *glob.glob(home + "/.claude-accounts-sessions/*/*"),
-             *glob.glob((os.environ.get("FCC_CLAUDE_ACCOUNTS") or home + "/.claude-accounts") + "/*"), *glob.glob(os.environ.get("FCC_CLAUDE_PROFILES") or home + "/.config/cue/runtime/*/claude")]
+             *glob.glob((os.environ.get("FCC_CLAUDE_ACCOUNTS") or home + "/.claude-accounts") + "/*"),
+             *glob.glob(os.environ.get("FCC_CLAUDE_PROFILES") or home + "/.config/cue/runtime/*/claude")]
     bases = {glob.escape(os.path.realpath(os.path.join(h, "projects"))) for h in homes}   # profiles may share one folder by links
     for path in (p for b in bases for p in glob.glob(b + "/*/*.jsonl") + glob.glob(b + "/*/*/subagents/**/*.jsonl", recursive=True)):
         with contextlib.suppress(OSError), open(path, "rb") as f:
@@ -182,7 +184,8 @@ def ties():
     who, root = {k: [(1, *w, True)] for k, w in scan().items()}, os.path.abspath(G.workers_root())
     origin = functools.lru_cache(None)(origin_of)
     for path in glob.glob(glob.escape(root) + "/.server/*") + glob.glob(glob.escape(root) + "/.c[lo]*/*/gathered"):   # .cloud, .codex, .codex-missions
-        gathered, job = path.endswith("/gathered"), path.split("/")[-2 if path.endswith("/gathered") else -1]
+        *_, above, job = path.split("/")
+        gathered, job = job == "gathered", above if job == "gathered" else job
         link, j = PULL.fullmatch(G.record(path).get("link", "")) if gathered else None, {}
         with contextlib.suppress(OSError):
             at = os.path.getmtime(path)
@@ -255,10 +258,11 @@ def snapshot(repo, n):
 
 # ---- news ------------------------------------------------------------------------------------------
 def marks(p, old, since):
-    """{news: since when it is not yet told, 0 when it was}, of what is so now and of what was told. What was so before we ever looked is no news."""
+    """{news: since when it is not yet told, 0 when it was}. What was so at the first look at its repository is none, but for an end in the 10
+    minutes before: the push that made us look may be that young."""
     now = [kind + ":" + p["head"] for kind, yes in (("closed", p["state"] == "closed"), ("red", p["state"] == "open" and p["checks"] == "red"),
                                                     ("conflict", p["state"] == "open" and p["conflict"])) if yes] + ["merged"] * (p["state"] == "merged")
-    known, silent = old["news"] if old else {}, old is None and (since is None or 0 < p["over"] < since)
+    known, silent = old["news"] if old else {}, old is None and (p["over"] < (since or time.time()) - 600 if p["over"] else not since)
     return {**{i: 0 for i, at in known.items() if not at}, **{i: 0 if silent else known.get(i, p["over"] or time.time()) for i in now}}
 
 
@@ -312,9 +316,6 @@ def deliver(state, whole):
 
 
 # ---- the look ---------------------------------------------------------------------------------------
-SAID = {}
-
-
 def complain(about, error):
     """Into the log, without secrets, and only when it is not what was said last about that."""
     text = A.load("fcc-swarm-page").black_out(str(error) or type(error).__name__)[:300]
@@ -348,7 +349,7 @@ def look(tell=False):
             state["errors"][repo] = complain(repo, "; ".join(dict.fromkeys(errors)))
             continue
         state["errors"].pop(repo, None)
-        state["fresh"][repo] = SAID[repo] = now
+        state["fresh"][repo] = SAID[repo] = now   # the next error is noted again
         # Nobody's, and too old for the lists: nothing asks for it any more.
         prs = {k: p for k, p in prs.items() if p["repo"] != repo or p["window"] or k in whole}
     for key, p in prs.items():
@@ -368,9 +369,8 @@ def look(tell=False):
 
 # ---- commands ---------------------------------------------------------------------------------------
 def rows(everything=False, window=""):
-    found = [p for p in saved()["prs"].values() if (p["state"] == "open" or time.time() - p["over"] < KEPT)
-             and (everything or p["window"] and window in ("", p["window"]))]
-    return sorted(found, key=lambda p: (p["state"] != "open", -p["over"], p["repo"], -p["number"]))
+    return sorted((p for p in saved()["prs"].values() if (p["state"] == "open" or time.time() - p["over"] < KEPT)
+                   and (everything or p["window"] and window in ("", p["window"]))), key=lambda p: (p["state"] != "open", -p["over"], p["repo"], -p["number"]))
 
 
 def listen():

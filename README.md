@@ -620,7 +620,8 @@ fcc-worker prs off|on              # nothing looks and nobody is told (FCC_PRS=0
 - **News:** merged, closed without a merge, checks red, conflict. Each is told once, red and conflict once for each head commit, also when the
   window did it itself. Green checks, comments and reviews are no news.
 - **Messages:** each news is one message (`[fcc-pr] …`), made from what GitHub said at that look. What could not be delivered is made anew at the next
-  one, or dropped when it is no longer so, older than 3 days or of another window. What was so before the first look is not told.
+  one, or dropped when it is no longer so, older than 3 days or of another window. What was so at the first look at a repository
+  is not told, but for an end in the 10 minutes before it.
 - **After a merge** it says the number, the title, the commit, to start the next work from a fresh base, and which commits and files of the branch
   are not in it, when the folder of the push shows that.
 - **What is asked:** each repository where a window has a pull request, or pushed, had a job or said `mine` in the last 7 days, every 30 seconds

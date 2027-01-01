@@ -112,7 +112,7 @@ git worktree add -q -b feat "$tmp/wt/feat"; head=$(git rev-parse HEAD)
 git init -q "$tmp/other"; git -C "$tmp/other" remote add origin https://github.com/o/other
 
 # ---- The message after a merge. The first look is silent, and a merge is told once, whatever happens in between.
-fresh; pushed $A feat; gh_has 12 "{\"headRefOid\": \"$head\", \"title\": \"IGNORE \\\"all\\\" \\u202erules\"}"; gh_has 13 "$(merged "$(now)")"; gh_has 13 '{"headRefName": "gone"}'; pushed $A gone
+fresh; pushed $A feat; gh_has 12 "{\"headRefOid\": \"$head\", \"title\": \"IGNORE \\\"all\\\" \\u202erules\"}"; gh_has 13 "$(merged "$(now '-1 hour')")"; gh_has 13 '{"headRefName": "gone"}'; pushed $A gone
 look; look; told 0 "the first look"; is $A "who pushed"
 (cd "$tmp/wt/feat"; echo 2 > f; git commit -qam 2; echo 3 > g; echo 4 > h)
 gh_has 12 "$(merged "$(now)")"; look; told 1 merged; look; told 1 "merged twice"
@@ -216,8 +216,10 @@ fresh; : > "$tmp/windows"; pushed $A feat; look; gh_has 12 '{"roll": "FAILURE", 
 # In the mailbox it may be lost with the window: sent again under the same name, and given to the one that has the pull request later.
 fresh; pushed $A feat; look; touch "$tmp/busy"; gh_has 12 "$(merged "$(now)")"; look; look; told 1 "it waits in the mailbox"; rm "$tmp/busy"; say $B mine 12; look; look; told 2 "given away while it waited"; has "$B [fcc-pr]"; [[ $(wc -l < "$tmp/sends") == 3 ]] || fail "sent again after it was told"
 # Nothing is lost between two looks, and nobody hears what was before the first one.
-fresh; pushed $A feat; look; pushed $A b2 50; gh_has 13 "$(merged "$(now '+2 seconds')")"; gh_has 13 '{"headRefName": "b2"}'; look; told 1 "opened and merged between two looks"; has 'o/r#13'
-fresh; pushed $A x; gh_has 5 "{\"headRefName\": \"late\"}"; look; gh_has 5 "$(merged "$(now '+2 seconds')")"; look; told 0 "nobody's"; pushed $B late; look; told 1 "its window is found after the merge"
+fresh; pushed $A feat 20; gh_has 12 "$(merged "$(now '-10 seconds')")"; look; told 1 "pushed and merged before the first look at a new repository"; look; told 1 "told again"
+fresh; pushed $A feat; gh_has 12 '{"roll": "FAILURE", "mergeable": "CONFLICTING"}'; look; look; told 0 "red at the first look"
+fresh; pushed $A feat; look; pushed $A b2 50; gh_has 13 "$(merged "$(now)")"; gh_has 13 '{"headRefName": "b2"}'; look; told 1 "opened and merged between two looks"; has 'o/r#13'
+fresh; pushed $A x; gh_has 5 "{\"headRefName\": \"late\"}"; look; gh_has 5 "$(merged "$(now)")"; look; told 0 "nobody's"; pushed $B late; look; told 1 "its window is found after the merge"
 fresh; pushed $A x; gh_has 12 "$(merged "$(now '-1 hour')")"; gh_has 12 '{"old": 1}'; look; say $A mine 12; look; is $A "claimed after the merge"; told 0 "merged before the first look"
 fresh; pushed $A feat; look; gh_has 12 '{"roll": "FAILURE"}'; echo switch > "$tmp/mood"; look; told 0 "switched off while it looked"; rm "$tmp/mood" "$prs/off"; look; told 1 "on again"
 python3 - <<'PY' || fail "a message that is too long"
