@@ -32,11 +32,19 @@ set -eu
 [[ ! -v OPENAI_API_KEY && ! -v OPENAI_BASE_URL ]]
 [[ $1 == exec && $2 == --cloud ]]
 if [[ $3 == --env ]]; then [[ $4 == env_1 ]]; : > ../env-used; set -- "$1" "$2" "${@:5}"; fi
+if [[ ${6:-} == resume ]]; then
+  [[ $mode == lost && $7 == abc ]]
+  echo x >> ../again
+  if [[ $(wc -l < ../again) == 1 ]]; then echo 'Error: remote thread already has an active turn' >&2; exit 1; fi
+  set -- "${@:1:5}" "$(<../asked)"
+  mode=good
+fi
 if [[ $3 == resume ]]; then [[ $4 == abc && $5 == 'more work' ]]; exit; fi
 [[ $3 == --json && $4 == -o && $6 == *"$base"* && $6 == *'change this'* ]]
 echo '{"type":"thread.started","thread_id":"abc"}'
 case $mode in
   denied) echo 'thread/start failed: permission code: 7' >&2; exit 1 ;;
+  lost) echo "$6" > ../asked; echo 'Error: app-server stream disconnected: Cloud stream ended.' >&2; exit 1 ;;
   quota) echo 'rate limit reached' >&2; exit 1 ;;
   slow)
     trap 'wait; exit 143' TERM
@@ -82,6 +90,9 @@ cp repo/.git/index index
 run good 0 done -a write -n sample
 cmp good out/patch
 [[ $(<out/report.md) == report && $(<out/thread) == abc ]]
+FCC_CODEX_CLOUD_AGAIN=.1 run lost 0 done
+cmp good out/patch
+[[ $(wc -l < again) == 2 && $(<out/thread) == abc ]]
 for m in sum cut head bad; do run "$m" 1 failed; done
 run empty 0 done
 [[ -f out/patch && ! -s out/patch ]]

@@ -68,7 +68,7 @@ finish() {
   case $rc in
     0) state=done ;; 75|77) state=blocked ;; 124|143) state=lost ;; *) rc=1 ;;
   esac
-  jq -Rr 'fromjson? | select(.type=="thread.started") | .thread_id' "$log" > "$out/thread"
+  jq -Rr 'fromjson? | select(.type=="thread.started") | .thread_id' "$log" | head -1 > "$out/thread"
   rm -rf "$tmp"
   echo "$state" > "$out/state"
   exit "$rc"
@@ -123,15 +123,32 @@ done
 environment=()
 id=$(git config --get fcc.codexEnv) && environment=(--env "$id")
 
-# Give only this job a new process group.
-setsid "$codex" exec --cloud "${environment[@]}" --json -o "$tmp/message" "$prompt" </dev/null >"$log" 2>&1 8>&- 9>&- &
-child=$!
 sleep "$seconds" 8>&- 9>&- &
 timer=$!
-rc=0
-wait -n -p ended "$child" "$timer" || rc=$?
-if [[ $ended == "$child" ]]; then child=; fi
-[[ ! $child ]] || fail 'time limit reached' 124
+await() {  # the child's end, within the time of the job
+  local ended
+  rc=0
+  wait -n -p ended "$child" "$timer" || rc=$?
+  if [[ $ended == "$child" ]]; then child=; fi
+  [[ ! $child ]] || fail 'time limit reached' 124
+}
+ask=("${environment[@]}" --json -o "$tmp/message" "$prompt")
+while :; do
+  from=$(stat -c %s "$log")
+  # Give only this job a new process group.
+  setsid "$codex" exec --cloud "${ask[@]}" </dev/null >>"$log" 2>&1 8>&- 9>&- &
+  child=$!
+  await
+  ((rc)) || break
+  # The line broke, not the task: it goes on in the cloud. Ask for its answer once it has ended.
+  tail -c "+$((from+1))" "$log" | grep -Eq '^Error: .*(stream disconnected|stream ended|already has an active turn)' || break
+  id=$(jq -Rr 'fromjson? | select(.type=="thread.started") | .thread_id' "$log" | head -1)
+  [[ $id ]] || break
+  ask=(--json -o "$tmp/message" resume "$id" "The connection was lost. Finish the task if it is not done, then give its complete final message again, exactly in the form the task asks for.")
+  sleep "${FCC_CODEX_CLOUD_AGAIN:-30}" 8>&- 9>&- &
+  child=$!
+  await
+done
 if ((rc)); then
   if grep -Eq 'thread/start failed.*code: *7\b' "$log"; then
     fail "connect the repository's GitHub organisation in ChatGPT, Settings, Codex" 77
