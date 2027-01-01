@@ -151,13 +151,6 @@ SHOT_CAP=6000   # tallest screenshot `shots` takes
 
 die() { printf 'fcc-worker: %s\n' "$*" >&2; exit 2; }
 
-# The last value of KEY= in FILE → REPLY. No process: `status` asks this for more than a thousand records.
-last_value() {  # FILE KEY
-  local line
-  REPLY=""
-  while IFS= read -r line || [[ -n $line ]]; do [[ $line != "$2="* ]] || REPLY=${line#*=}; done 2>/dev/null < "$1"
-}
-
 settings_lang() {  # settings.json → REPLY: its language; 1: only a JSON parser can tell. No process
   local text before open close
   REPLY=""
@@ -2343,7 +2336,7 @@ sys.exit(0 if time.time()-d.get("ts",0)<900 and not d.get("healthy") and not d.g
     "${FCC_DIAG_CACHE:-$HOME/.fcc/diag.json}" 2>/dev/null
 }
 
-meta_read() {  # DIR KEY → REPLY, without a process
+meta_get() {  # DIR KEY [quiet]: prints the value, or only sets REPLY. No process: `status` asks for more than a thousand
   local file=$1/meta policy=$ROOT/.checks/${1##*/}.policy line fixed=""
   case $2 in
     model|reserved_model)
@@ -2365,15 +2358,18 @@ meta_read() {  # DIR KEY → REPLY, without a process
       # `session` is who started it and stays; this is whose it is now. Only `adopt` writes the mark, beside the launch record:
       # a line owner= in the meta, where the worker can write, counts for nothing.
       file=${policy%.policy}.owner
-      [[ -f $file && ! -L $file && ! -L $ROOT/.checks ]] || { meta_read "$1" session; return; } ;;
+      [[ -f $file && ! -L $file && ! -L $ROOT/.checks ]] || { meta_get "$1" session "${3:-}"; return; } ;;
   esac
-  last_value "$file" "$2"
+  REPLY=""
+  while IFS= read -r line || [[ -n $line ]]; do [[ $line != "$2="* ]] || REPLY=${line#*=}; done 2>/dev/null < "$file" || return
+  [[ -z $REPLY || -n ${3:-} ]] || printf '%s\n' "$REPLY"
 }
-meta_get() {
-  local REPLY rc=0
-  meta_read "$1" "$2" || rc=$?
-  [[ -z $REPLY ]] || printf '%s\n' "$REPLY"
-  return "$rc"
+meta_read() { meta_get "$1" "$2" quiet; }
+# The last value of KEY= in FILE → REPLY
+last_value() {  # FILE KEY
+  local line
+  REPLY=""
+  while IFS= read -r line || [[ -n $line ]]; do [[ $line != "$2="* ]] || REPLY=${line#*=}; done 2>/dev/null < "$1"
 }
 meta_set() {
   if [[ $2 == model || $2 == reserved_model ]]; then
