@@ -1727,7 +1727,7 @@ idle_machine() (  # ID of the job → the machine, closed in the records; 1 none
   flock 9; survey; [[ $NEXT == "$1" && -z $PLACE ]] || exit 1
   account_of_job "$1"; account=$REPLY now=$(date +%s) busy=" "; focus "$account"; limit=$(job_limit "$account")
   kept=$((CEILING / 4)); (( kept <= 3 )) || kept=3
-  (( NOW >= PAUSE && JOBS < ${limit%% *} && MACHINES > kept )) || exit 1   # the last ones are kept for tests anyway
+  (( NOW >= PAUSE && JOBS < ${limit%% *} && MACHINES > kept && JOBS + kept < CEILING )) || exit 1   # the last ones are kept for tests anyway
   for d in "$ROOT"/*-test-*/; do d=${d%/}; ! active "${d##*/}" || busy+="$(get "${d##*/}" host) "; done
   for d in "$ROOT"/*-host-*/; do
     d=${d%/} h=${d##*/}; [[ ! -s $d/state && -n $(get "$h" session) && $(get "$h" account) == "$account" && $busy != *" $h "* ]] || continue
@@ -2742,7 +2742,7 @@ cmd_test() {
     ( cmd_clean "$id" ) > /dev/null
     trap - INT TERM HUP
     # With many tests at work there is often no machine for it at once: it waits for one, its time so far is not thrown away.
-    rc=0; FCC_CLOUD_WHOLE=1 FCC_CLOUD_PLACE_WAIT=$(( ${FCC_CLOUD_PLACE_WAIT:-0} > 900 ? FCC_CLOUD_PLACE_WAIT : 900 )) cmd_test -s "$sha" -t "$secs" "$1" || rc=$?
+    rc=0; FCC_CLOUD_WHOLE=1 FCC_CLOUD_PLACE_WAIT=$((patience > 900 ? patience : 900)) cmd_test -s "$sha" -t "$secs" "$1" || rc=$?
     return "$rc"
   fi
   if [[ $rc =~ ^[0-9]+$ && $state == $( (( rc )) && echo failed || echo done) ]] && (( rc < 256 )) && [[ $(sed -n 's/^head=//p' <<< "$told") == "$sha" ]] &&
