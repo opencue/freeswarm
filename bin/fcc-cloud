@@ -885,6 +885,7 @@ open_jobs() {  # those GitHub is asked about
 declare -A N=() LOST=() CONFIGS=() RUNS=() ROOMS=() REPOS=()
 seconds_or "${FCC_CLOUD_BEGIN:-}" 240; BEGIN=$REPLY   # a session without a sign after that is one that Claude did not let begin
 (( BEGIN )) || BEGIN=999999999
+cleaning() { [[ -e $ROOT/$1/.clean ]] && ! ( flock -n 6 ) 6>> "$ROOT/$1/.clean"; } 2> /dev/null   # ID → 0 it is being cleaned away: nothing begins it
 survey() {
   local d id line kind access priority since started queued_at after took lean session window host idle life here last beat began looked is rank
   local config account store had share crew newest=0
@@ -921,6 +922,7 @@ survey() {
     while IFS= read -r line || [[ -n $line ]]; do [[ $line != session=* ]] || window=${line#*=}; done 2> /dev/null < "${ROOT%/*}/.server/$id"
     if [[ -e $d/queued ]]; then
       [[ -z $after || -n $took ]] || continue   # one that waits for others (AFTER:) is passed over
+      ! cleaning "$id" || continue
       since=$queued_at; [[ $since =~ ^[1-9][0-9]{0,11}$ ]] || since=$started
       if (( NOW - since >= 7200 )); then rank=0
       elif [[ $priority == low ]]; then rank=3
@@ -1255,6 +1257,7 @@ take() (  # ID
     printf 'queued_at=%s\nshare=moved\nasked_config=%s\nasked_account=%s\nconfig=%s\naccount=%s\n' \
       "${at:-$(get "$1" started)}" "$config" "$account" "$PLACE_CONFIG" "$PLACE" >> "$ROOT/$1/job" || exit 1
   fi
+  ! cleaning "$1" || exit 1
   echo "started=$(date +%s)" >> "$ROOT/$1/job"; rm -f "$ROOT/$1/queued"
 ) 9>> "$ROOT/.lock"
 
@@ -1766,7 +1769,7 @@ busy_here() {  # ID
 }
 may_move() {  # ID, which stands in the line
   local dir=$ROOT/$1 at
-  [[ ! -e $dir/.clean ]] || ( flock -n 6 ) 6>> "$dir/.clean" || return 1   # it is being cleaned away
+  ! cleaning "$1" && [[ -z $(get "$1" here) ]] || return 1
   [[ -e $dir/queued && ! -s $dir/state && -f $dir/task && -z $(get "$1" kind)$(get "$1" stay)$(get "$1" after)$(get "$1" helper)$(get "$1" fixed)$(get "$1" local) ]] || return 1
   [[ $(get "$1" model) =~ ^(sonnet|haiku)$ && $(get "$1" lean) == 1 ]] || return 1
   grep -qE '^[[:space:]]*(SITES:|PLACE:[[:space:]]*cloud[[:space:]]*$)' "$dir/task"; at=$?
@@ -1794,7 +1797,7 @@ cmd__here() {  # ID
   local id=$1 dir=$ROOT/$1 tree=$ROOT/$1/tree store url tip new window secs w="" code state=failed n g pid="" at="" kept="" old="" ours=""
   (
     flock 9; may_move "$id" || exit 1
-    printf 'here_since=%s\nhere=%s\nstarted=%s\n' "$(since $$)" "$$" "$(date +%s)" >> "$dir/job" && rm -f "$dir/queued"
+    printf 'here_since=%s\nhere=%s\nstarted=%s\n' "$(since $$)" "$$" "$(date +%s)" >> "$dir/job" && rm -f "$dir/queued" || { echo here= >> "$dir/job"; exit 1; }
   ) 9>> "$ROOT/.lock" || return 0
   store=$(get "$id" store) url=$(get "$id" url) secs=$(get "$id" time) g=(git --git-dir="$store")
   tip=$("${g[@]}" rev-parse -q --verify "refs/fcc-cloud/$id") || tip=$(get "$id" base)
@@ -1841,7 +1844,14 @@ cmd__here() {  # ID
     because "$id" "its worker on this computer is gone without an end: fcc-worker result ${w##*/}, its files are in $tree"
     return 0
   fi
-  [[ $code != 0 || ! -s $w/out.json ]] || state=done   # without an answer it is not done
+  # No room after all when its turn came, and nothing was done: back into the line, for the cloud.
+  if [[ $code == 75 && ! -s $w/out.json && ! -s $dir/state ]] && flock -o -w 120 "$ROOT/.trees" "${g[@]}" worktree remove "$tree" 2>> "$dir/here.log"; then
+    ( flock 9; printf 'here=\nlocal=\nstay=1\n' >> "$dir/job"; [[ -s $dir/state ]] || touch "$dir/queued" ) 9>> "$ROOT/.lock"
+    wake; return 0
+  fi
+  # Without an answer that can be read it is not done.
+  [[ $code != 0 ]] || ! python3 -I -c 'import json, sys
+d = json.loads(open(sys.argv[1]).read().strip().splitlines()[-1]); sys.exit(not (isinstance(d.get("result"), str) and d["result"].strip() and not d.get("is_error")))' "$w/out.json" 2>> "$dir/here.log" || state=done
   if [[ ! -s $dir/state ]]; then
     export GIT_AUTHOR_NAME=fcc-cloud GIT_AUTHOR_EMAIL=fcc-cloud@localhost GIT_COMMITTER_NAME=fcc-cloud GIT_COMMITTER_EMAIL=fcc-cloud@localhost
     new=$tip^{tree}
@@ -1863,7 +1873,7 @@ cmd__here() {  # ID
         HEADS=(); refresh "$id" > /dev/null 9>&- || true
         [[ -s $dir/state ]] || echo "$state" > "$dir/state"
       ) 9>> "$dir/.more" && { kept=1; break; }
-      sleep "${FCC_CLOUD_PUMP:-30}"
+      (( n == 5 )) || sleep "${FCC_CLOUD_PUMP:-30}"
     done
     if [[ -n $kept ]]; then [[ $state == done ]] || because "$id" "its worker on this computer ended with $code: ${w##*/}"
     elif ( flock 9; [[ ! -s $dir/state ]] && echo failed > "$dir/state" ) 9>> "$dir/.more"; then

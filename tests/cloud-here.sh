@@ -36,13 +36,13 @@ case $1 in
     if [[ -e $FAKE/late ]]; then ( sleep .5; echo "dir=$dir" > "$w/meta" ) > /dev/null 2>&1 & else echo "dir=$dir" > "$w/meta"; fi
     ( echo $BASHPID > "$w/pid"; until [[ -e $FAKE/go || -e $w/ctl.stop ]]; do sleep .1; done
       [[ ! -e $w/ctl.stop ]] || { echo 130 > "$w/exit"; exit; }
-      echo "${FAKE_TEXT:-made}" > "$dir/$(cat "$FAKE/file")"; echo {} > "$w/out.json"; cat "$FAKE/code" > "$w/exit" ) > /dev/null 2>&1 &
+      echo "${FAKE_TEXT:-made}" > "$dir/$(cat "$FAKE/file")"; [[ $(< "$FAKE/code") != 75 ]] || { rm "$dir/$(cat "$FAKE/file")"; echo 75 > "$w/exit"; exit; }; cat "$FAKE/answer" > "$w/out.json"; cat "$FAKE/code" > "$w/exit" ) > /dev/null 2>&1 &
     [[ -e $FAKE/mute ]] || echo "${w##*/}" ;;
   stop) touch "$jobs/$2/ctl.stop" ;;
   result) echo "the local report $(cat "$FAKE/says" 2> /dev/null)" ;;
 esac
 STUB
-chmod +x "$tmp/claude" "$src/fcc-worker"; echo 0 > "$tmp/code"; touch "$tmp/runs"; echo made > "$tmp/file"
+chmod +x "$tmp/claude" "$src/fcc-worker"; echo 0 > "$tmp/code"; touch "$tmp/runs"; echo made > "$tmp/file"; echo '{"result":"fine","is_error":false}' > "$tmp/answer"
 hub=$tmp/hub.git; git init -q --bare "$hub"; repo=$tmp/repo; git init -q "$repo"; cd "$repo"
 echo one > file; git add -A; git commit -qm first; git remote add origin "$hub"; git push -q origin main
 printf '{"hasCompletedOnboarding":true,"oauthAccount":{"accountUuid":"a"},"projects":{"%s":{"hasTrustDialogAccepted":true}}}' "$repo" > "$tmp/.claude.json"
@@ -121,6 +121,9 @@ echo .env > "$tmp/file"; l=$(start lambda write); soon '[[ $(state "$l") == fail
 grep -q "refusing possible secret .env" "$cloud/$l/here.log" && [[ -e $cloud/$l/tree/.env ]] && ! git -C "$hub" rev-parse -q --verify "refs/heads/fcc-cloud/$l" || fail "a secret went to GitHub: $(cat "$cloud/$l/why")"
 echo made > "$tmp/file"
 touch "$tmp/mute"; r=$(start rho write); soon '[[ $(state "$r") == done && -z $(last "$r" here) ]]' || fail "a start that did not tell its name: $(state "$r")"; rm "$tmp/mute"
+cp "$tmp/answer" "$tmp/good"; echo '{"resu' > "$tmp/answer"; r=$(start omicron read); soon '[[ $(state "$r") == failed && -z $(last "$r" here) ]]' || fail "half an answer counts as done: $(state "$r")"
+mv "$tmp/good" "$tmp/answer"; echo 75 > "$tmp/code"; r=$(start pi write); soon '[[ $(last "$r" stay) == 1 && -e $cloud/$r/queued && -z $(last "$r" here) ]]' || fail "no memory after all: $(state "$r")"
+echo 0 > "$tmp/code"; [[ $(state "$r") == open && ! -d $cloud/$r/tree ]] || fail "pi: $(state "$r")"; bash "$src/fcc-cloud" stop "$r" > /dev/null
 touch "$tmp/late"; r=$(start rho2 write); soon '[[ $(state "$r") == done && -z $(last "$r" here) ]]' || fail "a start that was noted late: $(state "$r")"; rm "$tmp/late"
 touch "$tmp/lost"; r=$(start rho3 write); soon '[[ $(state "$r") == lost ]]' || fail "a start nobody knows of: $(state "$r")"; rm "$tmp/lost"
 [[ -d $cloud/$r/tree && ! -e $cloud/$r/queued ]] || fail "a start nobody knows of is done twice"
