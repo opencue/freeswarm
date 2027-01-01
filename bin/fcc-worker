@@ -151,13 +151,6 @@ SHOT_CAP=6000   # tallest screenshot `shots` takes
 
 die() { printf 'fcc-worker: %s\n' "$*" >&2; exit 2; }
 
-# The last value of KEY= in FILE → REPLY. No process: `status` asks this for more than a thousand records.
-last_value() {  # FILE KEY
-  local line
-  REPLY=""
-  while IFS= read -r line || [[ -n $line ]]; do [[ $line != "$2="* ]] || REPLY=${line#*=}; done 2>/dev/null < "$1"
-}
-
 settings_lang() {  # settings.json → REPLY: its language; 1: only a JSON parser can tell. No process
   local text before open close
   REPLY=""
@@ -187,8 +180,9 @@ fi
 
 # ── One answer of `status` for all windows ──────────────────────────────────────────────────────
 # Many windows ask at the same moment, so one of them looks (it holds .status/lock, which the kernel gives back when it is
-# killed) and the others print its answer. The file: a line START COUNT KEY, COUNT lines each with a mark before it (L, S: a
-# local or server record that is over and is not opened again before it changes; -: worked out every time), lines ID<TAB>REF (a branch on
+# killed) and the others print its answer. The file: a line MADE COUNT KEY (MADE: when it was ready, for on a busy computer a
+# look can take longer than its answer is good for), COUNT lines each with a mark before it (L, S: a local or server record
+# that is over and is not opened again before it changes; -: worked out every time), lines ID<TAB>REF (a branch on
 # which that line depends) and a dot. Its time is the moment the look began: what changed since then is not in it.
 # .status/changed is touched by everything here that changes a job; an answer from before it is never printed.
 # This stands before the rest of the script, whose start alone takes more than ten processes.
@@ -220,18 +214,18 @@ status_file() {  # sets STATUS_DIR, STATUS_KEY, STATUS_FILE. Windows whose answe
   done
   STATUS_DIR=$root/.status STATUS_FILE=$root/.status/$hash
 }
-status_read() {  # → STATUS_LINES, STATUS_START, STATUS_COUNT; 1: no whole answer of ours
+status_read() {  # → STATUS_LINES, STATUS_MADE, STATUS_COUNT; 1: no whole answer of ours
   local key
   STATUS_LINES=() STATUS_COUNT=0
   # An updated script may print other words.
   [[ $STATUS_FILE -nt $0 ]] && mapfile -t STATUS_LINES 2>/dev/null < "$STATUS_FILE" || return 1
-  IFS=' ' read -r STATUS_START STATUS_COUNT key <<< "${STATUS_LINES[0]:-}"
-  [[ $key == "$STATUS_KEY" && $STATUS_START =~ ^[0-9]{1,18}$ && $STATUS_COUNT =~ ^[0-9]{1,9}$ && ${STATUS_LINES[-1]} == . ]] &&
-    (( STATUS_COUNT > 0 && ${#STATUS_LINES[@]} >= STATUS_COUNT + 2 && STATUS_START <= ${EPOCHREALTIME//[!0-9]/} ))
+  IFS=' ' read -r STATUS_MADE STATUS_COUNT key <<< "${STATUS_LINES[0]:-}"
+  [[ $key == "$STATUS_KEY" && $STATUS_MADE =~ ^[0-9]{1,18}$ && $STATUS_COUNT =~ ^[0-9]{1,9}$ && ${STATUS_LINES[-1]} == . ]] &&
+    (( STATUS_COUNT > 0 && ${#STATUS_LINES[@]} >= STATUS_COUNT + 2 && STATUS_MADE <= ${EPOCHREALTIME//[!0-9]/} ))
 }
 status_kept() {  # SECONDS: prints the kept answer when it is younger and nothing was changed since
   (( STATUS_TTL > 0 )) && [[ $STATUS_FILE -nt $STATUS_DIR/changed ]] && status_read &&
-    (( ${EPOCHREALTIME//[!0-9]/} - STATUS_START < $1 * 1000000 )) || return 1
+    (( ${EPOCHREALTIME//[!0-9]/} - STATUS_MADE < $1 * 1000000 )) || return 1
   STATUS_LINES=("${STATUS_LINES[@]:1:STATUS_COUNT}")
   printf '%s\n' "${STATUS_LINES[@]#?}"
 }
@@ -1248,6 +1242,7 @@ cmd_exec() {
   echo $$ > "$w/pid"
   # The EXIT trap can run after cmd_exec's local variables have gone away.
   trap 'rm -f -- "$1/active" "$1/queued"; messages_close "$1"; status_changed; tmux_update' EXIT
+  status_changed   # until the pid was there, `status` called it lost
   tmux_update
   if [[ $model == claude && ( $takeover != on || $kind == lean ) ]]; then
     echo 2 > "$w/exit"; return
@@ -2341,7 +2336,7 @@ sys.exit(0 if time.time()-d.get("ts",0)<900 and not d.get("healthy") and not d.g
     "${FCC_DIAG_CACHE:-$HOME/.fcc/diag.json}" 2>/dev/null
 }
 
-meta_read() {  # DIR KEY → REPLY, without a process
+meta_get() {  # DIR KEY [quiet]: prints the value, or only sets REPLY. No process: `status` asks for more than a thousand
   local file=$1/meta policy=$ROOT/.checks/${1##*/}.policy line fixed=""
   case $2 in
     model|reserved_model)
@@ -2363,15 +2358,18 @@ meta_read() {  # DIR KEY → REPLY, without a process
       # `session` is who started it and stays; this is whose it is now. Only `adopt` writes the mark, beside the launch record:
       # a line owner= in the meta, where the worker can write, counts for nothing.
       file=${policy%.policy}.owner
-      [[ -f $file && ! -L $file && ! -L $ROOT/.checks ]] || { meta_read "$1" session; return; } ;;
+      [[ -f $file && ! -L $file && ! -L $ROOT/.checks ]] || { meta_get "$1" session "${3:-}"; return; } ;;
   esac
-  last_value "$file" "$2"
+  REPLY=""
+  while IFS= read -r line || [[ -n $line ]]; do [[ $line != "$2="* ]] || REPLY=${line#*=}; done 2>/dev/null < "$file" || return
+  [[ -z $REPLY || -n ${3:-} ]] || printf '%s\n' "$REPLY"
 }
-meta_get() {
-  local REPLY rc=0
-  meta_read "$1" "$2" || rc=$?
-  [[ -z $REPLY ]] || printf '%s\n' "$REPLY"
-  return "$rc"
+meta_read() { meta_get "$1" "$2" quiet; }
+# The last value of KEY= in FILE → REPLY
+last_value() {  # FILE KEY
+  local line
+  REPLY=""
+  while IFS= read -r line || [[ -n $line ]]; do [[ $line != "$2="* ]] || REPLY=${line#*=}; done 2>/dev/null < "$1"
 }
 meta_set() {
   if [[ $2 == model || $2 == reserved_model ]]; then
@@ -2833,12 +2831,7 @@ claim_slot() {
 # UI language: FCC_LANG, else Claude Code's "language" setting; English by default.
 t() { [ "$_UI_LANG" = hu ] && printf '%s' "$1" || printf '%s' "$2"; }  # t "magyar" "english"
 
-is_running() {
-  local pid=""
-  [[ ! -f $1/exit && -f $1/pid ]] || return 1
-  IFS= read -r pid 2>/dev/null < "$1/pid" || true
-  kill -0 "$pid" 2>/dev/null
-}
+is_running() { local pid=""; [[ ! -f $1/exit && -f $1/pid ]] && { IFS= read -r pid < "$1/pid" || true; } 2>/dev/null && kill -0 "$pid" 2>/dev/null; }
 
 # Push the running count into a tmux option; the status bar only reads it
 # (no #() polling — see ~/.tmux.conf). Cleared when nothing runs.
@@ -3132,13 +3125,10 @@ cloud_still() {  # ID; sets STILL: the minutes a running cloud job has given no 
 
 # Shows one line and, with a mark other than -, keeps it until its record changes.
 status_out() { STATUS_OUT+=("$1$2"); }  # MARK LINE
-status_look() {  # → STATUS_OUT, STATUS_REFS. KEPT, REFS: what the last answer knew of records that are over
+status_look() {  # RAM → STATUS_OUT, STATUS_REFS. KEPT, REFS: what the last answer knew of records that are over
   local REPLY st w id line f why ask place name reason ahead open="" asked="" child mark ref
   STATUS_OUT=() STATUS_REFS=()
-  if adaptive_ram; then
-    line=$(ram_guard status)
-    [[ -z $line ]] || status_out - "RAM: $line"
-  fi
+  [[ -z $1 ]] || status_out - "RAM: $1"
   for w in "$ROOT"/*/; do
     [ -d "$w" ] || continue
     w=${w%/} id=${w##*/}
@@ -3235,23 +3225,23 @@ status_look() {  # → STATUS_OUT, STATUS_REFS. KEPT, REFS: what the last answer
   [[ -z $open ]] || server_ask "$asked"
 }
 cmd_status() {
-  local id line new=$STATUS_DIR/new REPLY
+  local line ram="" new=$STATUS_DIR/new
   local -A KEPT=() REFS=()
-  wake_asks
+  # The lock (9) is for this process alone: a helper that outlives it would hold up everybody.
+  wake_asks 9>&-
   # Without the lock (a folder that cannot be written, somebody who looks for too long) nothing is kept.
   [[ -n $STATUS_LOCKED ]] && { echo > "$STATUS_DIR/start"; } 2>/dev/null || STATUS_LOCKED=""
-  REPLY=${EPOCHREALTIME//[!0-9]/}
   if [[ -n $STATUS_LOCKED ]] && status_read; then
     for line in "${STATUS_LINES[@]:1:STATUS_COUNT}"; do [[ $line == -* ]] || KEPT[${line%% *}]=${line#?}; done
     for line in "${STATUS_LINES[@]:STATUS_COUNT+1}"; do [[ $line != *$'\t'* ]] || REFS[${line%%$'\t'*}]=${line#*$'\t'}; done
   elif [[ -n $STATUS_LOCKED ]]; then
     find "$STATUS_DIR" -type f -name '[0-9]*' -mtime +0 -delete 2>/dev/null || true   # of windows that are gone
   fi
-  line=$REPLY
-  status_look
+  ! adaptive_ram || ram=$(exec 9>&-; ram_guard status)
+  status_look "$ram" 9>&-
   (( ${#STATUS_OUT[@]} )) && [[ ${#STATUS_OUT[@]} != 1 || ${STATUS_OUT[0]} != "-RAM: "* ]] || STATUS_OUT+=("-no workers")
   if [[ -n $STATUS_LOCKED ]]; then
-    { printf '%s\n' "$line ${#STATUS_OUT[@]} $STATUS_KEY" "${STATUS_OUT[@]}" "${STATUS_REFS[@]}" . > "$new" &&
+    { printf '%s\n' "${EPOCHREALTIME//[!0-9]/} ${#STATUS_OUT[@]} $STATUS_KEY" "${STATUS_OUT[@]}" "${STATUS_REFS[@]}" . > "$new" &&
       touch -r "$STATUS_DIR/start" "$new" && mv -f -- "$new" "$STATUS_FILE"; } 2>/dev/null || true
   fi
   printf '%s\n' "${STATUS_OUT[@]#?}"
@@ -4835,7 +4825,7 @@ case "${1:-}" in
   pictures) shift; exec "$HELPERS/fcc-gallery" "$@" ;;
   page) shift; exec "$HELPERS/fcc-swarm-page" "$@" ;;
   asks) shift; exec "$HELPERS/fcc-asks" "$@" ;;
-  status) cmd_status 9>&- ;;
+  status) cmd_status ;;
   wait) shift; exec python3 "$HELPERS/fcc-wait" "$@" ;;
   result) shift; cmd_result "$@" ;;
   log) shift; cmd_log "$@" ;;
