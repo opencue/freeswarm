@@ -3018,7 +3018,8 @@ cmd_clean() {  # ID [COMMIT|none]
   fi
   drop_start "$1" || die "$1 stays: its start branch could not be deleted" 1
   # One that waits is taken out of the line first, or this computer could begin it just now.
-  ( flock 9; ! busy_here "$1" && rm -f "$ROOT/$1/queued" ) 9>> "$ROOT/.lock" || die "$1 works on this computer: fcc-worker stop $1 first" 1
+  ( flock 9; ! busy_here "$1" && [[ ! -d $ROOT/$1/tree ]] && rm -f "$ROOT/$1/queued" ) 9>> "$ROOT/.lock" ||
+    die "$1 stays: this computer has just begun it, look at it with fcc-worker status" 1
   forget "$1"
   rm -f -- "$(dirname "$ROOT")/.server/$1"   # else the HUD would ask for it again and call it lost
   record_changed "$(dirname "$ROOT")/.server/$1"
