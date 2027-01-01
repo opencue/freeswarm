@@ -1446,6 +1446,8 @@ goes_home() {  # ID [own]: one that another account did not start is again a job
 # Jobs that share a machine. Claude counts sessions, and a machine mostly waits for the model: when more jobs wait than may start, one
 # session takes several of them, eight at most, each with a helper, a folder, a branch, signs of life and an answer of its own. With room for all
 # each gets a machine of its own, for that is faster. What does not end there (silent, handed over, a fix) goes on alone.
+# One that has moved to another account (take) leads those that would move there too. None of them is there before its session is: a start
+# that fails brings each back to its own account.
 crew_size() {  # → REPLY: 1 to 8, or auto
   local n kept=""
   read -r kept 2> /dev/null < "$ROOT/.crew"
