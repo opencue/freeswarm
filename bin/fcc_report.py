@@ -150,7 +150,9 @@ KINDS = (   # the first that fits
 )
 SHOUTED = re.compile(r"[A-ZÁÉÍÓÖŐÚÜŰ][A-ZÁÉÍÓÖŐÚÜŰ /&-]{2,50}(?:\s*\([^\n]{1,160}\))?:?")
 TITLED = re.compile(r"[A-ZÁÉÍÓÖŐÚÜŰ][^.!?:`]{1,70}:")
-INLINE = re.compile(r"(Warnings?|Risks?|Keep in mind|Watch out|Attention|(?:Open q|Q)uestions?(?: for the owner)?|Figyelem|Figyelmeztetés(?:ek)?|Kockázat(?:ok)?|Erre figyelj|Kérdés(?:ek)?(?: hozzád)?|Not (?:checked|tested|done|verified)|Limits?|Unsure|Assumptions?|Checks?|Tests?|Nem ellenőriztem|Korlátok?): +(?=\S)")
+INLINE = re.compile(r"((?i:warnings?|risks?|keep in mind|watch out|attention|(?:open )?questions?(?: for (?:the owner|you))?|figyelem|figyelmeztetés(?:ek)?|kockázat(?:ok)?|erre figyelj|kérdés(?:ek)?(?: hozzád)?)"
+                    r"|Not (?:checked|tested|done|verified)|Limits?|Unsure|Assumptions?|Checks?|Tests?|Nem ellenőriztem|Korlátok?): +(?=\S)")
+NOTHING = re.compile(r"(?i)[\s*_.–—-]*(?:none|nothing|no|n/a|nincs(?:en|enek)?|nem volt)?[\s*_.–—-]*")   # "Questions: none" asks nothing
 BULLET = re.compile(r"(\s*)(?:[-*•]|\d{1,2}[.)])\s+")
 EXIT = re.compile(r"\bexit(?: code)?[ :=]+(\d{1,3})\b", re.I)
 
@@ -202,7 +204,7 @@ def sections(answer):
             continue
         inline = INLINE.match(bare)
         # A question or a warning written in one line ends with its paragraph: what follows it asks nothing.
-        if not inline and gap and blocks and parts[-1].get("inline") and parts[-1]["kind"] in ("ask", "warn") and not BULLET.match(line):
+        if not inline and gap and blocks and parts[-1].get("inline") and parts[-1]["kind"] in ("ask", "warn") and (not BULLET.match(line) or NOTHING.fullmatch(blocks[0][1])):
             open_part("")
             parts[-1]["kind"], blocks = "what", parts[-1]["blocks"]
         if inline:

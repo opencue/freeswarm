@@ -357,7 +357,7 @@ def titled(text):
 def to_owner(parts, kind):
     """The blocks of one kind that say something: "Questions: none" asks nothing."""
     return [b for p in parts if p["kind"] == kind for b in p["blocks"]
-            if not re.fullmatch(r"(?i)[\s*_.–—-]*(?:none|nothing|no|n/a|nincs(?:en|enek)?|nem volt)?[\s*_.–—-]*", b[1])]
+            if not R.NOTHING.fullmatch(b[1])]
 
 
 def report(w, parts, notes):
@@ -382,7 +382,7 @@ def report(w, parts, notes):
             total = " · ".join(f"{n} {name}" for n, name in counts if n)
             out.append(f'<h4>{esc(title)}{esc(": " + total) if total else ""}</h4>' + (f"<p>{esc(remark)}</p>" if remark else "") + f'<ul class="tests">{rows}</ul>')
         else:
-            out.append(f"<h4>{esc(title)}</h4>" + blocks_of(part))
+            out.append(f"<h4>{esc(title)}</h4>" + (f"<p>{esc(remark)}</p>" if remark and remark not in title else "") + blocks_of(part))
     if notes:
         out.append(f'<h4>{esc(L("Képjegyzetek a munkás szavaival", "Picture notes"))}</h4><ul class="text">' + "".join(f"<li>{esc(n)}</li>" for n in notes) + "</ul>")
     if w.get("files"):
@@ -422,7 +422,7 @@ def page(title, workers, root, found=()):
         every = [(d, p) for d, ps in by_dev for p in ps]
         dev, cover = next((e for e in every if len(e[1]) == 2), None) or max(every, key=lambda e: (G.label_of(e[1][0]) != "before", e[1][0]["id"]))
         groups = "".join(f'<div class="pair{(" cover wide" if dev == "pc" else " cover") if p is cover else ""}" data-dev="{d}">{"".join(map(figure, p))}</div>' for d, ps in by_dev for p in ps)
-        last = sorted(own, key=lambda i: G.label_of(i) != "after")
+        last = sorted(cover, key=lambda i: G.label_of(i) != "after")
         note = next((black_out(i["note"]) for i in last if i.get("note") and not foreign(black_out(i["note"]))), "")
         kind = L("Előtte és utána", "Before and after") if len(cover) == 2 else L("Kép", "Picture")
         says = note or brief or kind + " · " + L(" és ", " and ").join(screens[d].lower() for d, _ in by_dev)
@@ -469,7 +469,7 @@ def page(title, workers, root, found=()):
             first = next((text for p in parts if p["kind"] == "what" for kind, text in p["blocks"] if kind != "pre"), "")
             says = of_tile or ("" if foreign(first) else re.sub(r"[`*]", "", first)) or L("A munkás leírása a Részletekben van.", "Its own report is under Details.")
             tiles.append((good, f'<div class="pics"><span class="blank" style="display:grid">{icon("picture")}</span></div><div class="words">{badge}<h3>{esc(label)}</h3><p>{esc(says)}</p></div>'))
-        notes = [f'{black_out(named(i))}: {black_out(i["note"])}' for i in own if i.get("note") and foreign(black_out(i["note"]))]
+        notes = [f'{black_out(named(i))} ({", ".join(filter(None, (sides.get(G.label_of(i), "").lower(), screens["phone" if G.is_phone(i) else "pc"].lower())))}): {black_out(i["note"])}' for i in own if i.get("note") and foreign(black_out(i["note"]))]
         meta = " · ".join(filter(None, (state, w.get("model"), L(f"{len(own)} kép", f"{len(own)} pictures") if own else "")))
         details.append(f'<section class="worker"><h3>{esc(label)}</h3><p>{esc(meta)}</p>' + (f"<p>{esc(brief)}</p>" if brief else "") + report(w, parts, notes) + "</section>")
 

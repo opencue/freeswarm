@@ -172,7 +172,7 @@ grid, details = rest.split('<details class="tech">')
 for word in ("Teendőid", "Kérdések hozzád", "Kell vendegvasarlas?", "Erre figyelj", "A fizetes nincs kiprobalva.", "Nem készült el (hibás)", "Egy ellenőrzés hibás", "2 feladatból 1 készült el."):
     assert word in top, word
 assert top.count('class="item ask"') == 1 and "<details" not in top and "&lt;script&gt;" in top, "a question nobody asked, or hidden"
-assert "the old address step" not in top + grid and "the old address step" in details and "Fizetes" in details
+assert "the old address step" not in top + grid and "Penztar (előtte, " in details and "the old address step" in details and "Fizetes" in details
 assert 'class="filter"' in grid and h.count("<details") == 1 and "Questions for the owner" not in h
 assert "<h3>Penztar</h3>" in grid and "the page with the new button" in details
 assert "QQ34567890" not in h, "a key in the name of a picture"
@@ -183,8 +183,10 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, sys.argv[1]); import fcc_report as R
 got = [(p["kind"], len(p["blocks"])) for p in R.sections("Done.\n\nWarning: the payment is untried.\n\nThe rest of the story.")]
 assert got == [("what", 1), ("warn", 1), ("what", 1)], got
-for line, kind in (("Risks: payment is untested", "warn"), ("Keep in mind: rotate the key", "warn"), ("Open questions: which account?", "ask"), ("Kockázat: nincs mentés", "warn")):
+for line, kind in (("Risks: payment is untested", "warn"), ("Keep in mind: rotate the key", "warn"), ("Open questions: which account?", "ask"), ("Kockázat: nincs mentés", "warn"),
+                   ("WARNING: Payment is untested", "warn"), ("Open Questions: Which account?", "ask"), ("Questions for you: Which account?", "ask")):
     assert [p["kind"] for p in R.sections("Done.\n\n" + line)] == ["what", kind], line
+assert [p["kind"] for p in R.sections("Done.\n\nQuestions: none.\n\n- Updated checkout")] == ["what", "ask", "what"], "work that is done is no question"
 PY
 python3 - "$here/fcc-swarm-page" <<'PY' || fail "an answer that was dropped as if it said nothing"
 import importlib.machinery, importlib.util, sys
