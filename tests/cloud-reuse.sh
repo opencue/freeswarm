@@ -23,7 +23,7 @@ while [[ ! -e $FAKE/end ]]; do
     eval "$(git show "$job:run.sh" | sed -n '2p')"   # need lone id sha cmd secs every
     echo "$cmd" >> "$FAKE/ran"
     export GIT_AUTHOR_DATE="$(($(date +%s) - $(cat "$FAKE/ago"))) +0000"
-    tree=$(printf '100644 blob %s\tlog\n' "$(echo "output of $cmd" | git hash-object -w --stdin)" | git mktree)
+    tree=$(printf '100644 blob %s\tlog\n' "$({ [[ ! -e $FAKE/refused ]] || echo "(the output could not be pushed)"; echo "output of $cmd"; } | git hash-object -w --stdin)" | git mktree)
     begun=$(git commit-tree "$tree" -p "$job" -m "FCC-CLOUD $id $([[ -e $FAKE/forged ]] && echo other || echo started)")
     code=$(cat "$FAKE/code"); state=failed; (( code )) || state=done
     git update-ref "$ref" "$(git commit-tree "$tree" -p "$begun" -m "FCC-CLOUD $id $state" -m "exit=$code
@@ -104,6 +104,7 @@ echo 1 > "$tmp/code"; again "red with another time" 1 -t 60 'make b'; echo 0 > "
 # An answer that the caller does not believe is exit 0 in its text only.
 rm -f "$log"; touch "$tmp/forged"; again "a wrong answer" 96 'make c'; rm "$tmp/forged"; [[ $(lines) == 1 ]] || fail "no line of it"
 again "no result" 0 'make c'
+touch "$tmp/refused"; fresh 'make e'; again "its output was refused" 0 'make e'; rm "$tmp/refused"
 echo "ok: only a pass"
 
 fresh 'make d'; sed -i -E "s/[0-9]+\$/$(($(date +%s) - 21500))/" "$log"; kept "nearly six hours" 'make d'

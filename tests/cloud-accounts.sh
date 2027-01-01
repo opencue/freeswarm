@@ -272,7 +272,7 @@ echo "getaddrinfo ENOTFOUND api.anthropic.com" > "$tmp/why"; echo "$two" > "$tmp
 bash "$src/fcc-cloud" stop "$a" > /dev/null 2>&1 || true
 # But one that may have a session there is not started a second time at home.
 echo "socket hang up" > "$tmp/why"; n=$(wc -l < "$tmp/profiles"); printf 'unsure | write,time=900 | @task.md\n' > "$tmp/row"; rc=0; CLAUDE_CONFIG_DIR=$one bash "$src/fcc-cloud" swarm -f "$tmp/row" > "$tmp/out" 2> "$tmp/err" || rc=$?
-[[ $rc == 1 && $(wc -l < "$tmp/profiles") == $((n + 1)) ]] && grep -q 'there may be a session, so it is not started again): Ask your admin.$' "$tmp/err" && ! compgen -G "$cloud/*unsure*" > /dev/null || fail "one that may have a session: $rc $(cat "$tmp/err")"
+[[ $rc == 1 && $(wc -l < "$tmp/profiles") == $((n + 1)) ]] && grep -q 'there may be a session, so it is not started again): Ask your admin.$' "$tmp/err" && grep -q 'nobody knows whether a cloud session was started' "$tmp/err" && [[ $(cat "$cloud"/*unsure*/state) == failed ]] && rm -rf "$cloud"/*unsure* || fail "one that may have a session: $rc $(cat "$tmp/err")"
 sed -i '$d' "$tmp/profiles"
 echo "not connected sk-ant-0123456789abcdefghijklmnop" > "$tmp/why"; a=$(start back); [[ -e $cloud/$a/queued && ! -s $cloud/$a/state && $(last "$a" config) == "$one" && $(last "$a" account) == "$A" && $(last "$a" share) == own && -n $(last "$a" queued_at) ]] || fail "a refused one: $(cat "$cloud/$a/job")"
 grep -q 'waits for its own account' "$tmp/err" || fail "it does not say so: $(cat "$tmp/err")"

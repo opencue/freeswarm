@@ -2853,6 +2853,8 @@ cmd_swarm() {
       else echo "fcc-cloud: $id waits, this computer has no memory for the start just now" >&2; fi; wake; }
     (( rc == 0 || rc == 75 )) || { why_not "$id" >&2
       # With its start branch still on GitHub the record stays, for `clean`.
+      # So it does when there may be a session all the same: what that one hands in has a place, and nobody sends the job again unwarned.
+      if [[ -e $dir/unsure ]]; then drop_start "$id" || true; echo failed > "$dir/state"; die "$id: nobody knows whether a cloud session was started; look at claude.ai/code before you send it again" 1; fi
       if drop_start "$id"; then rm -rf -- "$dir"; else echo failed > "$dir/state"; fi; die "no cloud session was started" 1; }
   else wake; fi
   on_hud "$id"
@@ -3724,8 +3726,12 @@ cmd_test() {
   if [[ $rc =~ ^[0-9]+$ && $state == $( (( rc )) && echo failed || echo done) ]] && (( rc < 256 )) && [[ $(sed -n 's/^head=//p' <<< "$told") == "$sha" ]] &&
     [[ $(git --git-dir="$store" log -1 --no-show-signature --format='%P %s' "refs/fcc-cloud/$id~1") == "$job FCC-CLOUD $id started" ]] &&
     git --git-dir="$store" cat-file blob "refs/fcc-cloud/$id:log" > "$dir/log" 2>/dev/null; then
-    answered=1; (( rc )) || keep_output "$dir/log" "$sha" "$(printf %s "$1" | sha256sum | cut -c1-64)" "$reuse" || true
-    echo "reuse=$reuse" >> "$dir/job"   # before its line is written: only an answer that counts here may be reused
+    answered=1
+    # One whose output GitHub did not take has nothing to give again.
+    if [[ $(head -n 1 "$dir/log" | tr -d '\000') != "(the output could not be pushed)" ]]; then
+      (( rc )) || keep_output "$dir/log" "$sha" "$(printf %s "$1" | sha256sum | cut -c1-64)" "$reuse" || true
+      echo "reuse=$reuse" >> "$dir/job"   # before its line is written: only an answer that counts here may be reused
+    fi
   fi
   seen_result "$id"
   if [[ ${FCC_CLOUD_WHOLE:-} != 1 ]] && grep -qx oom=1 <<< "$told"; then
