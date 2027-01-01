@@ -81,6 +81,7 @@ for mode in dirty move; do
   rm -f repo/untracked
 done
 # A patch of a task in a folder stays in that folder.
+git -C repo reset -q --hard origin/HEAD   # the run before has committed
 id=$("$worker" run -e gpt-cloud -d repo/sub -a write -t 30 outside)
 w=$FCC_WORKER_DIR/$id
 for _ in {1..100}; do [[ ! -s $w/exit ]] || break; sleep .1; done
