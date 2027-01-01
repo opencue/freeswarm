@@ -64,9 +64,9 @@ def folder():
 
 
 @contextlib.contextmanager
-def alone(name, wait=True):
+def alone(name, wait=True, where=None):
     """Yields whether the lock is ours."""
-    fd = os.open(os.path.join(folder(), name), os.O_RDWR | os.O_CREAT, 0o600)
+    fd = os.open(os.path.join(where or folder(), name), os.O_RDWR | os.O_CREAT, 0o600)
     try:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
@@ -413,20 +413,24 @@ def message(j):
     return f"{head}\nIt is too long for a message. Read the whole of it in this file and do what it says there: {path_of(j['ref'], '.txt')}"
 
 
+def hand_over(session, sender, text, name):
+    """Whether the window has the text, and why not. cue takes the same NAME only once."""
+    try:
+        done = cue("send", session, "--from", sender, text=text, FCC_CUE_BIN=os.path.join(HERE, "fcc-asks"),
+                   FCC_ASKS_CUE=os.environ.get("FCC_CUE_BIN") or "cue", FCC_ASKS_MESSAGE=str(uuid.uuid5(uuid.NAMESPACE_URL, name)))
+    except subprocess.TimeoutExpired:
+        return False, "fcc-cue did not end"
+    # `waiting`: it lies in the mailbox, which goes when the window closes. Sent again until the window has it.
+    return (done.returncode == 0 and done.stdout.startswith("delivered"),
+            "it waits in the mailbox" if done.returncode == 0 else done.stderr or f"exit {done.returncode}")
+
+
 def deliver(j, windows):
     """At most one message, for its ID is always the same. What does not arrive is tried again."""
     if j["session"] not in windows or j.get("next", 0) > time.time():
         return
-    try:
-        done = cue("send", j["session"], "--from", "haszno", text=message(j), FCC_CUE_BIN=os.path.join(HERE, "fcc-asks"),
-                   FCC_ASKS_CUE=os.environ.get("FCC_CUE_BIN") or "cue",
-                   FCC_ASKS_MESSAGE=str(uuid.uuid5(uuid.NAMESPACE_URL, f"freeswarm:change:{j['id']}:{j['session']}" if j.get("kind") == "change"
-                                                   else f"freeswarm:ask:{j['key']}:{j['id']}")))
-        # `waiting`: it lies in the mailbox, which goes when the window closes. Sent again until the window has it.
-        there = done.returncode == 0 and done.stdout.startswith("delivered")
-        why = "it waits in the mailbox" if done.returncode == 0 else done.stderr or f"exit {done.returncode}"
-    except subprocess.TimeoutExpired:
-        there, why = False, "fcc-cue did not end"
+    there, why = hand_over(j["session"], "haszno", message(j), f"freeswarm:change:{j['id']}:{j['session']}" if j.get("kind") == "change"
+                           else f"freeswarm:ask:{j['key']}:{j['id']}")
     if there:
         mark(j["ref"], state="sent", at=time.time())
         note_down(f"{j['ref']}: handed over")
@@ -553,9 +557,12 @@ def listen():
 
 
 def start():
+    if not is_off() and someone_may_ask():
+        launch("fcc-asks", folder())
+
+
+def launch(program, where):
     """The listener, on its own: it must outlive the window and the worker that called."""
-    if is_off() or not someone_may_ask():
-        return
     scope = ["systemd-run", "--user", "--scope", "--quiet", "--collect"]
     quiet = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL}
     try:
@@ -563,12 +570,12 @@ def start():
             scope = []
     except (OSError, subprocess.SubprocessError):
         scope = []
-    log = os.path.join(folder(), "log")
+    log = os.path.join(where, "log")
     if os.path.exists(log) and os.path.getsize(log) > 200_000:
         os.truncate(log, 0)
     with os.fdopen(os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "wb") as out:
-        subprocess.Popen([*scope, os.path.join(HERE, "fcc-asks"), "listen"], **quiet, stderr=out, start_new_session=True, cwd="/",
-                         env={**os.environ, "FCC_WORKER_DIR": os.path.dirname(folder())})
+        subprocess.Popen([*scope, os.path.join(HERE, program), "listen"], **quiet, stderr=out, start_new_session=True, cwd="/",
+                         env={**os.environ, "FCC_WORKER_DIR": os.path.dirname(where)})
 
 
 def show():
