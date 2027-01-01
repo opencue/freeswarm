@@ -54,7 +54,7 @@ jobs:
           done
       - name: Check planning, evidence and mission controls
         run: |
-          for suite in team mission-tools quality waves notes control; do
+          for suite in team mission-tools quality waves notes control today; do
             python3 "tests/$suite.py"
           done
       - name: Exercise Git publication with local provider and PR fixtures

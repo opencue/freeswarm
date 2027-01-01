@@ -4,6 +4,7 @@ on:
     paths:
       - bin/fcc-cloud
       - tests/cloud-test.sh
+      - tests/cloud-line.sh
       - .github/workflows/cloud-test.yml
 permissions:
   contents: read
@@ -15,4 +16,5 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - run: bash tests/cloud-line.sh
       - run: sudo bash tests/cloud-test.sh
