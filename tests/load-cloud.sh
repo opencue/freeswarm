@@ -2,6 +2,7 @@
 # A `claude` row of a swarm goes to the cloud when this computer is overloaded, and the HUD says why.
 # Claude is a fake and GitHub a local repository: no network, no model.
 set -euo pipefail
+export FCC_CLOUD_CREW=1   # a session for each job; those that share a machine: cloud-crew.sh
 bin=$(realpath "$(dirname "$0")/../bin"); worker=$bin/fcc-worker
 tmp=$(mktemp -d)
 cleanup() { FCC_WORKER_DIR="$tmp/jobs" "$worker" stop all > /dev/null 2>&1 || :; rm -rf -- "$tmp"; }

@@ -2,6 +2,7 @@
 # fcc-worker ship. Claude, gh and the test machine are fakes and GitHub a local repository: no network, no model.
 # Each case has a world of its own; they run beside each other. `tests/ship.sh CASE` runs one.
 set -euo pipefail
+export FCC_CLOUD_CREW=1   # a session for each job; those that share a machine: cloud-crew.sh
 src=$(realpath "$(dirname "$0")/../bin")
 cases=(green conflict red blocked limit failed moves check nochecks guardex signal forged two fixed repaired nothing command closed leftover skipped words target chain waits missing)
 if (( ! $# )); then

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # fcc-cloud msg and the question of a cloud worker. Claude is a fake and GitHub a local repository: no network, no model.
 set -euo pipefail
+export FCC_CLOUD_CREW=1   # a session for each job; those that share a machine: cloud-crew.sh
 cloud=$(realpath "$(dirname "$0")/../bin/fcc-cloud")
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
