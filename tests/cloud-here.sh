@@ -115,12 +115,15 @@ git -C "$repo" config status.showUntrackedFiles no
 ! bash "$src/fcc-cloud" clean "$k" 2> /dev/null && [[ -e $cloud/$k/tree/made ]] || fail "the only copy was cleaned away"
 rm -rf "$cloud/$k/tree"; bash "$src/fcc-cloud" clean "$k" && [[ ! -d $cloud/$k ]] || fail "clean after that"
 echo .env > "$tmp/file"; l=$(start lambda write); soon '[[ $(state "$l") == failed && -z $(last "$l" here) ]]' || fail "lambda: $(state "$l")"
-grep -q "refusing possible secret .env" "$cloud/$l/why" && [[ -e $cloud/$l/tree/.env ]] && ! git -C "$hub" rev-parse -q --verify "refs/heads/fcc-cloud/$l" || fail "a secret went to GitHub: $(cat "$cloud/$l/why")"
+grep -q "refusing possible secret .env" "$cloud/$l/here.log" && [[ -e $cloud/$l/tree/.env ]] && ! git -C "$hub" rev-parse -q --verify "refs/heads/fcc-cloud/$l" || fail "a secret went to GitHub: $(cat "$cloud/$l/why")"
 echo made > "$tmp/file"
 touch "$tmp/mute"; r=$(start rho write); soon '[[ $(state "$r") == done && -z $(last "$r" here) ]]' || fail "a start that did not tell its name: $(state "$r")"; rm "$tmp/mute"
 printf 'sk-ant-%s' aaaaaaaaaaaaaaaaaaaaaaaa > "$tmp/says"; q=$(start xi read); soon '[[ $(state "$q") == done && -z $(last "$q" here) ]]' || fail "xi: $(state "$q")"
 git -C "$hub" log -1 --format=%B "fcc-cloud/$q" > "$tmp/out"; grep -q "stays on this computer" "$tmp/out" && ! grep -q sk-ant "$tmp/out" || fail "a key in the report went to GitHub"
 rm "$tmp/says"
+rm "$tmp/go"; u=$(start sigma write); soon '[[ -s $tmp/jobs/$(last "$u" local)/pid ]]' || fail "sigma"
+echo half > "$cloud/$u/tree/half"; kill -9 "$(cat "$tmp/jobs/$(last "$u" local)/pid")"; soon '[[ $(state "$u") == lost ]]' || fail "a worker without an end: $(state "$u")"
+[[ -e $cloud/$u/tree/half ]] && ! git -C "$hub" rev-parse -q --verify "refs/heads/fcc-cloud/$u" || fail "half of the work was handed over"
 echo "ok: a refused start and a lost program are told"
 
 # 7. Room: the real question, with a fake of the logins.

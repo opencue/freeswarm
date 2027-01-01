@@ -1541,7 +1541,7 @@ cmd__here() {  # ID
   if flock -o -w 120 "$ROOT/.trees" "${g[@]}" -c core.hooksPath=/dev/null worktree add -q --detach "$tree" "$tip" 2> "$dir/here.log" && [[ ! -s $dir/state ]]; then
     w=$(cd "$tree" && env -u CLAUDE_CODE_SESSION_ID -u CODEX_THREAD_ID -u TMUX_PANE FCC_SESSION_ID="$window" "$WORKER" run -n "$(get "$id" name)" -d "$tree" \
       -a "$(get "$id" access)" -t "$secs" -m codex:auto -P "$dir/task.here" 2>> "$dir/here.log" < /dev/null | tail -n 1)
-    [[ -n $w ]] || w=$(local_of "$id")   # its start failed after it had begun: it works all the same
+    [[ -n $w && -d ${ROOT%/*}/$w ]] || w=$(local_of "$id")   # its start failed after it had begun: it works all the same
   fi
   if [[ -z $w || ! -d ${ROOT%/*}/$w ]]; then   # it could not start here: back into the line, and not tried here again
     drop_tree "$id"
@@ -1558,7 +1558,11 @@ cmd__here() {  # ID
     if [[ -n $at && $(since "$pid") == "$at" ]]; then n=0; else n=$((n + 1)); fi
     sleep "${FCC_CLOUD_HERE_POLL:-5}"
   done
-  code=$(cat "$w/exit" 2> /dev/null) || code=none
+  if ! code=$(cat "$w/exit" 2> /dev/null); then   # it may be at work all the same: nothing of it is handed over or removed
+    ( flock 9; [[ -s $dir/state ]] || echo lost > "$dir/state" ) 9>> "$dir/.more"
+    because "$id" "its worker on this computer is gone without an end: fcc-worker result ${w##*/}, its files are in $tree"
+    return 0
+  fi
   [[ $code != 0 || ! -s $w/out.json ]] || state=done   # without an answer it is not done
   if [[ ! -s $dir/state ]]; then
     export GIT_AUTHOR_NAME=fcc-cloud GIT_AUTHOR_EMAIL=fcc-cloud@localhost GIT_COMMITTER_NAME=fcc-cloud GIT_COMMITTER_EMAIL=fcc-cloud@localhost
@@ -1585,14 +1589,14 @@ cmd__here() {  # ID
     done
     if [[ -n $kept ]]; then [[ $state == done ]] || because "$id" "its worker on this computer ended with $code: ${w##*/}"
     elif ( flock 9; [[ ! -s $dir/state ]] && echo failed > "$dir/state" ) 9>> "$dir/.more"; then
-      because "$id" "its answer could not be pushed ($(tail -n 1 "$dir/here.log" | head -c 200)): fcc-worker result ${w##*/}, its files are in $tree"
+      because "$id" "its answer could not be pushed (why: $dir/here.log): fcc-worker result ${w##*/}, its files are in $tree"
     fi
   fi
   # Without its answer on GitHub the folder stays when there is work in it, also after a stop: nothing else has it.
   if [[ -z $kept && $(get "$id" access) == write ]]; then
     new=$(git -C "$tree" status --porcelain --untracked-files=all --ignored 2>&1) && [[ -z $new && $(git -C "$tree" rev-parse HEAD) == "$tip" ]] && kept=1
   else kept=1; fi
-  [[ -z $kept || $code == none ]] || drop_tree "$id"
+  [[ -z $kept ]] || drop_tree "$id"
   echo here= >> "$dir/job"
 }
 drop_tree() { flock -o -w 120 "$ROOT/.trees" git --git-dir="$(get "$1" store)" worktree remove --force "$ROOT/$1/tree" 2> /dev/null || true; }   # ID
