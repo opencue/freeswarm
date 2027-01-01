@@ -227,7 +227,8 @@ const open = async (session) => {
   const edit = 'button[aria-label="Edit cloud environment"]'
   if (!await until(() => count(edit), 20)) return null
   await pause(1000)
-  await page.locator(edit).click()
+  // A mouse click only shows the button's hint while the page is in the background.
+  await page.evaluate((s) => document.querySelector(s).click(), edit)
   if (!await until(() => count(FIELD), 10)) return null
   // Twice the same text: the dialog has filled the field.
   let before = null

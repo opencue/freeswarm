@@ -29,7 +29,7 @@ case $6 in
   *place-test*) sleep 4; echo reviewed > "$5"; exit ;;
   *quota-test*) echo 429; exit 1 ;;
   *begun-test*) echo '{"type":"thread.started","thread_id":"a"}'; echo '{"type":"item.completed","text":"thread/start failed code: 7"}'; echo 429; exit 1 ;;
-  *login-test*) echo 'thread/start failed code: 7'; exit 1 ;;
+  *login-test*) echo 'Error: thread/start failed: gRPC failed; request outcome may be unknown: RpcStatus { code: 7, .. } (code -32000)'; exit 1 ;;
   *read-test*) [[ $6 != *BEGIN* ]]; echo reviewed > "$5"; exit ;;
   *dirty-test*) touch untracked ;;
   *move-test*) git -c user.name=test -c user.email=test@example.org commit -qm moved --allow-empty ;;
