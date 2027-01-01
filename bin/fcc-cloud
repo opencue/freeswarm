@@ -925,11 +925,12 @@ cmd_status() {
     asked=$((asked + open))
     if (( open )) || [[ ! -s $d/state ]]; then state=$(refresh "$id") || rc=$?; else read -r state < "$d/state" || true; fi
     (( rc )) || answered=$((answered + open))
-    names=""; [[ $state != queued ]] || names=$(waits_for "$id")
-    # Not for one in the line: a sixth field says there that it waits for others.
+    names=""; [[ $state != queued ]] || { names=$(waits_for "$id"); names=${names:+after $names}; }
+    [[ $state != queued ]] || ! retry_at "$id" || names="tries again at $(date -d "@$REPLY" +%H:%M)"
+    # Not for one in the line: a sixth field says there that it waits for others, or for its next try.
     REPLY=""; if [[ $state == lost || $state == failed || ( $state == running && -e $d/why ) ]]; then reason_of "$id"; names=$REPLY; fi
     look_up "$id" started; started=$REPLY; look_up "$id" name
-    out+=$id$'\t'$state$'\t'$((now - started))$'\tcloud\t'$REPLY${names:+$'\t'$([[ $state != queued ]] || echo "after ")$names}$'\n'
+    out+=$id$'\t'$state$'\t'$((now - started))$'\tcloud\t'$REPLY${names:+$'\t'$names}$'\n'
   done
   wake
   (( ! asked || answered )) || return 96
@@ -951,7 +952,7 @@ seconds_or "${FCC_CLOUD_BEGIN:-}" 240; BEGIN=$REPLY   # a session without a sign
 cleaning() { [[ -e $ROOT/$1/.clean ]] && ! ( flock -n 6 ) 6>> "$ROOT/$1/.clean"; } 2> /dev/null   # ID → 0 it is being cleaned away: nothing begins it
 survey() {
   local d id line kind access priority since started queued_at after took lean session window host idle life here last beat began looked is rank
-  local config account store had share crew calm newest=0
+  local config account store had share crew calm retry newest=0
   local -A load=() CREWS=()
   local -a hosts=()
   NOW=$(date +%s) OPEN=0 LEGACY="" PROFILES="" ACCOUNTS=() WHOSE=() N=() LOST=() CONFIGS=() RUNS=() REPOS=() URGE=()
@@ -961,13 +962,13 @@ survey() {
     d=${d%/} id=${d##*/}
     [[ ! -s $d/state || $id == *-host-* ]] && [[ -r $d/job ]] || continue
     kind="" access="" priority="" started="" queued_at="" after="" took="" lean="" session="" window="" host="" idle="" life="" here=""
-    config="" account="" store="" had="" share="" crew=""
+    config="" account="" store="" had="" share="" crew="" retry=""
     while IFS= read -r line || [[ -n $line ]]; do
       case $line in
         kind=*) kind=${line#*=} ;; access=*) access=${line#*=} ;; priority=*) priority=${line#*=} ;; started=*) started=${line#*=} ;;
         queued_at=*) queued_at=${line#*=} ;; after=*) after=${line#*=} ;; took=*) took=${line#*=} ;; lean=*) lean=${line#*=} ;;
         session=*) session=${line#*=} had+=$session ;; config=*) config=${line#*=} ;; account=*) account=${line#*=} ;;
-        store=*) store=${line#*=} ;; share=*) share=${line#*=} ;; crew=*) crew=${line#*=} ;; window=*) window=${line#*=} ;; host=*) host=${line#*=} ;; idle=*) idle=${line#*=} ;; life=*) life=${line#*=} ;; here=*) here=${line#*=} ;;
+        store=*) store=${line#*=} ;; share=*) share=${line#*=} ;; crew=*) crew=${line#*=} ;; window=*) window=${line#*=} ;; host=*) host=${line#*=} ;; idle=*) idle=${line#*=} ;; life=*) life=${line#*=} ;; here=*) here=${line#*=} ;; retry=*) retry=${line#*=} ;;
       esac
     done 2> /dev/null < "$d/job"
     [[ $started =~ ^[1-9][0-9]{0,11}$ ]] || started=0
@@ -984,6 +985,7 @@ survey() {
     # The window by the record that `own` changes; before there is one, by what the start noted.
     while IFS= read -r line || [[ -n $line ]]; do [[ $line != session=* ]] || window=${line#*=}; done 2> /dev/null < "${ROOT%/*}/.server/$id"
     if [[ -e $d/queued ]]; then
+      [[ ! $retry =~ ^[1-9][0-9]{0,11}$ ]] || (( NOW >= retry )) || continue   # it blocks nobody until its next try
       # One that waits for others (AFTER:) is passed over; only `cloud-state` says how many they are.
       [[ -z $after || -n $took ]] || { N["$account later"]=$((${N["$account later"]:-0} + 1)); continue; }
       ! cleaning "$id" || continue
@@ -1105,6 +1107,7 @@ choose() {
     case $rank in 0) key=${LINE_SINCE[i]} ;; 1) key=0 ;; *) key=${RUNS["${LINE_WINDOW[i]}"]:-0} ;; esac
     late=$rank   # one that waits for the plan stands for none that waits for room
     [[ ${LINE_LOW[i]} != 1 ]] || { plan_pace "${LINE_ACCOUNT[i]}"; (( ! FAST )) || late=8; }
+    [[ ${LINE_LOW[i]} != night ]] || lost_tonight "${LINE_ACCOUNT[i]}" || late=8   # nor does one of the night, by day
     if (( late < low || (late == low && key < few) )); then low=$late few=$key first=${LINE[i]}; fi
     if (( rank < best || (rank == best && key < least) )) && place_for "${LINE_ACCOUNT[i]}" "${LINE_REPO[i]}" "${LINE_LOW[i]}"; then
       best=$rank least=$key NEXT=${LINE[i]} to=$PLACE config=$PLACE_CONFIG
@@ -1415,6 +1418,47 @@ cmd_max() {  # [N|auto]
   wake
 }
 
+# A login without a refresh token ends for good. It is told when it is the last one of its account: then no job can go there.
+logins_ending() {
+  local id config end now at
+  now=$(date +%s)
+  while IFS=$'\x1f' read -r id config end; do
+    name_of "$config"
+    if (( end <= now )); then at="over already"
+    elif (( end - now < 86400 )); then at="over at $(date -d "@$end" +%H:%M)"
+    else at="over at $(date -d "@$end" '+%H:%M on %d %b')"; fi
+    echo "$REPLY: its login cannot be renewed and is $at, then no job can go to account $id: sign in to it again"
+  done < <(python3 -I - "${FCC_CLAUDE_PROFILES:-$HOME/.config/cue/runtime/*/claude}" "${CLAUDE_CONFIG_DIR:-}" 2> /dev/null <<'PY'
+import glob, hashlib, json, os, sys
+others, now = sys.argv[1], sys.argv[2]
+home = os.path.expanduser("~")
+folders = [""] + sorted(glob.glob(glob.escape(home) + "/.claude-accounts/*")) + sorted(glob.glob(others)) + ([now] if now else [])
+logins = {}
+for folder in dict.fromkeys(f and os.path.abspath(f) for f in folders):
+    try:
+        path = os.path.join(folder or home + "/.claude", ".credentials.json")
+        if "\n" in folder or "\x1f" in folder or not os.path.getsize(path):
+            continue
+        with open(os.path.join(folder or home, ".claude.json")) as f:
+            a = json.load(f)["oauthAccount"]
+        account = hashlib.sha256((a["accountUuid"] + str(a.get("organizationUuid"))).encode()).hexdigest()[:16]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        continue
+    try:
+        with open(path) as f:
+            login = json.load(f)["claudeAiOauth"]
+        end = None if login.get("refreshToken") else int(login["expiresAt"] / 1000)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
+        end = None   # what cannot be read is not called over
+    logins.setdefault(account, []).append((end, folder))
+for account, found in logins.items():
+    if all(end is not None for end, _ in found):
+        end, folder = max(found)
+        print(account, folder, end, sep="\x1f")
+PY
+  )
+}
+
 # Who shares. The plan's use, and the sessions at work, are those this computer knows of.
 # Which accounts the work goes to, from now on: for every window, and for what waits in the line too. What runs is left alone.
 cmd_use() {  # [NAME... [all] [until WHEN] | auto]
@@ -1485,7 +1529,7 @@ cmd_accounts() {  # [on|off ID...]
     ) 9>> "$ROOT/.lock" || die "it could not be kept in $ROOT/.accounts" 1
     for id in "$@"; do rm -f "$ROOT/.refused-$id"; done
   fi
-  [[ -n $all ]] || { echo "no Claude account is signed in here"; return 0; }
+  [[ -n $all ]] || { echo "no Claude account is signed in here"; logins_ending; return 0; }
   (
     flock 9; survey; learn
     declare -A listed=() on=()
@@ -1510,6 +1554,7 @@ cmd_accounts() {  # [on|off ID...]
     [[ -z $USE_JOBS ]] || use_line
     (( ${#on[@]} != 1 )) || echo "one account alone shares with nobody: switch on another one too"
   ) 9>> "$ROOT/.lock"
+  logins_ending
   [[ -z $way ]] || wake
 }
 
@@ -2021,7 +2066,7 @@ publish_start() {  # ID
   local store name=fcc-cloud/$1-start sha
   store=$(get "$1" store)
   sha=$(start_commit "$1") && echo "start=$sha" >> "$ROOT/$1/job" &&
-    timeout 60 git --git-dir="$store" push -q --no-verify "$(get "$1" url)" "+$sha:refs/heads/$name" &&
+    { timeout 60 git --git-dir="$store" push -q --no-verify "$(get "$1" url)" "+$sha:refs/heads/$name" || { (( $? != 124 )) || echo "the push timed out"; false; }; } &&
     git --git-dir="$store" update-ref "refs/remotes/origin/$name" "$sha" &&
     flock -o -w 120 "$ROOT/.trees" git --git-dir="$store" -c core.hooksPath=/dev/null worktree add -q -b "$name" "$store/$name" "$sha"
 }
@@ -2050,17 +2095,44 @@ cmd__drop_start() { known "$1"; drop_start "$1"; }   # for fcc-tidy: a job that 
 # 75 from the claude program: this computer has no memory for one more just now. The job goes back into the line.
 launch() {  # ID → 0 started, 75 later, 1 refused
   local rc=0 moved=""
+  rm -f "$ROOT/$1/unsure"
   ( start_session "$1" ) || rc=$?   # it goes into the start folder, which must not be under the feet of the one who removes it
   (( ! rc )) || drop_start "$1"
   # The no of another account is noted before the others stand in the line again: else they would be sent there once more.
   if (( rc )) && [[ $(get "$1" share) == moved ]] && ! grep -q '^session=.' "$ROOT/$1/job"; then moved=1; note_refusal "$1"; fi
   # A crew that did not start comes apart. A no of Claude then counts for the first one only; the others try for themselves.
   (( ! rc )) || [[ -z $(get "$1" crew) ]] || alone "$1"
+  if (( ! rc )); then
+    [[ -z $(get "$1" tries) ]] || { printf 'tries=\nretry=\n' >> "$ROOT/$1/job"; rm -f "$ROOT/$1/why"; }
+  elif (( rc != 75 )) && [[ $(get "$1" share) != moved ]] && again_later "$1"; then rc=75; fi   # a moved one first goes home (below)
   # Sharing never costs a job: what another account did not start goes back to its own one, and stays there when it was refused.
   if [[ -n $moved ]]; then goes_home "$1" "$( (( rc == 75 )) || echo own)"; rc=75; fi
   # Back into the line only now: whoever takes it next makes the start branch anew.
   [[ $rc != 75 || $(get "$1" kind) == host ]] || touch "$ROOT/$1/queued"
   return "$rc"
+}
+# A push or a start that broke for a passing reason, not one that was answered with a real no.
+PASSING='unexpected disconnect|hung up unexpectedly|early EOF|timed? ?out|could not resolve|connection (was )?(reset|refused|closed)|connection error|unable to connect|failed to connect|ENOTFOUND|EAI_AGAIN|ECONN|ETIMEDOUT|socket hang up|fetch failed|network|overloaded|RPC failed|(HTTP[/0-9.]*|returned error:|API Error:?) *(429|5[0-9][0-9])|\b(429|50[0-9])\b|too many requests|internal server error|bad gateway|service unavailable|gateway time.?out'
+REAL_NO='rule violation|hook declined|protected branch|permission denied|permission to .* denied|access denied|write access .*not granted|repository not found|does not appear to be a git repository|authentication failed|invalid (username|credentials)|not (logged|signed) in|run /login|/login to|could not read (username|password)|(returned error:|HTTP[/0-9.]*) *40[134]|forbidden|not authorized|unauthorized'
+passing() {  # ID → 0 its start.log tells of such a break
+  local log; log=$(sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g' "$ROOT/$1/start.log" 2> /dev/null | tr -d '\000')
+  ! grep -qiE "$REAL_NO" <<< "$log" && grep -qiE "$PASSING" <<< "$log"
+}
+# Such a job goes back into the line with its age, three times, 1, 3 and 9 minutes apart. Only a job: a test has a caller who waits.
+again_later() {  # ID, whose start failed → 0 it tries again later
+  local dir=$ROOT/$1 tries since
+  [[ -z $(get "$1" kind)$(get "$1" session) && ! -e $dir/refused && ! -e $dir/unsure && ! -s $dir/state ]] && passing "$1" || return 1
+  tries=$(get "$1" tries); [[ $tries =~ ^[0-9]$ ]] || tries=0
+  (( tries < 3 )) || { since=$(why_not "$1" 2> /dev/null | tail -n 1 | head -c 300); because "$1" "never started: $since (tried 3 times)"; return 1; }
+  since=$(get "$1" queued_at); [[ -n $since ]] || since=$(sed -n 's/^started=//p' "$dir/job" | head -n 1)
+  printf 'tries=%s\nretry=%s\nqueued_at=%s\n' "$((tries + 1))" "$(($(date +%s) + 60 * 3 ** tries))" "$since" >> "$dir/job"
+}
+retry_at() {  # ID → REPLY: when it tries again; 1: it does not wait for that
+  look_up "$1" retry; [[ -e $ROOT/$1/queued && ! -s $ROOT/$1/state && $REPLY =~ ^[1-9][0-9]{0,11}$ ]] && (( $(date +%s) < REPLY ))
+}
+retrying_jobs() {
+  local d
+  for d in "$ROOT"/*/; do d=${d%/}; [[ ! -e $d/queued || ! -f $d/job ]] || ! retry_at "${d##*/}" || echo "${d##*/}"; done
 }
 no_github() {  # ID: without GitHub claude would upload the clone, and that session could neither read the commit nor push its answer
   local dir=$ROOT/$1 folder
@@ -2148,6 +2220,7 @@ start_session() {  # ID
       sleep .5
     done
     wait "$pid"; rc=$?
+    (( rc < 124 )) || : > "$dir/unsure"   # ended by the time limit: there may be a session, so it is not started again
     # The start folder lies inside .git, and from there claude (2.1.358) refuses the upload by itself, without the question.
     ! grep -aiqE 'upload.{1,12}does.{1,12}not.{1,12}take.{1,12}a.{1,12}repository' "$dir/start.log" || { no_github "$1"; : > "$dir/refused"; return 1; }
   fi
@@ -2155,7 +2228,7 @@ start_session() {  # ID
   if [[ -z $session ]]; then
     [[ $rc == 75 ]] && return 75
     # A no of the account, not a start that took too long or a line that was down.
-    [[ -z ${pid:-} ]] || (( rc >= 124 )) || grep -aiqE 'time(d )?.?out|network|overloaded|ECONN|ENOTFOUND|EAI_AGAIN|fetch failed|connection error|unable to connect|socket hang up|\b(429|50[0-9])\b' "$dir/start.log" || : > "$dir/refused"
+    [[ -z ${pid:-} ]] || (( rc >= 124 )) || passing "$1" || : > "$dir/refused"
     return 1
   fi
   echo "session=$session" >> "$dir/job"
@@ -2165,7 +2238,7 @@ why_not() { sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g' "$ROOT/$1/start.log" | LC_ALL=C tr
 
 # Waiting jobs are started by one background loop, which ends with the last of them. Every start and every `status` wakes it.
 wake() {
-  next_job > /dev/null || [[ -n $(waiting_jobs) || -n $(held_jobs) ]] || return 0
+  next_job > /dev/null || [[ -n $(waiting_jobs) || -n $(held_jobs) || -n $(retrying_jobs) ]] || return 0
   # The loop serves every window, so it goes by the kept number, not by that of one command.
   setsid -f env -u FCC_CLOUD_MAX bash "$0" _pump > /dev/null 2>&1 < /dev/null || true
 }
@@ -2392,7 +2465,7 @@ cmd__pump() {
   case $0 in /*) cd / ;; esac   # the caller's folder may be gone long before the line is empty
   # Not the name `.pump`: a loop from before this version may hold that for hours, with its old limit.
   exec 8>> "$ROOT/.pump2"; flock -n 8 || return 0
-  while id=$(next_job) || [[ -n $(waiting_jobs) || -n $(held_jobs) ]]; do   # the held ones: nobody else would see that the week is new
+  while id=$(next_job) || [[ -n $(waiting_jobs) || -n $(held_jobs) || -n $(retrying_jobs) ]]; do   # the held ones: nobody else would see that the week is new
     # After an update the new version goes on with the line.
     now=$(stat -Lc '%i %Y' "$0" 2>/dev/null) || now=$made   # just being replaced: look again next time
     [[ $now == "$made" ]] || { exec 8>&-; exec bash "$0" _pump; }
@@ -2613,7 +2686,8 @@ cmd_swarm() {
   # With a free place it starts at once, so that a refusal (not signed in, no access) is seen here.
   if take "$id"; then
     launch "$id"; rc=$?
-    (( rc != 75 )) || { if [[ -n $(get "$id" asked_config)$(get "$id" asked_account) && $(get "$id" share) == own ]]; then echo "fcc-cloud: $id waits for its own account, the other one did not start it" >&2
+    (( rc != 75 )) || { if retry_at "$id"; then echo "fcc-cloud: $id did not start ($(why_not "$id" 2> /dev/null | tail -n 1 | head -c 300)), tries again at $(date -d "@$REPLY" +%H:%M)" >&2
+      elif [[ -n $(get "$id" asked_config)$(get "$id" asked_account) && $(get "$id" share) == own ]]; then echo "fcc-cloud: $id waits for its own account, the other one did not start it" >&2
       else echo "fcc-cloud: $id waits, this computer has no memory for the start just now" >&2; fi; wake; }
     (( rc == 0 || rc == 75 )) || { why_not "$id" >&2
       # With its start branch still on GitHub the record stays, for `clean`.
