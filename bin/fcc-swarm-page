@@ -201,8 +201,9 @@ pre{margin:0;padding:12px;border-radius:10px;background:var(--fill);overflow:aut
 .pics .pair{display:none}.pics .pair.cover{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;grid-template-rows:100%;gap:3px;height:100%;padding:10px 10px 0}.pics .pair.cover.wide{grid-auto-flow:row;grid-template-rows:none;grid-auto-rows:1fr;padding-bottom:10px;gap:8px}
 figure{position:relative;margin:0}.pics figure{min-height:0;overflow:hidden;border-radius:10px 10px 0 0;background:var(--card)}.pics .wide figure{border-radius:10px}
 .pics img{width:100%;height:100%;object-fit:cover;object-position:top}
-.pics figcaption,.blank{display:none}.side{position:absolute;top:8px;left:8px;padding:2px 10px;border-radius:99px;background:rgb(30 22 16/.82);color:#fff;font-size:13px;font-weight:600}
+.pics figcaption,.blank{display:none}.side{position:absolute;bottom:8px;left:8px;padding:2px 10px;border-radius:99px;background:rgb(30 22 16/.82);color:#fff;font-size:13px;font-weight:600}
 .blank{display:grid;place-items:center;height:100%;color:var(--soft)}.blank .ico{width:44px;height:44px;stroke-width:1.6}
+.bare .pics{display:none}
 .words{flex:1;padding:14px 16px 16px}.words h3,.words p{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}.words p{margin-top:4px;color:var(--soft);font-size:15px;line-height:1.45;-webkit-line-clamp:3}
 .state{display:inline-block;margin-bottom:6px;padding:2px 10px;border-radius:99px;background:var(--badbg);color:var(--bad);font-size:13px;font-weight:600}.state.wait{background:var(--waitbg);color:var(--wait)}
 .open{position:absolute;inset:0;width:100%;border:0;border-radius:20px;background:none;outline:0}
@@ -214,7 +215,7 @@ figure{position:relative;margin:0}.pics figure{min-height:0;overflow:hidden;bord
 .pill{display:inline-block;padding:3px 12px;border-radius:99px;background:var(--fill);font-size:14px;font-weight:600}.pill.ok,.pill.done{background:var(--okbg);color:var(--ok)}.pill.bad{background:var(--badbg);color:var(--bad)}.pill.wait{background:var(--waitbg);color:var(--wait)}.pr .go{border:0;padding:0;background:none;color:var(--accent)}
 .way{display:flex;gap:6px;margin:8px 0 0;padding:0;list-style:none;font-size:13px;color:var(--soft)}.way li{flex:0 1 130px;padding-top:5px;border-top:4px solid var(--line)}.way .on{border-color:var(--ok);color:var(--ink);font-weight:600}
 dialog{width:min(1100px,100vw);max-width:100vw;height:100dvh;max-height:100dvh;margin:auto;padding:0;border:0;background:var(--bg);color:var(--ink);overflow:auto}dialog::backdrop{background:rgb(20 14 10/.75)}
-.bar{position:sticky;top:0;z-index:1;display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 16px;border-bottom:1px solid var(--line);background:var(--bg)}.bar h2{flex:1 1 200px;margin:0}
+.bar{position:sticky;top:0;z-index:1;display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 16px;border-bottom:1px solid var(--line);background:var(--bg)}.bar h2{flex:1 1 120px;margin:0}.tabs{display:flex;gap:8px}@media(max-width:600px){.tabs{order:1;flex-basis:100%}.tabs:empty{display:none}}
 .big{padding:16px}.big .pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:16px;align-items:start;margin-bottom:28px}.big .pair[data-dev=phone]{max-width:800px;margin-left:auto;margin-right:auto;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),390px));justify-content:center}.big .pair[data-dev=pc]{grid-template-columns:repeat(auto-fit,minmax(min(100%,460px),1fr))}
 .big img{width:100%;height:auto;border:1px solid var(--line);border-radius:12px}.big figcaption{margin-top:6px;color:var(--soft);font-size:15px}.big .side{position:static;display:inline-block;margin-bottom:6px;background:var(--fill);color:var(--ink)}
 @media(prefers-reduced-motion:reduce){*,::before,::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}"""
@@ -456,15 +457,16 @@ def page(title, workers, root, found=()):
             warnings.append(item("bad", "warn", L("Egy ellenőrzés hibás", "A check did not pass"), f'<p>{esc(L("Mielőtt élesbe megy, javítani kell. A pontos sor a Részletekben van.", "It needs a repair before it goes live. The exact line is under Details."))}</p>'))
 
         brief = w.get("plain") or ""
+        of_tile = brief if several else ""   # alone, it is the line at the top already
         badge = "" if good else f'<span class="state {look}">{esc(state)}</span>'
         groups = {}
         for i in own:
             groups.setdefault(named(i).lower(), []).append(i)
         for n, group in enumerate(groups.values()):
-            tiles.append((good, picture_tile(group, brief if n == 0 else "", badge)))
+            tiles.append((good, picture_tile(group, of_tile if n == 0 else "", badge)))
         if not groups:
             first = next((text for p in parts if p["kind"] == "what" for kind, text in p["blocks"] if kind != "pre"), "")
-            says = brief or ("" if foreign(first) else re.sub(r"[`*]", "", first)) or L("A munkás leírása a Részletekben van.", "Its own report is under Details.")
+            says = of_tile or ("" if foreign(first) else re.sub(r"[`*]", "", first)) or L("A munkás leírása a Részletekben van.", "Its own report is under Details.")
             tiles.append((good, f'<div class="pics"><span class="blank" style="display:grid">{icon("picture")}</span></div><div class="words">{badge}<h3>{esc(label)}</h3><p>{esc(says)}</p></div>'))
         notes = [f'{named(i)}: {black_out(i["note"])}' for i in own if i.get("note") and foreign(black_out(i["note"]))]
         meta = " · ".join(filter(None, (state, w.get("model"), L(f"{len(own)} kép", f"{len(own)} pictures") if own else "")))
@@ -506,8 +508,8 @@ def page(title, workers, root, found=()):
     return (f'<!DOCTYPE html><html lang="{G.LANG}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
             f'<title>{esc(title)}</title><style>{STYLE}</style></head><body><main><header><h1>{esc(title)}</h1><p class="lead">{esc(lead)}</p></header>{todo}'
             f'<h2>{esc(L("Ami elkészült", "What was made"))}</h2>' + (f'<div class="filter" role="group" aria-label="{esc(L("Szűrés", "Filter"))}">{chips}</div>' if mixed else "")
-            + f'<ul class="grid">{grid}</ul><details class="tech"><summary>{icon("next")}{esc(L("Részletek", "Details"))}</summary>{tech}</details></main>'
-            f'<dialog aria-labelledby="big"><div class="bar"><h2 id="big"></h2><div class="tabs" data-phone="{esc(screens["phone"])}" data-pc="{esc(screens["pc"])}" style="display:contents"></div>'
+            + f'<ul class="grid{"" if fits else " bare"}">{grid}</ul><details class="tech"><summary>{icon("next")}{esc(L("Részletek", "Details"))}</summary>{tech}</details></main>'
+            f'<dialog aria-labelledby="big"><div class="bar"><h2 id="big"></h2><div class="tabs" data-phone="{esc(screens["phone"])}" data-pc="{esc(screens["pc"])}"></div>'
             f'<button type="button" class="shut">{esc(L("Bezárás", "Close"))}</button></div><div class="big"></div></dialog><script>{SCRIPT}</script></body></html>'), left
 
 

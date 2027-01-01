@@ -201,8 +201,13 @@ def sections(answer):
             gap = True
             continue
         inline = INLINE.match(bare)
+        # A question or a warning written in one line ends with its paragraph: what follows it asks nothing.
+        if not inline and gap and blocks and parts[-1].get("inline") and parts[-1]["kind"] in ("ask", "warn") and not BULLET.match(line):
+            open_part("")
+            parts[-1]["kind"], blocks = "what", parts[-1]["blocks"]
         if inline:
             open_part(inline[1])
+            parts[-1]["inline"] = True
             parts[-1]["blocks"].append(["p", bare[inline.end():]])
         elif bare.startswith("|"):
             if gap or not blocks or blocks[-1][0] != "pre":

@@ -175,4 +175,11 @@ assert "the old address step" not in top + grid and "the old address step" in de
 assert 'class="filter"' in grid and h.count("<details") == 1 and "Questions for the owner" not in h
 assert "<h3>Penztar</h3>" in grid
 PY
+python3 - "$here" <<'PY' || fail "a question in one line takes the rest along"
+import sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1]); import fcc_report as R
+got = [(p["kind"], len(p["blocks"])) for p in R.sections("Done.\n\nWarning: the payment is untried.\n\nThe rest of the story.")]
+assert got == [("what", 1), ("warn", 1), ("what", 1)], got
+PY
 echo "ok: the questions first, English notes under the details"
