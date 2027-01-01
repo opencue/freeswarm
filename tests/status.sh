@@ -68,11 +68,13 @@ worker "$old-101015-api-dead beef-ab16"; echo "$alive" >"$FCC_WORKER_DIR/$old-10
 server "$old-101012-mine-ab14" mine test done; server "$old-101013-open-ab15" open other queued
 worker "$today-101014-CV editor-123" 0; echo session=test >>"$FCC_WORKER_DIR/$today-101014-CV editor-123/meta"
 # Over, whatever their names and reasons say.
-worker "$old-101016-api-dead running checks" 0; server "$old-101017-asks-ab17" 'does it work ❓' test done
+worker "$old-101016-api-dead running checks" 0; mkdir "$FCC_WORKER_DIR/$today-101018-two"; echo 0 >"$FCC_WORKER_DIR/$today-101018-two/exit"   # the beginning of the next name
+worker "$today-101018-two words-ab18" 0; echo session=test >>"$FCC_WORKER_DIR/$today-101018-two words-ab18/meta"
+server "$old-101017-asks-ab17" 'does it work ❓' test done
 short=$(FCC_LANG=en status 2>/dev/null)
-[[ $short == *"-mine-ab12 "* && $short == *"-open-ab15 "* && $short == *"CV editor-123 "* && $short == *"dead beef-ab16 "* ]] || fail "short list: $short"
+[[ $short == *"-mine-ab12 "* && $short == *"-open-ab15 "* && $short == *"CV editor-123 "* && $short == *"two words-ab18 "* && $short == *"dead beef-ab16 "* ]] || fail "short list: $short"
 [[ $short == "$(FCC_LANG=en FCC_STATUS_TTL=60 status 2>/dev/null)" ]] || fail "the kept answer is another one"
-[[ $short != *ab13* && $short != *ab14* && $short != *"running checks"* && $short != *ab17* && $short == *"(+ 4 finished ones of other windows or older: fcc-worker status --all)"* ]] || fail "not short: $short"
+[[ $short != *ab13* && $short != *ab14* && $short != *"running checks"* && $short != *ab17* && $short == *"(+ 5 finished ones of other windows or older: fcc-worker status --all)"* ]] || fail "not short: $short"
 all=$(bin/fcc-worker status --all); [[ $all == *ab13* && $all == *ab14* && $all != *"--all)"* ]] || fail "--all: $all"
 none=$(env -u FCC_SESSION_ID -u CLAUDE_CODE_SESSION_ID -u CODEX_THREAD_ID bin/fcc-worker status); [[ $none == *ab13* && $none != *ab14* ]] || fail "without a window: $none"
 echo "ok: the short list"

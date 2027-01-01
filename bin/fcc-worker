@@ -235,20 +235,25 @@ status_read() {  # → STATUS_LINES, STATUS_MADE, STATUS_COUNT; 1: no whole answ
 # shown. Builtins only, and only the records of these two days are read.
 STATUS_ALL=""
 status_print() {  # LINES, each with its mark
-  local line id me today before mine f hidden=0 root=${FCC_WORKER_DIR:-${FCC_HOME:-$HOME/.fcc}/workers}
+  local line id me today before mine f words hidden=0 root=${FCC_WORKER_DIR:-${FCC_HOME:-$HOME/.fcc}/workers}
   local -a out=()
   if [[ -n $STATUS_ALL ]]; then printf '%s\n' "${@#?}"; return; fi
   me=${FCC_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-${CODEX_THREAD_ID:-}}}
-  printf -v today '%(%m%d)T' -1; printf -v before '%(%m%d)T' $((EPOCHSECONDS - 86400))
+  # Yesterday about noon: a day is an hour shorter or longer when the clocks are changed.
+  printf -v today '%(%m%d)T' -1; printf -v f '%(%H)T' -1; printf -v before '%(%m%d)T' $((EPOCHSECONDS - (10#$f + 12) * 3600))
   for line in "$@"; do
     if [[ $line == [LS~]* && ${line:1} =~ ^[0-9]{4}-[0-9]+- ]]; then
       mine=""
       if [[ ${line:1:4} == "$today" || ${line:1:4} == "$before" ]]; then
         [[ -n $me ]] || mine=1
         id=${line#?} id=${id%% *}
-        # A name may hold blanks: its folder tells where it ends.
+        # A name may hold blanks: the longest one that has a folder.
         if [[ $line == "~"* ]]; then
-          while [[ ! -d $root/$id && ${line#?} == "$id "* ]]; do f=${line#?} f=${f#"$id "}; id+=" ${f%% *}"; done
+          f=$id
+          while [[ ${line#?} == "$f "* ]]; do
+            [[ ! -d $root/$f ]] || id=$f
+            words=${line#?} words=${words#"$f "}; f+=" ${words%% *}"
+          done
         fi
         for f in "$root/.server/$id" "$root/$id/meta" "$root/.checks/$id.owner"; do
           [[ -z $mine && -f $f ]] || continue
