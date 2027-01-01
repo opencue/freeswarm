@@ -64,7 +64,7 @@ before=$(files); state
 [[ $(files) == "$before" ]] || fail "it changed something: $(diff <(echo "$before") <(files))"
 [[ ! -e $tmp/asked ]] || fail "claude was asked"
 is 'sorted(a) == sorted([A, B, C]) and list(d) == ["version", "at", "accounts", "waiting", "endsAt"]' "the accounts"
-is 'all(list(x) == ["id", "name", "shares", "first", "week", "hours", "working", "max", "jobs", "tests", "waiting", "held", "failedLastHour", "refused"] for x in a.values())' "the keys"
+is 'all(list(x) == ["id", "name", "shares", "first", "week", "hours", "canUse", "willUse", "working", "max", "jobs", "tests", "waiting", "held", "failedLastHour", "refused"] for x in a.values())' "the keys"
 is 'a[A]["name"] == "one" and a[B]["name"] == B[:8] and a[C]["name"] == "third"' "names, never an address"
 is 'a[A]["shares"] and a[B]["shares"] and not a[C]["shares"]' "who shares"
 is 'a[A]["week"]["used"] == 82 and a[A]["week"]["resetsAt"] == now + 400000 and a[A]["hours"] == {"used": 82, "resetsAt": now + 3600}' "the plan"

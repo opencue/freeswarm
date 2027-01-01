@@ -4445,14 +4445,18 @@ PY
 # The rows that ask for Opus are read once more before they start: what Sonnet can do goes to Sonnet. Those of which only a design decision
 # speaks for Opus go there when the week's plan is used up fast. Without an answer a row stays as it is. Uses the rows of cmd_swarm.
 choose_models() {
-  local i n=0 level why week fast out again ask=()
+  local i n=0 level why week fast out again can will ask=()
   local sure='(owner (asked|asks) for Opus|Sonnet[^.]*(fail|stuck|wrong|could not|did not)|(failed|wrong|stuck)[^.]*Sonnet)' answers=0
   for i in "${!kinds[@]}"; do
     [[ ${kinds[$i]} == cloud:*opus* ]] && ! [[ ${tasks[$i]} =~ MODEL:\ opus,\ because[^$'\n']*$sure ]] && ask+=("$i")
   done
-  [[ ${kinds[*]} != *cloud* ]] || { read -r week fast out again < <(bash "$HELPERS/fcc-cloud" _week 2> /dev/null < /dev/null) || true
+  [[ ${kinds[*]} != *cloud* ]] || { read -r week fast out again can will < <(bash "$HELPERS/fcc-cloud" _week 2> /dev/null < /dev/null) || true
     if [[ ${fast:-0} == 1 && ${week:-0} -lt 100 ]]; then
       printf '%s\n' "$(t "megjegyzés: a heti keret $week%-on áll, ezzel a tempóval $(date -d "@$out" '+%m. %d. %H:%M') körül elfogy, és $(date -d "@$again" '+%m. %d. %H:%M')-kor indul újra; ami ráér, annak a feladatába írj egy sort: PRIORITY: low" "note: $week% of the week's plan is used; at this pace it is used up about $(date -d "@$out" '+%b %d %H:%M') and begins anew $(date -d "@$again" '+%b %d %H:%M'); give the task of a row that can wait a line PRIORITY: low")" >&2
+    fi
+    # The week is nearly over and most of what is left of it would be lost: more rows may start.
+    if [[ ${can:-0} -gt 2 && ${will:--1} -ge 0 ]] && (( can > 2 * will )); then
+      printf '%s\n' "$(t "megjegyzés: a heti keretből még $can% használható fel az újraindulásig, a mostani tempóval ebből csak kb. $will%: indíts többet" "note: $can% of the week's plan can still be used before it begins anew, at the present speed only about $will% of it: start more")" >&2
     fi; }
   (( ${#ask[@]} )) && [[ ${FCC_OPUS_JUDGE:-1} != 0 ]] || return 0
   while IFS=$'\t' read -r level why; do
