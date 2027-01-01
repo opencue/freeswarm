@@ -4145,7 +4145,7 @@ cmd_help() {  # short cheatsheet; the long version is the comment at the top of 
   help_row 'test --machines [N]' "$(t "hány tesztgép lehet nyitva egyszerre (1-25)" "how many test machines may be open at a time (1 to 25)")"
   help_row 'run -e gpt-cloud' "$(t "KIND gpt-cloud, fizetős Codex a felhőben" "KIND gpt-cloud, paid Codex in its own cloud") (read|write)"
   help_row 'codex-quota' "$(t "Codex keret" "Codex plan usage")"
-  help_row 'cloud-crew [N|auto]' "$(t "hány munka osztozhat egy felhős gépen, ha kevés a hely (auto: az fcc dönti el, legfeljebb 8)" "how many jobs may share one cloud machine when places are short (auto: fcc decides, 8 at most)")"
+  help_row 'cloud-crew [N|auto]' "$(t "hány munka osztozhat egy felhős gépen, ha kevés a hely (1: soha; auto: az fcc dönti el, legfeljebb 8)" "how many jobs may share one cloud machine when places are short (1: never; auto: fcc decides, 8 at most)")"
   help_row 'cloud-max [N|auto]' "$(t "hány munka fut egyszerre a felhőben (auto: a heti keret szerint)" "how many jobs run in the cloud at a time (auto: by the week's quota)")"
   help_row 'cloud-accounts' "$(t "a felhős munkát megosztó Claude-fiókok (on ID... | off ID...)" "the Claude accounts that share the cloud work (on ID... | off ID...)")"
   help_row 'board [--watch|--json]' "$(t "projektek, keretek, modellranglista" "projects, quotas, model rankings")"

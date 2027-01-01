@@ -62,7 +62,7 @@ steps() { stat -c %s "$tmp/vm-tmp/fcc-cloud-steps-$1" 2> /dev/null || echo 0; }
 
 # One place: the first job has it, three wait. When it is over, one session takes all three.
 a=$(start first write); beaten old "$a"; work old "$(last "$a" base)" "$a"
-b=$(start second write); c=$(start third read); d=$(start fourth write)
+b=$(start second write); c=$(start third write); d=$(start fourth write)
 printf 'other | write,model=opus,time=900 | @task.md\n' > "$tmp/row"; e=$(bash "$src/fcc-cloud" swarm -f "$tmp/row" 2> /dev/null)
 printf 'long | write,time=3600 | @task.md\n' > "$tmp/row"; f=$(bash "$src/fcc-cloud" swarm -f "$tmp/row" 2> /dev/null)
 [[ -e $cloud/$b/queued && -e $cloud/$d/queued && $(opened) == 1 ]] || fail "they do not wait"
@@ -73,6 +73,7 @@ one=$(last "$b" crew); chat=$(last "$b" session)
 [[ -e $cloud/$e/queued && -e $cloud/$f/queued ]] || fail "another model or a long job went along"
 [[ $(wc -w <<< "$(last "$one" mates)") == 2 ]] || fail "mates: $(last "$one" mates)"
 sleep 1.5; [[ -e $cloud/$e/queued ]] || fail "a crew takes no place"
+[[ $(bash "$src/fcc-cloud" max) == *"1 of 30 cloud jobs run, and 2 more on their machines"* ]] || fail "the count: $(bash "$src/fcc-cloud" max)"
 echo "ok: three that wait share one session, and only those that fit"
 
 # Its machine: settings with helpers for this one only, a folder and a task for each.
@@ -94,6 +95,9 @@ echo "ok: a folder and a task for each job"
 
 # Calls count for the job of the helper that made them, and so do the signs of life.
 hook "" "the leader"; hook h1 "cat $tmp/vm/crew/$one.md"; hook h2 "cat $tmp/vm/crew/$m.md"; hook h2 "ls"; hook h2 "ls"; hook h3 "cat $tmp/vm/crew/$n.md"
+hook h4 "cat $tmp/vm/crew/$m.md then /crew/$one and /crew/$n"; hook h5 "cat $tmp/vm/crew/$n.md then /crew/$one and /crew/$m"
+[[ $(cat "$tmp/vm-tmp"/*.agent-h4) == "$m" && $(cat "$tmp/vm-tmp"/*.agent-h5) == "$n" ]] || fail "a helper counts for a job that its task names"
+rm "$tmp/vm-tmp"/*.agent-h[45]; printf '%3s' "" > "$tmp/vm-tmp/fcc-cloud-steps-$m"; printf '%1s' "" > "$tmp/vm-tmp/fcc-cloud-steps-$n"
 [[ $(steps "$one") == 2 && $(steps "$m") == 3 && $(steps "$n") == 1 ]] || fail "steps: $(steps "$one") $(steps "$m") $(steps "$n")"
 soon '[[ -n $(on_hub "$one-beat") && -n $(on_hub "$m-beat") && -n $(on_hub "$n-beat") ]]' || fail "not each gives signs of life"
 hook h2 "rm x" asked | grep -q '"behavior":"deny"' || fail "a request for permission of a helper"
@@ -139,6 +143,7 @@ echo "ok: a crew that cannot start comes apart"
 # How many share is kept, and the variable goes before it.
 [[ $(bash "$src/fcc-cloud" crew) == "up to 8 (auto"* && $(bash "$src/fcc-cloud" crew 2) == "up to 2 jobs"* && $(bash "$src/fcc-cloud" crew) == "up to 2 jobs"* ]] || fail "the number is not kept"
 [[ $(FCC_CLOUD_CREW=6 bash "$src/fcc-cloud" crew) == "up to 6 jobs"* ]] || fail "the variable"
+[[ $(FCC_CLOUD_CREW=1 bash "$src/fcc-cloud" crew) == "each job gets a machine"* ]] || fail "one"
 for n in 0 9 x; do ! bash "$src/fcc-cloud" crew "$n" > /dev/null 2>&1 || fail "crew $n"; done
 bash "$src/fcc-cloud" crew auto > /dev/null
 # One whose start cannot be made does not hold up the others.

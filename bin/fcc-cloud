@@ -13,7 +13,7 @@
 #   fcc-cloud test --detach [-s COMMIT] [-t SECONDS] "COMMAND"   return once it has begun there: `detached ID SHA URL`, not its result
 #   fcc-cloud test --day [N]   how many tests have started today and how many may; with N this many from now on
 #   fcc-cloud test --machines [N]   how many test machines may be open at a time (default 16); with N (1 to 25) this many from now on
-#   fcc-cloud max [N|auto]   how many cloud jobs run at a time, in all windows together; with N this many from now on, with
+#   fcc-cloud max [N|auto]   how many cloud jobs run at a time, in all windows together (those on one machine count as one); with N this many from now on, with
 #                      `auto` as many as the plan bears: the less of its week is left per day, the fewer
 #   fcc-cloud crew [N|auto]   how many jobs may share one machine when places are short: at most N (1 to 8), or decided at each start
 #   fcc-cloud accounts [on ID...|off ID...]   the Claude accounts signed in here, and which of them share their jobs and test machines:
@@ -46,8 +46,8 @@
 #                    FCC_CLOUD_STARTS  sessions that are tried so, each for longer than the one before (default 4)
 #   FCC_CLOUD_RESTART=0  nothing is told or started again, only marked and given up
 #   FCC_CLOUD_REUSE=0  each job gets a new chat (else a small one that writes may take over the chat of one that has just ended)
-#   FCC_CLOUD_CREW   jobs that share one machine at most when more wait than may start (1 to 8, 1 = never, auto), for one command; for
-#                    good: `crew N|auto` (default auto: by the line, the length of the jobs and the plan)
+#   FCC_CLOUD_CREW   goes before the number that `crew` keeps (1 to 8, 1 = never, auto). The loop that starts waiting jobs keeps the value it
+#                    was started with for as long as jobs wait
 #   FCC_CLOUD_END    seconds after which a session is given up though it works (default and least: 7200, and three times its time)
 #   FCC_CLAUDE_BIN   the claude program (default ~/.local/bin/claude, never a wrapper that rebuilds its login)
 set -uo pipefail
@@ -927,7 +927,7 @@ survey() {
     # Jobs on one machine are one session. It counts with the first of them, and when that is over, with the next one that is open.
     if [[ -n $crew ]]; then
       if [[ -n ${CREWS[$crew]:-} || ( $crew != "$id" && -f $ROOT/$crew/job && ! -s $ROOT/$crew/state && $(get "$crew" crew) == "$crew" ) ]]; then
-        RUNS["x$window"]=$((${RUNS["x$window"]:-0} + 1)); continue
+        add along; RUNS["x$window"]=$((${RUNS["x$window"]:-0} + 1)); continue
       fi
       CREWS[$crew]=1
     fi
@@ -1133,9 +1133,10 @@ may_add_machine() { may_open && (( ! CROWD || MACHINES < (CEILING + 1) / 2 )); }
 may_start() { account_of_job "$1"; rooms "$REPLY"; (( REPLY > 0 )); }  # ID, after survey: the same for a job, on its own account
 paused() { printf 'two sessions did not begin, nothing new before %s' "$(date -d "@$PAUSE" +%H:%M)"; }
 lets() { [[ -n $FIXED ]] && echo "at most $CEILING may work at once (FCC_CLOUD_SESSIONS)" || echo "Claude lets about $CEILING work at once"; }
+along() { local n=${N["$ACCOUNT along"]:-0}; (( ! n )) || echo ", and $n more on their machines"; }   # after focus
 places() {  # after focus: one line for people
   local new=$((JOBS - BEGUN + MACHINES - UP))
-  echo "$((BEGUN + UP)) work$( (( ! new )) || echo ", $new are starting")$( (( ! ${#NOBEAT[@]} )) || echo ", ${#NOBEAT[@]} never began"), $(lets), $WAITING wait for a place$( (( NOW >= PAUSE )) || echo " ($(paused))")"
+  echo "$((BEGUN + UP)) work$( (( ! new )) || echo ", $new are starting")$( (( ! ${#NOBEAT[@]} )) || echo ", ${#NOBEAT[@]} never began"), $(lets), $WAITING wait for a place$( (( ! ${N["$ACCOUNT along"]:-0} )) || echo ", ${N["$ACCOUNT along"]} more jobs share a machine with another")$( (( NOW >= PAUSE )) || echo " ($(paused))")"
 }
 cmd__places() {  # for `status`; nothing when there is nothing in the cloud
   [[ -d $ROOT ]] || return 0
@@ -1183,11 +1184,11 @@ cmd_max() {  # [N|auto]
     if (( ${#ACCOUNTS[@]} < 2 )); then
       one_account; places; limit=$(job_limit "$ACCOUNT")
       (( ${limit%% *} <= CEILING )) || echo "${limit%% *} jobs are more than that, so the lower number counts"
-      echo "$JOBS of ${limit%% *} cloud jobs run$([[ $limit != *' '* ]] || echo " (${limit#* })")"
+      echo "$JOBS of ${limit%% *} cloud jobs run$(along)$([[ $limit != *' '* ]] || echo " (${limit#* })")"
     else
       for account in "${ACCOUNTS[@]}"; do
         focus "$account"; limit=$(job_limit "$account"); label "$account"
-        echo "$(places); $JOBS of ${limit%% *} cloud jobs run$([[ $limit != *' '* ]] || echo " (${limit#* })")$( (( ${limit%% *} <= CEILING )) || echo ", the lower number counts")"
+        echo "$(places); $JOBS of ${limit%% *} cloud jobs run$(along)$([[ $limit != *' '* ]] || echo " (${limit#* })")$( (( ${limit%% *} <= CEILING )) || echo ", the lower number counts")"
       done
     fi
   ) 9>> "$ROOT/.lock"
@@ -1251,7 +1252,7 @@ take() (  # ID
 ) 9>> "$ROOT/.lock"
 
 # Jobs that share a machine. Claude counts sessions, and a machine mostly waits for the model: when more jobs wait than may start, one
-# session takes up to three of them, each with a helper, a folder, a branch, signs of life and an answer of its own. With room for all
+# session takes several of them, eight at most, each with a helper, a folder, a branch, signs of life and an answer of its own. With room for all
 # each gets a machine of its own, for that is faster. What does not end there (silent, handed over, a fix) goes on alone.
 crew_size() {  # → REPLY: 1 to 8, or auto
   local n kept=""
@@ -1259,7 +1260,7 @@ crew_size() {  # → REPLY: 1 to 8, or auto
   for n in "${FCC_CLOUD_CREW:-}" "$kept" auto; do [[ ! $n =~ ^([1-8]|auto)$ ]] || { REPLY=$n; return; }; done
 }
 # The most that one machine takes now: as many as it needs to share the line out over the places that are free, this one included. With a
-# place for each that is one. Near the end of the week's plan three, so that it is not gone at a stroke.
+# place for each that is one. Near the end of the week's plan three, so that it is not gone at a stroke. A fixed number counts as it is.
 crew_most() {  # ACCOUNT FREE WAITING, after survey → REPLY
   local most=8 free=$2
   crew_size; [[ $REPLY == auto ]] || { most=$REPLY; (( $3 > free )) || most=1; REPLY=$most; return; }
@@ -1272,6 +1273,7 @@ cmd_crew() {  # [N|auto]
   [[ $# -le 1 && ${1:-1} =~ ^([1-8]|auto)$ ]] || die "usage: fcc-cloud crew [N|auto], N from 1 to 8"
   mkdir -p "$ROOT" && { [[ -z ${1:-} ]] || { echo "$1" > "$ROOT/.crew.$$" && mv -f "$ROOT/.crew.$$" "$ROOT/.crew"; }; } || die "the number could not be kept in $ROOT/.crew" 1
   crew_size; [[ $REPLY != auto ]] || REPLY="8 (auto: by the line, the length of the jobs and the plan)"
+  [[ $REPLY != 1 ]] || { echo "each job gets a machine of its own"; return; }
   echo "up to $REPLY jobs share one machine when more wait than may start"
 }
 joins() {  # ID → 0 it may share a machine
@@ -1283,13 +1285,19 @@ crew() (  # ID, just taken: notes in its record and in theirs which jobs go alon
   mates=""
   flock 9
   survey; account_of_job "$1"; account=$REPLY; rooms "$account"; (( REPLY > 0 )) || REPLY=0
-  crew_most "$account" "$REPLY" "${N["$account waiting"]:-0}"; size=$REPLY
+  free=$REPLY
+  # A place on another account that shares is one as well: nobody is packed together while that stands empty.
+  if shares "$account" && [[ $(get "$1" share) != own ]]; then
+    repo=$(get "$1" store); repo=${repo%/.git}; REPOS[$repo]=1 PROFILES=""
+    ! elsewhere "$account" "$repo" rooms || { rooms "$PLACE"; free=$((free + REPLY)); }
+  fi
+  crew_most "$account" "$free" "${N["$account waiting"]:-0}"; size=$REPLY
   (( size > 1 )) || exit 0
   weight "$1"; room=$((8 - REPLY))
   bytes=$(stat -c %s "$ROOT/$1/brief")   # all go in one argument, which Linux ends at 128 KB
   while read -r _ _ id; do
     (( size > 1 && room > 0 )) || break
-    for key in url config model; do [[ $(get "$id" "$key") == "$(get "$1" "$key")" ]] || continue 2; done
+    for key in url config model access; do [[ $(get "$id" "$key") == "$(get "$1" "$key")" ]] || continue 2; done
     weight "$id"; load=$REPLY; (( load <= room )) || continue
     joins "$id" && more=$(stat -c %s "$ROOT/$id/brief") && (( bytes + more < 100000 )) || continue
     bytes=$((bytes + more))
@@ -1392,7 +1400,8 @@ for job, commit in jobs:
         if any(subprocess.run(["git", "-C", top] + a).returncode for a in (["fetch", "-q", "origin", commit], ["worktree", "add", "-q", "--detach", folder, commit])):
             print(job, "was stopped meanwhile: start no helper for it"); continue
     task = text.split("\n<<<< %s %s\n" % (mark, job), 1)[1].split("\n>>>> %s %s\n" % (mark, job), 1)[0]
-    with open(top + "/crew/" + job + ".md", "w") as f: f.write(task.replace("@FOLDER@", folder).replace("@TOP@", top) + "\n")
+    head, _, task = task.partition("\n\n")   # only what stands before the task itself is filled in
+    with open(top + "/crew/" + job + ".md", "w") as f: f.write(head.replace("@FOLDER@", folder).replace("@TOP@", top) + "\n\n" + task + "\n")
     print(job, top + "/crew/" + job + ".md")
 SCRIPT
 }
@@ -1442,10 +1451,9 @@ count=${TMPDIR:-/tmp}/fcc-cloud-steps-$id
 if [[ -d ${CLAUDE_PROJECT_DIR:-/nowhere}/crew && ${1:-} != beat && ${1:-} != during ]]; then
   told=$(cat); agent=$(grep -oE '"agent_id": *"[A-Za-z0-9_-]+"' <<< "$told" | head -n 1); agent=${agent%\"} agent=${agent##*\"}
   if [[ -n $agent ]]; then
-    [[ -s $count.agent-$agent ]] || for one in "$CLAUDE_PROJECT_DIR"/crew/*.md; do
-      one=${one##*/} one=${one%.md}
-      [[ $told != *"/crew/$one"* ]] || { echo "$one" > "$count.agent-$agent"; break; }
-    done
+    # The first folder in the text, for a task may name that of another job.
+    one=$(grep -oE '/crew/[0-9]{4}-[0-9]{6}-[a-z0-9-]+' <<< "$told" | head -n 1); one=${one#/crew/}
+    [[ -s $count.agent-$agent || -z $one || ! -e $CLAUDE_PROJECT_DIR/crew/$one.md ]] || echo "$one" > "$count.agent-$agent"
     one=$(cat "$count.agent-$agent" 2> /dev/null)
     if [[ -n $one && $one != "$id" && -f $CLAUDE_PROJECT_DIR/crew/$one/.claude/steps.sh ]]; then
       export CLAUDE_PROJECT_DIR=$CLAUDE_PROJECT_DIR/crew/$one; exec bash "$CLAUDE_PROJECT_DIR/.claude/steps.sh" "$@" <<< "$told"
