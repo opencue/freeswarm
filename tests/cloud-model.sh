@@ -43,7 +43,7 @@ echo "ok: what Sonnet can do goes to Sonnet"
 
 : > "$tmp/asked"; WHY='Sonnet failed on it' swarm again:SAY-sonnet; is again opus; WHY='the owner asked for Opus' swarm wish:SAY-sonnet; is wish opus
 FCC_OPUS_JUDGE=0 swarm off:SAY-sonnet; is off opus; [[ ! -s $tmp/asked ]] || fail "asked for nothing"
-"$worker" swarm --dry-run -f "$tmp/rows" > "$tmp/out" 2>&1 || true; [[ ! -s $tmp/asked ]] || fail "a dry run asked"
+"$worker" swarm --plan -f "$tmp/rows" > "$tmp/out" 2>&1 && grep -q "nothing was started" "$tmp/out" && [[ ! -s $tmp/asked ]] || fail "a plan alone asked: $(cat "$tmp/out")"
 touch "$tmp/mute"; swarm quiet:SAY-sonnet; is quiet opus; rm "$tmp/mute"
 echo "ok: what is decided stays, and so does a row without an answer"
 

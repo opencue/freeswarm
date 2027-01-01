@@ -3,8 +3,11 @@ on:
   pull_request:
     paths:
       - bin/fcc-cloud
+      - bin/fcc-worker
+      - bin/fcc-testdoor
       - tests/cloud-test.sh
       - tests/cloud-line.sh
+      - tests/cloud-here.sh
       - tests/cloud-chat.sh
       - tests/cloud-crew.sh
       - tests/cloud-crew-size.sh
@@ -25,6 +28,7 @@ jobs:
         with:
           persist-credentials: false
       - run: bash tests/cloud-line.sh
+      - run: bash tests/cloud-here.sh
       - run: bash tests/cloud-chat.sh
       - run: bash tests/cloud-crew.sh
       - run: bash tests/cloud-crew-size.sh
