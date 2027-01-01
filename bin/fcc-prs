@@ -36,7 +36,9 @@ PULL = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)([/?#].*)?",
 KEY = re.compile(r"([\w.-]+/[\w.-]+)(?:#(\d{1,10})|:((?!-)[^\s\x00-\x1f\x7f\ud800-\udfff]{1,250}))", re.A)
 PUSHED = re.compile(r" ([ +*!=-]) (\[[^]]+\]|[0-9a-f]+\.{2,3}[0-9a-f]+) +\S+ +-> (\S+)(?: \(.*\))?")   # a row under `To ADDRESS`
 when = lambda text: datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
-LANDS = re.compile(r"\[gx land\] \S+ ([0-9a-f]{12}): .*")   # gx says which commit it lands; it pushes without a word
+LANDS = re.compile(r"\[gx land\] (\S+) [0-9a-f]{12}: .* logs in (/.+)/\.git/guardex/.*")   # gx pushes that branch of that repository without a word
+# A command that pushes, lands or opens. What the output of another one shows (a log that is read) is weaker.
+WRITES = re.compile(r"\bgit\b[^;|&\n]*?\bpush\b|\bgx\b|:land\b|\bgh\b[^;|&\n]*?\bpr\b|\bfcc-worker\b[^;|&\n]*?\b(?:ship|gather)\b")
 CREATE = re.compile(r"\bgh\b[^;|&\n]*?\bpr\s+create\b")
 
 
@@ -116,13 +118,13 @@ def left_here(p):
 
 # ---- whose it is ------------------------------------------------------------------------
 def printed(text, creates):
-    """The keys of what git says it pushed, and gh that it opened: none of them when it names two branches or two pull requests. And `@commit` of
-    what gx lands: a head commit is that of one pull request only."""
-    branches, pushed, pulls, lands, repo, before = set(), set(), set(), set(), "", ""
+    """The keys of what git says it pushed, gx that it lands and gh that it opened. None of them when it names two branches or two pull requests."""
+    branches, pushed, pulls, repo, before = set(), set(), set(), "", ""
     for row in (r.rstrip("\r") for r in text.split("\n")):
         m, link, gx = PUSHED.fullmatch(row), PULL.fullmatch(row), LANDS.fullmatch(row)
-        if gx:
-            lands.add("@" + gx[1])
+        if gx and home_of(gx[2]):
+            branches.add(key := f"{home_of(gx[2])}:{gx[1]}")
+            pushed.add(key)
         if row.startswith("To "):
             repo = repo_in(row[3:])
         elif m and repo and m[2] != "[new tag]":
@@ -135,12 +137,12 @@ def printed(text, creates):
         if creates and link and not link[3] and not before.endswith("already exists:"):
             pulls.add(f"{link[1].lower()}#{link[2]}")
         before = row
-    return [*lands] + ([] if len(branches) > 1 or len(pulls) > 1 else [k for k in pushed | pulls if split(k)])
+    return [] if len(branches) > 1 or len(pulls) > 1 else [k for k in pushed | pulls if split(k)]
 
 
 def read_line(seen, line):
-    creates = b'"tool_use"' in line and b"create" in line
-    if not creates and not (b'"tool_result"' in line and (b" -> " in line or b"/pull/" in line or b"[gx land] " in line)):
+    calls = b'"tool_use"' in line and any(w in line for w in (b"push", b"gx", b"land", b" pr ", b"ship", b"gather"))
+    if not calls and not (b'"tool_result"' in line and (b" -> " in line or b"/pull/" in line or b"[gx land] " in line)):
         return
     d = json.loads(line)
     session, at = d.get("sessionId"), min(when(d["timestamp"]), time.time())
@@ -148,19 +150,23 @@ def read_line(seen, line):
     if str(d.get("entrypoint")).startswith("sdk") or not (isinstance(session, str) and A.SESSION.fullmatch(session)):
         return
     for block in d["message"]["content"]:
-        if block.get("type") == "tool_use" and block.get("name") == "Bash" and CREATE.search(block["input"]["command"]):
-            seen["creates"][block["id"]] = at
+        if block.get("type") == "tool_use" and block.get("name") == "Bash" and WRITES.search(block["input"]["command"]):
+            seen["calls"][block["id"]] = [at, bool(CREATE.search(block["input"]["command"]))]
+            seen["writers"][session] = at
         elif block.get("type") == "tool_result":
             text = block.get("content")
             text = text if isinstance(text, str) else "\n".join(str(t.get("text")) for t in text or [] if isinstance(t, dict))
-            for key in printed(text, seen["creates"].pop(block.get("tool_use_id"), None) is not None):
-                if at >= seen["writes"].get(key, [0])[0]:
-                    seen["writes"][key] = [at, session, str(d.get("cwd") or "")]
+            call = seen["calls"].pop(block.get("tool_use_id"), None)
+            # Its own command did it; or it reads what ran behind its back, which counts only for a window that pushes at all, and while no command did it.
+            mine = 1 if call else 0
+            for key in printed(text, call and call[1]) if call or session in seen["writers"] else ():
+                if [mine, at] >= (seen["writes"].get(key) or [0, 0])[:2]:
+                    seen["writes"][key] = [mine, at, session, str(d.get("cwd") or "")]
 
 
 def scan():
-    """{key: [when, session, folder]}: in which window it was pushed or opened last. Each transcript of all profiles is read on from where it was left."""
-    seen, files, now, home = kept("read.json", files={}, writes={}, creates={}), {}, time.time(), os.path.expanduser("~")
+    """{key: [1 by its own command or 0 only read, when, session, folder]}: in which window it was pushed or opened last. Each transcript of all profiles is read on from where it was left."""
+    seen, files, now, home = kept("read.json", files={}, writes={}, calls={}, writers={}), {}, time.time(), os.path.expanduser("~")
     homes = [os.environ.get("CLAUDE_CONFIG_DIR") or home + "/.claude", home + "/.claude", *glob.glob(home + "/.claude-accounts-sessions/*/*"),
              *glob.glob((os.environ.get("FCC_CLAUDE_ACCOUNTS") or home + "/.claude-accounts") + "/*"),
              *glob.glob(os.environ.get("FCC_CLAUDE_PROFILES") or home + "/.config/cue/runtime/*/claude")]
@@ -180,15 +186,16 @@ def scan():
                 with contextlib.suppress(ValueError, TypeError, KeyError, AttributeError, RecursionError):
                     read_line(seen, line)
             files[path] = [info.st_ino, offset]
-    writes = {k: w for k, w in seen["writes"].items() if now - w[0] < 30 * DAY}
-    keep("read.json", {"files": files, "writes": writes, "creates": {i: at for i, at in seen["creates"].items() if now - at < DAY}})
+    writes = {k: w for k, w in seen["writes"].items() if now - w[1] < 30 * DAY}
+    keep("read.json", {"files": files, "writes": writes, "calls": {i: c for i, c in seen["calls"].items() if now - c[0] < DAY},
+                       "writers": {s: at for s, at in seen["writers"].items() if now - at < 30 * DAY}})
     return writes
 
 
 def ties():
-    """{key: [(1 a push or `gh pr create`, 2 a job, 3 said by hand; when; session; folder; whether it is its own)]}: from transcripts, from the
+    """{key: [(0 a push that was only read of, 1 a push or `gh pr create`, 2 a job, 3 said by hand; when; session; folder; whether it is its own)]}: from transcripts, from the
     records of the jobs, where ship and gather note the pull request that they made of a job, and from `mine` and `not-mine`."""
-    who, root = {k: [(1, *w, True)] for k, w in scan().items()}, os.path.abspath(G.workers_root())
+    who, root = {k: [(*w, True)] for k, w in scan().items()}, os.path.abspath(G.workers_root())
     for path in glob.glob(glob.escape(root) + "/.server/*") + glob.glob(glob.escape(root) + "/.c[lo]*/*/gathered"):   # .cloud, .codex, .codex-missions
         *_, above, job = path.split("/")
         gathered, job = job == "gathered", above if job == "gathered" else job
@@ -203,15 +210,15 @@ def ties():
                 who.setdefault(f"{link[1].lower()}#{link[2]}" if link else f"{home_of(where)}:fcc-cloud/{job}", []).append((2, at, session, where, True))
     for key, said in kept("mine.json").items():
         who.setdefault(key, []).extend((3, at, session, where, yes) for session, (at, where, yes) in said.items())
-    return {k: found for k, found in who.items() if k[0] == "@" or split(k)}
+    return {k: found for k, found in who.items() if split(k)}
 
 
 def settle(key, p, who):
     """Notes its window, None without one, and the folders where it was worked on. The same branch name in a fork is another branch."""
-    found = sorted(t for name in [key, "@" + p["head"][:12]] + [f"{p['repo']}:{p['branch']}"] * (not p["fork"]) for t in who.get(name, ()))
+    found = sorted(t for name in [key] + [f"{p['repo']}:{p['branch']}"] * (not p["fork"]) for t in who.get(name, ()))
     said = {session: yes for rank, _, session, _, yes in found if rank == 3}   # the last word of each
-    window = ([p["window"]] + [t[2] for t in found if t[0] < 3])[-1]
-    p["window"] = next((t[2] for t in reversed(found) if t[0] == 3 and said[t[2]]), None if window in said else window)
+    window = ([None] + [w for w in [p["window"]] + [t[2] for t in found if t[0] < 3] if said.get(w, True)])[-1]
+    p["window"] = next((t[2] for t in reversed(found) if t[0] == 3 and said[t[2]]), window)
     p["folders"] = list(dict.fromkeys(t[3] for t in reversed(found) if t[3])) or p["folders"]
 
 
@@ -232,15 +239,18 @@ def ask(repo, numbers):
                               env={**os.environ, "GH_PROMPT_DISABLED": "1", "NO_COLOR": "1"})
     except (OSError, subprocess.SubprocessError) as error:
         return {}, [f"gh: {type(error).__name__}"], 0
+    rest = 0
     try:   # what may not be read makes an error beside an answer
         said = json.loads(done.stdout)
-        answer, limit, said = said["data"]["repository"], said["data"].get("rateLimit"), said.get("errors") or []
+        limit = said["data"].get("rateLimit")
+        if limit and limit["remaining"] < LOW:
+            rest = min(max(when(limit["resetAt"]), time.time() + 60), time.time() + 3700)   # renewed every hour
+        answer, said = said["data"]["repository"], said.get("errors") or []
         absent = lambda e: e.get("type") == "NOT_FOUND" and e.get("path") in [["repository", f"p{n}"] for n in numbers]
         gone, wrong = {int(e["path"][1][1:]) for e in said if absent(e)}, [str(e.get("message")) for e in said if not absent(e)]
         nodes = answer["open"]["nodes"] + answer["over"]["nodes"] + [answer.get(f"p{n}") for n in numbers if n not in gone]
-        rest = min(max(when(limit["resetAt"]), time.time() + 60), time.time() + 3700) if limit and limit["remaining"] < LOW else 0   # renewed every hour
     except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
-        return {}, [done.stderr.strip() or "gh gave no usable answer"], 0
+        return {}, [done.stderr.strip() or "gh gave no usable answer"], rest
     found = dict.fromkeys(gone)
     for n in nodes:
         try:
@@ -312,11 +322,10 @@ def deliver(state, whole):
             if is_off():
                 return
             kind = news.partition(":")[0]   # with the window in the name: one that gets the pull request later is told too
-            there, why = A.hand_over(window, "github", message(p, kind), f"freeswarm:pr:{window}:{key}:{kind}:{p['commit'] or p['head']}")
+            there, why = A.hand_over(window, "github", message(p, kind), f"freeswarm:pr:{window}:{key}:{news}")
             complain(window[:8], f"told {key} {kind}" if there else "not handed over, again later: " + why)
-            if not there:
-                return
-            p["news"][news] = 0
+            if there:
+                p["news"][news] = 0
     with concurrent.futures.ThreadPoolExecutor(6) as pool:
         list(pool.map(tell, todo))
 
@@ -335,12 +344,11 @@ def look(tell=False):
     """One round. Only the listener tells. Gives whether GitHub answered anything of what it was asked."""
     state, who, now, whole = saved(), ties(), time.time(), {}
     prs = state["prs"]
-    recent = {k: found for k, found in who.items() if any(yes and now - at < RECENT for _, at, _, _, yes in found)}
-    named = {split(k) for k in recent if k[0] != "@"} | {(repo, None) for k in recent if k[0] == "@" for repo in [home_of(recent[k][-1][3])] if repo}
+    named = {split(k) for k, found in who.items() if any(yes and now - at < RECENT for _, at, _, _, yes in found)}
     repos = {repo for repo, _ in named} | {p["repo"] for p in prs.values() if p["window"]}
     turn = {} if is_off() or state["rest"] > now else {repo: sorted(
         {p["number"] for p in prs.values() if p["repo"] == repo and p["window"] and (p["state"] != "merged" or waiting(p))}
-        | {x for r, x in named if r == repo and type(x) is int and f"{repo}#{x}" not in prs}) for repo in repos}
+        | {x for r, x in named if r == repo and type(x) is int and not prs.get(f"{repo}#{x}", {}).get("window")}) for repo in repos}
     with concurrent.futures.ThreadPoolExecutor(6) as pool:
         answers = dict(zip(turn, pool.map(ask, turn, turn.values())))
     for repo, (found, errors, rest) in answers.items():
@@ -349,6 +357,8 @@ def look(tell=False):
             old = prs.pop(key, None)
             if p:
                 prs[key] = {**p, "window": old and old["window"], "folders": old["folders"] if old else [], "news": marks(p, old, state["since"].get(repo))}
+                if errors and old and p["state"] == "open":   # half an answer is no proof that something is over, or new
+                    prs[key]["news"] = old["news"]
                 whole[key] = not errors
         if found or not errors:
             state["since"].setdefault(repo, now)
@@ -392,7 +402,9 @@ def listen():
                 tries = 0 if look(tell=True) else tries
             except Exception as error:   # it works unseen and must outlive whatever comes from outside
                 complain("look", error)
-            again = time.monotonic() + PAUSE * min(2 ** min(tries, 10), 20)
+            if tries or saved()["rest"] > time.time():   # nobody was asked yet: what was pushed meanwhile is still to be found
+                end = time.monotonic() + 20 * PAUSE
+            again = time.monotonic() + min(PAUSE * min(2 ** min(tries, 10), 20), max(600, PAUSE))
             while (left := again - time.monotonic()) > 0 and not is_off():
                 time.sleep(min(left, PAUSE))
     return 0
@@ -442,7 +454,7 @@ def show(everything, as_json):
             print("  ".join(G.clean(x, 160) for x in words if x))
     # A repository without a good answer is named also when nothing of it can be shown.
     shown = {p["repo"] for p in found}
-    stale = [r for r in sorted(shown | errors.keys() or fresh) if about(r)["stale"]]
+    stale = [r for r in sorted(shown | errors.keys() | fresh.keys()) if about(r)["stale"]]
     if as_json:
         print(json.dumps(out + [{"repo": r, "number": None, **about(r)} for r in stale if r not in shown], ensure_ascii=False))
         return 0
@@ -457,7 +469,7 @@ def show(everything, as_json):
 
 def line():
     """For `fcc-worker status`: from the last look, nothing is asked."""
-    found, midnight = rows(window=ME), datetime.now().replace(hour=0, minute=0, second=0).timestamp()
+    found, midnight = rows(window=ME), datetime.now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
     is_open = [p for p in found if p["state"] == "open"]
     counts = {L("nyitott", "open"): len(is_open), L("piros", "red"): sum(p["checks"] == "red" for p in is_open),
               L("ütközik", "in conflict"): sum(p["conflict"] is True for p in is_open),

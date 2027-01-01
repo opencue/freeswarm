@@ -165,9 +165,18 @@ fresh; pushed $A x; gh_has 5 "{\"headRefName\": \"fcc-cloud/$job\"}"; printf 'se
 fresh; n=20; for name in '#feature+' '#foo)' '#+foo' 'a(b' '[x' 'ű*'; do gh_has $n "{\"headRefName\": \"$name\"}"; pushed $A "$name" $n; n=$((n + 1)); done; pushed $B feat; look
 for n in {20..25}; do is $A "a branch with a strange name" "o/r#$n"; done; is $B "the scan went on"
 gh_has 13 '{"headRefName": "other"}'; pushed $A other 300; ran $B 'gh pr create -H feat; gh pr create -H other' $'https://github.com/o/r/pull/12\npull request create failed' 200; look; is $B "the one that was opened"; is $A "the one that was not" 'o/r#13'
-# gx pushes without a word, and says which commit it lands: here in a folder of the repository, without any other trace.
-fresh; gh_has 12 '{}'; ran $B 'gx land --check x' $'[gx land] feat aaaaaaaaaaaa: 2 check(s) and the review\n[gx land] review: clean'; look; is $B "who lands it with gx"
-ran $A 'cat land.log' '[gx land] feat bbbbbbbbbbbb: 2 check(s)' 10; look; is $B "another commit under the same branch name"
+# gx pushes without a word, and says which branch of which folder it lands. Most windows read that in the log of a run behind their back.
+gx="[gx land] feat aaaaaaaaaaaa: 2 check(s) and the review by claude, logs in $repo/.git/guardex/land/0123456789abcdef"
+fresh; gh_has 12 '{}'; ran $B 'gx land --check x' "$gx" 500; look; is $B "who lands it with gx"; ran $A 'cat land.log' "$gx" 400; look; is $B "a window that only reads logs"
+ran $A 'git push -q' '' 300; ran $A 'cat land.log' "$gx" 200; look; is $B "reading does not beat the command itself"; ran $A 'git push' "${to}   1234567..89abcde  feat -> feat" 100; look; is $A "who pushed later"
+fresh; gh_has 12 '{}'; ran $A 'cat land.log' "$gx" 500; look; is '' "read by a window that never pushes"; ran $B 'pnpm migration:land > land.log' '' 400; ran $B 'tail land.log' "$gx" 300; look; is $B "who reads the log of its own run"
+fresh; gh_has 12 '{}'; ran $B 'gx land' "$gx"$'\n'"${gx/ feat / b2 }"; look; is '' "two landings in one output"; ran $B 'gx land' "${gx/$repo/$tmp/other}" 500; look; is '' "the same branch name in another repository"
+fresh; gh_has 12 '{}'; pushed $A feat 500; look; pushed $B feat 400; say $B not-mine 12; look; is $A "who had it before the one that says not-mine"
+# A claim of one that is known and nobody's, and too old for the lists.
+fresh; gh_has 12 '{}'; pushed $A b2 500; look; gh_has 12 '{"old": 1}'; say $B mine 12; look; is $B "claimed when it had left the lists"
+# Half an answer takes nothing back; what one message could not do does not hold up the next.
+fresh; gh_has 12 '{}'; gh_has 99 '{"old": 1}'; pushed $A feat; say $A mine 99; look; echo $B > "$tmp/windows"; gh_has 12 '{"roll": "FAILURE"}'; look; gh_has 12 '{"roll": null}'; echo partial > "$tmp/mood"; look
+python3 -c 'import json, sys; assert any(k.startswith("red:") and at for k, at in json.load(open(sys.argv[1]))["prs"]["o/r#12"]["news"].items())' "$prs/look.json" || fail "half an answer took the red news away"
 echo "ok: whose it is"
 
 # ---- A transcript is read on from where it was left.
@@ -294,6 +303,7 @@ rm "$tmp/mood"; gh_has 12 "$(merged "$(now)")"; until_true "it did not outlive a
 "$bin/fcc-worker" status > "$tmp/out"; "$bin/fcc-worker" prs > "$tmp/out"; grep -q 'switched off' "$tmp/out"; sleep 0.6; [[ $(wc -l < "$tmp/gh.log") == "$calls" ]] || fail "off, but it asks"
 rm "$prs/off"; FCC_PRS=0 "$bin/fcc-worker" prs > "$tmp/out"; FCC_PRS=0 "$bin/fcc-worker" status > "$tmp/out"; sleep 0.6; [[ $(wc -l < "$tmp/gh.log") == "$calls" ]] || fail "FCC_PRS=0, but it asks"
 fresh; "$bin/fcc-worker" prs listen & p=$!; pids+=("$p"); sleep 1; kill -0 $p || fail "ended at once"; until_true "nothing is ours, and it runs on" bash -c "! kill -0 $p"
+fresh; echo low > "$tmp/mood"; pushed $A feat; python3 -c 'from look import P; P.keep("look.json", {"rest": 9e9})'; "$bin/fcc-worker" prs listen & p=$!; pids+=("$p"); sleep 5.5; kill -0 $p || fail "it ended while GitHub may not be asked"; quiet
 fresh; for home in "FCC_WORKER_DIR=$tmp/elsewhere" "HOME=$tmp/wt"; do env "$home" "$bin/fcc-prs" wake; env "$home" "$bin/fcc-worker" status > "$tmp/out"; done; sleep 0.6
 [[ ! -s $tmp/gh.log && ! -e $tmp/elsewhere/.prs ]] || fail "a listener for another folder"
 echo "ok: the listener"
