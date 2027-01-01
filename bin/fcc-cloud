@@ -908,7 +908,7 @@ survey() {
   local -A load=() CREWS=()
   local -a hosts=()
   NOW=$(date +%s) OPEN=0 LEGACY="" PROFILES="" ACCOUNTS=() WHOSE=() N=() LOST=() CONFIGS=() RUNS=() REPOS=()
-  LINE=() LINE_RANK=() LINE_SINCE=() LINE_WINDOW=() LINE_ACCOUNT=() LINE_REPO=()
+  LINE=() LINE_RANK=() LINE_SINCE=() LINE_WINDOW=() LINE_ACCOUNT=() LINE_REPO=() LINE_LOW=()
   known_sharing
   for d in "$ROOT"/*/; do
     d=${d%/} id=${d##*/}
@@ -940,8 +940,10 @@ survey() {
       [[ -z $after || -n $took ]] || continue   # one that waits for others (AFTER:) is passed over
       ! cleaning "$id" || continue
       # What may wait waits for the next week of the plan while this one is used up too fast.
-      if [[ $priority == low ]]; then plan_pace "$account"; if (( FAST )); then add held; continue; fi; fi
+      if [[ $priority == low ]] && in_haste "$account"; then add held; touch "$d/held"; continue; fi
       since=$queued_at; [[ $since =~ ^[1-9][0-9]{0,11}$ ]] || since=$started
+      # Its days of waiting for the plan do not put it before the urgent ones.
+      if [[ $priority == low && -e $d/held ]]; then since=$(stat -c %Y "$d/held" 2> /dev/null) || since=$NOW; fi
       if (( NOW - since >= 7200 )); then rank=0
       elif [[ $priority == low ]]; then rank=3
       elif [[ $priority == high || $access == read ]]; then rank=1
@@ -949,7 +951,7 @@ survey() {
       add waiting
       # One that had a session stays with its account: its rounds, its restart and its messages are there.
       if [[ -z $had && $share != own && -n $store ]] && shares "$account"; then store=${store%/.git}; REPOS[$store]=1; add free; N[free]=$((${N[free]:-0} + 1)); else store=""; fi
-      LINE+=("$id") LINE_RANK+=("$rank") LINE_SINCE+=("$since") LINE_WINDOW+=("x$window") LINE_ACCOUNT+=("$account") LINE_REPO+=("$store")
+      LINE+=("$id") LINE_RANK+=("$rank") LINE_SINCE+=("$since") LINE_WINDOW+=("x$window") LINE_ACCOUNT+=("$account") LINE_REPO+=("$store") LINE_LOW+=("$([[ $priority != low ]] || echo 1)")
       continue
     fi
     # Jobs on one machine are one session. It counts with the first of them, and when that is over, with the next one that is open.
@@ -1017,16 +1019,18 @@ choose() {
     rank=${LINE_RANK[i]}
     case $rank in 0) key=${LINE_SINCE[i]} ;; 1) key=0 ;; *) key=${RUNS["${LINE_WINDOW[i]}"]:-0} ;; esac
     if (( rank < low || (rank == low && key < few) )); then low=$rank few=$key first=${LINE[i]}; fi
-    if (( rank < best || (rank == best && key < least) )) && place_for "${LINE_ACCOUNT[i]}" "${LINE_REPO[i]}"; then
+    if (( rank < best || (rank == best && key < least) )) && place_for "${LINE_ACCOUNT[i]}" "${LINE_REPO[i]}" "${LINE_LOW[i]}"; then
       best=$rank least=$key NEXT=${LINE[i]} to=$PLACE config=$PLACE_CONFIG
     fi
   done
   NEXT=${NEXT:-$first} PLACE=$to PLACE_CONFIG=$config
 }
-place_for() {  # ACCOUNT REPO → PLACE, PLACE_CONFIG; REPO is empty for a job that stays with its account
-  PLACE=$1 PLACE_CONFIG=""
-  rooms "$1"; (( REPLY <= 0 )) || return 0
-  [[ -n $2 ]] && elsewhere "$1" "$2" rooms
+place_for() {  # ACCOUNT REPO LOW → PLACE, PLACE_CONFIG; REPO is empty for a job that stays with its account
+  local CALM=$3   # what may wait goes only where the week's plan is not used too fast
+  PLACE=$1 PLACE_CONFIG="" FAST=0
+  [[ -z $CALM ]] || plan_pace "$1"
+  if (( ! FAST )); then rooms "$1"; (( REPLY <= 0 )) || return 0; fi
+  PLACE=""; [[ -n $2 ]] && elsewhere "$1" "$2" rooms
 }
 rooms() {  # ACCOUNT → REPLY: jobs that may start there now
   local limit
@@ -1045,6 +1049,7 @@ elsewhere() {  # ACCOUNT REPO rooms|machine_rooms → PLACE, PLACE_CONFIG; 1 non
   PLACE=""
   for id in $SHARING; do
     [[ $id != "$1" ]] && plan_bears "$id" && ! refused "$id" || continue
+    [[ -z ${CALM:-} ]] || { plan_pace "$id"; (( ! FAST )) || continue; }
     "$3" "$id"; (( REPLY > most )) || continue
     [[ -n $PROFILES ]] || PROFILES=$(profiles "${!REPOS[@]}")$'\n'
     while IFS=$'\x1f' read -r one config repo; do
@@ -1084,6 +1089,13 @@ plan_pace() {  # ACCOUNT, after survey has set NOW
   OUT=$((NOW - gone + gone * 100 / WEEK)); (( OUT < UNTIL )) || OUT=""
   (( WEEK <= gone * 100 / 604800 + 10 )) || FAST=1
 }
+in_haste() {  # ACCOUNT → 0 its plan is used too fast, and so is that of each account it shares with
+  local id
+  plan_pace "$1"; (( FAST )) || return 1
+  shares "$1" || return 0
+  for id in $SHARING; do plan_pace "$id"; (( FAST )) || ! plan_bears "$id" || refused "$id" || return 1; done
+}
+held_jobs() { ls "$ROOT"/*/held > /dev/null 2>&1 && grep -lx 'priority=low' "$ROOT"/*/job 2> /dev/null | while read -r d; do d=${d%/job}; [[ ! -e $d/queued || ! -e $d/held ]] || echo "${d##*/}"; done; }
 cmd__week() {  # WEEK FAST OUT AGAIN of the account in use, 0 for what is not known
   NOW=$(date +%s); account_id "${CLAUDE_CONFIG_DIR:-}"; plan_pace "$REPLY"; echo "${WEEK:-0} $FAST ${OUT:-0} ${AGAIN:-0}"
 }
@@ -1322,10 +1334,15 @@ lasts() {  # ID → REPLY: minutes, in which four of five of its like were over
   [[ -n $REPLY ]] || case $class in long-write) REPLY=30 ;; *) REPLY=12 ;; esac
 }
 took_time() {  # ID, just done
-  local began; began=$(sed -nE 's/.*\bbegan=([1-9][0-9]{0,11}).*/\1/p' "$ROOT/$1/beat" 2> /dev/null | tail -n 1)
-  [[ -n $began ]] || return 0
-  began=$(( ($(date +%s) - began) / 60 )); (( began >= 0 && began < 1440 )) || return 0
+  local began end
+  end=$(git --git-dir="$(get "$1" store)" log -1 --no-show-signature --format=%ct "refs/fcc-cloud/$1" 2> /dev/null) || end=""   # not when somebody looked
+  # After a handover its signs are those of the last session: then from its first place on.
+  if [[ $(get "$1" round) =~ ^([2-9]|[1-9][0-9]+)$ ]]; then began=$(sed -nE 's/^started=([1-9][0-9]{0,11})$/\1/p' "$ROOT/$1/job" | sed -n 2p)
+  else began=$(sed -nE 's/.*\bbegan=([1-9][0-9]{0,11}).*/\1/p' "$ROOT/$1/beat" 2> /dev/null | tail -n 1); fi
+  [[ -n $began && $end =~ ^[1-9][0-9]*$ ]] || return 0
+  began=$(( (end - began) / 60 )); (( began >= 0 && began < 1440 )) || return 0
   class_of "$1"; echo "$REPLY $began" >> "$ROOT/.times"
+  (( $(wc -l < "$ROOT/.times") < 6000 )) || { tail -n 2000 "$ROOT/.times" > "$ROOT/.times.$BASHPID" && mv -f "$ROOT/.times.$BASHPID" "$ROOT/.times"; }
 }
 # A machine has 4 cores and 16 GB. A job that is over in a quarter of an hour counts once, one of half an hour twice, a longer one four
 # times; eight are the whole machine.
@@ -1773,7 +1790,7 @@ why_not() { sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g' "$ROOT/$1/start.log" | LC_ALL=C tr
 
 # Waiting jobs are started by one background loop, which ends with the last of them. Every start and every `status` wakes it.
 wake() {
-  next_job > /dev/null || [[ -n $(waiting_jobs) ]] || return 0
+  next_job > /dev/null || [[ -n $(waiting_jobs) || -n $(held_jobs) ]] || return 0
   # The loop serves every window, so it goes by the kept number, not by that of one command.
   setsid -f env -u FCC_CLOUD_MAX bash "$0" _pump > /dev/null 2>&1 < /dev/null || true
 }
@@ -1994,7 +2011,7 @@ cmd__pump() {
   case $0 in /*) cd / ;; esac   # the caller's folder may be gone long before the line is empty
   # Not the name `.pump`: a loop from before this version may hold that for hours, with its old limit.
   exec 8>> "$ROOT/.pump2"; flock -n 8 || return 0
-  while id=$(next_job) || [[ -n $(waiting_jobs) ]]; do
+  while id=$(next_job) || [[ -n $(waiting_jobs) || -n $(held_jobs) ]]; do   # the held ones: nobody else would see that the week is new
     # After an update the new version goes on with the line.
     now=$(stat -Lc '%i %Y' "$0" 2>/dev/null) || now=$made   # just being replaced: look again next time
     [[ $now == "$made" ]] || { exec 8>&-; exec bash "$0" _pump; }

@@ -87,6 +87,15 @@ sed -i "s/^started=.*/started=$((now - 50000))/" "$cloud/$x/job"; [[ $(lib refre
 echo "5 $((now + 3600)) 25 $((now + 475200))" > "$cloud/.plan/$A"; [[ $(pace) == "0 "* && $(lib next_job) == "$x" ]] || fail "within the pace: $(pace)"
 echo "5 $((now + 3600)) 50 $((now - 1))" > "$cloud/.plan/$A"; [[ $(pace) == "0 0" && $(lib next_job) == "$x" ]] || fail "a new week: $(pace)"
 echo "5 $((now + 3600)) 9 $((now + 600000))" > "$cloud/.plan/$A"; [[ $(pace) == "0 0" ]] || fail "the first hours: $(pace)"
+# Released after days it goes behind what is urgent, and the loop is still there to start it.
+fresh; echo "5 $((now + 3600)) 50 $((now + 475200))" > "$cloud/.plan/$A"; waits idle "$one" priority=low queued_at=$((now - 99999)); x=$id
+! lib next_job > /dev/null || fail "it started in haste"; [[ $(lib held_jobs) == "$x" ]] || fail "nobody waits for the new week: $(lib held_jobs)"
+echo "5 $((now + 3600)) 20 $((now + 475200))" > "$cloud/.plan/$A"; waits soon "$one" priority=high; [[ $(lib next_job) == "$id" ]] || fail "before what is urgent"
+# Another account that shares and is not in haste takes it; one that is in haste does not.
+rm "$cloud/$id/queued"; share "$A" "$B"; echo "5 $((now + 3600)) 50 $((now + 475200))" > "$cloud/.plan/$A"; echo "5 $((now + 3600)) 5 $((now + 475200))" > "$cloud/.plan/$B"
+goes "$x" "$B" "$two" "the calm account"
+fresh; share "$A" "$B"; number "$A" 10; works 10 "$one"; echo "5 $((now + 3600)) 20 $((now + 475200))" > "$cloud/.plan/$A"; echo "5 $((now + 3600)) 60 $((now + 475200))" > "$cloud/.plan/$B"
+waits idle "$one" priority=low; stays "$id" "the other account is in haste"; waits plain "$one"; goes "$id" "$B" "$two" "what may not wait"
 echo "ok: the week's plan is shared out"
 
 # How long a job takes is known from its like, not from what it was planned with.
@@ -95,7 +104,13 @@ job a "$one" time=5400; x=$id; job b "$one" time=900; y=$id
 [[ $(heavy "$x") == 2 && $(heavy "$y") == 1 ]] || fail "before anything is known: $(heavy "$x") $(heavy "$y")"
 for n in 1 2 3 4 5 6 7 8 40 50; do echo "long-write $n"; echo "short-write 60"; echo "long-read 99"; done > "$cloud/.times"
 [[ $(heavy "$x") == 1 && $(heavy "$y") == 4 ]] || fail "by their like: $(heavy "$x") $(heavy "$y")"
-printf 'is=s beat began=%s\n' "$(($(date +%s) - 125))" > "$cloud/$x/beat"; lib took_time "$x"; [[ $(tail -n 1 "$cloud/.times") == "long-write 2" ]] || fail "it was not kept: $(tail -n 1 "$cloud/.times")"
+# From its first sign to its answer, however late somebody looks; after a handover from its first place on.
+git init -q "$tmp/times"; echo "store=$tmp/times/.git" >> "$cloud/$x/job"
+answered() { git -C "$tmp/times" -c user.name=t -c user.email=t@t update-ref "refs/fcc-cloud/$x" "$(GIT_AUTHOR_DATE="$1 +0000" GIT_COMMITTER_DATE="$1 +0000" git -C "$tmp/times" -c user.name=t -c user.email=t@t commit-tree -m x "$(git -C "$tmp/times" mktree < /dev/null)")"; }
+printf 'is=s beat began=%s\n' "$now" > "$cloud/$x/beat"; answered $((now + 125)); clock 36000; lib took_time "$x"
+[[ $(tail -n 1 "$cloud/.times") == "long-write 2" ]] || fail "it was not kept: $(tail -n 1 "$cloud/.times")"
+printf 'started=%s\nround=2\nstarted=%s\n' "$((now - 36000))" "$((now - 33000))" >> "$cloud/$x/job"; answered $((now - 32940)); lib took_time "$x"
+[[ $(tail -n 1 "$cloud/.times") == "long-write 51" ]] || fail "a job of two sessions: $(tail -n 1 "$cloud/.times")"
 echo "ok: real durations"
 
 # Two accounts learn apart.

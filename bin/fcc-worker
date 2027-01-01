@@ -4437,17 +4437,18 @@ PY
 # speaks for Opus go there when the week's plan is used up fast. Without an answer a row stays as it is. Uses the rows of cmd_swarm.
 choose_models() {
   local i n=0 level why week fast out again ask=()
-  local sure='(the owner (asked|asks) for Opus|Sonnet (has )?(failed|got stuck|was wrong|could not))'
+  local sure='(owner (asked|asks) for Opus|Sonnet[^.]*(fail|stuck|wrong|could not|did not)|(failed|wrong|stuck)[^.]*Sonnet)' answers=0
   for i in "${!kinds[@]}"; do
     [[ ${kinds[$i]} == cloud:*opus* ]] && ! [[ ${tasks[$i]} =~ MODEL:\ opus,\ because[^$'\n']*$sure ]] && ask+=("$i")
   done
   [[ ${kinds[*]} != *cloud* ]] || { read -r week fast out again < <(bash "$HELPERS/fcc-cloud" _week 2> /dev/null < /dev/null) || true
     if [[ ${fast:-0} == 1 && ${week:-0} -lt 100 ]]; then
-      printf '%s\n' "$(t "megjegyzés: a heti keret $week%-on áll, ezzel a tempóval $(date -d "@$out" '+%m. %d. %H:%M') körül elfogy, és $(date -d "@$again" '+%m. %d. %H:%M')-kor indul újra; ami ráér, kapjon ,priority=low jelölést" "note: $week% of the week's plan is used; at this pace it is used up about $(date -d "@$out" '+%b %d %H:%M') and begins anew $(date -d "@$again" '+%b %d %H:%M'); give rows that can wait ,priority=low")" >&2
+      printf '%s\n' "$(t "megjegyzés: a heti keret $week%-on áll, ezzel a tempóval $(date -d "@$out" '+%m. %d. %H:%M') körül elfogy, és $(date -d "@$again" '+%m. %d. %H:%M')-kor indul újra; ami ráér, annak a feladatába írj egy sort: PRIORITY: low" "note: $week% of the week's plan is used; at this pace it is used up about $(date -d "@$out" '+%b %d %H:%M') and begins anew $(date -d "@$again" '+%b %d %H:%M'); give the task of a row that can wait a line PRIORITY: low")" >&2
     fi; }
   (( ${#ask[@]} )) && [[ ${FCC_OPUS_JUDGE:-1} != 0 ]] || return 0
   while IFS=$'\t' read -r level why; do
-    i=${ask[$n]:-}; n=$((n + 1)); [[ -n $i && $level =~ ^[0-3]$ ]] || continue
+    i=${ask[$n]:-}; n=$((n + 1)); [[ -n $i && $level =~ ^[1-3]$ ]] || continue
+    answers=$((answers + 1))
     [[ $level == 1 || ( $level == 2 && ( ${fast:-0} == 1 || ${week:-0} -ge 70 ) ) ]] || { printf '%s %s opus %s %s\n' "$(date +%FT%T)" "$level" "${names[$i]}" "$why" >> "$ROOT/.models"; continue; }
     kinds[$i]=cloud:sonnet reasons[$i]="" spared[$i]=${why:-no reason given}
     printf '%s %s sonnet %s %s\n' "$(date +%FT%T)" "$level" "${names[$i]}" "$why" >> "$ROOT/.models"
@@ -4455,6 +4456,8 @@ choose_models() {
   done < <(for i in "${ask[@]}"; do printf '%s\0%s\0%s\0' "${names[$i]}" "${access[$i]}" "${tasks[$i]}"; done |
     python3 -I -c 'import json, sys; p = sys.stdin.buffer.read().decode(errors="replace").split("\0"); print(json.dumps([dict(name=a, access=b, task=c) for a, b, c in zip(p[::3], p[1::3], p[2::3])]))' |
     python3 "$HELPERS/fcc-model" 2> /dev/null)
+  (( answers )) || printf '%s\n' "$(t "megjegyzés: nem jött válasz arra, kell-e az Opus, ezért marad" "note: no answer to whether Opus is needed, so it stays")" >&2
+  [[ ! -f $ROOT/.models ]] || { chmod 600 "$ROOT/.models"; (( $(wc -l < "$ROOT/.models") < 4000 )) || { tail -n 2000 "$ROOT/.models" > "$ROOT/.models.$$" && chmod 600 "$ROOT/.models.$$" && mv -f "$ROOT/.models.$$" "$ROOT/.models"; }; }
 }
 
 # Why a row writes with Opus: `MODEL: opus, because <reason>`, a line of a brief file, anywhere in an inline task up to
@@ -4566,7 +4569,8 @@ cmd_swarm() {
   fi
   local kinds=() names=() dirs=() access=() tasks=() line kind name d acc task n=0
   local inlines=() checks=() dir_ids=() linenos=() row_check engine dir_id design_model=claude here=0 reasons=() reason inline why
-  local -A spared=()
+  local -A spared=() row_times=()
+  local row_time row_priority
   local -A doctored=()   # folders the cloud's doctor has passed, so that each is asked once
   local -A moved=()      # claude rows that go to the cloud because this computer is overloaded
   local asked cause
@@ -4609,6 +4613,13 @@ cmd_swarm() {
     fi
     d="${d/#\~/$HOME}"; [ -d "$d" ] || die "line $n: no such directory: $d"
     [ -n "$acc" ] || acc=read
+    # `write,time=900,priority=low`: options of a cloud or server row, no tools. Taken for tools they once made a writer one that only reads.
+    row_time="" row_priority=""
+    while [[ $acc =~ ^(.*),[[:space:]]*(time|priority)=([^,]*)(,.*)?$ ]]; do
+      acc=${BASH_REMATCH[1]}${BASH_REMATCH[4]}
+      if [[ ${BASH_REMATCH[2]} == time ]]; then row_time=${BASH_REMATCH[3]}; else row_priority=${BASH_REMATCH[3]}; fi
+    done
+    [[ $row_time =~ ^([1-9][0-9]{0,5})?$ && $row_priority =~ ^(high|normal|low)?$ ]] || die "line $n: time= takes seconds, priority= takes high, normal or low"
     [[ ! $acc =~ [[:cntrl:]] ]] || die "line $n: invalid control character in ACCESS"
     if (( lean )); then lean_access "$acc" || die "line $n: invalid lean tool list"; fi
     row_check="" asked=$kind
@@ -4691,9 +4702,16 @@ cmd_swarm() {
     elif [[ $kind == free || $kind == codex ]] && (( edits )) && looks_visual "$task"; then
       echo "warning: line $n: this looks like visual work; consider KIND design (paid real Claude)" >&2
     fi
+    [[ -z $row_priority ]] || task+=$'\n'"PRIORITY: $row_priority"
+    if (( wait_flag && ! dry )) && [[ $kind == cloud* ]] && grep -qx 'PRIORITY:[[:space:]]*low[[:space:]]*' <<< "$task"; then
+      echo "$(t "figyelem: ${name//[[:cntrl:]]/} ráér (PRIORITY: low): ha a heti keret gyorsan fogy, napokig várhat, és a -w vele együtt vár" "warning: ${name//[[:cntrl:]]/} can wait (PRIORITY: low): while the week's plan is used too fast that may be days, and -w waits with it")" >&2
+    fi
+    row_times[${#kinds[@]}]=$row_time
     kinds+=("$kind"); names+=("$name"); dirs+=("$d"); access+=("$acc"); tasks+=("$task"); linenos+=("$n"); inlines+=("$inline"); reasons+=("$reason")
   done <<< "$rows"
   [ ${#kinds[@]} -gt 0 ] || die "no tasks in $file"
+
+  (( dry )) || choose_models   # before the lock below: it takes some seconds
 
   # B. OWNS overlap check — before any worker starts
   local owns_rows i
@@ -4901,8 +4919,6 @@ cmd_swarm() {
   # One row alone needs no plan.
   [[ -z $plan_text ]] || (( ! dry && ${#kinds[@]} < 2 )) || printf '%s\n' "$plan_text" >&2
   if (( dry )); then echo "plan: nothing was started" >&2; exec 6>&-; return 0; fi
-  choose_models
-
   # A. Swarm rules preamble — prefix each task when rules are ON
   if (( rules )); then
     local rules_block design_block
@@ -4934,7 +4950,7 @@ ${tasks[$i]}"
         after+="${after:++}${started_id[$d]}"
       done
       [[ $after != none ]] || { failed=1; echo "${kinds[$i]} ${names[$i]} FAILED-TO-START (${names[$d]}, which it waits for, did not start)" >&2; continue; }
-      id=$(server_start "${names[$i]}" "${dirs[$i]}" "${access[$i]}" "$timeout" "$model" "$launcher" "$after" <<< "${tasks[$i]}" 6>&-) ||
+      id=$(server_start "${names[$i]}" "${dirs[$i]}" "${access[$i]}" "${row_times[$i]:-$timeout}" "$model" "$launcher" "$after" <<< "${tasks[$i]}" 6>&-) ||
         { failed=1; echo "${kinds[$i]} ${names[$i]} FAILED-TO-START (if the connection broke, it may run there: $hint)" >&2; continue; }
       started_id[$i]=$id
       [[ -z ${owns_record[$i]:-} ]] || printf '%s\n' "${owns_record[$i]}" > "$ROOT/.server/.$id.owns"
