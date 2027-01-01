@@ -16,7 +16,11 @@ on:
       - bin/fcc-model
       - bin/fcc-worker
       - tests/cloud-accounts.sh
+      - tests/cloud-night.sh
+      - tests/cloud-again.sh
+      - tests/cloud-state.sh
       - tests/cloud-use.sh
+      - tests/cloud-plan.sh
       - .github/workflows/cloud-test.yml
 permissions:
   contents: read
@@ -32,9 +36,14 @@ jobs:
       - run: bash tests/cloud-here.sh
       - run: bash tests/cloud-chat.sh
       - run: bash tests/cloud-crew.sh
+      - run: bash tests/cloud-crew-moved.sh
       - run: bash tests/cloud-crew-size.sh
       - run: bash tests/cloud-memory.sh
       - run: bash tests/cloud-model.sh
       - run: bash tests/cloud-accounts.sh
+      - run: bash tests/cloud-night.sh
+      - run: bash tests/cloud-again.sh
+      - run: bash tests/cloud-state.sh
       - run: bash tests/cloud-use.sh
+      - run: bash tests/cloud-plan.sh
       - run: sudo bash tests/cloud-test.sh

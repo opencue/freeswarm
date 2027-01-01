@@ -42,6 +42,7 @@
 #   fcc-worker cloud-here [on|off] # what the cloud has no place for is done on this computer by gpt when it has room (off until you say on)
 #   fcc-worker cloud-max [N|auto] # how many cloud rows run at a time; with N this many from now on, `auto`: as many as the plan bears
 #   fcc-worker cloud-accounts [on ID...|off ID...] # the Claude accounts signed in here, and which of them share their cloud rows and test machines
+#   fcc-worker cloud-state       # how the Claude cloud stands, as one line of JSON for other programs: accounts, plan, places, line (read-only)
 #   fcc-worker use [NAME... [all] [until HH:MM]|auto] # new cloud jobs go only to these accounts at once, tests to the machines of the others (all: these too)
 #   fcc-worker usage-cloud       # what the cloud jobs seen today have used, by model
 #   fcc-worker sites [check|add|probe] [NAME...]  # websites that cloud workers may open. A swarm sees to the ones its cloud tasks name
@@ -105,6 +106,7 @@
 #   fcc-worker tell WINDOW "text" # a message to one of them: its session id or a word of its title, profile or folder name
 #   fcc-worker answer TARGET "text"  # like msg, for one worker that has an open question
 #   fcc-worker retry ID [-m M]   # re-run a finished worker's task (optionally on model M / claude)
+#   fcc-worker night             # cloud jobs that wait for the night (PRIORITY: night), and what the last night did
 #   fcc-worker clean [--days N]  # delete finished workers older than N days (default 1)
 #   fcc-worker tidy [--all]      # what became of this repository's cloud jobs that are over: merged, useful, stale, empty or unknown.
 #                                # Changes nothing; --all: names also the merged and the empty ones, which are else only counted
@@ -3435,6 +3437,11 @@ status_look() {  # RAM → STATUS_OUT, STATUS_REFS. KEPT, REFS: what the last an
         [[ -z $ahead ]] || why=" ($ahead before it)"
         waits_for "$id"
         [[ -z $REPLY ]] || why=" ($(t "erre vár" "waiting for"): $REPLY)"
+        # Its start broke for a passing reason (fcc-cloud, again_later).
+        last_value "$ROOT/.cloud/$id/job" retry || true
+        if [[ $place == cloud && $REPLY =~ ^[1-9][0-9]{0,11}$ ]] && (( REPLY > $(printf '%(%s)T' -1) )); then
+          printf -v REPLY '%(%H:%M)T' "$REPLY"; why=" ($(t "újra próbálja ekkor: $REPLY" "tries again at $REPLY"))"
+        fi
       fi
       ! server_silent "$id" 300 "$asked" || why+=" (no answer from the $place for $(( SILENT / 60 )) min)"
       [[ ! -f $ROOT/.cloud/$id/question || $place != cloud ]] ||
@@ -4235,6 +4242,7 @@ cmd_help() {  # short cheatsheet; the long version is the comment at the top of 
   help_row 'flow start|resume ID FILE' "$(t "függőségek, prioritás, független ellenőrzés" "dependencies, priorities, independent review")"
   help_row 'hud [--watch|--open]' "$(t "saját munkamenet (élőben vagy a Codex alatt)" "this session only (live or below Codex)")"
   help_row 'status' "$(t "mi fut, mi készült el, mi hibázott" "what runs, what finished, what failed")"
+  help_row 'night' "$(t "mi vár éjszakára, és mit végzett a legutóbbi éjszaka" "what waits for the night, and what the last night did")"
   help_row 'result <id>' "$(t "egy worker válasza" "a worker's answer")"
   help_row 'msg <id|name|all> "text"' "$(t "üzenet egy futó workernek, a felhőben is" "message a running worker, in the cloud too")"
   help_row 'msg --swarm WORD "text"' "$(t "üzenet minden WORD vagy WORD-… nevű workernek" "message all workers called WORD or WORD-…")"
@@ -4246,6 +4254,7 @@ cmd_help() {  # short cheatsheet; the long version is the comment at the top of 
   help_row 'windows' "$(t "nyitott Claude-ablakok, amelyeknek írni lehet (cue)" "open Claude windows that take messages (cue)")"
   help_row 'tell <window> "text"' "$(t "üzenet egy nyitott Claude-ablaknak" "message an open Claude window")"
   help_row 'red on|off' "$(t "másodszor is piros teszt: felhős munkás javítja" "a test that is red again: a cloud worker repairs it")"
+  help_row 'cloud-state' "$(t "a Claude felhő állása egy sor JSON-ban, programoknak (csak olvas)" "how the Claude cloud stands, as one line of JSON for programs (read-only)")"
   help_row 'usage-cloud' "$(t "a mai felhős feladatok tokenjei modellenként" "tokens of today's cloud jobs, by model")"
   help_row 'today [--html FILE]' "$(t "a felhős munkások napja röviden" "the day of the cloud workers, in Hungarian")"
   help_row 'takeover <id|all>' "$(t "futó ingyenes workert most átad Claude-nak" "hand a running free worker to Claude now")"
@@ -4502,14 +4511,18 @@ PY
 # The rows that ask for Opus are read once more before they start: what Sonnet can do goes to Sonnet. Those of which only a design decision
 # speaks for Opus go there when the week's plan is used up fast. Without an answer a row stays as it is. Uses the rows of cmd_swarm.
 choose_models() {
-  local i n=0 level why week fast out again ask=()
+  local i n=0 level why week fast out again can will ask=()
   local sure='(owner (asked|asks) for Opus|Sonnet[^.]*(fail|stuck|wrong|could not|did not)|(failed|wrong|stuck)[^.]*Sonnet)' answers=0
   for i in "${!kinds[@]}"; do
     [[ ${kinds[$i]} == cloud:*opus* ]] && ! [[ ${tasks[$i]} =~ MODEL:\ opus,\ because[^$'\n']*$sure ]] && ask+=("$i")
   done
-  [[ ${kinds[*]} != *cloud* ]] || { read -r week fast out again < <(bash "$HELPERS/fcc-cloud" _week 2> /dev/null < /dev/null) || true
+  [[ ${kinds[*]} != *cloud* ]] || { read -r week fast out again can will < <(bash "$HELPERS/fcc-cloud" _week 2> /dev/null < /dev/null) || true
     if [[ ${fast:-0} == 1 && ${week:-0} -lt 100 ]]; then
       printf '%s\n' "$(t "megjegyzés: a heti keret $week%-on áll, ezzel a tempóval $(date -d "@$out" '+%m. %d. %H:%M') körül elfogy, és $(date -d "@$again" '+%m. %d. %H:%M')-kor indul újra; ami ráér, annak a feladatába írj egy sort: PRIORITY: low" "note: $week% of the week's plan is used; at this pace it is used up about $(date -d "@$out" '+%b %d %H:%M') and begins anew $(date -d "@$again" '+%b %d %H:%M'); give the task of a row that can wait a line PRIORITY: low")" >&2
+    fi
+    # The week is nearly over and most of what is left of it would be lost: more rows may start.
+    if [[ ${can:-0} -gt 2 && ${will:--1} -ge 0 ]] && (( can > 2 * will )); then
+      printf '%s\n' "$(t "megjegyzés: a heti keretből még $can% használható fel az újraindulásig, a mostani tempóval ebből csak kb. $will%: indíts többet" "note: $can% of the week's plan can still be used before it begins anew, at the present speed only about $will% of it: start more")" >&2
     fi; }
   (( ${#ask[@]} )) && [[ ${FCC_OPUS_JUDGE:-1} != 0 ]] || return 0
   while IFS=$'\t' read -r level why; do
@@ -4578,6 +4591,50 @@ swarm_page() {  # ID...
 # Mixed swarm from a task file. Every line is validated first, so a typo launches nothing.
 # Words of a task that reads the web: it should name its sites.
 WEB_WORK='\b(search|browse|crawl|scrape|research)\b[^.]{0,40}\b(the (web|internet)|online|websites|web ?pages)\b|WebSearch|WebFetch|\bweb search\b|\bcite\b[^.]{0,20}\bsources?\b|\b(primary|official) sources?\b|\bofficial (home ?)?(page|site)s?\b|\b(interneten|neten|weben|weboldalak|honlapok|források)\b'
+
+# The cloud jobs that wait for the night (PRIORITY: night), and what the last night did. Nothing is merged, released or deployed.
+cmd_night() {
+  (( $# == 0 )) || die "usage: fcc-worker night"
+  local cloud=$ROOT/.cloud d id line name tree priority kind queued started state at now h m s to=22 last form count=0 waits="" told
+  local -A ended=() names=()
+  [[ ! ${FCC_CLOUD_DAY:-} =~ ^[0-9]{1,2}-([0-9]{1,2})$ ]] || to=$((10#${BASH_REMATCH[1]}))
+  # A job that has ended since anybody last asked gets its state now.
+  [[ ! -d $cloud ]] || bash "$HELPERS/fcc-cloud" status > /dev/null 2>&1 < /dev/null ||
+    echo "$(t "megjegyzés: a felhő most nem felelt, az állapotok régiek lehetnek" "note: the cloud did not answer just now, the states may be old")" >&2
+  form=$(t '+%m. %d. %H:%M' '+%b %d %H:%M')
+  now=$(date +%s); read -r h m s <<< "$(printf '%(%H %M %S)T' "$now")"
+  last=$((now + to * 3600 - 10#$h * 3600 - 10#$m * 60 - 10#$s)); (( last <= now )) || last=$((last - 86400))
+  for d in "$cloud"/*/; do
+    d=${d%/} id=${d##*/}; [[ -r $d/job ]] || continue
+    name="" tree="" priority="" kind="" queued="" started=""
+    while IFS= read -r line || [[ -n $line ]]; do
+      case $line in
+        name=*) name=${line#*=} ;; tree=*) tree=${line#*=} ;; priority=*) priority=${line#*=} ;;
+        kind=*) kind=${line#*=} ;; queued_at=*) queued=${line#*=} ;; started=*) started=${line#*=} ;;
+      esac
+    done < "$d/job"
+    [[ $priority == night && -z $kind ]] || continue
+    name=${name//[[:cntrl:]]/} state=""
+    [[ ! -s $d/state ]] || read -r state < "$d/state" || true
+    if [[ -z $state && -e $d/queued ]]; then
+      at=${queued:-$started}; [[ $at =~ ^[1-9][0-9]{0,11}$ ]] || at=$now
+      count=$((count + 1)); waits+="  $name  ${tree//[[:cntrl:]]/}  $(t "$(date -d "@$at" "$form") óta" "since $(date -d "@$at" "$form")")"$'\n'
+    elif [[ $state =~ ^(done|failed|lost)$ ]]; then
+      # When its answer was committed; without one, when its state was written.
+      told=""; [[ $state == lost ]] || told=$(git --git-dir="$(sed -n 's/^store=//p' "$d/job" | tail -n 1)" log -1 --no-show-signature --format='%ct %s' "refs/fcc-cloud/$id" 2> /dev/null) || told=""
+      if [[ $told == *" FCC-CLOUD $id $state" ]]; then at=${told%% *}; else at=$(stat -c %Y "$d/state" 2> /dev/null) || continue; fi
+      (( at >= last )) || continue
+      ended[$state]=$((${ended[$state]:-0} + 1)); names[$state]+="${names[$state]:+, }$name"
+    fi
+  done
+  echo "$(t "éjszakára vár: $count ($to:00-tól indulhatnak)" "waiting for the night: $count (they may start from $to:00)")"
+  printf '%s' "$waits"
+  echo "$(t "a legutóbbi éjszaka, $(date -d "@$last" "$form") óta:" "the last night, since $(date -d "@$last" "$form"):")"
+  for state in done failed lost; do
+    case $state in done) line=$(t kész done) ;; failed) line=$(t sikertelen failed) ;; *) line=$(t elveszett lost) ;; esac
+    echo "  $line: ${ended[$state]:-0}${names[$state]:+ (${names[$state]})}"
+  done
+}
 
 cmd_swarm() {
   local plan=0 dry=0 codex_only=0 collect=""
@@ -4689,7 +4746,7 @@ cmd_swarm() {
       if [[ ${BASH_REMATCH[2]} == time ]]; then row_time=$(trim "$value"); else row_priority=$(trim "$value"); fi
     done
     acc=$(trim "$acc")
-    [[ $row_time =~ ^([1-9][0-9]{0,5})?$ && $row_priority =~ ^(high|normal|low)?$ ]] || die "line $n: time= takes seconds, priority= takes high, normal or low"
+    [[ $row_time =~ ^([1-9][0-9]{0,5})?$ && $row_priority =~ ^(high|normal|low|night)?$ ]] || die "line $n: time= takes seconds, priority= takes high, normal, low or night"
     [[ ! $acc =~ [[:cntrl:]] ]] || die "line $n: invalid control character in ACCESS"
     if (( lean )); then lean_access "$acc" || die "line $n: invalid lean tool list"; fi
     row_check="" asked=$kind
@@ -4772,9 +4829,12 @@ cmd_swarm() {
     elif [[ $kind == free || $kind == codex ]] && (( edits )) && looks_visual "$task"; then
       echo "warning: line $n: this looks like visual work; consider KIND design (paid real Claude)" >&2
     fi
-    [[ -z $row_priority ]] || task=$(grep -avE '^PRIORITY:[[:space:]]*(high|normal|low)[[:space:]]*$' <<< "$task")$'\n'"PRIORITY: $row_priority"   # the row goes before its brief
+    [[ -z $row_priority ]] || task=$(grep -avE '^PRIORITY:[[:space:]]*(high|normal|low|night)[[:space:]]*$' <<< "$task")$'\n'"PRIORITY: $row_priority"   # the row goes before its brief
     if (( wait_flag && ! dry )) && [[ $kind == cloud* ]] && grep -qx 'PRIORITY:[[:space:]]*low[[:space:]]*' <<< "$task"; then
       echo "$(t "figyelem: ${name//[[:cntrl:]]/} ráér (PRIORITY: low): ha a heti keret gyorsan fogy, napokig várhat, és a -w vele együtt vár" "warning: ${name//[[:cntrl:]]/} can wait (PRIORITY: low): while the week's plan is used too fast that may be days, and -w waits with it")" >&2
+    fi
+    if (( wait_flag && ! dry )) && [[ $kind == cloud* ]] && grep -qx 'PRIORITY:[[:space:]]*night[[:space:]]*' <<< "$task"; then
+      echo "$(t "figyelem: ${name//[[:cntrl:]]/} az éjszakára vár (PRIORITY: night): a munkaidő végéig várhat, és a -w vele együtt vár" "warning: ${name//[[:cntrl:]]/} waits for the night (PRIORITY: night): that may be until the working day is over, and -w waits with it")" >&2
     fi
     row_times[${#kinds[@]}]=$row_time
     kinds+=("$kind"); names+=("$name"); dirs+=("$d"); access+=("$acc"); tasks+=("$task"); linenos+=("$n"); inlines+=("$inline"); reasons+=("$reason")
@@ -5150,6 +5210,7 @@ case "${1:-}" in
   _room_gpt) shift; cmd_room_gpt "$@" ;;
   use) shift; exec bash "$HELPERS/fcc-cloud" use "$@" ;;
   cloud-accounts) shift; exec bash "$HELPERS/fcc-cloud" accounts "$@" ;;
+  cloud-state) shift; exec bash "$HELPERS/fcc-cloud" cloud-state "$@" ;;
   usage-cloud) exec bash "$HELPERS/fcc-cloud" usage ;;
   today) shift; exec python3 -I "$HELPERS/fcc-today" "$@" ;;
   _exec) shift; cmd_exec "$@" ;;
@@ -5194,6 +5255,7 @@ case "${1:-}" in
   tidy) shift; cmd_tidy "$@" ;;
   left) shift; FCC_LANG=$(ui_lang) exec python3 -I "$HELPERS/fcc-left" "$@" ;;
   top) cmd_top ;;
+  night) shift; cmd_night "$@" ;;
   hud) shift; cmd_hud "$@" ;;
   swarm) shift; wake_asks; wake_prs; cmd_swarm "$@" ;;
   board) shift; exec python3 -I "${worker_path%/*}/fcc_board.py" "$@" ;;
