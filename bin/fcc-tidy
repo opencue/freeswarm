@@ -7,25 +7,50 @@
 #     empty    it changed nothing (a review, or never started)
 #     unknown  nobody can tell from what is on this computer
 #   merged and empty are only counted without --all.
-#   fcc-tidy --apply     removes the merged and the empty ones that are older than a day and belong to this window, a closed one or nobody,
-#     and the start folders such windows' other jobs have left. Exit 1: something could not be removed.
-# It goes by the refs that are here and asks no network; only --apply does, for what it removes. Patches are tried in the index of a
-# repository of its own (as in fcc-gather), never in yours.
+#   fcc-tidy --apply [--limit N]   removes the merged and the empty ones that are older than 3 days and belong to this window, a closed
+#     one or nobody, with their branches on GitHub, and the start folders such windows' other jobs have left: at most N (200) in one run.
+#     What an open pull request, a running job or a change of its own needs stays, and so does every branch without a record here.
+#     All that stays is named with the reason. Exit 1: something could not be removed.
+#   fcc-tidy --timer     prints a systemd user timer that does this every night. It installs nothing.
+# It goes by the refs that are here and asks no network; only --apply does. Patches are tried in the index of a repository of its own
+# (as in fcc-gather), never in yours. In ~/.fcc/tidy: `seen-*`, what was found out about a commit, and `removed-*.log`, each branch that
+# was to go, as COMMIT:refs/heads/NAME. Those commits are held by refs/fcc-tidy/* for 30 days, so that git does not throw them away.
 set -uo pipefail
 unset CDPATH
 here=$(dirname "$(readlink -f "$0")")
 . "$here/fcc-apart" || exit 2
 W=${FCC_WORKER_DIR:-${FCC_HOME:-$HOME/.fcc}/workers}
-ROOT=$W/.cloud
-ID='^[0-9]{4}-[0-9]{6}-[a-z0-9][a-z0-9-]{0,30}-[0-9a-f]{4}$'
 die() { echo "fcc-tidy: $1" >&2; exit "${2:-2}"; }
 t() { if [[ ${FCC_LANG:-} == hu* ]]; then printf '%s' "$1"; else printf '%s' "$2"; fi; }  # MAGYAR ENGLISH
-last() { sed -n "s/^$2=//p" "$1" 2>/dev/null | tail -n 1; }  # FILE KEY
-all=0 apply=0
-for word; do case $word in --all) all=1 ;; --apply) apply=1 ;; *) die "usage: fcc-worker tidy [--all | --apply]" ;; esac; done
-(( ! all || ! apply )) || die "usage: fcc-worker tidy [--all | --apply]"
+usage() { die "usage: fcc-worker tidy [--all | --apply [--limit N] | --timer]"; }
+mode="" limit=""
+while (( $# )); do
+  case $1 in
+    --all|--apply|--timer) [[ -z $mode ]] || usage; mode=${1#--} ;;
+    --limit) [[ -z $limit && ${2:-} =~ ^[1-9][0-9]{0,5}$ ]] || usage; limit=$2; shift ;;
+    *) usage ;;
+  esac
+  shift
+done
+[[ -z $limit || $mode == apply ]] || usage
 for var in $(git rev-parse --local-env-vars); do [[ $var == GIT_CONFIG_* ]] || unset "$var"; done
 common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || die "$(t "ez a mappa nem git-tároló" "this folder is no git repository")"
+if [[ $mode == timer ]]; then
+  where=$common; [[ $common != */.git ]] || where=${common%/.git}
+  name=fcc-tidy-$(basename "$where" | LC_ALL=C tr -c 'a-zA-Z0-9\n' -)-$(printf %s "$common" | sha256sum | cut -c1-6)
+  unit() { local v=${1//\\/\\\\}; v=${v//\"/\\\"}; printf '%s' "${v//%/%%}"; }   # as systemd reads it within quotes
+  path=/usr/local/bin:/usr/bin:/bin
+  for tool in python3 git gh; do tool=$(command -v "$tool") && [[ $tool == /* && ":$path:" != *":${tool%/*}:"* ]] && path=${tool%/*}:$path; done
+  echo "# $(t "Ez csak kiírás, semmi sem települt. A két részt ebbe a két fájlba tedd, utána:" "Only printed, nothing is installed. Put the two parts into these two files, then:")"
+  echo "#   systemctl --user daemon-reload && systemctl --user enable --now $name.timer"
+  printf '\n# ~/.config/systemd/user/%s.service\n[Unit]\nDescription=fcc-worker tidy --apply\n\n[Service]\nType=oneshot\n' "$name"
+  printf 'WorkingDirectory=%s\nEnvironment="PATH=%s"\n' "${where//%/%%}" "$(unit "$path")"
+  for var in FCC_HOME FCC_WORKER_DIR FCC_LANG; do [[ -z ${!var:-} ]] || printf 'Environment="%s=%s"\n' "$var" "$(unit "${!var}")"; done
+  exe=$(unit "$here/fcc-worker")
+  printf 'ExecStart=/usr/bin/env bash "%s" tidy --apply\nNice=19\nIOSchedulingClass=idle\nCPUWeight=1\nTimeoutStartSec=2h\n' "${exe//\$/\$\$}"
+  printf '\n# ~/.config/systemd/user/%s.timer\n[Unit]\nDescription=fcc-worker tidy, every night\n\n[Timer]\nOnCalendar=*-*-* 03:30\nRandomizedDelaySec=30min\n\n[Install]\nWantedBy=timers.target\n' "$name"
+  exit 0
+fi
 main=$(git symbolic-ref -q refs/remotes/origin/HEAD) || main=refs/remotes/origin/main
 tip=$(git rev-parse -q --verify "$main^{commit}") || die "$(t "nincs itt" "not here"): ${main#refs/remotes/} (git fetch origin)" 1
 ! git config --get-regexp '^remote\..*\.promisor$' > /dev/null || die "this is a partial clone (--filter): run it in a full clone"
@@ -50,173 +75,679 @@ LC_ALL=C awk '
   /^This reverts commit [0-9a-f]+/ { match($4, /^[0-9a-f]+/); print "-", substr($4, 1, RLENGTH) }
   /^Reverts [^ ]*#[0-9]+$/ { sub(/.*#/, "#"); print "-", $0 }' "$tmp/log" > "$tmp/told"
 
-try() {  # COMMIT → same: the patch changes nothing there | new: it applies | no: it does not | nothing: git could not tell
-  local tree rc=0
-  own read-tree "$1" 2> /dev/null || return 0
-  own apply --3way --cached --whitespace=nowarn "$tmp/patch" > /dev/null 2>&1 || rc=$?
-  (( rc != 1 )) || { echo no; return 0; }
-  (( ! rc )) && tree=$(own write-tree 2> /dev/null) || return 0
-  if [[ $tree == "$(own rev-parse "$1^{tree}")" ]]; then echo same; else echo new; fi
-}
-taken_back() {  # COMMIT KEY: also when the merge that brought it was
-  local what
-  while read -r _ what; do
-    [[ $what != "$2" ]] || return 0
-    [[ $what != "#"* ]] && own merge-base --is-ancestor "$1" "$what" 2> /dev/null && ! own merge-base --is-ancestor "$1" "$what^" 2> /dev/null && return 0
-  done < <(grep '^- ' "$tmp/told")
-  return 1
-}
+# One process from here on, for there are thousands of records. It removes $tmp itself.
+export FCC_TIDY_TMP=$tmp FCC_TIDY_COMMON=$common FCC_TIDY_MAIN=$main FCC_TIDY_TIP=$tip FCC_TIDY_MODE=$mode FCC_TIDY_LIMIT=${limit:-200}
+export FCC_TIDY_HERE=$here FCC_TIDY_WORKERS=$W FCC_TIDY_HOME=${FCC_HOME:-$HOME/.fcc}/tidy
+exec python3 -I /dev/fd/3 3<<'PY'
+import atexit, fcntl, hashlib, json, os, re, shutil, signal, subprocess, sys, time
+from pathlib import Path
+
+E = os.environ
+TMP, COMMON, MAIN, TIP, MODE, HERE = (E["FCC_TIDY_" + k] for k in ("TMP", "COMMON", "MAIN", "TIP", "MODE", "HERE"))
+atexit.register(shutil.rmtree, TMP, True)
+for number in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+    signal.signal(number, lambda n, _: sys.exit(128 + n))
+os.close(3)
+W, HOME, LIMIT = Path(E["FCC_TIDY_WORKERS"]), Path(E["FCC_TIDY_HOME"]), int(E["FCC_TIDY_LIMIT"])
+ROOT, LIST = W / ".cloud", W / ".server"
+ID = re.compile(r"[0-9]{4}-[0-9]{6}-[a-z0-9][a-z0-9-]{0,30}-[0-9a-f]{4}")
+SHA = re.compile(r"[0-9a-f]{40}([0-9a-f]{24})?")
+DAYS, BATCH, KEEP = 3, 25, 30  # older than this may go; jobs in one push; days for which what went can be restored
+GROUPS = ("merged", "useful", "stale", "empty", "unknown")
+HU = E.get("FCC_LANG", "").startswith("hu")
+now = int(time.time())
+
+
+def t(hu, en):
+    return hu if HU else en
+
+
+def say(text=""):
+    print(text, flush=True)
+
+
+told_at = time.monotonic()
+
+
+def progress(text):  # a quick run says nothing
+    global told_at
+    if time.monotonic() - told_at >= 2:
+        told_at = time.monotonic()
+        print("fcc-tidy: " + text, file=sys.stderr, flush=True)
+
+
+def run(args, data=None, env=None, limit=None, cwd=None):  # → exit code, output; 124: it took too long
+    try:
+        done = subprocess.run(args, input=b"" if data is None else data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              env=env, timeout=limit, cwd=cwd)
+    except subprocess.TimeoutExpired:
+        return 124, b""
+    return done.returncode, done.stdout
+
+
+def git(*args, **more):
+    return run(["git", "--git-dir=" + COMMON, *args], **more)
+
+
+APART = {k: v for k, v in E.items() if k not in ("GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS")}
+APART.update(GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1", GIT_ATTR_NOSYSTEM="1", GIT_INDEX_FILE=TMP + "/index")
+
+
+def own(*args, data=None):  # as `own` of fcc-apart
+    return run(["git", "-C", TMP + "/git", "-c", "core.hooksPath=/dev/null", "-c", "core.attributesFile=/dev/null", *args], data, APART)
+
+
+def text(path):
+    try:
+        return path.read_text(errors="replace")
+    except OSError:
+        return ""
+
+
+def fields(content):  # the last value of each key counts
+    return dict(line.split("=", 1) for line in content.splitlines() if "=" in line)
+
+
+def mtime(path):
+    try:
+        return int(path.stat().st_mtime)
+    except OSError:
+        return None
+
+
+def repo_of(url):
+    return "/".join(re.split(r"[/:]", re.sub(r"\.git$", "", url.rstrip("/")))[-2:])
+
+
+def over(id):
+    return bool(text(ROOT / id / "state").strip()) and not (ROOT / id / "queued").exists()
+
+
+def records():  # → ID: what its job file says; and the whole text of those that are not over
+    jobs, busy = {}, {}
+    try:
+        names = sorted(e.name for e in os.scandir(ROOT))
+    except OSError:
+        names = []
+    for name in names:
+        content = text(ROOT / name / "job") if ID.fullmatch(name) else ""
+        if content:
+            jobs[name] = fields(content)
+            if not over(name):
+                busy[name] = content
+    return jobs, busy
+
+
+def start_of(id):
+    return Path(COMMON, "fcc-cloud", id + "-start")
+
+
+# --- What became of each job
+
+told, back = {}, []  # what origin/main tells about jobs: see above
+for line in Path(TMP, "told").read_text(errors="replace").splitlines():
+    key, *rest = line.split()
+    if key == "-":
+        back.append(rest[0])
+    else:
+        told.setdefault(key, []).append((rest[0], int(rest[1])))
+
+
+def tree_of(commit):  # → path: mode and object
+    rc, out = own("ls-tree", "-r", "-z", commit)
+    if rc:
+        return None
+    found = {}
+    for entry in out.split(b"\0")[:-1]:
+        meta, path = entry.split(b"\t", 1)
+        mode, _, sha = meta.split()
+        found[path] = (mode, sha)
+    return found
+
+
+def attempt(tree, paths):  # the patch on that commit → same: it changes nothing there | new: it applies | no: it does not | "": git could not tell
+    # Only the files of the patch: to read all of a big repository for each job took most of the time.
+    if os.path.exists(TMP + "/index"):
+        os.unlink(TMP + "/index")
+    before = b"".join(b"%s %s 0\t%s\0" % (*tree[p], p) for p in sorted(paths) if p in tree)
+    if own("update-index", "-z", "--index-info", data=before)[0]:
+        return ""
+    rc, _ = own("apply", "--3way", "--cached", "--whitespace=nowarn", TMP + "/patch")
+    if rc:
+        return "no" if rc == 1 else ""
+    rc, after = own("ls-files", "-s", "-z")
+    return "" if rc else "same" if after == before else "new"
+
+
+def in_line(older, newer):
+    return own("merge-base", "--is-ancestor", older, newer)[0] == 0
+
+
+def taken_back(commit, key):  # also when the merge that brought it was
+    return any(what == key or (what[0] != "#" and in_line(commit, what) and not in_line(commit, what + "^")) for what in back)
+
+
 # The patch does not apply to origin/main any more. Was it there once? Either a commit that names the job holds just this patch, or the
 # job was gathered, nothing was pushed for it afterwards, and a later commit that names it or its pull request changes each of its files.
-came_in() {  # ID COMMIT
-  local mark=$ROOT/$1/gathered link number="" at=0 key commit time
-  if [[ -f $mark ]]; then
-    link=$(last "$mark" link) at=$(stat -c %Y "$mark" 2>/dev/null || echo 0)
-    [[ ! $link =~ /pull/[0-9]+$ || $(repo_of "${link%/pull/*}") != "$(repo_of "$(git remote get-url origin 2>/dev/null)")" ]] || number="#${link##*/}"
-    (( $(own log -1 --no-show-signature --format=%ct "$2") <= at )) || at=0
-  fi
-  while read -r key commit time; do
-    [[ $key == "$1" || ( -n $number && $key == "$number" ) ]] || continue
-    ! taken_back "$commit" "$key" || continue
-    [[ $key != "$1" || $(try "$commit") != same ]] || return 0
-    (( at && time >= at )) || continue
-    own diff --name-only --no-renames -z "$commit^" "$commit" 2> /dev/null | sort -z > "$tmp/there"
-    [[ -n $(comm -z -23 "$tmp/files" "$tmp/there" | tr '\0' x) ]] || return 0
-  done < "$tmp/told"
-  return 1
-}
-judge() {  # ID → sets GROUP, FILES and COMMIT (none: nothing was pushed)
-  local job=$ROOT/$1/job base range
-  GROUP=unknown FILES="?" COMMIT=none
-  if ! COMMIT=$(git --git-dir="$common" rev-parse -q --verify "refs/fcc-cloud/$1"); then
-    COMMIT=none
-    # Without a session there was nobody who could push. Else its work may be on GitHub, unseen.
-    grep -q '^session=.' "$job" || GROUP=empty FILES=0
-    return 0
-  fi
-  base=$(last "$job" base)
-  [[ $base =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] && own cat-file -e "$base^{commit}" 2> /dev/null && own cat-file -e "$COMMIT^{commit}" 2> /dev/null || return 0
-  range=("$base" "$COMMIT" -- ':(exclude)fcc-shots')   # as fcc-cloud takes the patch: pictures are no change
-  own diff --name-only --no-renames -z "${range[@]}" 2> /dev/null | sort -z > "$tmp/files" &&
-    own diff --binary --full-index --no-color --no-ext-diff --no-textconv --submodule=short --ignore-submodules=none "${range[@]}" > "$tmp/patch" 2> /dev/null || return 0
-  FILES=$(tr -dc '\0' < "$tmp/files" | wc -c)
-  if [[ ! -s $tmp/patch ]]; then GROUP=empty; return 0; fi
-  case $(try "$tip") in
-    same) GROUP=merged ;;
-    new) GROUP=useful ;;
-    no) if came_in "$1" "$COMMIT"; then GROUP=merged; else GROUP=stale; fi ;;
-  esac
-}
+def came_in(id, commit, paths, number, at):
+    if at:
+        rc, out = own("log", "-1", "--no-show-signature", "--format=%ct", commit)
+        if rc or int(out) > at:
+            at = 0
+    for key in filter(None, (id, number)):
+        for there, when in told.get(key, ()):
+            if taken_back(there, key):
+                continue
+            if key == id:
+                tree = tree_of(there)
+                if tree is not None and attempt(tree, paths) == "same":
+                    return True
+            if at and when >= at:
+                rc, out = own("diff", "--name-only", "--no-renames", "-z", there + "^", there)
+                if not rc and paths <= set(out.split(b"\0")):
+                    return True
+    return False
 
-now=$(date +%s)
-over() { [[ -f $ROOT/$1/job && -s $ROOT/$1/state && ! -e $ROOT/$1/queued ]]; }
-start_of() { printf '%s/fcc-cloud/%s-start' "$common" "$1"; }
-ids=() starts=0 orphans=0
-declare -A group=() files=() commit=() ended=() count=([merged]=0 [useful]=0 [stale]=0 [empty]=0 [unknown]=0)
-for dir in "$ROOT"/*/; do
-  dir=${dir%/} id=${dir##*/}
-  [[ $id =~ $ID ]] && over "$id" && [[ -z $(last "$dir/job" kind) && $(last "$dir/job" store) == "$common" ]] || continue
-  ended[$id]=$(stat -c %Y "$dir/state" 2>/dev/null) || continue
-  judge "$id"
-  ids+=("$id") group[$id]=$GROUP files[$id]=$FILES commit[$id]=$COMMIT
-  count[$GROUP]=$((count[$GROUP] + 1))
-  [[ ! -d $(start_of "$id") ]] || starts=$((starts + 1))
-done
-for dir in "$common"/fcc-cloud/*-start/; do
-  id=${dir%-start/}; id=${id##*/}
-  [[ ! -d $dir || -f $ROOT/$id/job ]] || orphans=$((orphans + 1))
-done
-label() { local name=${1:12}; printf '%s (%s)' "${name%-*}" "$1"; }  # ID: the name in it is plain letters
-age() { local s=$((now - ended[$1])); if (( s >= 86400 )); then echo "$((s / 86400))$(t " napos" "d")"; else echo "$((s / 3600))$(t " órás" "h")"; fi; }
-line() { printf '%s  %s  %s %s%s' "$(label "$1")" "$(age "$1")" "${files[$1]}" "$(t fájl "file(s)")" "$([[ $(cat "$ROOT/$1/state" 2>/dev/null) != lost ]] || t ", elveszett" ", lost")"; }
-means() {  # GROUP
-  case $1 in
-    merged) t "már benne van" "already in it" ;;
-    useful) t "nincs benne, és még ráilleszthető" "not in it, and still applies" ;;
-    stale) t "már nem illeszthető rá" "no longer applies" ;;
-    empty) t "nem változtatott semmit" "changed nothing" ;;
-    *) t "innen nem dönthető el" "cannot be told from here" ;;
-  esac
+
+def try_out(id, base, commit, paths, number, at):
+    rc, patch = own("diff", "--binary", "--full-index", "--no-color", "--no-ext-diff", "--no-textconv", "--submodule=short",
+                    "--ignore-submodules=none", base, commit, "--", ":(exclude)fcc-shots")  # as fcc-cloud takes it: pictures are no change
+    if rc:
+        return "unknown"
+    Path(TMP, "patch").write_bytes(patch)
+    found = attempt(tip_tree, paths)
+    if found == "no":
+        return "merged" if came_in(id, commit, paths, number, at) else "stale"
+    return {"same": "merged", "new": "useful"}.get(found, "unknown")
+
+
+def differences(pairs):  # [(tree, tree)] → for each: path: (before, after), from one process
+    rc, out = own("diff-tree", "--stdin", "-r", "-z", "--raw", "--no-renames", data="".join("%s %s\n" % p for p in pairs).encode())
+    found, parts = [], iter(out.split(b"\0"))
+    for part in parts:
+        *heads, meta = part.split(b"\n")
+        found += [{} for _ in heads]
+        if meta:
+            old, new, was, now_is, _ = meta[1:].split()
+            found[-1][next(parts)] = tuple(None if not int(mode) else (mode, sha) for mode, sha in ((old, was), (new, now_is)))
+    if rc or len(found) != len(pairs):
+        raise SystemExit("fcc-tidy: git could not compare the jobs")
+    return found
+
+
+def remembered(path):  # ID KEY GROUP; KEY stands for all that the answer depends on
+    found = {}
+    for line in text(path).splitlines():
+        parts = line.split(" ")
+        if len(parts) == 3 and len(parts[1]) == 64 and parts[2] in GROUPS:  # a run that was killed may have left half a line
+            found[parts[0]] = parts[1:]
+    return found
+
+
+def judge(jobs):  # → ID: [group, number of files, commit or none: nothing was pushed]
+    refs = {}
+    for line in git("for-each-ref", "--format=%(refname) %(objectname)", "refs/fcc-cloud/")[1].decode().splitlines():
+        ref, sha = line.split(" ")
+        refs[ref[len("refs/fcc-cloud/"):]] = sha
+    found, asked, trees, pairs = {}, [], {}, []
+    for id, job in jobs.items():
+        # Without a session there was nobody who could push. Else its work may be on GitHub, unseen.
+        found[id] = ["unknown", "?", refs.get(id, "none")]
+        if id not in refs:
+            if not job.get("session"):
+                found[id][:2] = "empty", 0
+        elif SHA.fullmatch(job.get("base", "")):
+            asked += [job["base"], refs[id]]
+    lines = own("cat-file", "--batch-check=%(objectname) %(objecttype)", data="".join(a + "^{tree}\n" for a in asked).encode())[1].decode().splitlines()
+    for name, line in zip(asked, lines):
+        if line.endswith(" tree"):
+            trees[name] = line.split()[0]
+    known = [id for id, (_, _, commit) in found.items() if commit in trees and jobs[id].get("base") in trees]
+    pairs = [(trees[jobs[id]["base"]], trees[found[id][2]]) for id in known]
+    store = HOME / ("seen-" + hashlib.sha256(COMMON.encode()).hexdigest()[:12])
+    seen = remembered(store)
+    notes = None
+    try:
+        HOME.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if len(seen) > 100 and sum(1 for id in seen if id in jobs) * 2 < len(seen):  # most of it is about jobs that are gone
+            new = store.with_name(store.name + ".%d" % os.getpid())
+            new.write_text("".join(" ".join([id, *v]) + "\n" for id, v in seen.items() if id in jobs))
+            new.replace(store)
+        notes = open(store, "a")
+    except OSError:
+        pass  # then it is found out again the next time
+    for n, (id, files) in enumerate(zip(known, differences(pairs) if pairs else [])):
+        progress(t("%d / %d munka megnézve", "%d of %d jobs looked at") % (n, len(known)))
+        files = {p: v for p, v in files.items() if p != b"fcc-shots" and not p.startswith(b"fcc-shots/")}
+        commit, here = found[id][2], {p: tip_tree.get(p) for p in files}
+        if not files:
+            group = "empty"
+        elif all(here[p] == v[1] for p, v in files.items()):
+            group = "merged"
+        elif all(here[p] == v[0] for p, v in files.items()):
+            group = "useful"
+        else:
+            mark, number, at = ROOT / id / "gathered", "", mtime(ROOT / id / "gathered") or 0
+            link = re.fullmatch(r"(.*)/pull/([0-9]+)", fields(text(mark)).get("link", ""))
+            if link and repo_of(link[1]) == repo_of(ORIGIN):
+                number = "#" + link[2]
+            key = hashlib.sha256(repr((1, commit, jobs[id]["base"], sorted(here.items()), told.get(id), number, told.get(number), back, at)).encode()).hexdigest()
+            if seen.get(id, [""])[0] == key:
+                group = seen[id][1]
+            else:
+                group = try_out(id, jobs[id]["base"], commit, set(files), number, at)
+                if notes and group != "unknown":
+                    print("\n" * (not notes.tell()) + " ".join((id, key, group)), file=notes, flush=True)
+        found[id][:2] = group, len(files)
+    return found
+
+
+ORIGIN = run(["git", "remote", "get-url", "origin"])[1].decode(errors="replace").strip()
+tip_tree = tree_of(TIP)
+if tip_tree is None:
+    raise SystemExit("fcc-tidy: origin/main could not be read")
+all_jobs, _ = records()
+jobs, ended = {}, {}
+for id, job in all_jobs.items():
+    if not job.get("kind") and job.get("store") == COMMON and over(id):
+        ended[id] = mtime(ROOT / id / "state")
+        if ended[id] is not None:
+            jobs[id] = job
+found = judge(jobs)
+count = {g: sum(1 for v in found.values() if v[0] == g) for g in GROUPS}
+try:
+    folders = sorted(p.name[:-len("-start")] for p in Path(COMMON, "fcc-cloud").glob("*-start") if p.is_dir())
+except OSError:
+    folders = []
+orphans = [id for id in folders if id not in all_jobs]
+
+
+def label(id):  # the name in it is plain letters
+    return "%s (%s)" % (id[12:].rpartition("-")[0], id)
+
+
+def line(id):
+    s = now - ended[id]
+    age = "%d%s" % ((s // 86400, t(" napos", "d")) if s >= 86400 else (s // 3600, t(" órás", "h")))
+    lost = t(", elveszett", ", lost") if text(ROOT / id / "state").strip() == "lost" else ""
+    return "%s  %s  %s %s%s" % (label(id), age, found[id][1], t("fájl", "file(s)"), lost)
+
+
+MEANS = {
+    "merged": t("már benne van", "already in it"),
+    "useful": t("nincs benne, és még ráilleszthető", "not in it, and still applies"),
+    "stale": t("már nem illeszthető rá", "no longer applies"),
+    "empty": t("nem változtatott semmit", "changed nothing"),
+    "unknown": t("innen nem dönthető el", "cannot be told from here"),
 }
-summary() {
-  local g out=""
-  for g in merged useful stale empty unknown; do out+="${out:+ · }$g ${count[$g]}"; done
-  echo "$out"
-}
+SUMMARY = " · ".join("%s %d" % (g, count[g]) for g in GROUPS)
+NO_RECORD = t("nincs adat arról, kié", "there is no record of whose it is")
+
+
+def strays(names):  # branches of fcc-cloud/* that are of no job above → (name, why it stays, is there a record)
+    for name in sorted(n.encode("ascii", "replace").decode() for n in names):
+        id = re.sub(r"-(start|beat)$", "", name)
+        if id not in all_jobs:
+            yield name, NO_RECORD, False
+        elif id not in jobs:
+            job = all_jobs[id]
+            yield name, (t("egy felhős teszté, nem munkáé", "of a cloud test, not of a job") if job.get("kind")
+                         else t("egy másik mappa tárolójáé", "of a job of another clone") if job.get("store") != COMMON
+                         else t("a munkája még nem ért véget", "its job is not over")), True
+
+
 # The refs here are as old as the last fetch: an older origin/main shows less as merged, never more.
-echo "${main#refs/remotes/} ${tip:0:9}, $(own log -1 --no-show-signature --format=%cs "$tip") ($(t "frissebb: git fetch origin" "a newer one: git fetch origin"))"
-(( ${#ids[@]} )) || echo "$(t "nincs befejeződött felhős munka ebben a tárolóban" "no cloud job of this repository is over")"
+short, day = MAIN[len("refs/remotes/"):], own("log", "-1", "--no-show-signature", "--format=%cs", TIP)[1].decode().strip()
+say("%s %s, %s (%s)" % (short, TIP[:9], day, t("frissebb: git fetch origin", "a newer one: git fetch origin")))
+if not jobs:
+    say(t("nincs befejeződött felhős munka ebben a tárolóban", "no cloud job of this repository is over"))
 
-if (( ! apply )); then
-  for g in useful stale unknown merged empty; do
-    (( count[$g] )) && { (( all )) || [[ $g != merged && $g != empty ]]; } || continue
-    echo; echo "$g: $(means "$g")"
-    for id in "${ids[@]}"; do [[ ${group[$id]} != "$g" ]] || echo "  $(line "$id")"; done
-  done
-  echo; summary
-  (( ! starts )) || echo "$(t "indítómappák, amelyekre már nincs szükség" "start folders that are no longer needed"): $starts"
-  (( ! orphans )) || echo "$(t "indítómappák, amelyek munkájáról nincs adat" "start folders without a record of their job"): $orphans"
-  (( ! count[merged] && ! count[empty] && ! starts )) || echo "$(t "törlés" "remove"): fcc-worker tidy --apply"
-  exit 0
-fi
+if MODE != "apply":
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    for g in ("useful", "stale", "unknown", "merged", "empty"):
+        if count[g] and (MODE == "all" or g not in ("merged", "empty")):
+            say("\n%s: %s" % (g, MEANS[g]))
+            print("".join("  %s\n" % line(id) for id in jobs if found[id][0] == g), end="")
+    prefix = "refs/remotes/origin/fcc-cloud/"
+    here = git("for-each-ref", "--format=%(refname)", prefix)[1].decode(errors="replace").splitlines()
+    alone = [name for name, _, record in strays(r[len(prefix):] for r in here) if not record]
+    if MODE == "all" and alone + orphans:
+        say("\n%s: %s" % (t("marad", "stays"), NO_RECORD))
+        print("".join("  fcc-cloud/%s\n" % name for name in alone) + "".join("  %s\n" % start_of(id) for id in orphans), end="")
+    say("\n" + SUMMARY)
+    starts = sum(1 for id in folders if id in jobs)
+    for n, what in ((starts, t("indítómappák, amelyekre már nincs szükség", "start folders that are no longer needed")),
+                    (len(orphans), t("indítómappák, amelyek munkájáról nincs adat", "start folders without a record of their job")),
+                    (len(alone), t("ágak a GitHubon, amelyek munkájáról nincs adat", "branches on GitHub without a record of their job"))):
+        if n:
+            say("%s: %d" % (what, n))
+    if count["merged"] or count["empty"] or starts:
+        say("%s: fcc-worker tidy --apply" % t("törlés", "remove"))
+    sys.exit(0)
 
-me=${FCC_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-${CODEX_THREAD_ID:-}}}
-hands_off() {  # ID → why neither it nor its start folder may be touched; nothing: they may
-  local record=$W/.server/$1 session seen
-  over "$1" && [[ $(stat -c %Y "$ROOT/$1/state" 2>/dev/null) == "${ended[$1]}" ]] || { t "közben megváltozott" "it changed meanwhile"; return; }
-  [[ $(cat "$ROOT/$1/state") != lost ]] || { t "elveszett, a munkamenete még dolgozhat" "it is lost, its session may still be at work"; return; }
-  (( now - ended[$1] > 86400 )) || { t "egy napnál nem régebbi" "not older than a day"; return; }
-  [[ -f $record ]] || { t "nincs adat arról, kié" "there is no record of whose it is"; return; }
-  # The record follows the launcher; until then its window has not seen the end.
-  [[ ! $(last "$record" state) =~ ^(queued|running|checking|unknown)$ ]] || { t "a listán még nyitott" "the list still shows it as open"; return; }
-  session=$(last "$record" session)
-  [[ -n $session && $session != "$me" ]] || return 0
-  seen=$(stat -c %Y "$W/.windows/$(printf %s "$session" | sha256sum | cut -c1-32)" 2>/dev/null) || { t "olyan ablaké, amelyről nem tudni, nyitva van-e" "of a window that may still be open, nobody can tell"; return; }
-  (( $(date +%s) - seen >= 600 )) || t "egy nyitott ablaké" "of a window that is open"
-}
-awaited() {  # ID → the job that waits for it, or would again after a fix
-  local job other
-  while IFS= read -r job; do
-    other=${job%/job}; other=${other##*/}
-    if [[ ! -s $ROOT/$other/state || -e $ROOT/$other/queued || ( $(cat "$ROOT/$other/state") != done && -z $(last "$job" took) ) ]]; then label "$other"; return; fi
-  done < <(grep -lE "^after=(.* )?$1( .*)?\$" "$ROOT"/*/job 2>/dev/null)
-}
-untouched() {  # ID: its start folder holds what fcc-cloud put there, and nothing else
-  local tree; tree=$(start_of "$1")
-  [[ -d $tree ]] || return 0
-  [[ $(git -C "$tree" rev-parse HEAD 2>/dev/null) == "$(last "$ROOT/$1/job" start)" ]] &&
-    left=$(git -C "$tree" --no-optional-locks -c core.fsmonitor=false status --porcelain --untracked-files=all --ignored 2>/dev/null) && [[ -z $left ]]
-}
-failed=0 removed=0 dropped=0
-left() { echo "$(t maradt left): $(label "$1") ${group[$1]}: $2"; }
-one() {  # ID
-  local why other dirty=0
-  why=$(hands_off "$1")
-  [[ -z $why ]] || { left "$1" "$why"; return 0; }
-  # Held until it is gone: loop, ship and fix take the first lock, gather the second.
-  { exec 6>> "$ROOT/$1/.loop"; } 2> /dev/null && flock -n 6 || { left "$1" "$(t "egy loop, ship vagy fix dolgozik rajta" "a loop, ship or fix is at work on it")"; return 0; }
-  { exec 5>> "$ROOT/.gather.lock"; } 2> /dev/null && flock -n 5 || { left "$1" "$(t "egy gather dolgozik" "a gather is at work")"; return 0; }
-  why=$(hands_off "$1")   # again: it may have changed before the locks were held
-  [[ -z $why ]] || { left "$1" "$why"; return 0; }
-  untouched "$1" || dirty=1
-  if [[ ${group[$1]} == merged || ${group[$1]} == empty ]]; then
-    other=$(awaited "$1")
-    if [[ -n $other ]]; then left "$1" "$(t "erre vár" "waited for by"): $other"
-    elif (( dirty )); then left "$1" "$(t "az indítómappájában el nem mentett változás van" "its start folder has changes of its own"): $(start_of "$1")"; return 0
+# --- What of them goes
+
+ME = E.get("FCC_SESSION_ID") or E.get("CLAUDE_CODE_SESSION_ID") or E.get("CODEX_THREAD_ID") or ""
+failed = removed = dropped = 0
+PLAIN = run(["git", "config", "--get", "remote.origin.url"])[1].decode(errors="replace").strip() or ORIGIN  # before url.*.insteadOf
+
+
+def left(id, why, bad=False):
+    global failed
+    failed |= bad
+    say("%s: %s %s: %s" % (t("maradt", "left"), label(id), found[id][0], why))
+
+
+def hands_off(id):  # why neither it nor its start folder may be touched; nothing: they may
+    if not over(id) or mtime(ROOT / id / "state") != ended[id]:
+        return t("közben megváltozott", "it changed meanwhile")
+    if text(ROOT / id / "state").strip() == "lost":
+        return t("elveszett, a munkamenete még dolgozhat", "it is lost, its session may still be at work")
+    if now - ended[id] <= DAYS * 86400:
+        return t("%d napnál nem régebbi", "not older than %d days") % DAYS
+    if not (LIST / id).is_file():
+        return NO_RECORD
+    record = fields(text(LIST / id))
+    # The record follows the launcher; until then its window has not seen the end.
+    if record.get("state") in ("queued", "running", "checking", "unknown"):
+        return t("a listán még nyitott", "the list still shows it as open")
+    session = record.get("session", "")
+    if session and session != ME:
+        seen = mtime(W / ".windows" / hashlib.sha256(session.encode()).hexdigest()[:32])
+        if seen is None:
+            return t("olyan ablaké, amelyről nem tudni, nyitva van-e", "of a window that may still be open, nobody can tell")
+        if time.time() - seen < 600:
+            return t("egy nyitott ablaké", "of a window that is open")
+    return ""
+
+
+def place(url):  # the same for https and ssh
+    return re.sub(r"^[a-z+]+://([^/@]*@)?|^[^/@:]*@", "", re.sub(r"(\.git)?/*$", "", url)).replace(":", "/")
+
+
+def heads_now():  # → name: commit of each fcc-cloud/* on GitHub; None: no answer
+    rc, out = git("ls-remote", ORIGIN, "refs/heads/fcc-cloud/*", limit=60)
+    if rc:
+        return None
+    pairs = (l.split("\t") for l in out.decode(errors="replace").splitlines())
+    return {ref[len("refs/heads/fcc-cloud/"):]: sha for sha, ref in pairs if ref.startswith("refs/heads/fcc-cloud/")}
+
+
+def open_pulls():  # → [(number, names and commits it uses)]; None: nobody can tell
+    if all(url.startswith(("/", "file://")) or os.path.isdir(url) for url in (ORIGIN, PLAIN)):
+        return []  # a folder on this computer has none
+    try:
+        rc, out = run(["gh", "--repo", repo_of(PLAIN), "pr", "list", "--state", "open", "--limit", "5000",
+                       "--json", "number,headRefName,baseRefName,headRefOid"], limit=90)
+        pulls = [(int(p["number"]), {p["headRefName"], p["baseRefName"], p["headRefOid"]}) for p in json.loads(out)]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return None if rc or len(pulls) >= 5000 else pulls
+
+
+def used(id):  # by an open pull request or a job that runs → why it stays, could nobody tell
+    if pulls is None:
+        return t("a GitHub nem mondta meg, mely pull requestek nyitottak", "GitHub did not say which pull requests are open"), True
+    mark = fields(text(ROOT / id / "gathered"))
+    names = {"fcc-cloud/" + id, "fcc-cloud/" + id + "-start", "fcc-cloud/" + id + "-beat", found[id][2], mark.get("branch") or "none"}
+    for number, uses in pulls:
+        if names & uses or mark.get("link", "").endswith("/pull/%d" % number):
+            return t("egy nyitott pull request használja", "an open pull request uses it") + ": #%d" % number, False
+    for other, content in busy.items():
+        if other != id and found[id][2] != "none" and found[id][2] in content:
+            return t("egy futó munka használja", "a running job uses it") + ": " + label(other), False
+    return "", False
+
+
+def awaited(id):  # → the job that waits for it, or would again after a fix
+    for other, job in records_now.items():
+        if id in job.get("after", "").split():
+            if other in busy or (text(ROOT / other / "state").strip() != "done" and not job.get("took")):
+                return other
+    return None
+
+
+def untouched(id):  # its start folder holds what fcc-cloud put there, and nothing else
+    tree, start = start_of(id), jobs[id].get("start")
+    branch = git("rev-parse", "-q", "--verify", "refs/heads/fcc-cloud/%s-start" % id)[1].decode().strip()
+    if branch and branch != start:
+        return False
+    if not tree.is_dir():
+        return True
+    rc, head = run(["git", "-C", str(tree), "rev-parse", "HEAD"])
+    if rc or head.decode().strip() != start:
+        return False
+    rc, changes = run(["git", "-C", str(tree), "--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain",
+                       "--untracked-files=all", "--ignored"])
+    return not rc and not changes
+
+
+def lock(path):
+    try:
+        held = open(path, "a")
+    except OSError:
+        return None
+    try:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return held
+    except OSError:
+        held.close()
+        return None
+
+
+FETCH = ("-c", "gc.auto=0", "-c", "maintenance.auto=false", "fetch", "-q", "--no-tags", "--no-write-fetch-head", ORIGIN)
+
+
+def missing(commits):  # those that are not on this computer
+    lines = git("cat-file", "--batch-check", data="".join(c + "\n" for c in commits).encode())[1].decode().splitlines()
+    return {c for c, l in zip(commits, lines) if not l.endswith(tuple("0123456789")) or " commit " not in l} if len(lines) == len(commits) else set(commits)
+
+
+ANCHOR = "refs/fcc-tidy/%s-%d" % (time.strftime("%Y%m%d-%H%M%S"), os.getpid())
+LOG = HOME / ("removed-%s.log" % ANCHOR.rpartition("/")[2])
+QUIET = dict(E, GIT_AUTHOR_NAME="fcc-tidy", GIT_AUTHOR_EMAIL="fcc-tidy@localhost", GIT_COMMITTER_NAME="fcc-tidy", GIT_COMMITTER_EMAIL="fcc-tidy@localhost")
+QUIET.pop("GIT_COMMITTER_DATE", None)
+anchor = ""
+
+
+def note(branches):  # {name: commit}: written down and held before anything goes → could it be
+    global anchor
+    parents = [p for c in dict.fromkeys(filter(None, [anchor, *branches.values()])) for p in ("-p", c)]
+    rc, tree = git("hash-object", "-t", "tree", "-w", "--stdin")
+    rc2, made = git("commit-tree", *parents, "-m", "What fcc-tidy removed, held for %d days" % KEEP, tree.decode().strip(), env=QUIET)
+    made = made.decode().strip()
+    if rc or rc2 or git("update-ref", ANCHOR, made)[0]:
+        return False
+    first, anchor = not anchor, made
+    try:
+        HOME.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with open(LOG, "a") as log:
+            log.write("".join("%s:refs/heads/fcc-cloud/%s\n" % (c, n) for n, c in branches.items()))
+            log.flush()
+            os.fsync(log.fileno())
+    except OSError:
+        return False
+    if first:
+        quote = lambda s: "'" + str(s).replace("'", "'\\''") + "'"
+        say("%s: %s\n  %s: git -C %s push --no-verify origin COMMIT:refs/heads/fcc-cloud/NAME\n  %s: xargs -n 50 git -C %s push --no-verify origin < %s" % (
+            t("minden ág, amit most töröl, egy-egy sor itt", "each branch that goes now is a line in"), LOG,
+            t("egy visszaállítása (%d napig)" % KEEP, "bring one back (for %d days)" % KEEP), quote(COMMON),
+            t("mindé", "all of them"), quote(COMMON), quote(LOG)))
+    return True
+
+
+def delete(branches):  # {name: commit} → those that are gone; none that has moved on since
+    global heads
+    gone = set()
+    for _ in range(2):
+        todo = {n: c for n, c in branches.items() if n not in gone}
+        if not todo:
+            break
+        refs = {"refs/heads/fcc-cloud/" + n: c for n, c in todo.items()}
+        _, out = git("push", "--porcelain", "--no-verify", *("--force-with-lease=%s:%s" % r for r in refs.items()), ORIGIN, *(":" + r for r in refs), limit=120)
+        for answer in out.decode(errors="replace").splitlines():
+            if answer.startswith("-\t:refs/heads/fcc-cloud/"):
+                gone.add(answer.split("\t")[1][len(":refs/heads/fcc-cloud/"):])
+        if gone >= set(todo):
+            break
+        # One that somebody else has deleted stops the whole push, and the answer may have been lost: look again.
+        there = heads_now()
+        if there is None:
+            break
+        gone |= {n for n in todo if n not in there}
+        heads = there
+        branches = {n: c for n, c in branches.items() if n in gone or there.get(n) == c}
+    return gone
+
+
+def helper(*args):  # fcc-cloud, for what is on this computer. Its branches are gone already: an empty repository answers for GitHub, at once
+    n = int(E.get("GIT_CONFIG_COUNT") or 0)
+    env = dict(E, GIT_CONFIG_COUNT=str(n + 1), **{"GIT_CONFIG_KEY_%d" % n: "url.%s/none.insteadOf" % TMP, "GIT_CONFIG_VALUE_%d" % n: jobs[args[1]]["url"]})
+    return run(["bash", HERE + "/fcc-cloud", *args], env=env)[0] == 0
+
+
+def flush():
+    global batch, removed, dropped, gather, failed
+    todo, batch = batch, {}
+    try:
+        for id in list(todo):
+            why = hands_off(id)  # its window may have been opened again
+            if why:
+                del todo[id]
+                left(id, why)
+        names = {n: heads[n] for id, whole in todo.items() for n in ((id,) if whole else ()) + (id + "-start", id + "-beat") if n in heads}
+        absent = missing(list(names.values())) if names else set()
+        if absent:  # a beat, mostly: to be able to bring it back it has to be here
+            git(*FETCH, *("refs/heads/fcc-cloud/" + n for n, c in names.items() if c in absent), limit=120)
+            absent = missing(list(names.values()))
+        names = {n: c for n, c in names.items() if c not in absent}
+        # Also what is only here any more: its ref goes as well.
+        held = dict(names, **{id: found[id][2] for id, whole in todo.items() if whole and found[id][2] != "none"})
+        fine = not held or note(held)
+        # The start and the beat first: as long as one of them moves, a session is at work and its job stays.
+        side = delete({n: c for n, c in names.items() if n not in todo}) if fine else set()
+        ready = [id for id in todo if all(n not in heads or n in side for n in (id + "-start", id + "-beat"))]
+        gone = side | (delete({id: names[id] for id in ready if todo[id] and id in names}) if fine else set())
+        for id, whole in todo.items():
+            progress(t("törlés: %s", "removing: %s") % id)
+            name, tree = label(id), start_of(id)
+            if not fine or id not in ready or (whole and id in heads and id not in gone):
+                left(id, t("a napló nem írható, ezért semmi sem törlődött", "the log could not be written, so nothing was removed") if not fine
+                     else t("az ága közben megváltozott, vagy nem volt törölhető", "its branch has changed meanwhile, or could not be deleted"), True)
+                moved.append(id)
+                continue
+            # Without --force: what changed since the look is not thrown away.
+            if tree.is_dir() and (not untouched(id) or run(["flock", "-o", "-w", "120", str(ROOT / ".trees"), "git", "--git-dir=" + COMMON,
+                                                           "-c", "core.hooksPath=/dev/null", "worktree", "remove", str(tree)])[0]):
+                left(id, t("az indítómappáját nem sikerült törölni", "its start folder could not be removed") + ": %s" % tree, True)
+            elif whole:
+                what = line(id)
+                if helper("clean", id, found[id][2]):
+                    (LIST / ("." + id + ".owns")).unlink(missing_ok=True)
+                    removed += 1
+                    say("%s: %s (%s)" % (t("törölve", "removed"), what, found[id][0]))
+                else:
+                    left(id, t("az adatait nem sikerült törölni", "its record could not be removed"), True)
+            elif helper("_drop_start", id):
+                dropped += 1
+                say("  %s: %s" % (t("az indítómappája törölve", "its start folder is removed"), name))
+            else:
+                failed = True
+                say("  %s: %s" % (t("az indítómappáját vagy annak ágát nem sikerült törölni", "its start folder or its branch could not be removed"), name))
+    finally:
+        for held in filter(None, locks.values()):
+            held.close()
+        locks.clear()
+        if gather:
+            gather.close()
+        gather = None
+
+
+def one(id):
+    global gather, gather_at, pulls, records_now, busy
+    why = hands_off(id)
+    if why:
+        return left(id, why)
+    whole, folder = found[id][0] in ("merged", "empty"), start_of(id).is_dir()
+    if not whole and not folder:
+        return left(id, MEANS[found[id][0]])
+    # Held until it is gone: loop, ship and fix take the first lock, gather the second.
+    locks[id] = lock(ROOT / id / ".loop")
+    if not locks[id]:
+        return left(id, t("egy loop, ship vagy fix dolgozik rajta", "a loop, ship or fix is at work on it"))
+    if not gather:
+        gather = lock(ROOT / ".gather.lock")
+        if not gather:
+            return left(id, t("egy gather dolgozik", "a gather is at work"))
+        gather_at, pulls, (records_now, busy) = time.monotonic(), None, records()
+    why = hands_off(id)  # again: it may have changed before the locks were held
+    if why:
+        return left(id, why)
+    other = awaited(id) if whole else None
+    if other in batch:  # it goes first, and then nobody waits
+        raise Later
+    if other:
+        left(id, t("erre vár", "waited for by") + ": " + label(other))
+        whole = False
+    elif not whole:
+        left(id, MEANS[found[id][0]])
+    if not whole and not folder:
+        return None
+    if len(batch) + removed + dropped >= LIMIT:
+        return left(id, t("egy futás legfeljebb %d darabot töröl, a következőre marad", "one run removes at most %d, it is left to the next") % LIMIT)
+    if heads is None:
+        return left(id, t("a GitHub nem válaszolt", "GitHub did not answer"), True)
+    if place(jobs[id].get("url", "")) not in (place(ORIGIN), place(PLAIN)):
+        return left(id, t("nem ennek a mappának az originjén van", "it is not on the origin of this folder"))
+    if not untouched(id):
+        return left(id, t("az indítómappájában el nem mentett változás van", "its start folder has changes of its own") + ": %s" % start_of(id))
     # With the commit it was judged by: what was pushed since then is not thrown away.
-    elif why=$(bash "$here/fcc-cloud" clean "$1" "${commit[$1]}" 2>&1 < /dev/null 5>&- 6>&-); then
-      rm -f -- "$W/.server/.$1.owns"
-      removed=$((removed + 1)); echo "$(t törölve removed): $(line "$1") (${group[$1]})"; return 0
-    else failed=1; left "$1" "$(tail -n 1 <<< "$why" | clean)"; return 0; fi
-  else left "$1" "$(means "${group[$1]}")"; fi
-  [[ -d $(start_of "$1") ]] || return 0
-  if (( dirty )); then echo "  $(t "az indítómappája is marad, változás van benne" "its start folder stays too, it has changes of its own"): $(start_of "$1")"
-  elif bash "$here/fcc-cloud" _drop_start "$1" > /dev/null 2>&1 < /dev/null 5>&- 6>&- && [[ ! -d $(start_of "$1") ]]; then
-    dropped=$((dropped + 1)); echo "  $(t "az indítómappája törölve" "its start folder is removed")"
-  else failed=1; echo "  $(t "az indítómappáját vagy annak ágát nem sikerült törölni" "its start folder or its branch could not be removed")"; fi
-}
+    if (whole and heads.get(id, found[id][2]) != found[id][2]) or heads.get(id + "-start", jobs[id].get("start")) != jobs[id].get("start"):
+        moved.append(id)
+        return left(id, t("az ága közben megváltozott", "its branch has changed meanwhile"), True)
+    if pulls is None:
+        pulls = open_pulls()
+    why, bad = used(id)
+    if why:
+        return left(id, why, bad)
+    batch[id] = whole
+    return None
+
+
+class Later(Exception):
+    pass
+
+
+batch, locks, moved, gather, gather_at, pulls, busy, records_now = {}, {}, [], None, 0, None, {}, {}
+run(["git", "init", "-q", "--bare", "--template=", TMP + "/none"])
+heads = heads_now()
+for name, why, _ in strays(heads or ()):
+    say("%s: fcc-cloud/%s: %s" % (t("maradt", "left"), name, why))
+for id in orphans:
+    say("%s: %s: %s" % (t("maradt", "left"), start_of(id), NO_RECORD))
 # The newest first: a job that waited for others goes before them.
-for (( i = ${#ids[@]} - 1; i >= 0; i-- )); do one "${ids[i]}"; exec 5>&- 6>&-; done
-echo; summary
-echo "$(t törölve removed): $removed, $(t indítómappa "start folders"): $dropped"
-exit "$failed"
+for id in sorted(jobs, reverse=True):
+    progress(t("most ez: %s", "now at %s") % id)
+    try:
+        one(id)
+    except Later:
+        flush()
+        one(id)
+    if id not in batch and locks.get(id):
+        locks.pop(id).close()
+    if len(batch) >= BATCH or (gather and time.monotonic() - gather_at > 20):  # others wait for that lock
+        flush()
+flush()
+if moved and heads:  # as fcc-cloud fetches it: the next look goes by what is there now
+    git(*FETCH, *("+refs/heads/fcc-cloud/%s:refs/fcc-cloud/%s" % (id, id) for id in moved if id in heads), limit=120)
+for ref in git("for-each-ref", "--format=%(refname)", "refs/fcc-tidy/")[1].decode().splitlines():
+    try:
+        age = now - time.mktime(time.strptime(ref.split("/")[2][:15], "%Y%m%d-%H%M%S"))
+    except ValueError:
+        continue
+    if age > KEEP * 86400:
+        git("update-ref", "-d", ref)
+say("\n" + SUMMARY)
+say("%s: %d, %s: %d" % (t("törölve", "removed"), removed, t("indítómappa", "start folders"), dropped))
+sys.exit(1 if failed else 0)
+PY
