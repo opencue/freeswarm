@@ -136,12 +136,17 @@ soon '[[ $(state "$h") == failed && -n $(last "$i" session) ]] || [[ $(state "$i
 [[ -z $(last "$h" crew) && -z $(last "$i" crew) ]] || fail "a crew is left"
 echo "ok: a crew that cannot start comes apart"
 
+# How many share is kept, and the variable goes before it.
+[[ $(bash "$src/fcc-cloud" crew) == "up to 8 (auto"* && $(bash "$src/fcc-cloud" crew 2) == "up to 2 jobs"* && $(bash "$src/fcc-cloud" crew) == "up to 2 jobs"* ]] || fail "the number is not kept"
+[[ $(FCC_CLOUD_CREW=6 bash "$src/fcc-cloud" crew) == "up to 6 jobs"* ]] || fail "the variable"
+for n in 0 9 x; do ! bash "$src/fcc-cloud" crew "$n" > /dev/null 2>&1 || fail "crew $n"; done
+bash "$src/fcc-cloud" crew auto > /dev/null
 # One whose start cannot be made does not hold up the others.
 pkill -f "$src/fcc-cloud _pump" || true; sleep .3
 for id in "$h" "$i"; do bash "$src/fcc-cloud" stop "$id" > /dev/null || fail "stop of $id"; done
 g=$(start hold2 write); h=$(start eight write); i=$(start nine write); k=$(start ten write)
 pkill -f "$src/fcc-cloud _pump" || true; sleep .3; [[ -e $cloud/$h/queued && -e $cloud/$i/queued && -e $cloud/$k/queued ]] || fail "they do not wait"
 echo "store=$tmp/gone" >> "$cloud/$i/job"; bash "$src/fcc-cloud" stop "$g" > /dev/null; look
-soon '[[ -n $(last "$h" session) && $(last "$h" session) == "$(last "$k" session)" ]]' || fail "a broken one holds up the others: $(cat "$cloud/$h/start.log")"
+soon '[[ -n $(last "$h" session) && -n $(last "$k" session) && $(last "$h" session) == "$(last "$k" session)" ]]' || fail "a broken one holds up the others: $(cat "$cloud/$h/start.log")"
 [[ $(last "$i" solo) == 1 && -z $(last "$i" crew) && -z $(last "$i" session) && " $(last "$h" mates)$(last "$k" mates) " != *"$i"* ]] || fail "the broken one: $(tail -n 5 "$cloud/$i/job")"
 echo "ok: a broken one stands aside"
