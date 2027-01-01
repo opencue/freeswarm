@@ -7,7 +7,7 @@ tmp=$(mktemp -d); tmp=$(realpath "$tmp")
 trap 'touch "$tmp/end"; sleep .5; rm -rf -- "$tmp"' EXIT
 export FCC_GALLERY=off; unset FCC_GALLERY_DIR FCC_HOME FCC_TEST_DOOR FCC_TEST_REUSE FCC_RED FCC_CLOUD_ACCOUNT FCC_CLAUDE_PROFILES FCC_CLOUD_WHOLE FCC_CLOUD_TESTS FCC_CLOUD_TESTS_DAY FCC_CLOUD_PLACE_WAIT
 export PATH="$tmp:$(getconf PATH)" HOME=$tmp FCC_WORKER_DIR="$tmp/hand" FCC_BIN_DIR="$src" FCC_SESSION_ID=test FCC_LANG=en FAKE=$tmp
-export GIT_CONFIG_GLOBAL="$tmp/gitconfig" FCC_CLAUDE_BIN="$tmp/claude" FCC_CLOUD_ANY_REMOTE=1 FCC_CLOUD_SESSIONS=90 FCC_CLOUD_TEST_POLL=.2
+export GIT_CONFIG_GLOBAL="$tmp/gitconfig" FCC_CLAUDE_BIN="$tmp/claude" FCC_CLOUD_ANY_REMOTE=1 FCC_CLOUD_SESSIONS=90 FCC_CLOUD_TEST_POLL=.2 FCC_CLOUD_TEST_WAIT=20
 unset CLAUDE_CONFIG_DIR CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID TMUX TMUX_PANE
 printf '[user]\n name = t\n email = t@t\n[init]\n defaultBranch = main\n' > "$tmp/gitconfig"
 fail() { echo "FAIL: $*"; exit 1; }
@@ -37,7 +37,6 @@ done
 STUB
 cat > "$tmp/claude" <<'STUB'
 #!/usr/bin/env bash
-mkdir "$FAKE/on" 2> /dev/null && setsid "$FAKE/machine" > "$FAKE/machine.log" 2>&1 < /dev/null &
 echo "View: https://claude.ai/code/session_01Fake$RANDOM$RANDOM?from=cli"
 STUB
 chmod +x "$tmp/claude" "$tmp/machine"
@@ -53,6 +52,7 @@ run() { rc=0; "$src/fcc-worker" test "$@" > "$tmp/out" 2> "$tmp/err" || rc=$?; }
 ran() { wc -l < "$tmp/ran"; }
 lines() { wc -l < "$log"; }
 book() { cat "$cloud"/.tests-* | wc -l; }
+"$tmp/machine" > "$tmp/machine.log" 2>&1 < /dev/null &
 again() {  # WHY EXIT ARGS...: it ran
   local why=$1 want=$2 before; before=$(ran); shift 2; run "$@"
   [[ $rc == "$want" && $(ran) == $((before + 1)) ]] && ! grep -q reused "$tmp/err" || fail "$why: $rc, $(($(ran) - before)) runs, $(cat "$tmp/err" "$tmp/machine.log")"
@@ -80,7 +80,7 @@ again "another time" 0 -t 60 'make a'
 CLAUDE_CONFIG_DIR=$two again "another account" 0 'make a'
 FCC_CLOUD_ACCOUNT=own again "only the own account" 0 'make a'
 git init -q --bare "$tmp/hub2.git"; git push -q "$tmp/hub2.git" main
-git remote set-url origin "$tmp/hub2.git"; before=$(ran)
+git remote set-url origin "$tmp/hub2.git"
 FCC_CLOUD_TESTS_DAY=1 run 'make a'; [[ $rc == 75 ]] || fail "another repository: $rc $(cat "$tmp/err")"   # no machine answers there: that it asks for one is enough
 git remote set-url origin "$tmp/hub.git"
 git commit -q --allow-empty -m second; git push -q origin main
@@ -121,12 +121,12 @@ echo "ok: six hours, from its end"
 git checkout -qb work; git commit -q --allow-empty -m third; git push -q origin work
 FCC_RED=0 again "a pass the book has not seen" 0 'pytest'
 echo 'FAILED t.py::one' > "$tmp/red"; "$src/fcc-worker" red 1 HEAD "$tmp/red" pytest > /dev/null 2>&1 || true
-grep -rqs 't.py' "$tmp/hand" || fail "no red test in the book"
+grep -rqs 't.py' "$tmp/hand" --include='*.json' || fail "no red test in the book"
 run 'pytest'; grep -q reused "$tmp/err" || fail "not reused: $(cat "$tmp/err")"
 ! grep -rqs 't.py' "$tmp/hand" --include='*.json' || fail "still red in the book"
 echo "ok: the book of red tests"
 
 # What asks the network must ask it each time.
-before=$(ran); "$src/fcc-sites" probe example.com > /dev/null 2>&1; "$src/fcc-sites" probe example.com > /dev/null 2>&1
+before=$(ran); "$src/fcc-sites" probe docs.python.org > /dev/null 2>&1; "$src/fcc-sites" probe docs.python.org > /dev/null 2>&1
 [[ $(ran) == $((before + 2)) ]] || fail "sites probe was reused"
 echo "ok: a probe always runs"
