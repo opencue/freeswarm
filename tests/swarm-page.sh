@@ -72,6 +72,8 @@ assert p.over({"b": "failed"}) == "The worker ended without finishing (b: failed
 assert p.over({"a": "done"}) == "The worker is done"
 open(os.path.join(p.G.workers_root(), ".cloud", "b", "why"), "w").write("git: https://me:QQpass@host/x refused, to\x01ken=QQabcdef0123456")
 assert "QQ" not in p.over({"b": "failed"}), p.over({"b": "failed"})
+open(os.path.join(p.G.workers_root(), ".cloud", "b", "why"), "w").write("git: https://me:QQ" + "x" * 2000 + "@host/x")
+assert "QQ" not in p.over({"b": "failed"}), p.over({"b": "failed"})
 for text in ("the token is read once", "a secret page for the owner", "skeleton-loading-state-is-fine", "basic information about", "haszno_market_prices"):
     assert p.black_out(text) == text, p.black_out(text)
 import time

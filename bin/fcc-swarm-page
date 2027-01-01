@@ -576,7 +576,9 @@ def over(now):
     bad = []
     for ident, state in now.items():
         if state != "done":
-            why = G.clean(black_out(G.clean(read(G.workers_root(), ".cloud", ident, "why").split("\n")[0], 10 ** 6)), 80)
+            why = read(G.workers_root(), ".cloud", ident, "why").split("\n")[0]
+            # Ours are short. Of a long one nothing is told: the filter knows no password without its end.
+            why = G.clean(black_out(G.clean(why, 1000)), 80) if len(why) < 1000 else ""
             bad.append(f"{ident}: {words.get(state, state)}" + (f", {why}" if why else ""))
     return head + (" (" + "; ".join(bad[:10]) + (" …" if len(bad) > 10 else "") + ")" if bad else "")
 

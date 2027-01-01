@@ -70,9 +70,10 @@ worker "$today-101014-CV editor-123" 0; echo session=test >>"$FCC_WORKER_DIR/$to
 # Over, whatever their names and reasons say.
 worker "$old-101016-api-dead running checks" 0; mkdir "$FCC_WORKER_DIR/$today-101018-two"; echo 0 >"$FCC_WORKER_DIR/$today-101018-two/exit"   # the beginning of the next name
 worker "$today-101018-two words-ab18" 0; echo session=test >>"$FCC_WORKER_DIR/$today-101018-two words-ab18/meta"
+server "$(date -d yesterday +%m%d)-101019-yesterday-ab19" yesterday test done
 server "$old-101017-asks-ab17" 'does it work ❓' test done
 short=$(FCC_LANG=en status 2>/dev/null)
-[[ $short == *"-mine-ab12 "* && $short == *"-open-ab15 "* && $short == *"CV editor-123 "* && $short == *"two words-ab18 "* && $short == *"dead beef-ab16 "* ]] || fail "short list: $short"
+[[ $short == *"-mine-ab12 "* && $short == *"-open-ab15 "* && $short == *"CV editor-123 "* && $short == *"two words-ab18 "* && $short == *"-yesterday-ab19 "* && $short == *"dead beef-ab16 "* ]] || fail "short list: $short"
 [[ $short == "$(FCC_LANG=en FCC_STATUS_TTL=60 status 2>/dev/null)" ]] || fail "the kept answer is another one"
 [[ $short != *ab13* && $short != *ab14* && $short != *"running checks"* && $short != *ab17* && $short == *"(+ 5 finished ones of other windows or older: fcc-worker status --all)"* ]] || fail "not short: $short"
 all=$(bin/fcc-worker status --all); [[ $all == *ab13* && $all == *ab14* && $all != *"--all)"* ]] || fail "--all: $all"
