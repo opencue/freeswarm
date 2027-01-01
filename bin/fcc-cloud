@@ -18,6 +18,7 @@
 #   fcc-cloud crew [N|auto]   how many jobs may share one machine when places are short: at most N (1 to 8), or decided at each start
 #   fcc-cloud accounts [on ID...|off ID...]   the Claude accounts signed in here, and which of them share their jobs and test machines:
 #                      with two or more on, what has no place on its own account goes to another one that has room
+#   fcc-cloud cloud-state   how the cloud stands, as one line of JSON for another program; it changes nothing (README)
 #
 # Real Claude, on the quota of the signed-in account; the machine itself costs nothing extra. A session has its own machine
 # (about 4 cores, 16 GB) and its own clone, so its tests run there. It only sees what is on GitHub.
@@ -177,6 +178,7 @@ account_id() {  # CONFIG, after survey has set NOW → REPLY: the account, or `u
   REPLY=${WHOSE["x$1"]:-}; [[ -z $REPLY ]] || return 0
   id=$(whose "$1"); counted "$id"; id=$REPLY
   WHOSE["x$1"]=$id
+  [[ -z ${READ_ONLY:-} ]] || return 0
   { printf '%s%s %s %s\n' "$kept" "$NOW" "$id" "$1" > "$ROOT/.whose.$BASHPID" && mv -f "$ROOT/.whose.$BASHPID" "$ROOT/.whose"; } 2> /dev/null || true
 }
 counted() { REPLY=$1; [[ $REPLY =~ ^[0-9a-f]{16}$ ]] || REPLY=unknown; }   # ACCOUNT → REPLY: under which name it is counted
@@ -954,10 +956,11 @@ survey() {
     # The window by the record that `own` changes; before there is one, by what the start noted.
     while IFS= read -r line || [[ -n $line ]]; do [[ $line != session=* ]] || window=${line#*=}; done 2> /dev/null < "${ROOT%/*}/.server/$id"
     if [[ -e $d/queued ]]; then
-      [[ -z $after || -n $took ]] || continue   # one that waits for others (AFTER:) is passed over
+      # One that waits for others (AFTER:) is passed over; only `cloud-state` says how many they are.
+      [[ -z $after || -n $took ]] || { N["$account later"]=$((${N["$account later"]:-0} + 1)); continue; }
       ! cleaning "$id" || continue
       # What may wait waits for the next week of the plan while this one is used up too fast.
-      if [[ $priority == low ]] && in_haste "$account" "$([[ -n $had || $share == own || -z $store ]] && echo stays)"; then add held; touch -d "@$NOW" "$d/held"; continue; fi
+      if [[ $priority == low ]] && in_haste "$account" "$([[ -n $had || $share == own || -z $store ]] && echo stays)"; then add held; [[ -n ${READ_ONLY:-} ]] || touch -d "@$NOW" "$d/held"; continue; fi
       since=$queued_at; [[ $since =~ ^[1-9][0-9]{0,11}$ ]] || since=$started
       # Its days of waiting for the plan do not put it before the urgent ones.
       if [[ $priority == low && -e $d/held ]]; then since=$(stat -c %Y "$d/held" 2> /dev/null) || since=$NOW; fi
@@ -1083,11 +1086,11 @@ elsewhere() {  # ACCOUNT REPO rooms|machine_rooms → PLACE, PLACE_CONFIG; 1 non
 }
 plan_use() {  # ACCOUNT → HOURS, WEEK in whole percent; empty: not known, or from a time that is over
   local hours reset week until=""
-  HOURS="" WEEK="" UNTIL=""
+  HOURS="" WEEK="" UNTIL="" RESETS=""
   read -r hours reset week until 2> /dev/null < "$ROOT/.plan/$1" || [[ -n $until ]] || return 0
   hours=${hours%%.*} reset=${reset%%.*} week=${week%%.*} until=${until%%.*}
   [[ $hours =~ ^[0-9]{1,3}$ && $reset =~ ^[0-9]{1,12}$ && $week =~ ^[0-9]{1,3}$ && $until =~ ^[0-9]{1,12}$ ]] || return 0
-  (( 10#$reset <= NOW )) || HOURS=$((10#$hours))
+  (( 10#$reset <= NOW )) || HOURS=$((10#$hours)) RESETS=$((10#$reset))
   (( 10#$until <= NOW )) || WEEK=$((10#$week)) UNTIL=$((10#$until))
 }
 # An account that refused a job of another one gets none of them for an hour, and `accounts` says why. `accounts on ID` ends that.
@@ -1322,6 +1325,93 @@ cmd_accounts() {  # [on|off ID...]
     (( ${#on[@]} != 1 )) || echo "one account alone shares with nobody: switch on another one too"
   ) 9>> "$ROOT/.lock"
   [[ -z $way ]] || wake
+}
+
+# The same figures for another program: one line of JSON (README). It changes nothing, and it starts no program for each job.
+cmd_state_json() {
+  (( $# == 0 )) || die "usage: fcc-cloud cloud-state"
+  local READ_ONLY=1
+  # Nothing is kept or moved by a reader, so a shared lock is enough. Without it after 2 seconds it reads all the same:
+  # its caller is owed an answer, and a record that just changes costs one figure, once.
+  if [[ -r $ROOT/.lock ]]; then ( flock -s -w 2 9 || true; state_json ) 9< "$ROOT/.lock"; else state_json; fi
+}
+state_json() {
+  local d id config repo state used=0 finished=0 running=0 waiting=0 ends="" name first week hours pace why line
+  local -a ids=() rows=()
+  local -A seen=() folder=() tests=() failed=()
+  NOW=$(date +%s)
+  # Use of the cloud: a job there ever was, or accounts that share. The plan alone is noted by every status line.
+  ! compgen -G "$ROOT/*/job" > /dev/null && [[ ! -s $ROOT/.accounts ]] || used=1
+  if (( used )); then
+    survey
+    # Tests at work: without a state, counted for the account of their machine.
+    for d in "$ROOT"/*/; do
+      d=${d%/} id=${d##*/}; [[ ! -s $d/state ]] || continue
+      look_up "$id" kind; [[ $REPLY == test ]] || continue
+      look_up "$id" host; [[ -n $REPLY && -r $ROOT/$REPLY/job ]] || continue
+      account_of_job "$REPLY"; tests[$REPLY]=$((${tests[$REPLY]:-0} + 1))
+    done
+    # Jobs that ended in the last hour: when their state was written.
+    while IFS= read -r d; do
+      d=${d%/state} id=${d##*/} state=""
+      read -r state 2> /dev/null < "$d/state" || [[ -n $state ]] || continue
+      [[ $state =~ ^(done|failed|lost)$ && -r $d/job ]] || continue
+      look_up "$id" kind; [[ -z $REPLY ]] || continue
+      [[ $state == lost ]] || finished=$((finished + 1))
+      [[ $state != done ]] || continue
+      account_of_job "$id"; failed[$REPLY]=$((${failed[$REPLY]:-0} + 1))
+    done < <(find "$ROOT" -mindepth 2 -maxdepth 2 -name state -newermt "@$((NOW - 3600))" 2> /dev/null)
+    while IFS=$'\x1f' read -r id config repo; do
+      [[ -n $id && -z ${seen[$id]:-} ]] || continue
+      seen[$id]=1 folder[$id]=$config; ids+=("$id")
+    done <<< "$(profiles)"
+    # One that is signed out here still has its jobs.
+    for line in "${!N[@]}"; do
+      id=${line%% *}; [[ $id =~ ^[0-9a-f]{16}$ && -z ${seen[$id]:-} && $line =~ \ (used|later)$ ]] || continue
+      seen[$id]=1; ids+=("$id"); [[ -z ${CONFIGS[$id]+x} ]] || folder[$id]=${CONFIGS[$id]}
+    done
+    for line in "${!N[@]}"; do
+      case $line in
+        *' jobs'|*' along') running=$((running + N["$line"])) ;;
+        *' waiting'|*' later') waiting=$((waiting + N["$line"])) ;;
+      esac
+    done
+  fi
+  (( finished < 3 )) || ends=$((NOW + (running + waiting) * 3600 / finished))
+  for id in "${ids[@]}"; do
+    focus "$id"
+    name=${id:0:8}
+    if [[ -n ${folder[$id]+x} ]]; then name_of "${folder[$id]}"; [[ $REPLY == redacted ]] || name=$REPLY; fi
+    why=""; ! refused "$id" || { why=${WHY//[[:cntrl:]]/}; why=${why:-no reason given}; }
+    first=0; ! shares "$id" || [[ -n $why ]] || ! plan_bears "$id" || { urgent "$id"; (( ! REPLY )) || first=1; }
+    plan_pace "$id"; pace=$OUT
+    week="" hours=""
+    [[ -z $WEEK ]] || week="$WEEK $UNTIL $pace"
+    [[ -z $HOURS ]] || hours="$HOURS $RESETS"
+    printf -v line '%s\x1f' "$id" "$name" "$(shares "$id" && echo 1)" "$first" "$week" "$hours" "$((JOBS + MACHINES))" "$CEILING" \
+      "$((JOBS + ${N["$id along"]:-0}))" "${tests[$id]:-0}" "$((WAITING + ${N["$id later"]:-0}))" "${N["$id held"]:-0}" "${failed[$id]:-0}"
+    rows+=("$line$why")
+  done
+  python3 -I - "$NOW" "$waiting" "$ends" "${rows[@]}" <<'PY'
+import json, re, sys
+def text(s):  # a folder name need not be UTF-8
+    return s.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+def reason(s):  # what claude said, without a folder, an address or a token
+    s = re.sub(r"\S*[/\\@]\S*", "redacted", text(s))
+    return re.sub(r"[A-Za-z0-9_+=-]{24,}", "redacted", s)[:240] or None
+now, waiting, ends, rows = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
+accounts = []
+for row in rows:
+    id, name, shares, first, week, hours, working, most, jobs, tests, queued, held, failed, why = row.split("\x1f", 13)
+    week, hours = week.split(), hours.split()
+    accounts.append({"id": id, "name": text(name), "shares": shares == "1", "first": first == "1",
+        "week": {"used": int(week[0]), "resetsAt": int(week[1]), "usedUpAt": int(week[2]) if len(week) > 2 else None} if week else None,
+        "hours": {"used": int(hours[0]), "resetsAt": int(hours[1])} if hours else None,
+        "working": int(working), "max": int(most), "jobs": int(jobs), "tests": int(tests), "waiting": int(queued),
+        "held": int(held), "failedLastHour": int(failed), "refused": reason(why)})
+print(json.dumps({"version": 1, "at": int(now), "accounts": accounts, "waiting": int(waiting), "endsAt": int(ends) if ends else None},
+    separators=(",", ":")))
+PY
 }
 
 # Take a free place for a job, one caller at a time. Only the first of those that there is room for gets one.
@@ -3338,11 +3428,12 @@ cmd_clean() {  # ID [COMMIT|none]
 }
 
 case ${1:-} in
+  cloud-state) shift; cmd_state_json "$@" ;;
   swarm|test|max|crew|result|blocked|fetch|fix|msg|stop|clean|usage|accounts|_places|_week|_pump|_state|_own|_source|_drop_start|_restart|here|_here) c=$1; shift; "cmd_$c" "$@" ;;
   check) cmd_check ;;
   doctor) cmd_doctor ;;
   status) rc=0; cmd_status || rc=$?; cmd__places >&2; exit "$rc" ;;   # stdout is read by programs, a line for each job
   partial) known "${2:-}"; partial "$2" ;;
   waiting) known "${2:-}"; waits_for "$2" ;;   # the names it waits for
-  *) sed -n '2,56p' "$0"; exit 2 ;;
+  *) sed -n '2,57p' "$0"; exit 2 ;;
 esac; exit   # read at once: the file may be replaced while a test runs
