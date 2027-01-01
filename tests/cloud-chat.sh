@@ -11,7 +11,7 @@ export PATH="$tmp:$(getconf PATH)" HOME=$tmp FCC_WORKER_DIR="$tmp/jobs" FCC_BIN_
 export GIT_CONFIG_GLOBAL="$tmp/gitconfig" FCC_CLAUDE_BIN="$tmp/claude" FCC_CLOUD_ANY_REMOTE=1 FCC_CLOUD_PUMP=1 FAKE=$tmp
 unset CLAUDE_CONFIG_DIR TMUX TMUX_PANE FCC_CLOUD_MODEL FCC_CLOUD_MAX FCC_CLOUD_LEAN FCC_CLOUD_STEPS FCC_CLOUD_ROUNDS CODEX_THREAD_ID
 printf '[user]\n name = t\n email = t@t\n[init]\n defaultBranch = main\n' > "$tmp/gitconfig"
-cloud=$tmp/jobs/.cloud; mkdir -p "$cloud"; echo 9 > "$cloud/.max"
+cloud=$tmp/jobs/.cloud; mkdir -p "$cloud"; echo 30 > "$cloud/.max"
 fail() { echo "FAIL: $*"; exit 1; }
 soon() { for _ in $(seq 100); do ! eval "$1" || return 0; sleep .1; done; return 1; }
 cat > "$tmp/claude" <<'STUB'
@@ -83,8 +83,8 @@ c=$(cat "$tmp/one") d=$(cat "$tmp/two"); soon '[[ -n $(last "$c" session) && -n 
 echo "ok: only when it fits, and one at a time"
 
 # The chat cannot be reached: a new one, with a start of its own, so that the old chat sees that the job is not its.
-e=$(start base write); soon '[[ -n $(last "$e" session) ]]'; beaten vm2 "$e"; work vm2 "$(last "$e" base)" "$e"; chat=$(last "$e" session); ended vm2 "$e"
-: > "$tmp/deaf"; f=$(start deaf write); soon '[[ -n $(last "$f" session) ]]'; rm "$tmp/deaf"
+e=$(start base write); soon '[[ -n $(last "$e" session) ]]' || fail "no start: $(cat "$cloud/$e/job")"; beaten vm2 "$e"; work vm2 "$(last "$e" base)" "$e"; chat=$(last "$e" session); ended vm2 "$e"
+: > "$tmp/deaf"; f=$(start deaf write); soon '[[ -n $(last "$f" session) ]]' || fail "no new chat: $(cat "$cloud/$f/job" "$cloud/$f/start.log")"; rm "$tmp/deaf"
 fresh "after a message that was not confirmed" "$f"; told=$(sed -n 's/.*checkout -q -f --detach \([0-9a-f]*\);.*/\1/p' "$tmp/said")
 [[ -n $told && $told != "$(on_hub "$f-start")" && $(last "$f" start) == "$(on_hub "$f-start")" && ! -e $cloud/$f/chat-before ]] || fail "both chats would take the job for theirs"
 echo "ok: a chat that does not answer is left alone"
