@@ -576,7 +576,13 @@ With GitGuardex configured, FCC also respects its reserve plus active estimates
 (cached for 30 seconds; override with `FCC_GX_RESERVE_MB`). This is one-way.
 The active tmux pane can get one turn ahead in the free queue, never ahead of
 manual priority. The live HUD shows sampled worker RSS where space permits.
-The HUD and `fcc-worker status` show headroom and bookings. Status flags
+The HUD and `fcc-worker status` show headroom and bookings. `status` lists what
+is open in any window and what this window started today or yesterday; `--all`
+lists every kept record. A running cloud job shows the line its worker wrote
+about itself ("3/7 the test for merged orders"), its steps, its saved commits and
+its last sign of life (sent every five minutes at most), or that it has not begun
+yet. A swarm that ends says how many of its jobs are done, and why the others are
+not. Status flags
 possible surviving children of lost workers without killing them.
 
 ## How routing works
@@ -690,6 +696,8 @@ when room is short, the oldest go first. `fcc-worker pictures serve` still runs 
 | 🚑 **A broken main has one repairer** | When main-health says main is broken, `fcc-worker main take` makes this window the repairer, `main drop` gives it back and `main` shows the fault and who has it. The HUD of the other windows of the repository then names that window (folder and start of its session), and `top` does too. One claim per repository: it ends when main is good again, when its window is closed, or after 4 hours. An open or unknown window keeps it unless you use `take --force` |
 | 🤝 **Take over a job** | `fcc-worker adopt <id\|name>` makes this window the owner of a cloud or server job, or of a running or queued worker of this computer, of nobody or of a closed window (`--force`: of any window). The worker goes on untouched; its launch record keeps who started it, and the queue still counts by that. A worker whose launcher still waits for it (`swarm -w`, a batch, a mission, a flow) stays there, also with `--force`; `adopt` lists those of this repository, `adopt --here` takes them all. The HUD offers it when a closed window left open jobs here. A window counts as closed when its status line was not drawn for ten minutes; that needs `"refreshInterval"` (120 seconds or less; the installer writes 30) at `statusLine` in Claude's `settings.json`. Without it nobody can tell, and only `--force` takes its jobs |
 | ❓ **Workers can ask** | A cloud worker that cannot go on sensibly asks and waits up to five minutes. The question stands in the HUD and in `fcc-worker questions`, and goes to the Claude window that started the job when [cue](https://github.com/opencue/cuecards) opened that window (`cue launch`; an idle window starts a turn for it). `fcc-worker answer <name> "…"` replies; without an answer the worker takes the safest reading |
+| 🧑‍🤝‍🧑 **Three jobs on one cloud machine** | Claude counts sessions, and a cloud machine (about 4 cores, 16 GB) mostly waits for the model. When more jobs wait than may start, one session takes up to three of the same repository, account and model and starts a helper for each, side by side. Each keeps its own folder, branch, step count, signs of life and answer; heavy commands go one after the other. A job that falls silent or hands over goes on alone. Not for a job planned for more than 40 minutes. A job on a shared machine cannot get messages (`fix` when it has ended). First measurement: three small jobs in 47 seconds instead of 124. `FCC_CLOUD_CREW=1` switches it off |
+| 🚦 **No click needed** | When Claude Code wants a permission in a cloud session (for example for an `rm` with a variable in its path), the session no longer stands until its end. A hook refuses that call, never allows it, and tells the worker to write it in a plainly safe form or to leave it out and name it in the report |
 | 🪟 **Write to an open window** | `fcc-worker windows` lists the Claude windows with a mailbox of cue, `fcc-worker tell WORD "…"` writes to one of them |
 | 🔍 **Free code review** | `fcc-worker review -b origin/main`, ends with `VERDICT: CLEAN\|BLOCKED` |
 | 🧩 **Skills** | `$free-swarm` in Codex, *"free swarm: …"* in Claude Code |

@@ -2,6 +2,7 @@
 # KIND cloud: a row starts a Claude cloud session through fcc-cloud, and its pushed answer comes back.
 # Claude is a fake and GitHub a local repository: no network, no model.
 set -euo pipefail
+export FCC_CLOUD_CREW=1   # a session for each job; those that share a machine: cloud-crew.sh
 bin=$(realpath "$(dirname "$0")/../bin") worker=$(realpath "$(dirname "$0")/../bin/fcc-worker")
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
@@ -87,16 +88,9 @@ git show "refs/remotes/origin/fcc-cloud/$a-start:.claude/settings.json" | python
 s = json.load(sys.stdin)
 assert "**/CLAUDE.md" in s["claudeMdExcludes"] and s["hooks"]["PostToolUse"] and not s.get("disableAllHooks")
 assert not {"Bash", "Read", "Edit", "Write", "Glob", "Grep"} & set(s["permissions"]["deny"])
-# A question that Claude asks in every mode is answered at once, for nobody is there: a command with yes, anything else with no.
-import re, subprocess
-def answer(tool):
-    hit = [h for h in s["hooks"]["PermissionRequest"] if re.search(h["matcher"] if h["matcher"] != "Bash" else "^Bash$", tool)]
-    assert len(hit) == 1, (tool, hit)
-    o = json.loads(subprocess.run(["bash", "-c", hit[0]["hooks"][0]["command"]], capture_output=True, text=True, check=True).stdout)["hookSpecificOutput"]
-    assert o["hookEventName"] == "PermissionRequest"
-    return o["decision"]
-assert answer("Bash") == {"behavior": "allow"}
-assert answer("WebFetch")["behavior"] == answer("BashOutput")["behavior"] == "deny" and answer("Edit")["message"]' || fail "settings of a job"
+# A question that Claude asks in every mode is answered with no, whatever it is about: nobody is there (the owner, 2027-01-01).
+[g] = s["hooks"]["PermissionRequest"]
+assert "matcher" not in g and [h["command"].endswith("steps.sh\" asked") for h in g["hooks"]] == [True]' || fail "settings of a job"
 grep -q 'comes with a test that fails without it' "$tmp/briefs" && grep -q 'names the file and line' "$tmp/briefs" || fail "how to work, for a write and a read task"
 grep -q 'no change of the environment or its network access' "$tmp/briefs" || fail "the worker may stop with a question"
 grep -q -- '--name hub - edit$' "$tmp/briefs" || fail "the name of a session"
@@ -140,7 +134,7 @@ d=json.load(sys.stdin)
 assert sorted(d["ids"]) == sorted(sys.argv[1:]) and not d["finished"], d
 assert d["counts"] == {"cloud": 2, "queued": 2, "FCC": 1}, d' "$a" "$b" "$q" local-active local-waiting
 rm -r "$FCC_WORKER_DIR/local-active" "$FCC_WORKER_DIR/local-waiting"
-grep -q 'Opus · ☁️' "$tmp/out" && grep -q 'dolgozik a felhőben' "$tmp/out" && grep -q '2 Claude · 1 sorban vár' "$tmp/out" && grep -q 'sorban vár a felhőre' "$tmp/out" || fail "hud: $(cat "$tmp/out")"
+grep -q 'Opus · ☁️' "$tmp/out" && grep -q 'most indul a felhőben' "$tmp/out" && grep -q '2 Claude · 1 sorban vár' "$tmp/out" && grep -q 'sorban vár a felhőre' "$tmp/out" || fail "hud: $(cat "$tmp/out")"
 echo "ok: status, limit and HUD"
 
 answer "$a" done
@@ -376,6 +370,11 @@ grep -qF "git checkout -B fcc-cloud/$p $(git rev-parse HEAD)" "$tmp/briefs" && [
   -z $(git ls-remote origin "refs/heads/fcc-cloud/$p-start") ]] || fail "FCC_CLOUD_LEAN=0 ($p): $(tail -n 3 "$tmp/trees"; grep -c "checkout -B fcc-cloud/$p " "$tmp/briefs"; git ls-remote origin "refs/heads/fcc-cloud/$p*"; ls "$FCC_WORKER_DIR/.cloud/$p"; cat "$FCC_WORKER_DIR/.cloud/$p/job")"
 s=$(FCC_CLOUD_STEPS=3 job)
 git show "refs/remotes/origin/fcc-cloud/$s-start:.claude/steps.sh" > "$tmp/steps.sh"
+out=$(echo '{"tool_name":"Bash"}' | TMPDIR=$tmp bash "$tmp/steps.sh" asked) || fail "the answer to a request for permission failed"
+python3 -I -c 'import json, sys
+o = json.loads(sys.argv[1])["hookSpecificOutput"]
+assert o["hookEventName"] == "PermissionRequest" and o["decision"]["behavior"] == "deny" and o["decision"]["message"]' "$out" || fail "a request for permission: $out"
+[[ ! -s $tmp/fcc-cloud-steps-$s ]] || fail "a request for permission counts as a step"
 for n in $(seq 8); do
   out=$(echo '{}' | TMPDIR=$tmp bash "$tmp/steps.sh") || fail "the step hook failed"
   if (( n == 3 || n == 8 )); then
