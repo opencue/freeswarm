@@ -1,5 +1,383 @@
 #!/usr/bin/env python3
-"""fcc-worker day: what the workers did today."""
-import sys
+"""fcc-worker day: what the workers did today.
 
-sys.exit("fcc-worker day: not built yet")
+  fcc-worker day [--date YYYY-MM-DD] [--json]
+        done, failed, lost and stopped jobs of the day (by the time they ended), work per project, tokens where the records
+        have them, the five most useful failures and the longest waits. Running and queued jobs are counted for today only.
+
+Reads the records once (~/.fcc/workers/ID, .server/ID, .cloud/ID) and starts no program: nothing is asked of a server, so a
+job there shows its last known state. fcc-worker overview uses collect() of this file.
+"""
+import argparse, contextlib, datetime, importlib.machinery, importlib.util, json, os, re, sys, time
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.dont_write_bytecode = True
+
+
+def load(name):
+    loader = importlib.machinery.SourceFileLoader(name.replace("-", "_"), os.path.join(HERE, name))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
+
+
+P = load("fcc-swarm-page")
+G = P.G
+L = G.L
+
+ENDED = ("done", "failed", "lost", "stopped")
+LOCAL_CODES = {"124": "timeout", "125": "stalled", "126": "denied", "130": "stopped"}
+ACCOUNT = re.compile(r"\b(codex|claude):(?!//)[\w.@+-]+")
+NUMBER = re.compile(r"[0-9]{1,15}")
+
+
+def safe(text, limit=120):
+    """A name or a reason was written by somebody else: one line, no control characters, no keys, addresses or account names."""
+    return G.clean(ACCOUNT.sub(r"\1:•••", P.black_out(str(text or "")[:2000])), limit)
+
+
+def read(path, size=8192, tail=False):
+    try:
+        with open(path, "rb") as f:
+            if tail:
+                f.seek(max(0, os.fstat(f.fileno()).st_size - size))
+            return f.read(size).decode("utf-8", "replace")
+    except OSError:
+        return ""
+
+
+def pairs(text):
+    """Every value of each key, in the order written."""
+    out = {}
+    for line in text.split("\n"):
+        key, sep, value = line.partition("=")
+        if sep:
+            out.setdefault(key, []).append(value)
+    return out
+
+
+def last(record, key):
+    return record.get(key, [""])[-1]
+
+
+def number(text):
+    return int(text) if NUMBER.fullmatch(text.strip()) else None
+
+
+def modified(*paths):
+    for path in paths:
+        with contextlib.suppress(OSError):
+            return os.stat(path).st_mtime
+    return None
+
+
+def alive(pid):
+    try:
+        pid = int(pid)
+        if pid <= 0:
+            return False
+        os.kill(pid, 0)
+    except PermissionError:
+        return True
+    except (ValueError, OSError, OverflowError):
+        return False
+    return True
+
+
+def project_of(path):
+    path = path.rstrip("/")
+    if path.endswith("/.git"):
+        path = path[:-5]
+    return safe(os.path.basename(path), 40) or "?"
+
+
+def question_of(folder, now):
+    """An open question, or None: {"ref", "text", "at", "until"}."""
+    try:
+        q = json.loads(read(os.path.join(folder, "question"), 1 << 16))
+        until, at = float(q.get("until", now + 1)), float(q["at"])
+        text = G.clean(ACCOUNT.sub(r"\1:•••", P.black_out(str(q["text"])[:4000])), 2000)
+        if text and until > now and at <= until:
+            return {"ref": G.clean(q["id"], 64), "text": text, "at": int(at), "until": int(until)}
+    except (ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError):
+        pass
+    return None
+
+
+def first_line(text):
+    for line in text.split("\n"):
+        line = line.strip().lstrip("#*- ")
+        if line and not re.match(r"(session:|\[turns=|answer:|patch:|--- |USAGE |TASK:)", line):
+            return line
+    return ""
+
+
+def result_lines(path):
+    """The events at the end of out.json, the last first."""
+    for line in reversed(read(path, 65536, tail=True).split("\n")):
+        with contextlib.suppress(ValueError, RecursionError):
+            event = json.loads(line)
+            if isinstance(event, dict):
+                yield event
+
+
+def local_tokens(folder):
+    """(all, output) as the last attempt reported them at its end, or None."""
+    for event in result_lines(os.path.join(folder, "out.json")):
+        usage = event.get("usage")
+        if event.get("type") not in ("result", "turn.completed") or not isinstance(usage, dict):
+            continue
+        names = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+        counts = [usage.get(n, 0) for n in names]
+        if all(type(n) is int and 0 <= n < 10**15 for n in counts) and sum(counts):
+            return sum(counts), counts[1]
+    return None
+
+
+def cloud_tokens(folder):
+    """The sum of the USAGE lines, one for each session of the job, or None."""
+    everything = output = 0
+    for line in read(os.path.join(folder, "usage"), 65536).split("\n"):
+        if not line.startswith("USAGE "):
+            continue
+        counts = dict(w.split("=", 1) for w in line.split()[1:] if "=" in w)
+        for name in ("input", "output", "cache_write", "cache_read"):
+            n = number(counts.get(name, "")) or 0
+            everything += n
+            output += n if name == "output" else 0
+    return (everything, output) if everything else None
+
+
+def reason_of(code, extra=""):
+    known = {
+        "timeout": L("lejárt az ideje", "its time ran out"), "stalled": L("elakadt, nem haladt", "it stalled"),
+        "denied": L("nem kapott engedélyt egy lépéshez", "a step was denied"),
+        "check-failed": L("az ellenőrzés nem ment át", "the check did not pass"),
+        "check-error": L("az ellenőrzést nem lehetett lefuttatni", "the check could not be run"),
+        "no-shots": L("nem készült kép", "no picture was made"), "no-memory": L("nem volt elég memória", "not enough memory"),
+        "missing-edit": L("nem módosított semmit", "it changed nothing"), "nowrites": L("nem módosított semmit", "it changed nothing"),
+        "write-failed": L("nem sikerült fájlt írni", "a file could not be written"),
+        "no-subscription-capacity": L("nem volt szabad előfizetés", "no subscription had room"),
+        "task-directory": L("a munkamappa nem volt meg", "the task folder was not there"),
+        "lost": L("eltűnt, nem adott eredményt", "it vanished without a result"),
+    }
+    return known.get(code) or safe(code) or safe(extra)
+
+
+def local_job(entry, start, end, now, today):
+    """The job of a folder, or None when it does not belong to the day."""
+    folder = entry.path
+    code = read(os.path.join(folder, "exit"), 16).strip()
+    ended = modified(os.path.join(folder, "exit")) if code else None
+    if ended is not None and not start <= ended < end:   # most records: nothing else of them is read
+        return None
+    if not code:
+        if alive(read(os.path.join(folder, "pid"), 16).strip()):
+            state = "queued" if os.path.exists(os.path.join(folder, "queued")) and not os.path.exists(os.path.join(folder, "active")) else "running"
+        else:
+            ended = modified(os.path.join(folder, "out.json"), os.path.join(folder, "meta"))
+            if ended is None:
+                return None
+            # A job that is just starting has no number yet.
+            state = "running" if now - ended < 60 and not os.path.exists(os.path.join(folder, "pid")) else "lost"
+        if state in ("running", "queued"):
+            ended = None
+            if not today:
+                return None
+        elif not start <= ended < end:
+            return None
+    meta = pairs(read(os.path.join(folder, "meta")))
+    if not meta:
+        return None
+    detail = ""
+    if code:
+        state = "done" if code == "0" else LOCAL_CODES.get(code, "failed")
+        check, waiting = last(meta, "check_result"), last(meta, "waiting_reason")
+        if code == "75":
+            detail, state = ("no-memory", "failed") if waiting.startswith("low memory") else ("", "stopped")
+        elif code == "3" and check in ("fail", "error"):
+            detail = "check-failed" if check == "fail" else "check-error"
+        elif code == "4" and last(meta, "design_result") == "no-shots":
+            detail = "no-shots"
+        if state in ("timeout", "stalled", "denied"):
+            detail, state = state, "failed"
+    job = {"id": entry.name, "name": safe(last(meta, "name") or entry.name, 80), "state": state, "where": "local",
+           "project": project_of(last(meta, "project") or last(meta, "dir")), "ended": ended}
+    started, mark = number(last(meta, "started")), modified(os.path.join(folder, "start.mark"))
+    if started is not None:
+        if mark is not None:
+            job["wait"] = max(0, int(mark - started))
+        elif state == "queued":
+            job["wait"] = max(0, int(now - started))
+    if ended is not None:
+        job["tokens"] = local_tokens(folder)
+    if state == "failed":
+        why = detail or last(meta, "reason")
+        extra = "" if why else next((first_line(str(e.get("result") or "")) for e in result_lines(os.path.join(folder, "out.json"))
+                                     if e.get("type") == "result"), "")
+        job["reason"] = reason_of(why, extra)
+    elif state == "lost":
+        job["reason"] = reason_of("lost")
+    if state in ("running", "queued"):
+        job["question"] = question_of(folder, now)
+    return job
+
+
+def server_job(root, ident, start, end, now, today):
+    record = pairs(read(os.path.join(root, ".server", ident)))
+    folder = os.path.join(root, ".cloud", ident)
+    state = last(record, "state")
+    ended = number(last(record, "since"))
+    if state in P.OPEN:
+        # The launcher may know already that it is over, while nobody has asked for the state since.
+        final = read(os.path.join(folder, "state"), 40).strip()
+        if final:
+            state, ended = final, modified(os.path.join(folder, "state"))
+    if not state:
+        return None
+    if state in P.OPEN:
+        if not today:
+            return None
+        state, ended = "queued" if state == "queued" else "running", None
+    else:
+        state = state if state in ENDED else "failed"
+        if ended is None:
+            ended = modified(os.path.join(root, ".server", ident))
+        if ended is None or not start <= ended < end:
+            return None
+    cloud = pairs(read(os.path.join(folder, "job"), 65536))
+    job = {"id": ident, "name": safe(last(record, "name") or ident, 80), "state": state,
+           "where": "cloud" if os.path.basename(last(record, "script")) == "fcc-cloud" else "server",
+           "project": project_of(last(cloud, "store") or last(record, "dir")), "ended": ended}
+    # The first start is when it was asked for, the second when a session was started for it.
+    starts = [n for n in map(number, cloud.get("started", [])) if n is not None]
+    if len(starts) > 1:
+        job["wait"] = max(0, starts[1] - starts[0])
+    elif starts and state == "queued":
+        job["wait"] = max(0, int(now - starts[0]))
+    if ended is not None:
+        job["tokens"] = cloud_tokens(folder)
+    if state in ("failed", "lost"):
+        why = last(cloud, "reason") or first_line(read(os.path.join(folder, "answer.md")))
+        job["reason"] = reason_of(why) if why else reason_of("lost") if state == "lost" else ""
+    if state in ("running", "queued") and job["where"] == "cloud":
+        job["question"] = question_of(folder, now)
+    return job
+
+
+def jobs_of(date, now):
+    start = datetime.datetime.combine(date, datetime.time()).timestamp()
+    end = datetime.datetime.combine(date + datetime.timedelta(days=1), datetime.time()).timestamp()
+    today = date == datetime.date.fromtimestamp(now)
+    root = G.workers_root()
+    found = []
+    with contextlib.suppress(OSError), os.scandir(root) as entries:
+        for entry in entries:
+            if not entry.name.startswith(".") and entry.is_dir(follow_symlinks=False):
+                found.append(local_job(entry, start, end, now, today))
+    with contextlib.suppress(OSError):
+        for ident in os.listdir(os.path.join(root, ".server")):
+            if not ident.startswith(".") and P.ID.fullmatch(ident):
+                found.append(server_job(root, ident, start, end, now, today))
+    return [j for j in found if j]
+
+
+def useful(failures):
+    """Five: one of each reason before a second of any, a known reason before none, the newest first."""
+    ranked = sorted(failures, key=lambda j: (not j["reason"], -(j["ended"] or 0), j["id"]))
+    seen, first, rest = set(), [], []
+    for job in ranked:
+        (rest if job["reason"] in seen else first).append(job)
+        seen.add(job["reason"])
+    return (first + rest)[:5]
+
+
+def collect(date=None, now=None):
+    now = time.time() if now is None else now
+    date = date or datetime.date.fromtimestamp(now)
+    jobs = jobs_of(date, now)
+    counts = {s: 0 for s in (*ENDED, "running", "queued")}
+    projects = {}
+    for job in jobs:
+        counts[job["state"]] += 1
+        projects.setdefault(job["project"], {s: 0 for s in counts})[job["state"]] += 1
+    ended = [j for j in jobs if j["state"] in ENDED]
+    known = [j["tokens"] for j in ended if j.get("tokens")]
+    failures = useful([j for j in ended if j["state"] in ("failed", "lost")])
+    waits = sorted((j for j in jobs if j.get("wait", 0) >= 60), key=lambda j: (-j["wait"], j["id"]))[:5]
+    return {
+        "date": date.isoformat(), "counts": counts,
+        "projects": dict(sorted(projects.items(), key=lambda p: (-sum(p[1].values()), p[0]))),
+        # None: no record says it. Nothing is estimated.
+        "tokens": {"total": sum(t for t, _ in known) if known else None, "output": sum(o for _, o in known) if known else None,
+                   "known_jobs": len(known), "ended_jobs": len(ended)},
+        "quota": None,
+        "failures": [{"id": j["id"], "name": j["name"], "project": j["project"], "state": j["state"],
+                      "reason": j["reason"] or L("nincs feljegyzett ok", "no reason recorded")} for j in failures],
+        "waits": [{"id": j["id"], "name": j["name"], "seconds": j["wait"], "still_waiting": j["state"] == "queued"} for j in waits],
+        "jobs": jobs,
+    }
+
+
+def span(seconds):
+    minutes = int(seconds) // 60
+    return L(f"{minutes // 60} óra {minutes % 60} perc", f"{minutes // 60} h {minutes % 60} min") if minutes >= 60 else \
+        L(f"{minutes} perc", f"{minutes} min")
+
+
+def words():
+    return {"done": L("kész", "done"), "failed": L("hibás", "failed"), "lost": L("elveszett", "lost"),
+            "stopped": L("leállítva", "stopped"), "running": L("fut", "running"), "queued": L("sorban áll", "queued")}
+
+
+def counted(counts):
+    """The four endings always, what runs only when something does."""
+    return " · ".join(f"{word} {counts[s]}" for s, word in words().items() if s in ENDED or counts[s])
+
+
+def token_text(tokens):
+    if tokens["total"] is None:
+        return L("Tokenek: ismeretlen (a nyilvántartás nem rögzítette)", "Tokens: unknown (no record says)")
+    whole = f"{tokens['total']:,}".replace(",", " ")
+    out = f"{tokens['output']:,}".replace(",", " ")
+    return L(f"Tokenek: {whole}, ebből kimenet {out} ({tokens['ended_jobs']} befejezett munkából {tokens['known_jobs']} adata ismert)",
+             f"Tokens: {whole}, of them output {out} (known for {tokens['known_jobs']} of {tokens['ended_jobs']} finished jobs)")
+
+
+def quota_text():
+    return L("Kvóta: ismeretlen (a munkák nyilvántartásában nincs)", "Quota: unknown (the job records do not hold it)")
+
+
+def render(data):
+    lines = [f"{L('Nap', 'Day')}: {data['date']}", counted(data["counts"]), token_text(data["tokens"]), quota_text()]
+    if data["projects"]:
+        lines += ["", L("Projektek:", "Projects:")] + [f"  {name}: {counted(c)}" for name, c in data["projects"].items()]
+    if data["failures"]:
+        lines += ["", L("Legfontosabb hibák:", "Failures worth a look:")]
+        lines += [f"  {f['name']} ({f['project']}): {f['reason']}" for f in data["failures"]]
+    if data["waits"]:
+        lines += ["", L("Leghosszabb várakozások:", "Longest waits:")]
+        lines += [f"  {w['name']}: {span(w['seconds'])}{L(' (még vár)', ' (still waiting)') if w['still_waiting'] else ''}" for w in data["waits"]]
+    return "\n".join(lines)
+
+
+def main(argv):
+    ask = argparse.ArgumentParser(prog="fcc-worker day", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ask.add_argument("--date", type=datetime.date.fromisoformat, metavar="YYYY-MM-DD")
+    ask.add_argument("--json", action="store_true")
+    args = ask.parse_args(argv)
+    try:
+        data = collect(args.date)
+    except (OverflowError, ValueError) as error:
+        G.say(G.clean(error, 200))
+        return 2
+    if args.json:
+        del data["jobs"]
+        print(json.dumps(data, ensure_ascii=False))
+    else:
+        print(render(data))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
