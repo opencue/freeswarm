@@ -1266,6 +1266,9 @@ PY
     unset FCC_EXPECT_INPUTS
   fi
 
+  # For fcc-cloud: without this file nothing was started. From here on it may be at work, whatever this program ends with.
+  [[ -z ${FCC_STARTS_NOTE:-} ]] || : > "$FCC_STARTS_NOTE" || die "cannot write $FCC_STARTS_NOTE"
+  unset FCC_STARTS_NOTE
   # Own systemd scope (own cgroup): setsid alone leaves the worker in the caller's cgroup,
   # so a killed/timed-out caller took it down with it (lost worker, 2026-12-08).
   if command -v systemd-run >/dev/null && systemd-run --user --scope --quiet --collect true >/dev/null 2>&1; then

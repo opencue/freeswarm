@@ -31,8 +31,8 @@ case $1 in
   _room_gpt) [[ -e $FAKE/room ]] ;;
   run) echo "$FCC_SESSION_ID $*" >> "$FAKE/runs"; [[ ! -e $FAKE/refuse ]] || exit 2
     while (( $# )); do [[ $1 != -d ]] || dir=$2; shift; done
-    w=$jobs/0101-local-$RANDOM; mkdir "$w"
-    [[ ! -e $FAKE/lost ]] || exit 0
+    w=$jobs/0101-local-$RANDOM; mkdir "$w"; : > "$FCC_STARTS_NOTE"
+    [[ ! -e $FAKE/lost ]] || exit 3
     if [[ -e $FAKE/late ]]; then ( sleep .5; echo "dir=$dir" > "$w/meta" ) > /dev/null 2>&1 & else echo "dir=$dir" > "$w/meta"; fi
     ( echo $BASHPID > "$w/pid"; until [[ -e $FAKE/go || -e $w/ctl.stop ]]; do sleep .1; done
       [[ ! -e $w/ctl.stop ]] || { echo 130 > "$w/exit"; exit; }
@@ -126,7 +126,10 @@ touch "$tmp/lost"; r=$(start rho3 write); soon '[[ $(state "$r") == lost ]]' || 
 [[ -d $cloud/$r/tree && ! -e $cloud/$r/queued ]] || fail "a start nobody knows of is done twice"
 rm "$tmp/room"; r=$(start rho4 write); mv "$hub" "$hub.away"
 ! bash "$src/fcc-cloud" clean "$r" 2> /dev/null && [[ -e $cloud/$r/queued ]] || fail "a clean that failed took it out of the line"
-mv "$hub.away" "$hub"; bash "$src/fcc-cloud" clean "$r" && [[ ! -d $cloud/$r ]] || fail "clean of one that waits"
+mv "$hub.away" "$hub"
+( flock 6; if bash "$src/fcc-cloud" clean "$r" 2> /dev/null; then exit 1; fi; n=$(runs); touch "$tmp/room"; sleep 3; rm "$tmp/room"; sleep 1
+  [[ $(runs) == "$n" && -e $cloud/$r/queued ]] ) 6>> "$cloud/$r/.clean" || fail "one that is being cleaned away began here"
+bash "$src/fcc-cloud" clean "$r" && [[ ! -d $cloud/$r ]] || fail "clean of one that waits"
 touch "$tmp/room"
 printf 'sk-ant-%s' aaaaaaaaaaaaaaaaaaaaaaaa > "$tmp/says"; q=$(start xi read); soon '[[ $(state "$q") == done && -z $(last "$q" here) ]]' || fail "xi: $(state "$q")"
 git -C "$hub" log -1 --format=%B "fcc-cloud/$q" > "$tmp/out"; grep -q "stays on this computer" "$tmp/out" && ! grep -q sk-ant "$tmp/out" || fail "a key in the report went to GitHub"

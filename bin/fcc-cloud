@@ -1728,12 +1728,13 @@ busy_here() {  # ID
 }
 may_move() {  # ID, which stands in the line
   local dir=$ROOT/$1 at
+  [[ ! -e $dir/.clean ]] || ( flock -n 6 ) 6>> "$dir/.clean" || return 1   # it is being cleaned away
   [[ -e $dir/queued && ! -s $dir/state && -f $dir/task && -z $(get "$1" kind)$(get "$1" stay)$(get "$1" after)$(get "$1" helper)$(get "$1" fixed)$(get "$1" local) ]] || return 1
   [[ $(get "$1" model) =~ ^(sonnet|haiku)$ && $(get "$1" lean) == 1 ]] || return 1
   grep -qE '^[[:space:]]*(SITES:|PLACE:[[:space:]]*cloud[[:space:]]*$)' "$dir/task"; at=$?
   (( at == 1 )) && ! partial "$1" || return 1   # 2: it cannot be read
   at=$(get "$1" unstarted); (( ${at:-0} == 0 )) || return 0
-  at=$(sed -n 's/^started=//p' "$dir/job" | head -n 1)
+  at=$(get "$1" queued_at); [[ $at =~ ^[1-9][0-9]{0,11}$ ]] || at=$(sed -n 's/^started=//p' "$dir/job" | head -n 1)
   (( $(date +%s) - ${at:-0} >= ${FCC_CLOUD_HERE_AFTER:-600} ))
 }
 move_here() {  # → 0 one was sent to work here
@@ -1752,7 +1753,7 @@ move_here() {  # → 0 one was sent to work here
 }
 cmd__here() {  # ID
   known "$1"
-  local id=$1 dir=$ROOT/$1 tree=$ROOT/$1/tree store url tip new window secs w="" code state=failed n g pid="" at="" kept="" old="" ours="" rc=1
+  local id=$1 dir=$ROOT/$1 tree=$ROOT/$1/tree store url tip new window secs w="" code state=failed n g pid="" at="" kept="" old="" ours=""
   (
     flock 9; may_move "$id" || exit 1
     printf 'here_since=%s\nhere=%s\nstarted=%s\n' "$(since $$)" "$$" "$(date +%s)" >> "$dir/job" && rm -f "$dir/queued"
@@ -1770,15 +1771,16 @@ cmd__here() {  # ID
   if [[ -s $dir/task.here ]] && old=$(timeout 60 "${g[@]}" ls-remote "$url" "refs/heads/fcc-cloud/$id" 2> "$dir/here.log") && old=${old%%[[:space:]]*} &&
     { [[ -z $old ]] || "${g[@]}" merge-base --is-ancestor "$old" "$tip" 2>> "$dir/here.log"; } &&
     flock -o -w 120 "$ROOT/.trees" "${g[@]}" -c core.hooksPath=/dev/null worktree add -q --detach "$tree" "$tip" 2>> "$dir/here.log" && ours=1 && [[ ! -s $dir/state ]]; then
-    ( cd "$tree" && env -u CLAUDE_CODE_SESSION_ID -u CODEX_THREAD_ID -u TMUX_PANE FCC_SESSION_ID="$window" "$WORKER" run -n "$(get "$id" name)" -d "$tree" \
-      -a "$(get "$id" access)" -t "$secs" -m codex:auto -P "$dir/task.here" >> "$dir/here.log" 2>&1 < /dev/null ); rc=$?
+    rm -f "$dir/here.started"; ours=2
+    ( cd "$tree" && env -u CLAUDE_CODE_SESSION_ID -u CODEX_THREAD_ID -u TMUX_PANE FCC_SESSION_ID="$window" FCC_STARTS_NOTE="$dir/here.started" "$WORKER" run -n "$(get "$id" name)" -d "$tree" \
+      -a "$(get "$id" access)" -t "$secs" -m codex:auto -P "$dir/task.here" >> "$dir/here.log" 2>&1 < /dev/null ) || true
     # It notes its folder before it begins, so this knows it also when its start ended badly. A late note is waited for.
-    for n in 1 2 3 4 5 6; do w=$(local_of "$id"); [[ -z $w ]] || break; sleep "${FCC_CLOUD_HERE_POLL:-5}"; done
+    for n in 1 2 3 4 5 6; do w=$(local_of "$id"); [[ -z $w && -e $dir/here.started ]] || break; sleep "${FCC_CLOUD_HERE_POLL:-5}"; done
   fi
   if [[ -z $w ]]; then
-    # Only a start that was refused, in a folder nobody has touched, goes back into the line, and is not tried here again. Without force
-    # git removes no folder with changes. Any other may be at work: it is not done twice, and its files stay.
-    if [[ -n $ours ]] && { [[ $rc == 0 && ! -s $dir/state ]] || ! flock -o -w 120 "$ROOT/.trees" "${g[@]}" worktree remove "$tree" 2>> "$dir/here.log"; }; then
+    # Only when nothing was started it goes back into the line, and is not tried here again. Any other may be at work: it is not done
+    # twice, and its files stay. Without force git removes no folder with changes.
+    if [[ -n $ours ]] && { [[ $ours == 2 && -e $dir/here.started ]] || ! flock -o -w 120 "$ROOT/.trees" "${g[@]}" worktree remove "$tree" 2>> "$dir/here.log"; }; then
       ( flock 9; [[ -s $dir/state ]] || echo lost > "$dir/state" ) 9>> "$dir/.more"
       because "$id" "nobody knows whether its worker on this computer began (why: $dir/here.log), its files are in $tree"
       return 0
@@ -3011,28 +3013,24 @@ cmd_clean() {  # ID [COMMIT|none]
   # The folder only outlives the worker when nothing else has its work.
   [[ ! -d $ROOT/$1/tree ]] || die "$1 stays: its work is only in $ROOT/$1/tree; save it, delete that folder, then clean again" 1
   ! arriving "$1" || die "$1 is just being started: clean it again in a minute" 1
-  # One that waits is taken out of the line before anything of it goes, or this computer could begin it just now.
-  local waited=""
-  exec 7>> "$ROOT/.lock"; flock 7
-  ! busy_here "$1" && [[ ! -d $ROOT/$1/tree ]] || die "$1 stays: this computer has just begun it, look at it with fcc-worker status" 1
-  [[ ! -e $ROOT/$1/queued ]] || { waited=1; rm -f "$ROOT/$1/queued"; }
-  exec 7>&-
-  stays() { [[ -z $waited ]] || touch "$ROOT/$1/queued"; die "$1 stays: $2" "$3"; }   # back into the line
+  # Held until this program ends: one clean at a time, and this computer begins no job that is being cleaned away (may_move).
+  exec 6>> "$ROOT/$1/.clean"; flock -n 6 || die "$1 is being cleaned away already" 1
+  ( flock 9; ! busy_here "$1" && [[ ! -d $ROOT/$1/tree ]] ) 9>> "$ROOT/.lock" || die "$1 stays: this computer has just begun it, look at it with fcc-worker status" 1
   # The clone it was started from is gone: an empty one is enough to delete the branch.
   [[ -d $store ]] || { store=$ROOT/$1/store; git init -q --bare "$store" && sed -i "s|^store=.*|store=$store|" "$ROOT/$1/job"; }
-  pull "$1" || stays "$1" "GitHub did not answer, so its branch could not be deleted" 96
+  pull "$1" || die "$1 stays: GitHub did not answer, so its branch could not be deleted" 96
   # fcc-tidy names the commit it has judged, or none: only that may go.
-  [[ -z ${2:-} || $(git --git-dir="$store" rev-parse -q --verify "$ref" || echo none) == "$2" ]] || stays "$1" "its branch has changed meanwhile" 1
+  [[ -z ${2:-} || $(git --git-dir="$store" rev-parse -q --verify "$ref" || echo none) == "$2" ]] || die "$1 stays: its branch has changed meanwhile" 1
   job=$(get "$1" job)
   if sha=$(git --git-dir="$store" rev-parse -q --verify "$ref" 2>/dev/null) &&
      # The branch of a test grew from the commit it noted before it sent it. Any other of that name belongs to another computer.
      { [[ -z $(get "$1" kind) ]] || { [[ -n $job ]] && git --git-dir="$store" merge-base --is-ancestor "$job" "$sha" 2>/dev/null; }; }; then
     timeout 30 git --git-dir="$store" push -q --no-verify --force-with-lease="refs/heads/fcc-cloud/$1:$sha" "$(get "$1" url)" ":refs/heads/fcc-cloud/$1" 2>/dev/null
     left=$(timeout 30 git ls-remote "$(get "$1" url)" "refs/heads/fcc-cloud/$1" 2>/dev/null) && [[ -z $left ]] ||
-      stays "$1" "its branch could not be deleted" 1
+      die "$1 stays: its branch could not be deleted" 1
     git --git-dir="$store" update-ref -d "$ref"
   fi
-  drop_start "$1" || stays "$1" "its start branch could not be deleted" 1
+  drop_start "$1" || die "$1 stays: its start branch could not be deleted" 1
   forget "$1"
   rm -f -- "$(dirname "$ROOT")/.server/$1"   # else the HUD would ask for it again and call it lost
   record_changed "$(dirname "$ROOT")/.server/$1"
