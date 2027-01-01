@@ -385,7 +385,7 @@ given_up() {  # ID → 0, and WHY
     # Whoever starts a worker holds `.more` until it has: as long as that is so, nobody knows.
     local owner=$REPLY rc=0
     ( flock -n 9 || exit 2
-      [[ $(get "$id" here) == "$owner" && -z $(local_of "$id") && ! -e $ROOT/$id/here.started ]] && { [[ ! -d $ROOT/$id/tree ]] || git --git-dir="$(get "$id" store)" worktree remove "$ROOT/$id/tree" 2> /dev/null; } &&
+      [[ $(get "$id" here) == "$owner" && -z $(local_of "$id") && ! -e $ROOT/$id/here.started ]] && { [[ ! -d $ROOT/$id/tree ]] || { [[ -e $ROOT/$id/here.tree ]] && git --git-dir="$(get "$id" store)" worktree remove "$ROOT/$id/tree" 2> /dev/null; }; } &&
         back_in_line "$id" "$owner" ) 9>> "$ROOT/$id/.more" || rc=$?
     case $rc in 0) wake; return 1 ;; 2) return 1 ;; esac
     [[ $(get "$id" here) == "$owner" ]] || return 1   # somebody else has found it first
@@ -1789,7 +1789,7 @@ cmd_here() {  # [on|off]
 }
 may_move() {  # ID, which stands in the line
   local dir=$ROOT/$1 at
-  ! cleaning "$1" && ! works_here "$1" || return 1
+  [[ $(get "$1" may) == 1 ]] && ! cleaning "$1" && ! works_here "$1" || return 1   # `may`: it was allowed when the job was given
   [[ -e $dir/queued && ! -s $dir/state && -f $dir/task && -z $(get "$1" kind)$(get "$1" stay)$(get "$1" after)$(get "$1" helper)$(get "$1" fixed)$(get "$1" local) ]] || return 1
   [[ $(get "$1" model) =~ ^(sonnet|haiku)$ && $(get "$1" lean) == 1 ]] || return 1
   grep -qE '(^|[[:space:]])SITES:|^[[:space:]]*PLACE:[[:space:]]*cloud[[:space:]]*$' "$dir/task"; at=$?
@@ -1798,11 +1798,15 @@ may_move() {  # ID, which stands in the line
   at=$(get "$1" queued_at); [[ $at =~ ^[1-9][0-9]{0,11}$ ]] || at=$(sed -n 's/^started=//p' "$dir/job" | head -n 1)
   (( $(date +%s) - ${at:-0} >= ${FCC_CLOUD_HERE_AFTER:-600} ))
 }
+none_begins() {  # → 1 one is just starting on this computer
+  local d
+  while IFS= read -r d; do d=${d%/job}; [[ -s $d/state || -n $(get "${d##*/}" local) ]] || ! works_here "${d##*/}" || return 1; done < <(grep -l '^here=.' "$ROOT"/*/job 2> /dev/null)
+}
 move_here() {  # → 0 one was sent to work here
   local d id="" rank at best=9 oldest=0
   here_allowed || return 1
   # One that is just starting here does not show in the numbers yet: the next comes after it.
-  while IFS= read -r d; do d=${d%/job}; [[ -s $d/state || -n $(get "${d##*/}" local) ]] || ! works_here "${d##*/}" || return 1; done < <(grep -l '^here=.' "$ROOT"/*/job 2> /dev/null)
+  none_begins || return 1
   for d in "$ROOT"/*/; do d=${d%/}; [[ ! -e $d/queued ]] || ! may_move "${d##*/}" || {
     rank=2; [[ $(get "${d##*/}" access) != read ]] || rank=1
     case $(get "${d##*/}" priority) in high) rank=1 ;; low) rank=3 ;; esac
@@ -1815,10 +1819,10 @@ move_here() {  # → 0 one was sent to work here
 cmd__here() {  # ID
   known "$1"
   local id=$1 dir=$ROOT/$1 tree=$ROOT/$1/tree store url tip new window secs w="" code state=failed n g pid="" at="" kept="" old="" ours=""
-  "$WORKER" _room_gpt "$(get "$id" store)" > /dev/null 2>&1 < /dev/null || return 0   # once more: a moment has passed
   (
-    flock 9; here_allowed && may_move "$id" || exit 1
-    rm -f "$dir/here.started" || exit 1
+    flock 9; here_allowed && may_move "$id" && none_begins || exit 1
+    "$WORKER" _room_gpt "$(get "$id" store)" > /dev/null 2>&1 < /dev/null 9>&- || exit 1   # once more: a moment has passed
+    rm -f "$dir/here.started" "$dir/here.tree" || exit 1
     # In this order: one that dies in between leaves both marks, and a `here` without its program counts for nothing.
     printf 'here_since=%s\nhere=%s\nstarted=%s\n' "$(since $$)" "$$" "$(date +%s)" >> "$dir/job" && rm -f "$dir/queued"
   ) 9>> "$ROOT/.lock" || return 0
@@ -1836,7 +1840,7 @@ cmd__here() {  # ID
   # What its branch is now. The answer goes only on top of that: one that was moved or deleted meanwhile stays as it is.
   if [[ -s $dir/task.here ]] && old=$(timeout 60 "${g[@]}" ls-remote "$url" "refs/heads/fcc-cloud/$id" 2> "$dir/here.log") && old=${old%%[[:space:]]*} &&
     { [[ -z $old ]] || "${g[@]}" merge-base --is-ancestor "$old" "$tip" 2>> "$dir/here.log"; } &&
-    flock -o -w 120 "$ROOT/.trees" "${g[@]}" -c core.hooksPath=/dev/null worktree add -q --detach "$tree" "$tip" 2>> "$dir/here.log" && ours=1 && [[ ! -s $dir/state ]]; then
+    flock -o -w 120 "$ROOT/.trees" "${g[@]}" -c core.hooksPath=/dev/null worktree add -q --detach "$tree" "$tip" 2>> "$dir/here.log" && ours=1 && touch "$dir/here.tree" && [[ ! -s $dir/state ]]; then
     ours=2
     # A `stop` comes before it, then nothing starts, or after it, then it finds the worker.
     ( flock 9; [[ ! -s $dir/state ]] && cd "$tree" && env -u CLAUDE_CODE_SESSION_ID -u CODEX_THREAD_ID -u TMUX_PANE FCC_SESSION_ID="$window" FCC_STARTS_NOTE="$dir/here.started" "$WORKER" run -n "$(get "$id" name)" -d "$tree" \
@@ -2144,7 +2148,7 @@ cmd_swarm() {
   [[ -z $after ]] || printf 'after=%s\n' "$after" >> "$dir/job.new"
   printf 'signs=1\npriority=%s\nwindow=%s\n' "${priority:-normal}" "$(owner)" >> "$dir/job.new"
   [[ ${FCC_CLOUD_RESTART:-1} != 0 ]] || echo restart=off >> "$dir/job.new"
-  [[ ${FCC_CLOUD_HERE:-1} != 0 ]] || echo stay=1 >> "$dir/job.new"
+  [[ ${FCC_CLOUD_HERE:-1} == 0 ]] || ! here_allowed || echo may=1 >> "$dir/job.new"
   [[ ${FCC_CLOUD_ACCOUNT:-} != own ]] || echo share=own >> "$dir/job.new"
   touch "$dir/queued"; mv "$dir/job.new" "$dir/job"   # only whole jobs are seen by the loop
   # With a free place it starts at once, so that a refusal (not signed in, no access) is seen here.

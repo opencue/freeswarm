@@ -60,7 +60,9 @@ first=$(start first read); [[ -n $(last "$first" session) ]] || fail "the first 
 # 0. Nobody has allowed it on this computer: also with room it stays in the line.
 rm "$cloud/.here"; touch "$tmp/room"; a=$(start zero write); sleep 3
 [[ -e $cloud/$a/queued && $(runs) == 0 && $(bash "$src/fcc-cloud" here) == off:* ]] || fail "it runs here without being allowed to"
-rm "$tmp/room"; bash "$src/fcc-cloud" stop "$a" > /dev/null; [[ $(bash "$src/fcc-cloud" here on) == on:* ]] || fail "here on"
+[[ $(bash "$src/fcc-cloud" here on) == on:* ]] || fail "here on"
+sleep 3; [[ -e $cloud/$a/queued && $(runs) == 0 ]] || fail "one that was given before it was allowed runs here"
+rm "$tmp/room"; bash "$src/fcc-cloud" stop "$a" > /dev/null
 echo "ok: only when the owner has said so"
 
 # 1. No room here: it stays in the line.
@@ -103,14 +105,16 @@ printf 'nu | write,model=opus,time=900 | @task.md\n' > "$tmp/row"; echo "MODEL: 
 here() { FCC_CLOUD_HERE_AFTER=$2 bash "$src/fcc-cloud" _here "$1"; }
 calm() { pkill -f "$src/fcc-cloud _pump" || true; sleep 2; echo on > "$cloud/.here"; }   # only the calls below; the next start brings the loop back
 calm; here "$o" 0; [[ $(runs) == "$n" && -e $cloud/$o/queued ]] || fail "opus was done here"
-echo off > "$cloud/.here"; m=$(start mu read); here "$m" 0; [[ $(runs) == "$n" ]] || fail "the switch does not hold for a start that is under way"
+echo off > "$cloud/.here"; m=$(start mu read); echo may=1 >> "$cloud/$m/job"; here "$m" 0; [[ $(runs) == "$n" ]] || fail "the switch does not hold for a start that is under way"
 calm; here "$m" 600; [[ $(runs) == "$n" && -e $cloud/$m/queued ]] || fail "before its ten minutes"
-rm "$tmp/room"; here "$m" 0; touch "$tmp/room"; [[ $(runs) == "$n" ]] || fail "a start that is under way does not look for room"
+rm "$tmp/room"; here "$m" 0; touch "$tmp/room"
+mkdir "$cloud/0101-000000-busy-0000"; printf 'here_since=%s\nhere=%s\n' "$(awk '{ sub(/.*\) /, ""); print $20 }' "/proc/$$/stat")" "$$" > "$cloud/0101-000000-busy-0000/job"; here "$m" 0; rm -r "$cloud/0101-000000-busy-0000"   # another is just beginning
+[[ $(runs) == "$n" ]] || fail "a start that is under way does not look for room"
 printf 'here=999999999\nhere_since=1\nunstarted=1\n' >> "$cloud/$m/job"   # a program that died while it took the job
 here "$m" 600 & soon '[[ -n $(last "$m" local) ]]' || fail "one that did not begin waits on"
 echo off > "$cloud/.here"
 bash "$src/fcc-cloud" stop "$m"; soon '[[ -z $(last "$m" here) ]]' || fail "mu"; n=$(runs)
-g=$(start eta read); sleep 3; [[ $(runs) == "$n" && -e $cloud/$g/queued ]] || fail "the switch"
+g=$(start eta read); echo may=1 >> "$cloud/$g/job"; sleep 3; [[ $(runs) == "$n" && -e $cloud/$g/queued ]] || fail "the switch"
 echo "ok: what needs the cloud waits for it, and the switch holds for all"
 
 # 6. A start that is refused here goes back into the line and is not tried again. Its program gone: lost, not for ever at work.
