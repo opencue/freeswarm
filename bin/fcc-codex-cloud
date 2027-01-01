@@ -116,8 +116,12 @@ while :; do
   sleep .2
 done
 
+# A repository that the first GitHub account in ChatGPT cannot see needs its saved environment.
+environment=()
+id=$(git config --get fcc.codexEnv) && environment=(--env "$id")
+
 # Give only this job a new process group.
-setsid "$codex" exec --cloud --json -o "$tmp/message" "$prompt" </dev/null >"$log" 2>&1 8>&- 9>&- &
+setsid "$codex" exec --cloud "${environment[@]}" --json -o "$tmp/message" "$prompt" </dev/null >"$log" 2>&1 8>&- 9>&- &
 child=$!
 sleep "$seconds" &
 timer=$!
@@ -152,4 +156,5 @@ if [[ -s $tmp/patch ]]; then
   git read-tree "$head" && git apply --cached --check "$tmp/patch" 2>>"$log" || fail 'patch does not apply'
 fi
 head -n -2 "$tmp/header" > "$out/report.md"
+echo "$head" > "$out/head"
 mv "$tmp/patch" "$out/patch"

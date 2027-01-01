@@ -31,6 +31,7 @@ cat > codex <<'EOF'
 set -eu
 [[ ! -v OPENAI_API_KEY && ! -v OPENAI_BASE_URL ]]
 [[ $1 == exec && $2 == --cloud ]]
+if [[ $3 == --env ]]; then [[ $4 == env_1 ]]; : > ../env-used; set -- "$1" "$2" "${@:5}"; fi
 if [[ $3 == resume ]]; then [[ $4 == abc && $5 == 'more work' ]]; exit; fi
 [[ $3 == --json && $4 == -o && $6 == *"$base"* && $6 == *'change this'* ]]
 echo '{"type":"thread.started","thread_id":"abc"}'
@@ -86,6 +87,11 @@ run empty 0 done
 [[ -f out/patch && ! -s out/patch ]]
 run read 0 done -a read
 [[ $(<out/report.md) == reviewed && ! -e out/patch ]]
+[[ ! -e env-used ]]
+git -C repo config fcc.codexEnv env_1
+run read 0 done -a read
+[[ -e env-used ]]
+git -C repo config --unset fcc.codexEnv
 run denied 77 blocked
 grep -q 'Settings, Codex' err
 run quota 75 blocked
