@@ -30,11 +30,11 @@ case $1 in
   _room_gpt) [[ -e $FAKE/room ]] ;;
   run) echo "$FCC_SESSION_ID $*" >> "$FAKE/runs"; [[ ! -e $FAKE/refuse ]] || exit 2
     while (( $# )); do [[ $1 != -d ]] || dir=$2; shift; done
-    w=$jobs/0101-local-$RANDOM; mkdir "$w"
+    w=$jobs/0101-local-$RANDOM; mkdir "$w"; echo "dir=$dir" > "$w/meta"
     ( echo $BASHPID > "$w/pid"; until [[ -e $FAKE/go || -e $w/ctl.stop ]]; do sleep .1; done
       [[ ! -e $w/ctl.stop ]] || { echo 130 > "$w/exit"; exit; }
       echo "${FAKE_TEXT:-made}" > "$dir/$(cat "$FAKE/file")"; echo {} > "$w/out.json"; cat "$FAKE/code" > "$w/exit" ) > /dev/null 2>&1 &
-    echo "${w##*/}" ;;
+    [[ -e $FAKE/mute ]] || echo "${w##*/}" ;;
   stop) touch "$jobs/$2/ctl.stop" ;;
   result) echo "the local report $(cat "$FAKE/says" 2> /dev/null)" ;;
 esac
@@ -80,7 +80,10 @@ echo "ok: a failure is a failure, and a reading job changes nothing"
 # 4. A stop ends the worker, and nothing is pushed.
 rm "$tmp/go"; c=$(start gamma write); soon '[[ -n $(last "$c" local) ]]' || fail "gamma"
 bash "$src/fcc-cloud" stop "$c"; soon '[[ -z $(last "$c" here) ]]' || fail "it goes on after the stop"
-[[ $(state "$c") == stopped && $(cat "$tmp/jobs/$(last "$c" local)/exit") == 130 ]] && ! git -C "$hub" rev-parse -q --verify "refs/heads/fcc-cloud/$c" || fail "stop"
+[[ $(state "$c") == stopped && $(cat "$tmp/jobs/$(last "$c" local)/exit") == 130 ]] && ! git -C "$hub" rev-parse -q --verify "refs/heads/fcc-cloud/$c" && [[ ! -d $cloud/$c/tree ]] || fail "stop"
+rm "$tmp/room"; c=$(start gamma2 write); touch "$tmp/room"; soon '[[ -n $(last "$c" local) ]]' || fail "gamma2"
+echo half > "$cloud/$c/tree/half"; bash "$src/fcc-cloud" stop "$c"; soon '[[ -z $(last "$c" here) ]]' || fail "gamma2 goes on"
+[[ -e $cloud/$c/tree/half ]] && ! bash "$src/fcc-cloud" clean "$c" 2> /dev/null || fail "a stop threw half of the work away"
 echo "ok: a stop ends it"
 
 # 5. What needs the cloud stays there.
@@ -108,11 +111,13 @@ bash "$src/fcc-cloud" stop "$h"; soon '[[ -s $tmp/jobs/$(last "$h" local)/exit ]
 echo 0 > "$tmp/code"; k=$(start kappa write); soon '[[ -n $(last "$k" local) ]]' || fail "kappa"
 mv "$hub" "$hub.away"; touch "$tmp/go"; soon '[[ $(state "$k") == failed && -z $(last "$k" here) ]]' || fail "kappa: $(state "$k")"
 mv "$hub.away" "$hub"; [[ -e $cloud/$k/tree/made ]] && grep -q "could not be pushed" "$cloud/$k/why" || fail "the files of an answer that was not pushed are gone"
+git -C "$repo" config status.showUntrackedFiles no
 ! bash "$src/fcc-cloud" clean "$k" 2> /dev/null && [[ -e $cloud/$k/tree/made ]] || fail "the only copy was cleaned away"
 rm -rf "$cloud/$k/tree"; bash "$src/fcc-cloud" clean "$k" && [[ ! -d $cloud/$k ]] || fail "clean after that"
 echo .env > "$tmp/file"; l=$(start lambda write); soon '[[ $(state "$l") == failed && -z $(last "$l" here) ]]' || fail "lambda: $(state "$l")"
 grep -q "refusing possible secret .env" "$cloud/$l/why" && [[ -e $cloud/$l/tree/.env ]] && ! git -C "$hub" rev-parse -q --verify "refs/heads/fcc-cloud/$l" || fail "a secret went to GitHub: $(cat "$cloud/$l/why")"
 echo made > "$tmp/file"
+touch "$tmp/mute"; r=$(start rho write); soon '[[ $(state "$r") == done && -z $(last "$r" here) ]]' || fail "a start that did not tell its name: $(state "$r")"; rm "$tmp/mute"
 printf 'sk-ant-%s' aaaaaaaaaaaaaaaaaaaaaaaa > "$tmp/says"; q=$(start xi read); soon '[[ $(state "$q") == done && -z $(last "$q" here) ]]' || fail "xi: $(state "$q")"
 git -C "$hub" log -1 --format=%B "fcc-cloud/$q" > "$tmp/out"; grep -q "stays on this computer" "$tmp/out" && ! grep -q sk-ant "$tmp/out" || fail "a key in the report went to GitHub"
 rm "$tmp/says"
