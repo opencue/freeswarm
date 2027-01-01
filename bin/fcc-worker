@@ -77,7 +77,7 @@
 #                                # -r classic: the older tool-using review prompt
 #   fcc-worker diag [--auto]     # health/load/model probes; --auto routes best healthy model first
 #   fcc-worker accounts [--json] # authmux accounts with the usage they have left
-#   fcc-worker status            # all workers: running / done / failed
+#   fcc-worker status [--all]    # what is open anywhere, and this window's of today and yesterday; --all: every one that is kept
 #   fcc-worker result ID|NAME    # final result text of one worker (NAME: the newest of this window that is called so)
 #   fcc-worker log ID            # raw stderr/stdout of one worker
 #   fcc-worker help              # short cheatsheet (also -h, --help, no arguments)
@@ -187,7 +187,8 @@ fi
 # Many windows ask at the same moment, so one of them looks (it holds .status/lock, which the kernel gives back when it is
 # killed) and the others print its answer. The file: a line MADE COUNT KEY (MADE: when it was ready, for on a busy computer a
 # look can take longer than its answer is good for), COUNT lines each with a mark before it (L, S: a local or server record
-# that is over and is not opened again before it changes; -: worked out every time), lines ID<TAB>REF (a branch on
+# that is over and is not opened again before it changes; ~: over, and worked out every time; -: open, or no record at all, and worked
+# out every time), lines ID<TAB>REF (a branch on
 # which that line depends) and a dot. Its time is the moment the look began: what changed since then is not in it.
 # .status/changed is touched by everything here that changes a job; an answer from before it is never printed.
 # This stands before the rest of the script, whose start alone takes more than ten processes.
@@ -229,18 +230,61 @@ status_read() {  # → STATUS_LINES, STATUS_MADE, STATUS_COUNT; 1: no whole answ
   [[ $key == "$STATUS_KEY" && $STATUS_MADE =~ ^[0-9]{1,18}$ && $STATUS_COUNT =~ ^[0-9]{1,9}$ && ${STATUS_LINES[-1]} == . ]] &&
     (( STATUS_COUNT > 0 && ${#STATUS_LINES[@]} >= STATUS_COUNT + 2 && STATUS_MADE <= ${EPOCHREALTIME//[!0-9]/} ))
 }
+# Two thousand lines hid the few that matter. Shown: what is open in any window, and what this window started today or yesterday (without
+# a window: whoever did). The rest is counted. The mark says what is over, never the words of the line. An id without a date is always
+# shown. Builtins only, and only the records of these two days are read.
+STATUS_ALL=""
+status_print() {  # LINES, each with its mark
+  local line id me today before mine f words hidden=0 root=${FCC_WORKER_DIR:-${FCC_HOME:-$HOME/.fcc}/workers}
+  local -a out=()
+  if [[ -n $STATUS_ALL ]]; then printf '%s\n' "${@#?}"; return; fi
+  me=${FCC_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-${CODEX_THREAD_ID:-}}}
+  # Yesterday about noon: a day is an hour shorter or longer when the clocks are changed.
+  printf -v today '%(%m%d)T' -1; printf -v f '%(%H)T' -1; printf -v before '%(%m%d)T' $((EPOCHSECONDS - (10#$f + 12) * 3600))
+  for line in "$@"; do
+    if [[ $line == [LS~]* && ${line:1} =~ ^[0-9]{4}-[0-9]+- ]]; then
+      mine=""
+      if [[ ${line:1:4} == "$today" || ${line:1:4} == "$before" ]]; then
+        [[ -n $me ]] || mine=1
+        id=${line#?} id=${id%% *}
+        # A name may hold blanks: the longest one that has a folder.
+        if [[ $line == "~"* ]]; then
+          f=$id
+          while [[ ${line#?} == "$f "* ]]; do
+            [[ ! -d $root/$f ]] || id=$f
+            words=${line#?} words=${words#"$f "}; f+=" ${words%% *}"
+          done
+        fi
+        for f in "$root/.server/$id" "$root/$id/meta" "$root/.checks/$id.owner"; do
+          [[ -z $mine && -f $f ]] || continue
+          while IFS= read -r id || [[ -n $id ]]; do
+            [[ $id != "session=$me" && $id != "asked=$me" && $id != "owner=$me" ]] || { mine=1; break; }
+          done 2>/dev/null < "$f" || true
+        done
+      fi
+      [[ -n $mine ]] || { hidden=$((hidden + 1)); continue; }
+    fi
+    out+=("${line#?}")
+  done
+  if (( hidden )); then
+    [[ $_UI_LANG == hu ]] && line="régebbi vagy más ablaké, befejezve" || line="finished ones of other windows or older"
+    out+=("(+ $hidden $line: fcc-worker status --all)")
+  fi
+  printf '%s\n' "${out[@]}"
+}
 status_kept() {  # SECONDS: prints the kept answer when it is younger and nothing was changed since
   (( STATUS_TTL > 0 )) && [[ $STATUS_FILE -nt $STATUS_DIR/changed ]] && status_read &&
     (( ${EPOCHREALTIME//[!0-9]/} - STATUS_MADE < $1 * 1000000 )) || return 1
   STATUS_LINES=("${STATUS_LINES[@]:1:STATUS_COUNT}")
   exec 9>&-   # a reader that does not read must not hold up the other windows
-  printf '%s\n' "${STATUS_LINES[@]#?}" || exit 1   # not a look without the lock
+  status_print "${STATUS_LINES[@]}" || exit 1   # not a look without the lock
 }
 status_changed() {  # the next `status` looks again
   local dir=${ROOT:-}/.status
   [[ -d $dir ]] || return 0
   { echo > "$dir/changed"; } 2>/dev/null || rm -f -- "$dir"/[0-9]* 2>/dev/null || true
 }
+[[ ${1:-} != status || ${2:-} != --all ]] || STATUS_ALL=1
 if [[ ${1:-} == status ]] && status_file; then
   STATUS_TTL=${FCC_STATUS_TTL:-5}
   [[ $STATUS_TTL =~ ^[0-9]{1,4}$ ]] && STATUS_TTL=$((10#$STATUS_TTL)) || STATUS_TTL=5
@@ -3201,6 +3245,33 @@ cloud_still() {  # ID; sets STILL: the minutes a running cloud job has given no 
   done 2>/dev/null < "$ROOT/.cloud/$1/beat"
   (( ${STILL:-0} > 0 ))
 }
+cloud_at() {  # ID; sets AT: what a running cloud job does now, by its last sign of life, or that it has not begun. Builtins only
+  local line began="" looked="" still=0 step="" saved="" note="" now is="" at="" session="" beat; AT=""
+  while IFS= read -r line; do
+    case $line in is=*) is=${line#*=} ;; looked=*) looked=${line#*=} ;; still=*) still=${line#*=} ;; began=*) began=${line#*=} ;; esac
+  done 2>/dev/null < "$ROOT/.cloud/$1/beat"
+  [[ $looked =~ ^[0-9]{1,12}$ && $still =~ ^[0-9]{1,9}$ ]] || return 1
+  while IFS= read -r line; do [[ $line != session=* ]] || session=${line#*=}; done 2>/dev/null < "$ROOT/.cloud/$1/job"
+  [[ -n $session && $is == "$session "* ]] || return 1   # the signs of a session before this one
+  beat=${is#* }; beat=${beat%% *}; printf -v now '%(%s)T' -1
+  if [[ -z $began ]]; then
+    (( looked )) || return 1   # GitHub gave no answer just now
+    still=$(( (still + now - looked) / 60 ))
+    (( still > 0 )) || return 1
+    AT=$(t "még nem kezdte el, $still perce vár" "not begun yet, waiting for $still min"); return 0
+  fi
+  while IFS= read -r line; do
+    case $line in at=*) at=${line#*=} ;; step=*) step=${line#*=} ;; saved=*) saved=${line#*=} ;; note=*) note=${line#*=} ;; esac
+  done 2>/dev/null < "$ROOT/.cloud/$1/progress"
+  if [[ -z $step || $at != "$beat" ]]; then   # a commit was its sign, or the beat is not read yet
+    (( looked )) || return 1
+    still=$(( (still + now - looked) / 60 )); AT=$(t "jel $still perce" "sign $still min ago"); return 0
+  fi
+  AT="${note:+$note, }$(t "$step. lépés" "step $step")"
+  [[ ! $saved =~ ^[1-9] ]] || AT+=", $(t "$saved mentés" "$saved saved")"
+  (( looked )) || return 0
+  still=$(( (still + now - looked) / 60 )); AT+=", $(t "jel $still perce" "sign $still min ago")"
+}
 cloud_why() {  # ID; sets CLOUD_WHY: why a cloud job was given up, has failed or did not start. Builtins only
   CLOUD_WHY=""
   read -r CLOUD_WHY 2>/dev/null < "$ROOT/.cloud/$1/why" || true
@@ -3208,7 +3279,7 @@ cloud_why() {  # ID; sets CLOUD_WHY: why a cloud job was given up, has failed or
   [[ -n $CLOUD_WHY ]]
 }
 
-# Shows one line and, with a mark other than -, keeps it until its record changes.
+# Shows one line and, with the mark L or S, keeps it until its record changes.
 status_out() { STATUS_OUT+=("$1$2"); }  # MARK LINE
 status_look() {  # RAM → STATUS_OUT, STATUS_REFS. KEPT, REFS: what the last answer knew of records that are over
   local REPLY st w id line f why ask place name reason ahead open="" asked="" child mark ref
@@ -3223,7 +3294,7 @@ status_look() {  # RAM → STATUS_OUT, STATUS_REFS. KEPT, REFS: what the last an
       continue
     fi
     mark=L
-    [[ $id != *[[:space:]]* ]] || mark=-   # the kept lines are found by their first word
+    [[ $id != *[[:space:]]* ]] || mark=\~   # the kept lines are found by their first word
     line=""
     for f in exit pid meta out.json prompt.txt; do
       [ ! -e "$w/$f" ] || [ "$w/status-line" -nt "$w/$f" ] || { f=stale; break; }
@@ -3311,7 +3382,10 @@ status_look() {  # RAM → STATUS_OUT, STATUS_REFS. KEPT, REFS: what the last an
       if [[ -n $REPLY ]]; then why+=" ($(t "a felhőben nem volt hely, ezen a gépen fut" "the cloud had no place, it runs on this computer"): $REPLY)"
       elif [[ -n $CLOUD_WHY ]]; then why+=" ⚠ $CLOUD_WHY"
       elif [[ $st != running || $why == *❓ ]]; then :
-      else ! cloud_still "$id" || why+=" $(t "⚠ $STILL perce nem halad" "⚠ no progress for $STILL min")"; fi
+      else
+        [[ $place != cloud ]] || ! cloud_at "$id" || why+=" · $AT"
+        ! cloud_still "$id" || why+=" $(t "⚠ $STILL perce nem halad" "⚠ no progress for $STILL min")"
+      fi
     elif [[ $st == lost && $place == cloud ]]; then
       if bash "$HELPERS/fcc-cloud" partial "$id" 2>/dev/null; then
         why=" ($(t "részmunka van az ágon" "partial work is on the branch"): git fetch origin fcc-cloud/$id)"
@@ -3335,7 +3409,7 @@ cmd_status() {
   # Without the lock (a folder that cannot be written, somebody who looks for too long) nothing is kept.
   [[ -n $STATUS_LOCKED ]] && { echo > "$STATUS_DIR/start"; } 2>/dev/null || STATUS_LOCKED=""
   if [[ -n $STATUS_LOCKED ]] && status_read; then
-    for line in "${STATUS_LINES[@]:1:STATUS_COUNT}"; do [[ $line == -* ]] || KEPT[${line%% *}]=${line#?}; done
+    for line in "${STATUS_LINES[@]:1:STATUS_COUNT}"; do [[ $line == [-~]* ]] || KEPT[${line%% *}]=${line#?}; done
     for line in "${STATUS_LINES[@]:STATUS_COUNT+1}"; do [[ $line != *$'\t'* ]] || REFS[${line%%$'\t'*}]=${line#*$'\t'}; done
   elif [[ -n $STATUS_LOCKED ]]; then
     find "$STATUS_DIR" -type f -name '[0-9]*' -mtime +0 -delete 2>/dev/null || true   # of windows that are gone
@@ -3351,7 +3425,7 @@ cmd_status() {
       touch -r "$STATUS_DIR/start" "$new" && mv -f -- "$new" "$STATUS_FILE"; } 2>/dev/null || true
   fi
   exec 9>&-   # a reader that does not read must not hold up the other windows
-  printf '%s\n' "${STATUS_OUT[@]#?}"
+  status_print "${STATUS_OUT[@]}"
 }
 
 own_named() {  # NAME → the newest worker of this window that is called so
@@ -4403,10 +4477,10 @@ WEB_WORK='\b(search|browse|crawl|scrape|research)\b[^.]{0,40}\b(the (web|interne
 
 cmd_swarm() {
   local plan=0 dry=0 codex_only=0 collect=""
-  local OPTIND=1 file="" timeout=900 wait_flag=0 check="" opt lean=0 takeover="" rules=1 strict_owns=0
+  local OPTIND=1 file="" timeout=900 time_given="" wait_flag=0 check="" opt lean=0 takeover="" rules=1 strict_owns=0
   while getopts "f:t:wc:F:-:" opt; do
     case $opt in
-      f) file=$OPTARG ;; t) timeout=$OPTARG ;; w) wait_flag=1 ;;
+      f) file=$OPTARG ;; t) timeout=$OPTARG time_given=1 ;; w) wait_flag=1 ;;
       c) [[ $OPTARG == *[![:space:]]* ]] || die "-c requires a check command"; check=$OPTARG ;;
       F) [[ $OPTARG == on || $OPTARG == off ]] || die "-F must be on or off"
          [[ -z $takeover || $takeover == "$OPTARG" ]] || die "conflicting -F options"
@@ -4637,6 +4711,12 @@ cmd_swarm() {
     for i in "${deps[@]}"; do follows[${i%%:*}]=${i#*:}; done
   fi
   owns_conflict "$ordered" <<< "$owns_rows" || exit 2
+  # The default time ends a worker of this computer in the middle of its work; one of the cloud goes on while it works.
+  for i in "${!kinds[@]}"; do
+    [[ -z $time_given && ${kinds[$i]} != cloud* && ${#tasks[$i]} -gt 1500 ]] && { [[ ${access[$i]} == write || ${access[$i]} == full ]] || can_edit "${access[$i]}"; } || continue
+    printf 'warning: line %d (%s): a long task that writes, and it is ended after %d minutes; -t SECONDS gives it more\n' \
+      "${linenos[$i]}" "$(printf '%s' "${names[$i]}" | LC_ALL=C tr -d '\000-\037\177')" "$((timeout / 60))" >&2
+  done
   for i in "${cloud_writes[@]}"; do
     (( ${writers[${repos[$i]}]} > 1 )) && ! grep -qE '^[[:space:]]*OWNS:' <<< "${tasks[$i]}" || continue
     warned[$i]=1

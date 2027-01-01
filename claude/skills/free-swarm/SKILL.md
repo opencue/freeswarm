@@ -163,7 +163,7 @@ running worker.
 | Situation | Command |
 |---|---|
 | See every worker live (all sessions) | `fcc-worker top` — tmux: `prefix + F` popup |
-| One-shot overview | `fcc-worker status` |
+| One-shot overview: open jobs of all windows, your own of today and yesterday | `fcc-worker status` (`--all`: every kept record) |
 | Launch a mixed swarm from a task file | `fcc-worker swarm -f FILE [-t SECONDS]` |
 | Launch and wait for all (results printed, exit 0 only if all done) | `fcc-worker swarm -f FILE -w` (`--wait`) |
 | Worker goes the wrong way / no longer needed | `fcc-worker stop <id\|all>` (no Claude takeover) |

@@ -213,6 +213,39 @@ look_around() {  # ID...
   done < <(for id in "$@"; do get "$id" url; done | sort -u)
   LOOKED_AROUND=1
   for id in "$@"; do if [[ -s $ROOT/$id/state ]]; then late_answer "$id"; else note_life "$id"; fi; done
+  read_beats "$@"   # last: it is only shown, and what the jobs do must not wait for it
+}
+# What the new beats say, kept in ID/progress: at (the beat), step, saved (commits), note (the worker's own line). One fetch for each
+# clone, and only when something is new. It is only shown: whatever fails here changes nothing for the job.
+read_beats() {  # ID..., after look_around has asked
+  local id url store sha line text missed pids=()
+  local -A want=() of=()
+  for id in "$@"; do
+    [[ ! -s $ROOT/$id/state ]] || continue
+    look_up "$id" url; url=$REPLY; sha=${HEADS["$url $id-beat"]:-}
+    [[ -n $sha ]] && ! grep -qsx "at=$sha" "$ROOT/$id/progress" || continue
+    # One that could not be fetched is asked for again after five minutes, not with every look.
+    line="" missed=""; read -r line missed 2> /dev/null < "$ROOT/$id/.missed" || true
+    [[ $line != "$sha" || ! $missed =~ ^[0-9]{1,12}$ ]] || (( EPOCHSECONDS - missed >= 300 )) || continue
+    look_up "$id" store; store=$REPLY; [[ -n $store ]] || continue
+    want["$store"$'\n'"$url"]+=" $sha"; of[$id]="$sha $store"
+  done
+  for line in "${!want[@]}"; do
+    # shellcheck disable=SC2086
+    timeout 10 git --git-dir="${line%%$'\n'*}" -c gc.auto=0 -c maintenance.auto=false fetch -q --no-tags --no-write-fetch-head "${line#*$'\n'}" ${want[$line]} < /dev/null > /dev/null 2>&1 &
+    pids+=($!)
+  done
+  (( ! ${#pids[@]} )) || wait "${pids[@]}" || true
+  for id in "${!of[@]}"; do
+    read -r sha store <<< "${of[$id]}"
+    text=$(git --git-dir="$store" log -1 --no-show-signature --format=%B "$sha" 2> /dev/null | head -c 2000) || { echo "$sha $EPOCHSECONDS" > "$ROOT/$id/.missed"; continue; }
+    [[ $text =~ ^beat\ ([0-9]{1,7})($|[^0-9]) ]] || { echo "$sha $EPOCHSECONDS" > "$ROOT/$id/.missed"; continue; }
+    { printf 'at=%s\nstep=%s\n' "$sha" "${BASH_REMATCH[1]}"
+      while IFS= read -r line; do
+        if [[ $line =~ ^saved=[0-9]{1,6}$ ]]; then echo "$line"
+        elif [[ $line == note=* ]]; then line=${line//[[:cntrl:]]/}; printf '%s\n' "${line:0:165}"; fi
+      done <<< "$text"; } > "$ROOT/$id/.progress.$$" 2> /dev/null && mv -f "$ROOT/$id/.progress.$$" "$ROOT/$id/progress" || true
+  done
 }
 # The signs of life of a running job's session, noted in ID/beat by the clock of this computer: a beat (steps_script) or a commit.
 # `still`: the seconds without one, or without a first one. `began`: when the first came; empty: this session has not started to work.
@@ -1001,10 +1034,10 @@ refused() {  # ACCOUNT → 0, AGE in minutes, WHY
   [[ $at =~ ^[1-9][0-9]{0,11}$ ]] && (( at <= NOW && NOW - at < 3600 )) || return 1
   AGE=$(( (NOW - at) / 60 ))
 }
-note_refusal() {  # ID, of which claude itself said no: the last line of its start, without an address, token or anything a terminal would act on
+note_refusal() {  # ID, of which claude itself said no: its error, else the last line of its start, without an address, token or anything a terminal would act on
   [[ -e $ROOT/$1/refused ]] || return 0
-  printf '%s %s\n' "$(date +%s)" "$(tr -d '\r' < "$ROOT/$1/start.log" 2> /dev/null | LC_ALL=C sed -E 's/\x1b\[[0-9;?]*[a-zA-Z]//g; s/[^ -~]//g; s/[^ ]*@[^ ]*/redacted/g; s/(bearer |token[=:] *)[^ ]+/\1redacted/Ig; s/[A-Za-z0-9_+=-]{24,}/redacted/g' |
-    grep -v '^ *$' | tail -n 1 | cut -c1-240)" > "$ROOT/.refused-$(get "$1" account)"
+  printf '%s %s\n' "$(date +%s)" "$(tr -d '\r' < "$ROOT/$1/start.log" 2> /dev/null | LC_ALL=C sed -E 's/\x1b\[[0-9;?<>=]*[a-zA-Z]//g; s/\x1b(\([A-Z0-9]|[0-9=>])//g; s/[^ -~]//g; s/[^ ]*@[^ ]*/redacted/g; s/(bearer |token[=:] *)[^ ]+/\1redacted/Ig; s/[A-Za-z0-9_+=-]{24,}/redacted/g' |
+    awk 'NF { last = $0 } /[Ee]rror:/ { said = $0 } END { print said != "" ? said : last }' | cut -c1-240)" > "$ROOT/.refused-$(get "$1" account)"
 }
 plan_bears() { plan_use "$1"; (( ${HOURS:-0} < 90 && ${WEEK:-0} < 90 )); }  # ACCOUNT
 next_job() { survey; [[ -n $NEXT ]] && echo "$NEXT"; }
@@ -1242,7 +1275,9 @@ JSON
 steps_script() {  # ID
   local max=0 from; last_round "$1" || max=$(get "$1" steps)   # nobody goes on after the last session: it has no limit
   from=$(get "$1" from); from=${from:-$(get "$1" base)}
-  printf '#!/usr/bin/env bash\nid=%q from=%q max=%q\n' "$1" "$from" "$max"
+  printf '#!/usr/bin/env bash\nid=%q from=%q base=%q max=%q\n' "$1" "$from" "$(get "$1" base)" "$max"
+  # The filter of the page for keys, passwords and addresses, for the line that the worker writes about itself.
+  printf 'black_out=%q\n' "$(sed -n '/^SECRETS = \[/,/^    return NAMED/p' "${0%/*}/fcc-swarm-page")"
   cat <<'SCRIPT'
 # A hook after each tool call: at the limit it asks the worker to hand over, and every 5 calls again. It never fails a call.
 count=${TMPDIR:-/tmp}/fcc-cloud-steps-$id
@@ -1253,7 +1288,7 @@ rested() { (( $(date +%s) - $(stat -c %Y "$count.beat" 2>/dev/null || echo 0) >=
 # a start commit of its own, and a commit to begin from: another one on GitHub, or job/ made from another one, means the same, also for
 # a session that wakes up only then, has sent nothing yet, and may even have been cloned from the start branch of the one after it.
 beat() {  # STEP
-  local ref=refs/heads/fcc-cloud/$id-beat there new all start
+  local ref=refs/heads/fcc-cloud/$id-beat there new all start saved note
   cd -- "${CLAUDE_PROJECT_DIR:?}" && exec 9>> "$count.lock" && flock -n 9 && rested && touch "$count.beat" || return
   all=$(timeout 30 git ls-remote origin "$ref" "refs/heads/fcc-cloud/$id-start") || { later; return; }
   there=$(awk -v ref="$ref" '$2 == ref { print $1 }' <<< "$all") start=$(awk -v ref="$ref" '$2 != ref { print $1 }' <<< "$all")
@@ -1263,8 +1298,24 @@ beat() {  # STEP
     ! git -C job rev-list -g HEAD 2> /dev/null | grep -xF "$from" > /dev/null; then touch "$count.over"; return; fi
   if [[ -z $there ]]; then [[ ! -e $count.arrived ]] || return
   elif [[ -s $count.sent ]]; then grep -qxF "$there" "$count.sent" || return; fi
+  # Where it stands, for who waits: its commits so far, and the line it wrote itself (the brief asks for it).
+  saved=$(git -C job rev-list --count --first-parent --no-merges "$base..HEAD" 2> /dev/null) || saved=
+  # An ordinary file with one name only: what a link points to would be published, and a pipe would hold this up for ever. It is looked at
+  # after it was opened, so that nothing can be put in its place in between. Without the filter nothing is sent.
+  note=$(black_out=$black_out timeout 5 python3 -I -c '
+import os, re, stat
+exec(os.environ["black_out"])
+f = os.open("progress", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+s = os.fstat(f)
+if stat.S_ISREG(s.st_mode) and s.st_nlink == 1:
+    raw = os.read(f, 4000)
+    line, end, _ = raw.decode().partition("\n")
+    # In this order: a control character inside a name, or a cut inside a password, would hide it from the filter.
+    if end or len(raw) < 4000:
+        os.write(1, black_out(re.sub(r"[\x00-\x1f\x7f-\x9f]", "", line))[:200].encode())
+' 2> /dev/null)
   new=$(GIT_AUTHOR_NAME=fcc-cloud GIT_AUTHOR_EMAIL=fcc-cloud@localhost GIT_COMMITTER_NAME=fcc-cloud GIT_COMMITTER_EMAIL=fcc-cloud@localhost \
-    git commit-tree $([[ -z $there || ! -s $count.sent ]] || echo "-p $there") -m "beat $1" "$(git hash-object -w -t tree /dev/null)") || return
+    git commit-tree $([[ -z $there || ! -s $count.sent ]] || echo "-p $there") -m "beat $1${saved:+$'\n\n'saved=$saved}${note:+$'\n\n'note=$note}" "$(git hash-object -w -t tree /dev/null)") || return
   echo "$new" >> "$count.sent"
   timeout 30 git push -q --no-verify --force-with-lease="$ref:$there" origin "$new:$ref" && touch "$count.arrived" || later
 }
@@ -1308,7 +1359,7 @@ start_commit() {  # ID
   g=(git --git-dir="$(get "$1" store)")
   export GIT_AUTHOR_NAME=fcc-cloud GIT_AUTHOR_EMAIL=fcc-cloud@localhost GIT_COMMITTER_NAME=fcc-cloud GIT_COMMITTER_EMAIL=fcc-cloud@localhost
   settings=$(job_settings | "${g[@]}" hash-object -w --stdin) && steps=$(steps_script "$1" | "${g[@]}" hash-object -w --stdin) &&
-    ignore=$(echo /job/ | "${g[@]}" hash-object -w --stdin) &&
+    ignore=$(printf '/job/\n/progress\n' | "${g[@]}" hash-object -w --stdin) &&
     dir=$(printf '100644 blob %s\tsettings.json\n100644 blob %s\tsteps.sh\n' "$settings" "$steps" | "${g[@]}" mktree) &&
     tree=$(printf '040000 tree %s\t.claude\n100644 blob %s\t.gitignore\n' "$dir" "$ignore" | "${g[@]}" mktree) &&
     "${g[@]}" commit-tree -m "FCC-CLOUD $1 start" "$tree"
@@ -1673,6 +1724,10 @@ THE RULES OF THE REPOSITORY are not loaded for you. They still apply. Before you
   grep -n '\''^#'\'' CLAUDE.md AGENTS.md
 (also those of the folders you work in, and files they include with @) and read the sections that concern the task and every section with prohibitions. Do the same with the files in .claude/rules/. What
 permissions.deny in .claude/settings.json names is forbidden to you, by any other way too. What its SessionStart hooks set up is not there: do it yourself if the task needs it.
+
+WHERE YOU ARE. Your owner sees one line of you. Divide the task into parts first, then write that line into the file progress beside job/, again with each part you begin:
+  echo "3/7 the test for merged orders" > ../progress
+The part you are at, the number of all parts, and in at most ten plain words what you do, in the language of the task. No names of customers, no addresses, no secrets. It is sent by itself; never commit it.
 '
   fi
   cat <<BRIEF
