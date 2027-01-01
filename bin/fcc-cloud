@@ -423,7 +423,7 @@ lost_because() {  # ID WHAT
     look_up "$o" account; [[ -n $REPLY ]] || look_up "$o" config
     [[ $REPLY != "$account" ]] || others=$((others + 1))
   done < <(find "$ROOT" -mindepth 2 -maxdepth 2 -name state -mmin -15 2> /dev/null)
-  line="not started anew"; (( ! again )) || line="started anew $again times"
+  line="not started anew"; (( ! again )) || line="started anew $again time(s)"
   because "$id" "$2 [$seen; $line; $others others of its account lost within 15 minutes]"
 }
 # Is a job to be given up? Only silence counts as dead, and that only when it was looked at just now; else it may work up to its

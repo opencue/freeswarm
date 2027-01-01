@@ -33,7 +33,7 @@ echo "queued_at=$((now - 50000))" >> "$cloud/$q/job"; : > "$cloud/$q/queued"
 job "$better" session= "queued_at=$((now - 50000))"; : > "$cloud/$better/queued"; echo "never started: no room (tried 3 times)" > "$cloud/$better/why"
 for id in "$c" "$a" "$b" "$q" "$better"; do lib refresh "$id" > /dev/null 2>&1 || true; [[ $(cat "$cloud/$id/state") == lost ]] || fail "$id is not lost"; done
 [[ $(why "$c") == "GitHub did not answer [never gave a sign; not started anew; 0 others of its account lost within 15 minutes]" ]] || fail "c: $(why "$c")"
-[[ $(why "$a") == "GitHub did not answer [last sign 30 minutes ago at step 7; started anew 2 times; 0 others of its account lost within 15 minutes]" ]] || fail "a: $(why "$a")"
+[[ $(why "$a") == "GitHub did not answer [last sign 30 minutes ago at step 7; started anew 2 time(s); 0 others of its account lost within 15 minutes]" ]] || fail "a: $(why "$a")"
 [[ $(why "$b") == "GitHub did not answer [never gave a sign; not started anew; 1 others of its account lost within 15 minutes]" ]] || fail "b: $(why "$b")"
 [[ $(why "$q") == "waited 12 hours in the line [never gave a sign; not started anew; 2 others of its account lost within 15 minutes]" ]] || fail "q: $(why "$q")"
 [[ $(why "$better") == "never started: no room (tried 3 times)" ]] || fail "a better reason is gone: $(why "$better")"
@@ -56,7 +56,7 @@ end() {  # ID STATE WHY [LINE...]
   job "$1" "${@:4}"; echo "$2" > "$cloud/$1/state"; [[ -z $3 ]] || echo "$3" > "$cloud/$1/why"
 }
 end 0101-100000-a-0001 lost "silent for 31 minutes [never gave a sign; not started anew; 3 others of its account lost within 15 minutes]" "config=$tmp/work/claude"
-end 0101-100000-b-0002 lost "silent for 44 minutes [never gave a sign; started anew 1 times; 9 others of its account lost within 15 minutes]" "config=$tmp/work/claude"
+end 0101-100000-b-0002 lost "silent for 44 minutes [never gave a sign; started anew 1 time(s); 9 others of its account lost within 15 minutes]" "config=$tmp/work/claude"
 end 0101-100000-c-0003 failed "" "config=$tmp/me@example.com"
 end 0101-100000-d-0004 failed "" session= ; echo "cannot reach https://me:hidden@x.test/y on 2027-01-01" > "$cloud/0101-100000-d-0004/start.log"
 end 0101-100000-e-0005 lost "closed: the machine was idle" kind=host

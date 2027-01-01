@@ -61,10 +61,10 @@ grep -q 'up to 120 minutes' "$tmp/briefs" && ! grep -q 'finish within' "$tmp/bri
 sed -i "s/^started=.*/started=$(($(date +%s) - 7100))/" "$cloud/$a/job"; aged "$a" 7000
 over alive; call alive; look; [[ $(state "$a") == open ]] || fail "given up though it works: $(why "$a")"
 aged "$a" 7300; FCC_CLOUD_END=9000 look; [[ $(state "$a") == open ]] || fail "FCC_CLOUD_END"
-look; [[ $(state "$a") == lost && $(why "$a") == "over its hard end, was still working" ]] || fail "no hard end: $(state "$a") $(why "$a")"
+look; [[ $(state "$a") == lost && $(why "$a") == "over its hard end, was still working [last sign "*"; not started anew; "*" others of its account lost within 15 minutes]" ]] || fail "no hard end: $(state "$a") $(why "$a")"
 grep -q "^$a"$'\tlost\t.*\tover its hard end' "$tmp/out" || fail "status: $(cat "$tmp/out")"
 "$src/fcc-worker" _server_refresh; "$src/fcc-worker" status > "$tmp/seen"; grep -q "^$a .*lost .*(over its hard end" "$tmp/seen" || fail "worker status: $(cat "$tmp/seen")"
-bash "$src/fcc-cloud" result "$a" > "$tmp/out"; grep -qx '(lost: over its hard end, was still working)' "$tmp/out" || fail "result: $(cat "$tmp/out")"
+bash "$src/fcc-cloud" result "$a" > "$tmp/out"; grep -qx '(lost: over its hard end, was still working \[last sign .* others of its account lost within 15 minutes\])' "$tmp/out" || fail "result: $(cat "$tmp/out")"
 echo "ok: one that works goes on past its time, up to its hard end, and says why"
 
 # 5. It ends later: done, in both records, and looked at once for each commit.
@@ -106,7 +106,7 @@ grep -q '^- first half, tests are missing' "$cloud/$d/brief" && grep -q "worktre
 over dead; call dead > /dev/null; soon '[[ -e $(echo "$tmp"/dead-tmp/*.over) ]]' || fail "the old session does not notice"
 [[ $(call dead) == *'given to another session'* && -z $(on_hub "$d-beat") ]] || fail "the old session goes on"
 beaten dead2 "$d"; work dead2 "$again" "$d"; was=$(last "$d" session); quiet_for "$d" 1600; touch -d '-1 hour' "$cloud/$d/restarted"; look
-[[ $(state "$d") == lost && $(why "$d") == "silent for 26 minutes, it was started again once" && $(last "$d" session) == "$was" ]] || fail "twice: $(state "$d") $(why "$d")"
+[[ $(state "$d") == lost && $(why "$d") == "silent for 26 minutes, it was started again once ["*"; started anew 1 time(s); "*" others of its account lost within 15 minutes]" && $(last "$d" session) == "$was" ]] || fail "twice: $(state "$d") $(why "$d")"
 bash "$src/fcc-cloud" result "$d" > "$tmp/out"; grep -q "partial work is on the branch" "$tmp/out" || fail "its saved work is not named: $(cat "$tmp/out")"
 push dead2 "$d" "FCC-CLOUD $d done" rest; look; bash "$src/fcc-cloud" fetch "$d" > /dev/null
 [[ $(state "$d") == done ]] && grep -q '^+half' "$cloud/$d/patch" && grep -q '^+rest' "$cloud/$d/patch" || fail "the patch does not hold both halves"
@@ -139,7 +139,7 @@ echo "ok: a session that did not start gets another one, and can never answer fo
 # The tries end.
 echo unstarted=3 >> "$cloud/$n/job"; g=$(start gone read); look; echo unstarted=3 >> "$cloud/$g/job"; was=$(last "$g" session)
 quiet_for "$g" 1500; look; sleep .3; [[ $(state "$g") == open && $(last "$g" session) == "$was" ]] || fail "the last try has less patience"
-quiet_for "$g" 300; look; [[ $(state "$g") == lost && $(why "$g") == "did not start: too many at once" ]] || fail "no end: $(state "$g") $(why "$g")"
+quiet_for "$g" 300; look; [[ $(state "$g") == lost && $(why "$g") == "did not start: too many at once [never gave a sign"*"; not started anew; "*" others of its account lost within 15 minutes]" ]] || fail "no end: $(state "$g") $(why "$g")"
 echo "ok: the tries end"
 
 # The jobs whose newest commit was an old handover: the next round left no sign, and nobody noticed.
@@ -164,7 +164,7 @@ echo "ok: the answer of a fix is not thrown away"
 w=$(start bad read); beaten bad "$w"; work bad "$(last "$w" base)" "$w"; push bad "$w" "FCC-CLOUD $w failed"; look
 [[ $(state "$w") == failed ]] && grep -q "^$w"$'\tfailed\t.*\tits worker reported it as failed' "$tmp/out" || fail "failed: $(cat "$tmp/out")"
 q=$(start quiet read); beaten quiet "$q"; aged "$q" 7300; mv "$hub" "$hub.away"; look || true; mv "$hub.away" "$hub"
-[[ $(state "$q") == lost && $(why "$q") == "GitHub did not answer" ]] || fail "no GitHub: $(state "$q") $(why "$q")"
+[[ $(state "$q") == lost && $(why "$q") == "GitHub did not answer ["*" others of its account lost within 15 minutes]" ]] || fail "no GitHub: $(state "$q") $(why "$q")"
 # One who asks for one job only notices it, too.
 s=$(start single read); beaten single "$s"; : > "$cloud/$s/restarted"; touch -d '-1 hour' "$cloud/$s/restarted"; quiet_for "$s" 1600
 bash "$src/fcc-cloud" _state "$s" > "$tmp/out"; [[ $(cat "$tmp/out") == lost ]] || fail "alone: $(cat "$tmp/out")"
