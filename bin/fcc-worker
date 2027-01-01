@@ -14,9 +14,11 @@
 #                                # -c CMD: isolated read-only check (bubblewrap, FCC_CHECK_TIMEOUT s, default 600) after
 #                                # an attempt reports success; non-zero = failed attempt → retry, Claude
 #                                # takeover (not with -F off). Still failing at the end: check-failed (exit 3)
+#   fcc-worker run -e gpt-cloud -d DIR -a read|write TASK   # also KIND gpt-cloud: paid Codex cloud, clean pushed HEAD
+#   fcc-worker codex-quota       # latest plan usage
 #   fcc-worker swarm -f FILE [--lean] [-F off] [-t SECONDS] [-w|--wait] [-c CMD]
 #                                # mixed swarm, one task per line: KIND | NAME | DIR | ACCESS | TASK
-#                                # KIND free|codex|gpt|claude|design or an authmux account (below), ACCESS read|write|tool list, TASK text or @file
+#                                # KIND free|codex|gpt|gpt-cloud|claude|design or an authmux account (below), ACCESS read|write|tool list, TASK text or @file
 #                                # gpt: real Codex on the saved login with most usage left (= codex:auto); `codex` is a free model in Codex CLI
 #                                # design: visual/UI work, paid like claude: runs as claude-auto (as claude when the machine
 #                                # has no logged-in authmux Claude account) and gets design rules after the swarm rules
@@ -835,7 +837,8 @@ validate_launch() {
       ( PATH=$(codex_path); type -P fcc-codex >/dev/null && type -P codex >/dev/null ) ||
         die "fcc-codex (free-claude-code) and Codex CLI are required" ;;
     claude) command -v "${FCC_CLAUDE_BIN:-$HOME/.local/bin/claude}" >/dev/null || die "Claude Code CLI not found" ;;
-    *) die "-e must be claude or codex" ;;
+    gpt-cloud) [[ -x $HELPERS/fcc-codex-cloud ]] || die "fcc-codex-cloud not found" ;;
+    *) die "-e must be claude, codex or gpt-cloud" ;;
   esac
   if [[ -n $check ]]; then
     bwrap --help 2>/dev/null | grep -F -- --ro-bind-fd >/dev/null ||
@@ -860,10 +863,12 @@ fcc_available() {
     curl -fs --max-time 3 -o /dev/null -- "$FCC_URL/v1/models"
 }
 
+cloud_access() { [[ $1 == read || $1 == write ]] || die "gpt-cloud ACCESS must be read or write"; }
+
 cmd_run() {
   local scope
   scope=$(session_id) || return 2
-  local OPTIND=1 dir="" allow="Read,Glob,Grep" timeout=900 name="w" model_override=""
+  local OPTIND=1 dir="" allow timeout=900 name="w" model_override=""
   local takeover=on kind=task adddir="" engine=claude prompt_file="" diff_file="" role="" check=""
   while getopts "d:a:t:n:m:F:k:x:e:c:P:D:R:" opt; do
     case $opt in
@@ -878,7 +883,14 @@ cmd_run() {
   [[ $takeover == on || $takeover == off ]] || die "-F must be on or off"
   # One field per line in the launch record. User-supplied values must
   # never introduce another setting before the snapshot is taken.
-  [[ ! $kind$role$allow$model_override =~ [[:cntrl:]] ]] || die "invalid control character in job settings"
+  [[ ! $kind$role${allow-}$model_override =~ [[:cntrl:]] ]] || die "invalid control character in job settings"
+  if [[ $engine == gpt-cloud ]]; then
+    [[ $takeover == on && $kind == task && -z $model_override ]] || die "gpt-cloud requires -F on and no -m or -k"
+    allow=${allow-read}
+    cloud_access "$allow"
+  else
+    allow=${allow-Read,Glob,Grep}
+  fi
   local strict_account=0
   if [[ $kind == planned-design ]]; then
     [[ $model_override == claude-auto || $model_override =~ ^claude[0-9]+$ ]] || die "planned design requires a Claude account"
@@ -938,7 +950,7 @@ cmd_run() {
   validate_launch "$name" "$dir" "$engine" "$check"
   # A simple planned row checks availability at reservation time. Its
   # original policy remains free on retry, even if the server is offline.
-  [[ $model_override == claude || $kind == planned ]] || fcc_available ||
+  [[ $engine == gpt-cloud || $model_override == claude || $kind == planned ]] || fcc_available ||
     die "fcc-server is not running (start fcc-server or its systemd user service)"
   # FCC silently routes an unknown model to its default: reject a pinned -m it does not list.
   if [ -n "$model_override" ] && [ "$model_override" != claude ]; then
@@ -994,7 +1006,7 @@ PY
   # A custom worker root or hand-started server may not have created it.
   mkdir -p -- "$route_home"
   command -v flock >/dev/null || die "flock is required for slot reservations"
-  if [ "$model_override" != claude ] && { [ ! -f "$cache_file" ] || [ $(( $(date +%s) - $(stat -c %Y "$cache_file") )) -gt 900 ]; }; then
+  if [[ $engine != gpt-cloud && $model_override != claude ]] && { [ ! -f "$cache_file" ] || [ $(( $(date +%s) - $(stat -c %Y "$cache_file") )) -gt 900 ]; }; then
     # Non-blocking: a foreground probe took 75-90 s and the caller got killed mid-probe
     # (lost worker, 2026-12-08). Route on the stale cache now; the refresh lands for the next launch.
     setsid -f flock -n "$route_home/diag.lock" env NO_COLOR=1 "$HELPERS/fcc-diag" --auto </dev/null >/dev/null 2>&1 || true
@@ -1008,7 +1020,9 @@ PY
     project=$(git -C "$dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || project=$dir
     [[ -n $project && ! $project =~ [[:cntrl:]] ]] || project=$dir
   fi
-  if [ -n "$model_override" ]; then
+  if [[ $engine == gpt-cloud ]]; then
+    model=gpt-cloud
+  elif [ -n "$model_override" ]; then
     model="$model_override"
   else
     local cands running=0 w2
@@ -1153,6 +1167,7 @@ cmd_exec() {
     [[ $model == claude ]] || plan_start=1
   fi
   [ "$model" = claude ] && [ "$kind" != lean ] && lane=claude
+  [[ $(meta_get "$w" engine) != gpt-cloud ]] || lane=gpt-cloud
   if [ "$lane" = fcc ] && [ "$takeover" != off ] && free_all_down; then
     lane=claude; meta_set "$w" takeover_reason nofree
   fi
@@ -1377,7 +1392,7 @@ run_checked() {
   local w=$1 rc child log_fd logger marker limit=${FCC_CHECK_TIMEOUT:-600}
   local checked=0
   [[ -n $trusted_check ]] && checked=1
-  # Free attempts passed the memory gate in claim_slot; every paid start passes it here,
+  # Free attempts passed the memory gate in claim_slot; paid local starts pass it here,
   # outside the attempt's -t time.
   if [[ $2 == claude ]]; then
     local gate=0
@@ -1759,8 +1774,19 @@ $(shots_note "$shots")"
     actual_route=claude
     [[ $account != codex:* ]] || actual_route=codex
   fi
+  [[ $lane != gpt-cloud ]] || actual_route=gpt-cloud
   meta_set "$w" actual_route "$actual_route" || { ATTEMPT_REASON=metadata; return 0; }
-  if { [ "$lane" = fcc ] && [ "$(meta_get "$w" engine)" = codex ]; } || [[ $lane == claude && $account == codex:* ]]; then
+  local grace=0
+  if [[ $lane == gpt-cloud ]]; then
+    # The helper keeps the time itself and ends first; it may wait for a place before.
+    stall=$((timeout + 86400)) grace=30
+    rm -f "$w/began"
+    local access=read
+    can_edit "$allow" && access=write
+    PATH=$(codex_path) setsid "$HELPERS/fcc-codex-cloud" run -d . -a "$access" -t "$timeout" \
+      -n "$(meta_get "$w" name)" -o "$w" "$w/prompt.txt" 2>> "$w/stderr.log" &
+    child=$!; fd7=none
+  elif { [ "$lane" = fcc ] && [ "$(meta_get "$w" engine)" = codex ]; } || [[ $lane == claude && $account == codex:* ]]; then
     # Codex CLI on the free models. Lean CODEX_HOME = Codex's --bare: no AGENTS.md, skills, MCP,
     # plugins or hooks (with ~/.codex the free model stalled after its first tool call).
     # No CLAUDE_CODE_SESSION_ID: claude-fcc-hud shows this worker, claude-codex-hud must not too.
@@ -1841,7 +1867,8 @@ $task" > "$w/out.json" 2>> "$w/stderr.log" &
   while kill -0 "$child" 2>/dev/null; do
     sleep 2
     prev=$now; now=$(date +%s); last=$(stat -c %Y "$w/out.json" 2>/dev/null || echo "$now")
-    if (( now >= sample_at )) && adaptive_ram && [[ -f $HELPERS/fcc_resources.py ]] && kill -0 "$child" 2>/dev/null; then
+    [[ $lane != gpt-cloud || -f $w/began ]] || start=$now last=$now
+    if [[ $lane != gpt-cloud ]] && (( now >= sample_at )) && adaptive_ram && [[ -f $HELPERS/fcc_resources.py ]] && kill -0 "$child" 2>/dev/null; then
       sample_at=$((now + 10))
       sample=$(timeout 2 python3 -I "$HELPERS/fcc_resources.py" sample "$FCC_HOME" "$ram_kind" "$child" "$peak" 2>/dev/null) || sample=""
       [[ $sample =~ ^[1-9][0-9]{0,8}$ ]] && peak=$sample
@@ -1857,7 +1884,7 @@ $task" > "$w/out.json" 2>> "$w/stderr.log" &
     if [ -f "$w/ctl.stop" ]; then ATTEMPT_REASON=stopped
     elif [ -f "$w/ctl.takeover" ] && [ "$lane" = fcc ] && [ "$(meta_get "$w" takeover)" != off ]; then ATTEMPT_REASON=manual; rm -f "$w/ctl.takeover"
     # -t is always a wall-clock deadline. Backoff only grants silence credit.
-    elif [ $((now - start)) -ge "$timeout" ]; then ATTEMPT_REASON=timeout
+    elif [ $((now - start)) -ge $((timeout + grace)) ]; then ATTEMPT_REASON=timeout
     elif [[ $lane == fcc ]] && (( now > last && backoff_used < backoff_max )) && provider_backing_off "$prov"; then
       # Count only silence during this poll, even before the normal timeout.
       credit=$((now - (prev > last ? prev : last)))
@@ -1942,6 +1969,10 @@ print(o+i, 1 if hit else 0, 1 if think else 0)' "$w/out.json" "$off" "$fast" 2>/
   : > "$w/inbox.closed"
   [ "$fd7" = open ] && exec 7>&-
   rm -f "$w/in.fifo"
+  if [[ $lane == gpt-cloud ]]; then
+    cloud_result "$w" "$access" "$start"
+    return
+  fi
   # Codex events → one Claude-style result line, so result/status/review/retry read it unchanged.
   [ "$codex" = 1 ] && codex_result "$w" "$ATTEMPT_CODE" "$start" >> "$w/out.json"
   # A fast exit can beat the live monitor. An unsuccessful Edit is not a write.
@@ -1982,6 +2013,40 @@ print(o+i, 1 if hit else 0, 1 if think else 0)' "$w/out.json" "$off" "$fast" 2>/
     timeout 2 python3 -I "$HELPERS/fcc_resources.py" record "$FCC_HOME" "$ram_kind" "$peak" 2>/dev/null || :
   fi
   printf '%s lane=%s reason=%s code=%s\n' "$(date +%T)" "$lane" "${ATTEMPT_REASON:-ok}" "$ATTEMPT_CODE" >> "$w/attempts.log"
+}
+
+# Cloud reports have no local tool events. Serialize returning writers per checkout.
+cloud_result() {
+  local w=$1 error="" top clean prefix outside
+  [[ ! -f $w/ctl.stop ]] || ATTEMPT_REASON=stopped
+  if [[ -n $ATTEMPT_REASON || $ATTEMPT_CODE != 0 ]]; then
+    ATTEMPT_REASON=${ATTEMPT_REASON:-failed}
+    error=$(tail -1 "$w/stderr.log")
+    error=${error:-$ATTEMPT_REASON}
+  elif [[ $2 == write && -s $w/patch ]]; then
+    if ! (
+      same_task_dir "$w" "$dir" && prefix=$(git rev-parse --show-prefix) && top=$(git rev-parse --show-toplevel) && cd "$top" &&
+        exec 8<. && flock -n 8 && clean=$(git status --porcelain -uall) &&
+        [[ -z $clean && -s $w/head && $(git rev-parse HEAD) == "$(<"$w/head")" ]] &&
+        if [[ $prefix ]]; then
+          # Nothing outside the folder of the task, the old name of a moved file included.
+          export GIT_INDEX_FILE=$w/index
+          git read-tree HEAD && git apply --cached "$w/patch" &&
+            outside=$(git diff --cached --no-renames --name-only HEAD -- . ":(exclude,top,literal)$prefix") || exit 1
+          unset GIT_INDEX_FILE
+          [[ -z $outside ]] || { echo "outside $prefix: $outside" >&2; exit 1; }
+        fi &&
+        git apply "$w/patch"
+    ) 2>> "$w/stderr.log"; then
+      ATTEMPT_REASON=patch
+      error="Could not apply patch: $w/patch"
+    fi
+  fi
+  [[ -z $error ]] || meta_set "$w" reason "$error"
+  local report=$w/report.md
+  [[ -f $report ]] || report=/dev/null
+  jq -nc --rawfile report "$report" --arg error "$error" --argjson ms "$(( ($(date +%s) - $3) * 1000 ))" \
+    '{type:"result",result:($report+$error),is_error:($error!=""),duration_ms:$ms,num_turns:1}' > "$w/out.json" || ATTEMPT_REASON=failed
 }
 
 # codex exec --json events in $1/out.json (+ -o last.md) → a stream-json "result" line on stdout.
@@ -3017,6 +3082,15 @@ cmd_status() {
     why=""
     [[ $st != queued && $st != no-memory ]] || why=$(meta_get "$w" waiting_reason)
     [[ $st != "failed(75)" || $(meta_get "$w" waiting_reason) != "$LOAD_HELD" ]] || st="$st ($LOAD_HELD)"
+    if [[ $st == failed* && $(meta_get "$w" engine) == gpt-cloud ]]; then
+      # Keep localized failures out of the language-independent cache.
+      f=localized
+      case $st in
+        'failed(75)') st+=" ($(t "elfogyott a kvóta vagy túl sok kérés" "quota or rate limit reached"))" ;;
+        'failed(77)') st+=" ($(t "Kapcsold össze a GitHub-tárhelyet a ChatGPT-ben" "connect the GitHub repository in ChatGPT Settings, Codex"))" ;;
+        *) st+=" ($(meta_get "$w" reason))" ;;
+      esac
+    fi
     if [[ $why == "low memory"* ]]; then
       [[ $st != no-memory ]] || why+="; $(t "a memória hiánya tartotta vissza, újra lehet próbálni" "held back for lack of memory, can be retried")"
       st="$st ($why)"
@@ -3025,6 +3099,7 @@ cmd_status() {
     [[ ! -f $w/question ]] || ! is_running "$w" || ! msg_tool question "$w" >/dev/null 2>&1 || ask=" ❓"
     line=$(printf '%-34s %-11s%s %s' "${w##*/}" "$st" "$(model_short "$w")" "$(task_head "$w/prompt.txt")")
     printf '%s%s\n' "$line" "$ask"
+    [[ $f != localized ]] || continue
     case $st in running | queued*) ;; *) { printf '%s\n' "$line" >"$w/status-line"; } 2>/dev/null || true ;; esac
   done
   for f in "$ROOT"/.server/*; do
@@ -3315,7 +3390,7 @@ message_matches() {  # TEXT
       cloud) state[i]=cloud ;;
       server) state[i]=never; line[i]=$(t "a projekt szerverén fut" "runs on the project's server") ;;
       *)
-        if runs_codex "$ROOT/$id" || [[ $(meta_get "$ROOT/$id" planned_route) == codex ]]; then
+        if runs_codex "$ROOT/$id" || [[ $(meta_get "$ROOT/$id" planned_route) == codex || $(meta_get "$ROOT/$id" engine) == gpt-cloud ]]; then
           state[i]=never; line[i]=$(t "codex worker" "codex worker")
         elif mid=$(printf '%s' "$text" | msg_tool send "$ROOT/$id" "${label:-terminal}" 2>/dev/null) && [[ -n $mid ]]; then
           state[i]=sent; mids[i]=$mid
@@ -3435,7 +3510,7 @@ cmd_takeover() {
   while read -r w; do
     [ -n "$w" ] || continue
     [ "$(meta_get "$w" phase)" = claude ] && { echo "$(t "már Claude-on fut" "already on Claude"): $(basename "$w")"; continue; }
-    if [ "$(meta_get "$w" takeover)" = off ]; then
+    if [[ $(meta_get "$w" takeover) == off || $(meta_get "$w" engine) == gpt-cloud ]]; then
       echo "takeover disabled: $(basename "$w")" >&2
       continue
     fi
@@ -3682,8 +3757,12 @@ cmd_retry() {
   fi
   [[ -n $(meta_get "$w" dir_id) ]] || die "older worker without directory identity; verify the directory and start a new run"
   same_task_dir "$w" "$(meta_get "$w" dir)" || die "task directory changed or unverified; not retrying"
-  local engine takeover role retry_kind diff=()
+  local engine takeover role retry_kind diff=() access
   engine=$(meta_get "$w" engine); takeover=$(meta_get "$w" takeover)
+  access=$(meta_get "$w" allow)
+  if [[ $engine == gpt-cloud ]]; then
+    if can_edit "$access"; then access=write; else access=read; fi
+  fi
   retry_kind=$(meta_get "$w" kind)
   # A retry cannot re-authorize a planner decision to consume a subscription.
   if [[ $retry_kind == planned && $takeover == off ]]; then retry_kind=lean; fi
@@ -3693,7 +3772,7 @@ cmd_retry() {
   local expected
   expected=$(grep '^input_sha=' "$ROOT/.checks/${w##*/}.policy") || die "missing retry input hashes"
   FCC_OWNS=$(grep -E '^owns(_repo)?=' "$w/meta" || true) FCC_EXPECT_INPUTS="$expected" FCC_EXPECT_DIR_ID=$(meta_get "$w" dir_id) \
-    cmd_run -e "${engine:-claude}" -F "${takeover:-on}" ${check:+-c "$check"} -n "$(meta_get "$w" name)-r" -d "$(meta_get "$w" dir)" -a "$(meta_get "$w" allow)" \
+    cmd_run -e "${engine:-claude}" -F "${takeover:-on}" ${check:+-c "$check"} -n "$(meta_get "$w" name)-r" -d "$(meta_get "$w" dir)" -a "$access" \
     -t "$(meta_get "$w" timeout)" -k "$retry_kind" ${m:+-m "$m"} \
     -x "$(meta_get "$w" adddir)" -R "$role" "${diff[@]}" -P "$w/prompt.txt"
 }
@@ -3787,6 +3866,8 @@ cmd_help() {  # short cheatsheet; the long version is the comment at the top of 
   printf '\n%s\n' "$(t "Vezérlés (fcc-worker …):" "Control (fcc-worker …):")"
   help_row 'top' "$(t "minden worker élőben (tmux: prefix + F)" "live view of every worker (tmux: prefix + F)")"
   help_row 'test --machines [N]' "$(t "hány tesztgép lehet nyitva egyszerre (1-25)" "how many test machines may be open at a time (1 to 25)")"
+  help_row 'run -e gpt-cloud' "$(t "KIND gpt-cloud, fizetős Codex a felhőben" "KIND gpt-cloud, paid Codex in its own cloud") (read|write)"
+  help_row 'codex-quota' "$(t "Codex keret" "Codex plan usage")"
   help_row 'cloud-max [N|auto]' "$(t "hány munka fut egyszerre a felhőben (auto: a heti keret szerint)" "how many jobs run in the cloud at a time (auto: by the week's quota)")"
   help_row 'board [--watch|--json]' "$(t "projektek, keretek, modellranglista" "projects, quotas, model rankings")"
   help_row 'flow start|resume ID FILE' "$(t "függőségek, prioritás, független ellenőrzés" "dependencies, priorities, independent review")"
@@ -4184,6 +4265,9 @@ cmd_swarm() {
       auto|simple|quality|visual)
         (( plan )) || die "line $n: $kind requires --plan"
         [[ $FCC_ROUTE_ID == local ]] || die "line $n: planner routes require the local FCC endpoint" ;;
+      gpt-cloud)
+        cloud_access "$acc"
+        [[ $takeover == on ]] || die "line $n: gpt-cloud is not allowed with -F off" ;;
       claude) paid=1 ;;
       any|server|server:*|cloud|cloud:*) paid=1
         (( ! lean )) || die "line $n: $kind is paid Claude, not for --lean"
@@ -4192,7 +4276,7 @@ cmd_swarm() {
       # back to this session's account when no profile has usage left.
       design) paid=1
         ! accounts check claude-auto 2>/dev/null || design_model=claude-auto ;;
-      *) is_account_kind "$kind" || die "line $n: KIND must be free, codex, gpt, claude, design, server, cloud, any or an authmux account (fcc-worker accounts)"
+      *) is_account_kind "$kind" || die "line $n: KIND must be free, codex, gpt, gpt-cloud, claude, design, server, cloud, any or an authmux account (fcc-worker accounts)"
         accounts check "$kind" || die "line $n: cannot use account '$kind'"
         paid=1 ;;
     esac
@@ -4232,7 +4316,7 @@ cmd_swarm() {
       row_check=""
     fi
     engine=claude
-    [[ $kind != codex ]] || engine=codex
+    [[ $kind != codex && $kind != gpt-cloud ]] || engine=$kind
     d=$(canonical_path -- "$d") || return 2
     dir_id=$(task_dir_id "$d") || die "line $n: cannot identify task directory"
     dir_ids+=("$dir_id")
@@ -4531,7 +4615,7 @@ ${tasks[$i]}"
       ids+=("$id"); labels+=("${kinds[$i]} ${names[$i]}")
       continue
     fi
-    case "${kinds[$i]}" in free) extra=() ;; codex) extra=(-e codex) ;; design) extra=(-m "$design_model" -k design) ;; *) extra=(-m "${kinds[$i]}") ;; esac
+    case "${kinds[$i]}" in free) extra=() ;; codex|gpt-cloud) extra=(-e "${kinds[$i]}") ;; design) extra=(-m "$design_model" -k design) ;; *) extra=(-m "${kinds[$i]}") ;; esac
     local row_policy=$takeover
     if (( plan )); then
       case "${kinds[$i]}" in
@@ -4656,6 +4740,7 @@ case "${1:-}" in
   adopt) shift; cmd_adopt "$@" ;;
   main) shift; cmd_main "$@" ;;
   msg) shift; cmd_msg "$@" ;;
+  codex-quota) exec "$HELPERS/fcc-codex-cloud" quota ;;
   gather) shift; exec bash "$HELPERS/fcc-gather" "$@" ;;
   fix) shift; exec bash "$HELPERS/fcc-cloud" fix "$@" ;;
   loop) shift
