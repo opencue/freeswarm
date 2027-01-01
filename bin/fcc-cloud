@@ -986,9 +986,10 @@ next_job() { survey; [[ -n $NEXT ]] && echo "$NEXT"; }
 
 # How many sessions Claude lets work at once, jobs and test machines together. Nothing official says the number: above it a session is
 # made and has an address, but it never begins (seen on 2027-01-01 at about 30). So it is learned, for each account in
-# $ROOT/.sessions-ACCOUNT: the number, when it changed and why. Two sessions that did not begin within ten minutes lower it to what really worked then, and nothing new starts
-# for five minutes; one alone may be chance. A start that succeeds with all places taken raises it by one. After it was lowered it
-# stays for a quarter of an hour, for each try above the true number costs two sessions. FCC_CLOUD_SESSIONS=N fixes it.
+# $ROOT/.sessions-ACCOUNT: the number, when it changed and why. Two sessions that did not begin within ten minutes lower it to what really
+# worked then, and nothing new starts for five minutes; one alone may be chance. A start that succeeds with all places taken raises it by
+# one. After it was lowered it stays for a quarter of an hour, for each try above the true number costs two sessions. FCC_CLOUD_SESSIONS=N
+# fixes it.
 known_ceiling() {  # of ACCOUNT → CEILING, FIXED, PAUSE (nothing new before), KEPT (places that wait for a machine), and what `learn` needs
   local line file=$ROOT/.sessions-$ACCOUNT
   [[ $LEGACY != "$ACCOUNT" ]] || file=$ROOT/.sessions

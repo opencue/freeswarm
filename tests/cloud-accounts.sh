@@ -173,3 +173,7 @@ echo "$two" > "$tmp/refuse"; a=$(start back); [[ -e $cloud/$a/queued && ! -s $cl
 grep -q 'waits for its own account' "$tmp/err" || fail "it does not say so: $(cat "$tmp/err")"
 number "$A" 20; soon '[[ -n $(last "$a" session) ]]' || fail "it never started: $(cat "$cloud/$a/job")"; [[ $(tail -n 1 "$tmp/profiles") == "$one" ]] || fail "not with its own account"
 echo "ok: a job starts with the other account, and comes back when that refuses it"
+# The same for a test: its own account is asked then, which is full, so its caller comes again.
+number "$A" 10; : > "$tmp/profiles"; rc=0; CLAUDE_CONFIG_DIR=$one bash "$src/fcc-cloud" test true > "$tmp/out" 2> "$tmp/err" || rc=$?
+[[ $rc == 75 && $(cat "$tmp/profiles") == "$two" ]] && grep -q 'no place now' "$tmp/err" && ! compgen -G "$cloud/*-host-*" > /dev/null || fail "a refused machine: $rc $(cat "$tmp/err" "$tmp/profiles")"
+echo "ok: a test machine that the other account refuses"
