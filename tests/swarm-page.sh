@@ -70,7 +70,7 @@ assert p.over({"a": "done", "c": "done"}) == "The swarm is over, all 2 jobs are 
 assert p.over({"a": "done", "b": "lost"}) == "The swarm is over: 1 of 2 jobs are done (b: lost, did not start)", p.over({"a": "done", "b": "lost"})
 assert p.over({"b": "failed"}) == "The worker ended without finishing (b: failed, did not start)", p.over({"b": "failed"})
 assert p.over({"a": "done"}) == "The worker is done"
-open(os.path.join(p.G.workers_root(), ".cloud", "b", "why"), "w").write("git: https://me:QQpass@host/x refused, token=QQabcdef0123456")
+open(os.path.join(p.G.workers_root(), ".cloud", "b", "why"), "w").write("git: https://me:QQpass@host/x refused, to\x01ken=QQabcdef0123456")
 assert "QQ" not in p.over({"b": "failed"}), p.over({"b": "failed"})
 for text in ("the token is read once", "a secret page for the owner", "skeleton-loading-state-is-fine", "basic information about", "haszno_market_prices"):
     assert p.black_out(text) == text, p.black_out(text)

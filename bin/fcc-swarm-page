@@ -576,7 +576,7 @@ def over(now):
     bad = []
     for ident, state in now.items():
         if state != "done":
-            why = G.clean(black_out(read(G.workers_root(), ".cloud", ident, "why").split("\n")[0]), 80)
+            why = G.clean(black_out(G.clean(read(G.workers_root(), ".cloud", ident, "why").split("\n")[0], TEXT_READ)), 80)
             bad.append(f"{ident}: {words.get(state, state)}" + (f", {why}" if why else ""))
     return head + (" (" + "; ".join(bad[:10]) + (" …" if len(bad) > 10 else "") + ")" if bad else "")
 

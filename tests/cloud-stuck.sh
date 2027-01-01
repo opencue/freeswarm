@@ -86,9 +86,9 @@ soon '[[ $(git -C "$hub" log -1 --format=%s "fcc-cloud/$p-beat") == "beat 3" ]]'
 [[ $(git -C "$hub" log --format=%B "fcc-cloud/$p-beat") != *secret-thing* ]] || fail "a file with a second name was published"
 sleep .5; rm "$tmp/at/progress"; mkfifo "$tmp/at/progress"; soon '[[ -e $(echo "$tmp"/at-tmp/*.arrived) ]]'; over at; call at
 soon '[[ $(git -C "$hub" log -1 --format=%s "fcc-cloud/$p-beat") == "beat 4" ]]' || fail "a pipe holds the beat up"
-sleep .5; rm "$tmp/at/progress"; printf 'sends API_\001TOK\033EN=abcdef123456 to me@example.com\n' > "$tmp/at/progress"; soon '[[ -e $(echo "$tmp"/at-tmp/*.arrived) ]]'; over at; call at
+sleep .5; rm "$tmp/at/progress"; printf 'sends API_\001TOK\033EN=abcdef123456 to me@example.com%0150d https://me:QQ%0280d@host/x\n' 0 0 > "$tmp/at/progress"; soon '[[ -e $(echo "$tmp"/at-tmp/*.arrived) ]]'; over at; call at
 soon '[[ $(git -C "$hub" log -1 --format=%s "fcc-cloud/$p-beat") == "beat 5" ]]' || fail "no beat with a secret in the line"
-[[ $(git -C "$hub" log -1 --format=%b "fcc-cloud/$p-beat") == *'note=sends API_TOKEN=••• to •••'* ]] || fail "a secret in the line: $(git -C "$hub" log -1 --format=%b "fcc-cloud/$p-beat")"
+[[ $(git -C "$hub" log -1 --format=%b "fcc-cloud/$p-beat") == *'note=sends API_TOKEN=••• to •••'* && $(git -C "$hub" log -1 --format=%b "fcc-cloud/$p-beat") != *QQ* ]] || fail "a secret in the line: $(git -C "$hub" log -1 --format=%b "fcc-cloud/$p-beat")"
 git -C "$hub" update-ref "refs/heads/fcc-cloud/$p-beat" "$(sed -n 's/^at=//p' <<< "$was")"; look
 [[ $(shows) == *'2/5 writes'* ]] || fail "the first beat is not shown again: $(shows)"
 # A new session: the sign of the one before is taken off GitHub, its line is still noted here.
