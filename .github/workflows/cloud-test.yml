@@ -33,6 +33,7 @@ jobs:
       - run: bash tests/cloud-here.sh
       - run: bash tests/cloud-chat.sh
       - run: bash tests/cloud-crew.sh
+      - run: bash tests/cloud-crew-moved.sh
       - run: bash tests/cloud-crew-size.sh
       - run: bash tests/cloud-memory.sh
       - run: bash tests/cloud-model.sh
