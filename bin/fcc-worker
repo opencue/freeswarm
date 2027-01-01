@@ -3383,6 +3383,11 @@ status_look() {  # RAM → STATUS_OUT, STATUS_REFS. KEPT, REFS: what the last an
         [[ -z $ahead ]] || why=" ($ahead before it)"
         waits_for "$id"
         [[ -z $REPLY ]] || why=" ($(t "erre vár" "waiting for"): $REPLY)"
+        # Its start broke for a passing reason (fcc-cloud, again_later).
+        last_value "$ROOT/.cloud/$id/job" retry || true
+        if [[ $place == cloud && $REPLY =~ ^[1-9][0-9]{0,11}$ ]] && (( REPLY > $(printf '%(%s)T' -1) )); then
+          printf -v REPLY '%(%H:%M)T' "$REPLY"; why=" ($(t "újra próbálja ekkor: $REPLY" "tries again at $REPLY"))"
+        fi
       fi
       ! server_silent "$id" 300 "$asked" || why+=" (no answer from the $place for $(( SILENT / 60 )) min)"
       [[ ! -f $ROOT/.cloud/$id/question || $place != cloud ]] ||

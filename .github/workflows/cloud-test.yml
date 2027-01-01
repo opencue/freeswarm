@@ -16,6 +16,7 @@ on:
       - bin/fcc-model
       - bin/fcc-worker
       - tests/cloud-accounts.sh
+      - tests/cloud-again.sh
       - tests/cloud-state.sh
       - .github/workflows/cloud-test.yml
 permissions:
@@ -36,5 +37,6 @@ jobs:
       - run: bash tests/cloud-memory.sh
       - run: bash tests/cloud-model.sh
       - run: bash tests/cloud-accounts.sh
+      - run: bash tests/cloud-again.sh
       - run: bash tests/cloud-state.sh
       - run: sudo bash tests/cloud-test.sh
