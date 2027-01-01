@@ -326,7 +326,11 @@ def answer_parts(w, parts):
     if what:
         inside = "".join((f'<h4>{esc(p["title"].capitalize() if p["title"].isupper() else p["title"])}</h4>' if p["title"] and len(what) > 1 else "") + blocks_of(p) for p in what)
         out.append(fold("what", titles["what"], inside) if brief else f'<div class="part">{inside}</div>')
-    for part in sorted((p for p in parts if p["kind"] != "what"), key=lambda p: ("open", "checks", "other", "why", "files").index(p["kind"])):
+    rest = {}
+    for n, p in enumerate(p for p in parts if p["kind"] != "what"):   # two headings of one kind are one fold, except what has a name of its own
+        key = (p["kind"], n if p["kind"] == "other" else 0)
+        rest[key] = {**rest[key], "blocks": rest[key]["blocks"] + p["blocks"]} if key in rest else p
+    for part in sorted(rest.values(), key=lambda p: ("open", "checks", "other", "why", "files").index(p["kind"])):
         kind, title, size = part["kind"], titles.get(part["kind"]) or part["title"], len(part["blocks"])
         # Its own heading may hold a remark: „CHECKS (on commit …)”.
         remark = (re.search(r"\((.+)\)$", part["title"]) or [None, ""])[1]
@@ -339,7 +343,7 @@ def answer_parts(w, parts):
         elif kind == "open":
             out.append(fold("open", title, blocks_of(part), L(f"{size} megjegyzés", f"{size} remarks" if size > 1 else "1 remark"), not brief, " care"))
         else:
-            out.append(fold(kind, title, blocks_of(part), remark))
+            out.append(fold(kind, title, blocks_of(part), "" if kind == "other" else remark))
     if w.get("files"):
         most = max(more + less for _, more, less in w["files"]) or 1
         rows = "".join(f'<li><span>{esc(path)}</span><span class="n"><b>+{more}</b> <s>−{less}</s></span><span class="bar" aria-hidden="true"><i style="width:{more * 100 // most}%"></i><u style="width:{less * 100 // most}%"></u></span></li>'

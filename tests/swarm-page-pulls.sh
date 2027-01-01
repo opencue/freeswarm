@@ -31,7 +31,7 @@ printf 'name=basket\nmodel=claude\nsession=owner\ndir=%s\n' "$tmp/tree" > "$tmp/
 echo 'Make the basket nicer' > "$tmp/jobs/$id/prompt.txt"; echo 0 > "$tmp/jobs/$id/exit"
 python3 - > "$tmp/jobs/$id/out.json" <<'PY'
 import json
-print(json.dumps({"is_error": False, "result": "Blue basket.\n\nCHECKS:\n- unit tests: exit 0\n- lint: exit 1\n\nNot tested: the <u>phone</u>."}))
+print(json.dumps({"is_error": False, "result": "Blue basket.\n\nCHECKS:\n- unit tests: exit 0\n- lint: exit 1\n\nDECISIONS:\n- blue\n\nASSUMPTIONS:\n- a phone\n\nLOAD (made up):\n- none\n\nNot tested: the <u>phone</u>."}))
 PY
 pull() {  # STATE GATE MERGEABLE
   printf '[{"number":7,"title":"Nicer <b>basket</b>","url":"https://evil.example/","state":"%s","isDraft":false,"mergeable":"%s","reviewDecision":"","statusCheckRollup":[{"context":"shop/gate","state":"%s"},{"name":"lint","conclusion":"FAILURE"}],"additions":12,"deletions":3,"changedFiles":2,"headRefName":"feat/basket","baseRefName":"main"}]' "$1" "$3" "$2" > "$tmp/pulls.json"
@@ -49,6 +49,11 @@ echo '[]' > "$tmp/pulls.json"
 "$here/fcc-swarm-page" --no-show "$id" > "$tmp/out" 2> "$tmp/err" || fail "a page without a pull request"
 holds 'No pull request yet' 'https://github.com/acme/shop/pulls?q=is%3Apr+head%3Afeat%2Fbasket' || fail "what it says without one"
 holds 'The basket is &lt;i&gt;nicer' '!<i>nicer' '1 green · 1 failed' 'Keep in mind' '&lt;u&gt;phone' '!<u>phone' || fail "the answer"
+python3 - "$tmp/sent.json" <<'PY' || fail "one fold for one kind"
+import json, sys
+h = json.load(open(sys.argv[1]))["html"]
+assert h.count("Decisions and assumptions") == 1 and h.count("made up") == 1 and "<li>blue</li><li>a phone</li>" in h
+PY
 grep -q -- '--repo acme/shop --head feat/basket' "$tmp/gh.log" || fail "asked about something else"
 
 pull OPEN PENDING MERGEABLE
