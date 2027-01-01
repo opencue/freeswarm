@@ -86,7 +86,17 @@ grep -qF "git fetch origin $sha && git worktree add -B fcc-cloud/$a job $sha && 
 git show "refs/remotes/origin/fcc-cloud/$a-start:.claude/settings.json" | python3 -I -c 'import json, sys
 s = json.load(sys.stdin)
 assert "**/CLAUDE.md" in s["claudeMdExcludes"] and s["hooks"]["PostToolUse"] and not s.get("disableAllHooks")
-assert not {"Bash", "Read", "Edit", "Write", "Glob", "Grep"} & set(s["permissions"]["deny"])' || fail "settings of a job"
+assert not {"Bash", "Read", "Edit", "Write", "Glob", "Grep"} & set(s["permissions"]["deny"])
+# A question that Claude asks in every mode is answered at once, for nobody is there: a command with yes, anything else with no.
+import re, subprocess
+def answer(tool):
+    hit = [h for h in s["hooks"]["PermissionRequest"] if re.search(h["matcher"] if h["matcher"] != "Bash" else "^Bash$", tool)]
+    assert len(hit) == 1, (tool, hit)
+    o = json.loads(subprocess.run(["bash", "-c", hit[0]["hooks"][0]["command"]], capture_output=True, text=True, check=True).stdout)["hookSpecificOutput"]
+    assert o["hookEventName"] == "PermissionRequest"
+    return o["decision"]
+assert answer("Bash") == {"behavior": "allow"}
+assert answer("WebFetch")["behavior"] == answer("BashOutput")["behavior"] == "deny" and answer("Edit")["message"]' || fail "settings of a job"
 grep -q 'comes with a test that fails without it' "$tmp/briefs" && grep -q 'names the file and line' "$tmp/briefs" || fail "how to work, for a write and a read task"
 grep -q 'no change of the environment or its network access' "$tmp/briefs" || fail "the worker may stop with a question"
 grep -q -- '--name hub - edit$' "$tmp/briefs" || fail "the name of a session"
@@ -266,7 +276,7 @@ for n in 0 x 1000; do ! "$worker" cloud-max "$n" > /dev/null 2>&1 || fail "cloud
 "$worker" cloud-max 2 > /dev/null
 for _ in $(seq 20); do "$worker" _server_refresh; seen queued || break; sleep .5; done
 ! seen queued || fail "a new place did not start the waiting job"
-[[ $("$worker" cloud-max) == "2 of 2 cloud jobs run" ]] || fail "cloud-max: $("$worker" cloud-max)"
+[[ $("$worker" cloud-max) == *$'\n'"2 of 2 cloud jobs run" ]] || fail "cloud-max: $("$worker" cloud-max)"
 "$worker" cloud-max 9 > /dev/null
 echo "ok: cloud-max changes the line that already waits"
 
