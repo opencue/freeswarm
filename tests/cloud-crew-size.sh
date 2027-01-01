@@ -66,7 +66,7 @@ check() {  # NAME WAITING SECONDS FREE SIZES LEFT [WEEK]
 
 #     NAME   WAITING SECONDS FREE SIZES     LEFT WEEK
 check short        9     900    1 "8"          1
-check long         5    1800    1 "4"          1
+check long         5    5400    1 "4"          1
 check week         9     900    1 "3"          6   85
 check even         6     900    3 "2 2 2"      0
 check room         6     900    6 "1 1 1 1 1 1" 0

@@ -126,6 +126,7 @@
 #   FCC_SERVER_WORKER  the launcher `server` rows use (default: scripts/server-worker.sh of DIR's repository)
 #   FCC_SERVER_MODEL   its model when the row names none (default sonnet)
 #   FCC_BIG_TASK       a cloud task that writes and is longer than this many characters gets a hint to split it (default 6000)
+#   FCC_OPUS_JUDGE     0: rows that ask for Opus are not looked at again; else what Sonnet can do goes to Sonnet (kept in $ROOT/.models)
 #   FCC_OPUS_REASON    0: a cloud:opus row that writes needs no `MODEL: opus, because <reason>` in its task
 #   FCC_CLOUD_MODEL    the model of `cloud` rows that name none (default sonnet); FCC_CLOUD_MAX: how many run at a time (default 15, or `cloud-max N|auto`; the variable only decides whether a new row starts at once)
 #   FCC_CLOUD_STUCK    seconds without a sign of life after which a cloud job is marked `no progress` and asked (default 600, 0 = never);
@@ -3157,6 +3158,7 @@ server_result() {  # ID
   # A job that is over stays over: asking all launchers again (and waiting for another window that asks) tells nothing new.
   ! server_open "$(server_get "$1" state)" || FCC_SERVER_POLL=0 server_refresh
   [[ -z $(server_get "$1" reason) ]] || printf 'model: opus, because %s\n' "$(server_get "$1" reason)"
+  [[ -z $(server_get "$1" spared) ]] || printf 'model: sonnet, though Opus was asked for: %s. Not good enough? Send the row again with: MODEL: opus, because Sonnet failed on it\n' "$(server_get "$1" spared)"
   if server_open "$(server_get "$1" state)"; then echo "(no output yet: $(server_get "$1" state) $(on_place "$1"))"; return 0; fi
   script=$(server_launcher "$1") || { echo "(the launcher of this job is gone)"; return 1; }
   # A failed job may still have an answer. `fetch` saves answer and patch and prints both paths; it applies nothing.
@@ -4415,6 +4417,30 @@ print(summary if len(summary) <= 240 else summary[:239] + "…")
 PY
 }
 
+# The rows that ask for Opus are read once more before they start: what Sonnet can do goes to Sonnet. Those of which only a design decision
+# speaks for Opus go there when the week's plan is used up fast. Without an answer a row stays as it is. Uses the rows of cmd_swarm.
+choose_models() {
+  local i n=0 level why week fast out again ask=()
+  local sure='(the owner (asked|asks) for Opus|Sonnet (has )?(failed|got stuck|was wrong|could not))'
+  for i in "${!kinds[@]}"; do
+    [[ ${kinds[$i]} == cloud:*opus* ]] && ! [[ ${tasks[$i]} =~ MODEL:\ opus,\ because[^$'\n']*$sure ]] && ask+=("$i")
+  done
+  [[ ${kinds[*]} != *cloud* ]] || { read -r week fast out again < <(bash "$HELPERS/fcc-cloud" _week 2> /dev/null < /dev/null) || true
+    if [[ ${fast:-0} == 1 && ${week:-0} -lt 100 ]]; then
+      printf '%s\n' "$(t "megjegyzés: a heti keret $week%-on áll, ezzel a tempóval $(date -d "@$out" '+%m. %d. %H:%M') körül elfogy, és $(date -d "@$again" '+%m. %d. %H:%M')-kor indul újra; ami ráér, kapjon ,priority=low jelölést" "note: $week% of the week's plan is used; at this pace it is used up about $(date -d "@$out" '+%b %d %H:%M') and begins anew $(date -d "@$again" '+%b %d %H:%M'); give rows that can wait ,priority=low")" >&2
+    fi; }
+  (( ${#ask[@]} )) && [[ ${FCC_OPUS_JUDGE:-1} != 0 ]] || return 0
+  while IFS=$'\t' read -r level why; do
+    i=${ask[$n]:-}; n=$((n + 1)); [[ -n $i && $level =~ ^[0-3]$ ]] || continue
+    [[ $level == 1 || ( $level == 2 && ( ${fast:-0} == 1 || ${week:-0} -ge 70 ) ) ]] || { printf '%s %s opus %s %s\n' "$(date +%FT%T)" "$level" "${names[$i]}" "$why" >> "$ROOT/.models"; continue; }
+    kinds[$i]=cloud:sonnet reasons[$i]="" spared[$i]=${why:-no reason given}
+    printf '%s %s sonnet %s %s\n' "$(date +%FT%T)" "$level" "${names[$i]}" "$why" >> "$ROOT/.models"
+    printf '%s\n' "$(t "modell: ${names[$i]}: elég a Sonnet, nem Opus ($why)" "model: ${names[$i]}: Sonnet is enough, not Opus ($why)")" >&2
+  done < <(for i in "${ask[@]}"; do printf '%s\0%s\0%s\0' "${names[$i]}" "${access[$i]}" "${tasks[$i]}"; done |
+    python3 -I -c 'import json, sys; p = sys.stdin.buffer.read().decode(errors="replace").split("\0"); print(json.dumps([dict(name=a, access=b, task=c) for a, b, c in zip(p[::3], p[1::3], p[2::3])]))' |
+    python3 "$HELPERS/fcc-model" 2> /dev/null)
+}
+
 # Why a row writes with Opus: `MODEL: opus, because <reason>`, a line of a brief file, anywhere in an inline task up to
 # the next full stop. Empty when there is none.
 opus_reason() {  # INLINE TASK
@@ -4524,6 +4550,7 @@ cmd_swarm() {
   fi
   local kinds=() names=() dirs=() access=() tasks=() line kind name d acc task n=0
   local inlines=() checks=() dir_ids=() linenos=() row_check engine dir_id design_model=claude here=0 reasons=() reason inline why
+  local -A spared=()
   local -A doctored=()   # folders the cloud's doctor has passed, so that each is asked once
   local -A moved=()      # claude rows that go to the cloud because this computer is overloaded
   local asked cause
@@ -4858,6 +4885,7 @@ cmd_swarm() {
   # One row alone needs no plan.
   [[ -z $plan_text ]] || (( ! dry && ${#kinds[@]} < 2 )) || printf '%s\n' "$plan_text" >&2
   if (( dry )); then echo "plan: nothing was started" >&2; exec 6>&-; return 0; fi
+  choose_models
 
   # A. Swarm rules preamble — prefix each task when rules are ON
   if (( rules )); then
@@ -4895,6 +4923,7 @@ ${tasks[$i]}"
       started_id[$i]=$id
       [[ -z ${owns_record[$i]:-} ]] || printf '%s\n' "${owns_record[$i]}" > "$ROOT/.server/.$id.owns"
       [[ -z ${reasons[$i]} ]] || ( flock 8; printf 'reason=%s\n' "${reasons[$i]}" >> "$ROOT/.server/$id" ) 8>> "$ROOT/.server/.write"
+      [[ -z ${spared[$i]:-} ]] || ( flock 8; printf 'spared=%s\n' "${spared[$i]}" >> "$ROOT/.server/$id" ) 8>> "$ROOT/.server/.write"
       [[ -z ${moved[$i]:-} ]] || ( flock 8; printf 'moved=load\n' >> "$ROOT/.server/$id" ) 8>> "$ROOT/.server/.write"
       printf '%-12s %-20s %s\n' "${kinds[$i]}" "${names[$i]}" "$id"
       ids+=("$id"); labels+=("${kinds[$i]} ${names[$i]}")

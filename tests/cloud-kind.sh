@@ -2,6 +2,7 @@
 # KIND cloud: a row starts a Claude cloud session through fcc-cloud, and its pushed answer comes back.
 # Claude is a fake and GitHub a local repository: no network, no model.
 set -euo pipefail
+export FCC_OPUS_JUDGE=0   # which rows need Opus: cloud-model.sh
 export FCC_CLOUD_CREW=1   # a session for each job; those that share a machine: cloud-crew.sh
 bin=$(realpath "$(dirname "$0")/../bin") worker=$(realpath "$(dirname "$0")/../bin/fcc-worker")
 tmp=$(mktemp -d)

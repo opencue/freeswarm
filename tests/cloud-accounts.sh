@@ -76,6 +76,28 @@ rides 20 7 "many wait"; rides 7 2 "two too many"; rides 5 0 "a place for each, h
 signed "$two" private-b false; rides 5 5 "the other account does not trust the repository"; signed "$two" private-b
 echo "ok: places of the other account count for those who share a machine"
 
+# The week's plan: a day and a half of it gone is a fifth; what may wait waits when half is used, and goes when the week is new.
+pace() { lib eval "NOW=$now; plan_pace $A; echo \"\$FAST \${OUT:-0}\""; }
+fresh; echo "5 $((now + 3600)) 50 $((now + 475200))" > "$cloud/.plan/$A"; [[ $(pace) == "1 $((now + 129600))" ]] || fail "the pace: $(pace)"
+waits idle "$one" priority=low; x=$id; waits plain "$one"; y=$id
+[[ $(lib next_job) == "$y" ]] || fail "what may wait goes first"; rm "$cloud/$y/queued"
+! lib next_job > "$tmp/out" || fail "what may wait started: $(cat "$tmp/out")"
+places; grep -q '1 with low priority wait until the plan has room' "$tmp/out" || fail "nobody says why it waits: $(cat "$tmp/out")"
+sed -i "s/^started=.*/started=$((now - 50000))/" "$cloud/$x/job"; [[ $(lib refresh "$x") == queued ]] || fail "it was given up while it waited"
+echo "5 $((now + 3600)) 25 $((now + 475200))" > "$cloud/.plan/$A"; [[ $(pace) == "0 "* && $(lib next_job) == "$x" ]] || fail "within the pace: $(pace)"
+echo "5 $((now + 3600)) 50 $((now - 1))" > "$cloud/.plan/$A"; [[ $(pace) == "0 0" && $(lib next_job) == "$x" ]] || fail "a new week: $(pace)"
+echo "5 $((now + 3600)) 9 $((now + 600000))" > "$cloud/.plan/$A"; [[ $(pace) == "0 0" ]] || fail "the first hours: $(pace)"
+echo "ok: the week's plan is shared out"
+
+# How long a job takes is known from its like, not from what it was planned with.
+heavy() { lib eval "weight $1; echo \$REPLY"; }
+job a "$one" time=5400; x=$id; job b "$one" time=900; y=$id
+[[ $(heavy "$x") == 2 && $(heavy "$y") == 1 ]] || fail "before anything is known: $(heavy "$x") $(heavy "$y")"
+for n in 1 2 3 4 5 6 7 8 40 50; do echo "long-write $n"; echo "short-write 60"; echo "long-read 99"; done > "$cloud/.times"
+[[ $(heavy "$x") == 1 && $(heavy "$y") == 4 ]] || fail "by their like: $(heavy "$x") $(heavy "$y")"
+printf 'is=s beat began=%s\n' "$(($(date +%s) - 125))" > "$cloud/$x/beat"; lib took_time "$x"; [[ $(tail -n 1 "$cloud/.times") == "long-write 2" ]] || fail "it was not kept: $(tail -n 1 "$cloud/.times")"
+echo "ok: real durations"
+
 # Two accounts learn apart.
 fresh; works 12 "$one"; works 3 "$two"
 places; [[ $(cat "$tmp/out") == "$A one: 12 work, Claude lets about 28 work at once, 0 wait for a place

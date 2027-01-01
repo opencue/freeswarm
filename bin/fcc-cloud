@@ -29,7 +29,8 @@
 #                    told to hand over (default 40, 0 = never);  FCC_CLOUD_ROUNDS  sessions of one job at most (default 3)
 #   FCC_CLOUD_MAX    decides only whether a new job starts at once; the line goes by what `max` has kept (default 15).
 #                    Jobs without a place wait as `queued`: first what has waited two hours, then those that only read (reviews) and
-#                    the urgent ones, then the others, the window with the fewest running jobs first, at last those with low priority
+#                    the urgent ones, then the others, the window with the fewest running jobs first, at last those with low priority,
+#                    which wait for the next week of the plan while this one is used up too fast
 #   FCC_CLOUD_SESSIONS  sessions that work at a time, jobs and test machines together. Without it the number is learned (it begins with
 #                    28): Claude lets only so many begin and does not say how many. `max` above it changes nothing. A few of
 #                    these places are kept for test machines. Each Claude account has this number, and that of `max`, for itself
@@ -807,7 +808,7 @@ refresh() {  # ID → state; 96: no answer
     if waiting "$id"; then since=$(ready_since "$id") || { echo queued; return 0; }   # its time in the line has not begun
     else since=$(get "$id" queued_at); fi
     [[ -n $since ]] || since=$(sed -n 's/^started=//p' "$dir/job" | head -n 1)
-    if (( $(date +%s) - since > 43200 )); then rm -f "$dir/queued"; because "$id" "waited 12 hours in the line"; echo lost | tee "$dir/state"; else echo queued; fi
+    if [[ $(get "$id" priority) != low ]] && (( $(date +%s) - since > 43200 )); then rm -f "$dir/queued"; because "$id" "waited 12 hours in the line"; echo lost | tee "$dir/state"; else echo queued; fi
     return 0
   fi
   # Who asks for one job only (fcc-loop, msg) looks for its signs of life as well, when nobody else has done so just now.
@@ -839,6 +840,7 @@ refresh() {  # ID → state; 96: no answer
   if [[ -n $state ]]; then
     ! detached "$id" || seen_result "$id"
     echo "$state" | tee "$dir/state"; question "$id"; to_page "$id"
+    [[ $state != done || -n $(get "$id" kind) ]] || took_time "$id"
     # Its beat is no longer needed. In the background: whoever asks for the state does not wait for GitHub once more.
     ( ! grep -qsE '^is=[^ ]* [0-9a-f]' "$dir/beat" || drop_branch "$id" "fcc-cloud/$id-beat" ) > /dev/null 2>&1 < /dev/null 7>&- 8>&- 9>&- &
     return 0
@@ -919,6 +921,8 @@ survey() {
     while IFS= read -r line || [[ -n $line ]]; do [[ $line != session=* ]] || window=${line#*=}; done 2> /dev/null < "${ROOT%/*}/.server/$id"
     if [[ -e $d/queued ]]; then
       [[ -z $after || -n $took ]] || continue   # one that waits for others (AFTER:) is passed over
+      # What may wait waits for the next week of the plan while this one is used up too fast.
+      if [[ $priority == low ]]; then plan_pace "$account"; if (( FAST )); then add held; continue; fi; fi
       since=$queued_at; [[ $since =~ ^[1-9][0-9]{0,11}$ ]] || since=$started
       if (( NOW - since >= 7200 )); then rank=0
       elif [[ $priority == low ]]; then rank=3
@@ -1034,12 +1038,12 @@ elsewhere() {  # ACCOUNT REPO rooms|machine_rooms → PLACE, PLACE_CONFIG; 1 non
 }
 plan_use() {  # ACCOUNT → HOURS, WEEK in whole percent; empty: not known, or from a time that is over
   local hours reset week until=""
-  HOURS="" WEEK=""
+  HOURS="" WEEK="" UNTIL=""
   read -r hours reset week until 2> /dev/null < "$ROOT/.plan/$1" || [[ -n $until ]] || return 0
   hours=${hours%%.*} reset=${reset%%.*} week=${week%%.*} until=${until%%.*}
   [[ $hours =~ ^[0-9]{1,3}$ && $reset =~ ^[0-9]{1,12}$ && $week =~ ^[0-9]{1,3}$ && $until =~ ^[0-9]{1,12}$ ]] || return 0
   (( 10#$reset <= NOW )) || HOURS=$((10#$hours))
-  (( 10#$until <= NOW )) || WEEK=$((10#$week))
+  (( 10#$until <= NOW )) || WEEK=$((10#$week)) UNTIL=$((10#$until))
 }
 # An account that refused a job of another one gets none of them for an hour, and `accounts` says why. `accounts on ID` ends that.
 refused() {  # ACCOUNT → 0, AGE in minutes, WHY
@@ -1052,6 +1056,18 @@ note_refusal() {  # ID, of which claude itself said no: its error, else the last
   [[ -e $ROOT/$1/refused ]] || return 0
   printf '%s %s\n' "$(date +%s)" "$(tr -d '\r' < "$ROOT/$1/start.log" 2> /dev/null | LC_ALL=C sed -E 's/\x1b\[[0-9;?<>=]*[a-zA-Z]//g; s/\x1b(\([A-Z0-9]|[0-9=>])//g; s/[^ -~]//g; s/[^ ]*@[^ ]*/redacted/g; s/(bearer |token[=:] *)[^ ]+/\1redacted/Ig; s/[A-Za-z0-9_+=-]{24,}/redacted/g' |
     awk 'NF { last = $0 } /[Ee]rror:/ { said = $0 } END { print said != "" ? said : last }' | cut -c1-240)" > "$ROOT/.refused-$(get "$1" account)"
+}
+# Is the week's plan used faster than the week goes by? → FAST 1 or 0, and OUT, when it would be used up, AGAIN, when it begins anew.
+# A tenth ahead is no haste: a week is not worked evenly. In its first half day a few percent say nothing.
+plan_pace() {  # ACCOUNT, after survey has set NOW
+  local gone
+  FAST=0 OUT="" AGAIN=""; plan_use "$1"; [[ -n $WEEK ]] || return 0
+  AGAIN=$UNTIL gone=$((604800 - UNTIL + NOW)); (( gone >= 43200 && WEEK > 0 && WEEK < 100 )) || { (( WEEK < 100 )) || FAST=1 OUT=$NOW; return 0; }
+  OUT=$((NOW - gone + gone * 100 / WEEK)); (( OUT < UNTIL )) || OUT=""
+  (( WEEK <= gone * 100 / 604800 + 10 )) || FAST=1
+}
+cmd__week() {  # WEEK FAST OUT AGAIN of the account in use, 0 for what is not known
+  NOW=$(date +%s); account_id "${CLAUDE_CONFIG_DIR:-}"; plan_pace "$REPLY"; echo "${WEEK:-0} $FAST ${OUT:-0} ${AGAIN:-0}"
 }
 plan_bears() { plan_use "$1"; (( ${HOURS:-0} < 90 && ${WEEK:-0} < 90 )); }  # ACCOUNT
 next_job() { survey; [[ -n $NEXT ]] && echo "$NEXT"; }
@@ -1141,7 +1157,7 @@ paused() { printf 'two sessions did not begin, nothing new before %s' "$(date -d
 lets() { [[ -n $FIXED ]] && echo "at most $CEILING may work at once (FCC_CLOUD_SESSIONS)" || echo "Claude lets about $CEILING work at once"; }
 places() {  # after focus: one line for people
   local new=$((JOBS - BEGUN + MACHINES - UP))
-  echo "$((BEGUN + UP)) work$( (( ! new )) || echo ", $new are starting")$( (( ! ${#NOBEAT[@]} )) || echo ", ${#NOBEAT[@]} never began"), $(lets), $WAITING wait for a place$( (( ! ${N["$ACCOUNT along"]:-0} )) || echo ", ${N["$ACCOUNT along"]} more on the same machines")$( (( NOW >= PAUSE )) || echo " ($(paused))")"
+  echo "$((BEGUN + UP)) work$( (( ! new )) || echo ", $new are starting")$( (( ! ${#NOBEAT[@]} )) || echo ", ${#NOBEAT[@]} never began"), $(lets), $WAITING wait for a place$( (( ! ${N["$ACCOUNT along"]:-0} )) || echo ", ${N["$ACCOUNT along"]} more on the same machines")$( (( ! ${N["$ACCOUNT held"]:-0} )) || echo ", ${N["$ACCOUNT held"]} with low priority wait until the plan has room again")$( (( NOW >= PAUSE )) || echo " ($(paused))")"
 }
 cmd__places() {  # for `status`; nothing when there is nothing in the cloud
   [[ -d $ROOT ]] || return 0
@@ -1229,6 +1245,7 @@ cmd_accounts() {  # [on|off ID...]
       listed[$id]=1; name_of "$config"; line="$id $REPLY: "
       plan_use "$id"; focus "$id"
       if [[ -n $HOURS$WEEK ]]; then line+="${WEEK:-?} % of the week and ${HOURS:-?} % of the 5 hours used"; else line+="the plan's use is not known"; fi
+      plan_pace "$id"; (( ! FAST )) || (( WEEK >= 100 )) || line+=", used up about $(date -d "@$OUT" '+%a %H:%M') at this pace, begins anew $(date -d "@$AGAIN" '+%a %H:%M')"
       echo "$line, $((JOBS + MACHINES)) at work, $(lets), $([[ -n ${on[$id]:-} ]] && echo shares || echo "does not share")"
       ! refused "$id" || echo "  it refused a job $AGE min ago and gets none of another account for an hour: ${WHY:-no reason given}"
     done <<< "$all"
@@ -1273,8 +1290,27 @@ crew_most() {  # ACCOUNT FREE WAITING, after survey → REPLY
   plan_use "$1"; (( ${WEEK:-0} < 80 )) || most=3
   REPLY=$(( ($3 + 1 + free) / (free + 1) )); (( REPLY <= most )) || REPLY=$most
 }
-# A machine has 4 cores and 16 GB. A job planned for a quarter of an hour counts once, a longer one twice; eight are the whole machine.
-weight() { seconds_or "$(get "$1" time)" 9999; REPLY=$((REPLY > 900 ? 2 : 1)); }  # ID → REPLY
+# How long a job really takes says what its like took, not the time it was planned with: of those planned with 90 minutes half were over
+# after 11 (1000 jobs, 2027-01-01). Kept in $ROOT/.times as CLASS MINUTES.
+class_of() {  # ID → REPLY
+  local class=long; seconds_or "$(get "$1" time)" 9999
+  (( REPLY > 2400 )) || class=middle; (( REPLY > 900 )) || class=short
+  [[ $(get "$1" access) == read ]] && REPLY=$class-read || REPLY=$class-write
+}
+lasts() {  # ID → REPLY: minutes, in which four of five of its like were over
+  local class; class_of "$1"; class=$REPLY
+  REPLY=$(tail -n 2000 "$ROOT/.times" 2> /dev/null | grep -xE "$class [0-9]{1,4}" | tail -n 50 | cut -d' ' -f2 | sort -n | awk '{ a[NR] = $1 } END { if (NR >= 10) print a[int(NR * .8 + .5)] }')
+  [[ -n $REPLY ]] || case $class in long-write) REPLY=30 ;; *) REPLY=12 ;; esac
+}
+took_time() {  # ID, just done
+  local began; began=$(sed -nE 's/.*\bbegan=([1-9][0-9]{0,11}).*/\1/p' "$ROOT/$1/beat" 2> /dev/null | tail -n 1)
+  [[ -n $began ]] || return 0
+  began=$(( ($(date +%s) - began) / 60 )); (( began >= 0 && began < 1440 )) || return 0
+  class_of "$1"; echo "$REPLY $began" >> "$ROOT/.times"
+}
+# A machine has 4 cores and 16 GB. A job that is over in a quarter of an hour counts once, one of half an hour twice, a longer one four
+# times; eight are the whole machine.
+weight() { lasts "$1"; REPLY=$((REPLY <= 15 ? 1 : REPLY <= 35 ? 2 : 4)); }  # ID → REPLY
 cmd_crew() {  # [N|auto]
   [[ $# -le 1 && ${1:-1} =~ ^([1-8]|auto)$ ]] || die "usage: fcc-cloud crew [N|auto], N from 1 to 8"
   mkdir -p "$ROOT" && { [[ -z ${1:-} ]] || { echo "$1" > "$ROOT/.crew.$$" && mv -f "$ROOT/.crew.$$" "$ROOT/.crew"; }; } || die "the number could not be kept in $ROOT/.crew" 1
@@ -1284,7 +1320,7 @@ cmd_crew() {  # [N|auto]
 }
 joins() {  # ID → 0 it may share a machine
   [[ -z $(get "$1" kind)$(get "$1" helper)$(get "$1" solo) && $(get "$1" lean) == 1 && $(get "$1" round) =~ ^1?$ && $(get "$1" unstarted) =~ ^0?$ ]] || return 1
-  [[ -z $(get "$1" share) || $(get "$1" share) == own ]] && seconds_or "$(get "$1" time)" 9999 && (( REPLY <= 2400 )) && (( $(stat -c %s "$ROOT/$1/brief") < 30000 ))
+  [[ -z $(get "$1" share) || $(get "$1" share) == own ]] && (( $(stat -c %s "$ROOT/$1/brief") < 30000 ))
 }
 crew() (  # ID, just taken: notes in its record and in theirs which jobs go along
   crew_size; [[ $REPLY != 1 ]] && joins "$1" || exit 0
@@ -2603,11 +2639,11 @@ cmd_test() {
   local NO_RESULT=96 want="" secs=1800 url sha id dir job="" state rc told store nap="" begun="" red=""
   local -A load=() mem=()
   local -a machines=()
-  local host new choice attempt session config account asked seen sign model=${FCC_CLOUD_TEST_MODEL:-haiku} idle=${FCC_CLOUD_MACHINE_IDLE:-1200} life=${FCC_CLOUD_MACHINE_LIFE:-10800} beat=${FCC_CLOUD_MACHINE_BEAT:-120} per=${FCC_CLOUD_PER_MACHINE:-6} limit avoid="" noted="" patience=${FCC_CLOUD_PLACE_WAIT:-0} waited=0 warm=${FCC_CLOUD_TEST_WARM:-45}
+  local host new choice attempt session config account asked seen sign model=${FCC_CLOUD_TEST_MODEL:-haiku} idle=${FCC_CLOUD_MACHINE_IDLE:-1200} life=${FCC_CLOUD_MACHINE_LIFE:-10800} beat=${FCC_CLOUD_MACHINE_BEAT:-120} per=${FCC_CLOUD_PER_MACHINE:-4} limit avoid="" noted="" patience=${FCC_CLOUD_PLACE_WAIT:-0} waited=0 warm=${FCC_CLOUD_TEST_WARM:-45}
   [[ $idle =~ ^[1-9][0-9]*$ ]] || idle=1200
   [[ $life =~ ^[1-9][0-9]*$ ]] || life=10800
   [[ $beat =~ ^[1-9][0-9]*$ ]] || beat=120
-  [[ $per =~ ^[1-9][0-9]*$ ]] || per=6
+  [[ $per =~ ^[1-9][0-9]*$ ]] || per=4
   [[ $patience =~ ^[1-9][0-9]{0,5}$ ]] || patience=0
   if [[ $detach == 0 && ${1:-} == --machines && $# -le 2 && ${2:-1} =~ ^([1-9]|1[0-9]|2[0-5])$ ]]; then
     mkdir -p "$ROOT" || return 96
@@ -3019,11 +3055,11 @@ cmd_clean() {  # ID [COMMIT|none]
 }
 
 case ${1:-} in
-  swarm|test|max|crew|result|blocked|fetch|fix|msg|stop|clean|usage|accounts|_places|_pump|_state|_own|_source|_drop_start|_restart) c=$1; shift; "cmd_$c" "$@" ;;
+  swarm|test|max|crew|result|blocked|fetch|fix|msg|stop|clean|usage|accounts|_places|_week|_pump|_state|_own|_source|_drop_start|_restart) c=$1; shift; "cmd_$c" "$@" ;;
   check) cmd_check ;;
   doctor) cmd_doctor ;;
   status) rc=0; cmd_status || rc=$?; cmd__places >&2; exit "$rc" ;;   # stdout is read by programs, a line for each job
   partial) known "${2:-}"; partial "$2" ;;
   waiting) known "${2:-}"; waits_for "$2" ;;   # the names it waits for
-  *) sed -n '2,51p' "$0"; exit 2 ;;
+  *) sed -n '2,52p' "$0"; exit 2 ;;
 esac; exit   # read at once: the file may be replaced while a test runs

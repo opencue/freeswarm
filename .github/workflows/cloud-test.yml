@@ -9,6 +9,9 @@ on:
       - tests/cloud-crew.sh
       - tests/cloud-crew-size.sh
       - tests/cloud-memory.sh
+      - tests/cloud-model.sh
+      - bin/fcc-model
+      - bin/fcc-worker
       - tests/cloud-accounts.sh
       - .github/workflows/cloud-test.yml
 permissions:
@@ -26,5 +29,6 @@ jobs:
       - run: bash tests/cloud-crew.sh
       - run: bash tests/cloud-crew-size.sh
       - run: bash tests/cloud-memory.sh
+      - run: bash tests/cloud-model.sh
       - run: bash tests/cloud-accounts.sh
       - run: sudo bash tests/cloud-test.sh

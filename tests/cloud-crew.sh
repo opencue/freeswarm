@@ -64,13 +64,13 @@ steps() { stat -c %s "$tmp/vm-tmp/fcc-cloud-steps-$1" 2> /dev/null || echo 0; }
 a=$(start first write); beaten old "$a"; work old "$(last "$a" base)" "$a"
 b=$(start second write); c=$(start third write); d=$(start fourth write)
 printf 'other | write,model=opus,time=900 | @task.md\n' > "$tmp/row"; e=$(bash "$src/fcc-cloud" swarm -f "$tmp/row" 2> /dev/null)
-printf 'long | write,time=3600 | @task.md\n' > "$tmp/row"; f=$(bash "$src/fcc-cloud" swarm -f "$tmp/row" 2> /dev/null)
+printf 'small | write,model=haiku,time=3600 | @task.md\n' > "$tmp/row"; f=$(bash "$src/fcc-cloud" swarm -f "$tmp/row" 2> /dev/null)
 [[ -e $cloud/$b/queued && -e $cloud/$d/queued && $(opened) == 1 ]] || fail "they do not wait"
 export FCC_CLOUD_REUSE=0; pkill -f "$src/fcc-cloud _pump" || true; sleep .3
 ended old "$a"; soon '[[ -n $(last "$b" session) && -n $(last "$c" session) && -n $(last "$d" session) ]]' || fail "no crew: $(tail -n 4 "$cloud/$b/job" "$cloud/$c/job" "$cloud/$d/job")"
 one=$(last "$b" crew); chat=$(last "$b" session)
 [[ -n $one && $(last "$c" crew) == "$one" && $(last "$d" crew) == "$one" && $(last "$c" session) == "$chat" && $(last "$d" session) == "$chat" && $(opened) == 2 ]] || fail "not one session for the three"
-[[ -e $cloud/$e/queued && -e $cloud/$f/queued ]] || fail "another model or a long job went along"
+[[ -e $cloud/$e/queued && -e $cloud/$f/queued ]] || fail "another model went along"
 [[ $(wc -w <<< "$(last "$one" mates)") == 2 ]] || fail "mates: $(last "$one" mates)"
 sleep 1.5; [[ -e $cloud/$e/queued ]] || fail "a crew takes no place"
 [[ $(bash "$src/fcc-cloud" max) == *", 2 more on the same machines"* ]] || fail "the count: $(bash "$src/fcc-cloud" max)"
