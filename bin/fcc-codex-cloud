@@ -81,9 +81,9 @@ fail() { echo "$1" >> "$log"; die "$@"; }
 # Only trust branches still advertised by origin.
 published() {
   local refs tip
-  refs=$(git ls-remote origin) || return 1
+  refs=$(timeout 60 git ls-remote origin) || return 1
   grep -q "^$head[[:space:]]" <<< "$refs" && return 0
-  git fetch -q --no-tags --no-write-fetch-head --no-recurse-submodules origin --stdin < <(awk 'index($2, "refs/heads/")==1 {print $2}' <<< "$refs") || return 1
+  timeout 120 git fetch -q --no-tags --no-write-fetch-head --no-recurse-submodules origin --stdin < <(awk 'index($2, "refs/heads/")==1 {print $2}' <<< "$refs") || return 1
   while read -r tip ref; do
     if [[ $ref == refs/heads/* ]] && git merge-base --is-ancestor "$head" "$tip"; then return 0; fi
   done <<< "$refs"
