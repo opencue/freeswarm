@@ -69,4 +69,18 @@ pull MERGED SUCCESS UNKNOWN; "$here/fcc-swarm-page" --refresh; holds '>Merged</s
 before=$(wc -l < "$tmp/gh.log"); "$here/fcc-swarm-page" --refresh
 [[ $(wc -l < "$tmp/gh.log") == "$before" && $(puts) == 6 ]] || fail "a merged one is asked about for ever"
 [[ ! -e $tmp/shown ]] || fail "a refresh opened the browser"
+
+# A renewal never takes away what the page had, and a window of somebody else does not get the page.
+note() { python3 - "$tmp/.fcc/workers/.asks/pages.json" "$tmp/jobs/.asks/pages.json" "$@" <<'PY'
+import json, os, sys
+path = next(p for p in sys.argv[1:3] if os.path.exists(p)); d = json.load(open(path)); page = next(iter(d.values()))
+if len(sys.argv) > 4: page[sys.argv[3]] = json.loads(sys.argv[4]); json.dump(d, open(path, "w"))
+else: print(json.dumps(page.get(sys.argv[3])))
+PY
+}
+note pulls '[["acme/shop", 7, "open", 0, 0]]'; note pictures 2; before=$(puts)
+FCC_SESSION_ID=stranger "$here/fcc-swarm-page" --refresh; [[ $(puts) == "$before" ]] || fail "a page lost its pictures"
+note pictures 0; "$here/fcc-swarm-page" --refresh; [[ $(puts) == "$before" ]] || fail "tried again at once"
+note tried null; FCC_SESSION_ID=stranger "$here/fcc-swarm-page" --refresh
+[[ $(puts) == $((before + 1)) && $(note session) == '"owner"' && $(note tried) == null ]] || fail "renewed, for its own window"
 echo "ok: the pull request on the page, and it keeps up"

@@ -593,8 +593,12 @@ def refresh():
             if not isinstance(shown, list) or R.is_over(shown) or time.time() - (noted.get("made") or 0) > A.YOUNG:
                 continue
             marked = R.mark(R.pulls(list(A.cards_of(key).values())))
-            if marked is not None and marked != shown:
-                subprocess.run([os.path.realpath(__file__), "--no-wait", "--no-show", "--quiet", "--title", noted["title"], "--", *noted["ids"]],
+            last, at = noted.get("tried") or [None, 0]
+            if marked is None or marked == shown or marked == last and time.time() - at < 3600:
+                continue
+            A.tried(key, marked)   # a page that was renewed forgets it again
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                subprocess.run([os.path.realpath(__file__), "--no-wait", "--no-show", "--quiet", "--title=" + noted["title"], "--", *noted["ids"]],
                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, timeout=900)
     return 0
 
@@ -631,6 +635,12 @@ def main():
         ids = list(dict.fromkeys([*ids, *noted["ids"]]))
         args.title = args.title or noted["title"]
     now = states(asked_for) if args.no_wait or args.title_only else wait_for(asked_for)
+    noted = {}
+    if not args.title_only and not args.file:   # one at a time on a page, until this process ends: an older look must not win over a newer one
+        hold = A.alone(".page-" + key.partition("/")[2])
+        hold.__enter__()
+        noted = A.pages().get(key) or {}
+        ids = list(dict.fromkeys([*ids, *(noted.get("ids") or ())]))
     try:
         now.update(states([i for i in ids if i not in now]))
     except (OSError, subprocess.SubprocessError):
@@ -640,13 +650,14 @@ def main():
     session = G.env_session()
     try:
         workers = [worker(i, now[i]) for i in ids]
-        workers = [w if w["task"] or w["answer"] or w["id"] not in before else before[w["id"]] for w in workers]
+        # An answer that cannot be read now, or was tidied away, is the one the page had.
+        workers = [before[w["id"]] if w["id"] in before and not w["answer"] and (before[w["id"]].get("answer") or not w["task"]) else w for w in workers]
         for w in workers:   # the folder may be gone or on another branch by now: the page stays with the first one
             old = before.get(w["id"]) or {}
-            if old.get("branch"):
+            if "branch" in old:
                 w["repo"], w["branch"] = old["repo"], old["branch"]
         cards = {w["id"]: dict(w) for w in workers}
-        session = next((w["session"] for w in workers if w["session"]), session)
+        session = next((w["session"] for w in workers if w["session"]), noted.get("session") if args.quiet else session)
         if not any(w["task"] or w["answer"] for w in workers):
             raise ValueError(L("nincs ilyen munkás", "no such worker"))
         if args.if_pictures and not any(i["file"] and i.get("job") in ids for i in G.items(G.store())):
@@ -663,6 +674,9 @@ def main():
             with open(args.file, "w", encoding="utf-8") as f:
                 f.write(html)
             return 0
+        shown = html.count("<figure")
+        if args.quiet and shown < (noted.get("pictures") or 0):
+            raise ValueError("pictures of the page are gone from this computer: it stays as it is")
         url, replies = upload(key, title, html)
     except Exception as error:   # it works unseen: whatever goes wrong, the window must hear of it
         why = G.clean(error, 300)
@@ -674,7 +688,7 @@ def main():
         return 1
     print(url, flush=True)
     try:
-        A.remember(key, session, ids, title, url, replies, cards, R.mark(found))
+        A.remember(key, session, ids, title, url, replies, cards, R.mark(found), shown)
         if replies:
             A.start()
     except (OSError, ValueError) as error:   # the page is up all the same

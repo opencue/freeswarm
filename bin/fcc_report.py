@@ -6,7 +6,7 @@ import json, os, re, subprocess
 REPO = re.compile(r"github\.com[:/]([\w.-]{1,100}/[\w.-]{1,100}?)(?:\.git)?/?$")
 LINK = re.compile(r"https://github\.com/([\w.-]{1,100}/[\w.-]{1,100})/pull/(\d{1,9})\b")
 TRUNK = {"", "HEAD", "main", "master", "dev"}
-FIELDS = "number,title,url,state,isDraft,mergeable,reviewDecision,statusCheckRollup,additions,deletions,changedFiles,headRefName,baseRefName"
+FIELDS = "number,title,url,state,isDraft,mergeable,reviewDecision,statusCheckRollup,additions,deletions,changedFiles,headRefName,baseRefName,isCrossRepository"
 FINAL = {"merged", "closed"}
 
 
@@ -90,6 +90,8 @@ def pulls(workers):
             continue
         answer = one(ask("gh", "pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--limit", "5", "--json", FIELDS))
         bare = {"repo": repo, "branch": branch, "url": f"https://github.com/{repo}/pulls?q=is%3Apr+head%3A{branch.replace('/', '%2F')}"}
+        # A fork may have a branch of the same name: that one is a stranger's.
+        answer = [p for p in answer if not p.get("isCrossRepository")] if isinstance(answer, list) else answer
         if not isinstance(answer, list):
             without.append({**bare, "is": "unknown", "sure": False})
         elif not answer:
@@ -103,7 +105,10 @@ def pulls(workers):
             answer = one(ask("gh", "pr", "view", str(number), "--repo", repo, "--json", FIELDS))
             if isinstance(answer, dict) and answer.get("number"):
                 found[repo, number] = told(answer, repo)
-    return sorted(found.values(), key=lambda p: -p["number"]) or without[:3]
+    if not found:
+        return without[:3]
+    # One that could not be asked stays in sight, or the page would seem to be over without it.
+    return sorted(found.values(), key=lambda p: -p["number"]) + [p for p in without if p["is"] == "unknown"][:3]
 
 
 def mark(found):

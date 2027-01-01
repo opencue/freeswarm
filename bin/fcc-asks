@@ -112,14 +112,14 @@ def cards_of(key):
     return read_json(os.path.join(folder(), key.partition("/")[2] + ".cards"))
 
 
-def remember(key, session, ids, title, url, replies, cards, pulls=None):
+def remember(key, session, ids, title, url, replies, cards, pulls=None, pictures=0):
     with alone(".lock"):
         G.write_file(os.path.join(folder(), key.partition("/")[2] + ".cards"), json.dumps(cards).encode())
         known = pages()
         old = known.get(key) or {}
         # `pulls`: where the pull requests stood on the page. None: nobody could tell; what it said before is out of date then.
         known[key] = {"session": session, "ids": ids, "title": title, "url": url, "replies": replies, "at": time.time(),
-                      "made": old.get("made") or time.time(), "pulls": [["", "", "unknown", 0, 0]] if pulls is None else pulls}
+                      "made": old.get("made") or time.time(), "pulls": [["", "", "unknown", 0, 0]] if pulls is None else pulls, "pictures": pictures}
         newest = sorted(known.items(), key=lambda p: p[1].get("at") or 0)[-PAGES:]
         G.write_file(os.path.join(folder(), "pages.json"), json.dumps(dict(newest)).encode())
         for gone in known.keys() - dict(newest).keys():
@@ -531,6 +531,15 @@ def look():
 # ---- commands ---------------------------------------------------------------------------
 def pause():
     return float(os.environ.get("FCC_ASKS_POLL") or 60)
+
+
+def tried(key, mark):
+    """A renewal that did not work is tried again after an hour, not at every look."""
+    with alone(".lock"):
+        known = pages()
+        if key in known:
+            known[key]["tried"] = [mark, time.time()]
+            G.write_file(os.path.join(folder(), "pages.json"), json.dumps(known).encode())
 
 
 LOOKED = {"at": 0.0, "by": None}
