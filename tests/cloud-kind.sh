@@ -366,6 +366,11 @@ grep -qF "git checkout -B fcc-cloud/$p $(git rev-parse HEAD)" "$tmp/briefs" && [
   -z $(git ls-remote origin "refs/heads/fcc-cloud/$p-start") ]] || fail "FCC_CLOUD_LEAN=0 ($p): $(tail -n 3 "$tmp/trees"; grep -c "checkout -B fcc-cloud/$p " "$tmp/briefs"; git ls-remote origin "refs/heads/fcc-cloud/$p*"; ls "$FCC_WORKER_DIR/.cloud/$p"; cat "$FCC_WORKER_DIR/.cloud/$p/job")"
 s=$(FCC_CLOUD_STEPS=3 job)
 git show "refs/remotes/origin/fcc-cloud/$s-start:.claude/steps.sh" > "$tmp/steps.sh"
+out=$(echo '{"tool_name":"Bash"}' | TMPDIR=$tmp bash "$tmp/steps.sh" asked) || fail "the answer to a request for permission failed"
+python3 -I -c 'import json, sys
+o = json.loads(sys.argv[1])["hookSpecificOutput"]
+assert o["hookEventName"] == "PermissionRequest" and o["decision"]["behavior"] == "deny" and o["decision"]["message"]' "$out" || fail "a request for permission: $out"
+[[ ! -s $tmp/fcc-cloud-steps-$s ]] || fail "a request for permission counts as a step"
 for n in $(seq 8); do
   out=$(echo '{}' | TMPDIR=$tmp bash "$tmp/steps.sh") || fail "the step hook failed"
   if (( n == 3 || n == 8 )); then

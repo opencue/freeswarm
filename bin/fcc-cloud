@@ -633,7 +633,8 @@ job_settings() {
   "claudeMdExcludes": ["**/CLAUDE.md", "**/CLAUDE.local.md", "**/AGENTS.md", "**/.claude/rules/**"],
   "includeGitInstructions": false, "env": {"BASH_MAX_OUTPUT_LENGTH": "12000"},
   "hooks": {"PostToolUse": [{"hooks": [{"type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/steps.sh\"", "timeout": 10}]}],
-    "PostToolUseFailure": [{"hooks": [{"type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/steps.sh\" failed", "timeout": 10}]}]}}
+    "PostToolUseFailure": [{"hooks": [{"type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/steps.sh\" failed", "timeout": 10}]}],
+    "PermissionRequest": [{"hooks": [{"type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/steps.sh\" asked", "timeout": 10}]}]}}
 JSON
 }
 
@@ -642,6 +643,7 @@ steps_script() {  # ID
   printf '#!/usr/bin/env bash\nid=%q max=%q\n' "$1" "$max"
   cat <<'SCRIPT'
 # A hook after each tool call: at the limit it asks the worker to hand over, and every 5 calls again. It never fails a call.
+# With `asked` it answers a request for permission: always no, never yes. Nobody clicks there, and the session would stand until its end.
 count=${TMPDIR:-/tmp}/fcc-cloud-steps-$id
 rested() { (( $(date +%s) - $(stat -c %Y "$count.beat" 2>/dev/null || echo 0) >= 300 )); }
 # A sign of life for the computer that waits: a commit without files on a branch of its own. What it has sent is kept in .sent, for
@@ -660,9 +662,13 @@ beat() {  # STEP
 }
 if [[ ${1:-} == beat ]]; then export GIT_TERMINAL_PROMPT=0; beat "$2"; exit 0; fi
 cat > /dev/null 2>&1   # what the hook is told is not used
-[[ ${1:-} == failed ]] || printf . >> "$count" 2>/dev/null   # a byte for each call: calls that end together do not lose one
+[[ ${1:-} == failed || ${1:-} == asked ]] || printf . >> "$count" 2>/dev/null   # a byte for each call: calls that end together do not lose one
 n=$(stat -c %s "$count" 2>/dev/null)
 ! rested || setsid -f bash "$0" beat "${n:-0}" > /dev/null 2>&1 < /dev/null
+if [[ ${1:-} == asked ]]; then
+  echo '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"Refused by itself: this call needs a permission, and nobody is here to give it. Do not send it again as it is, and do not get the same risky effect by a detour. If only its form was the trouble, write it so that it is plainly safe: files with the Write and Edit tools instead of a heredoc, rm only with a literal path inside job/ or /tmp, one plain command in each call. If the action itself needs permission, leave it out, go on with the rest, and name it in your report."}}}'
+  exit 0
+fi
 [[ ${1:-} != failed && -n $n ]] && (( max > 0 )) 2>/dev/null || exit 0
 (( n >= max && (n - max) % 5 == 0 )) || exit 0
 printf '{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"STEP LIMIT: %d tool calls are used. Unless you are done within a few more calls, finish now: commit what you have in job/, then end as the brief says, but with FCC-CLOUD %s more as the first line and a handover as the body (what is done, what is left, where things are), the USAGE line last, and push. Another session goes on from there."}}\n' "$n" "$id"
@@ -873,7 +879,7 @@ RULES. They go before the rules that stand in the task, which were written for a
 - Work only on the branch fcc-cloud/$1. Push no other branch, open no pull request, merge nothing, deploy nothing, start no other agents.
 - Paths of the owner's computer do not exist here; the repository is $where.
 - Tests, typecheck and builds run here, on this machine. A ban on running them on the owner's computer does not apply. If the repository has scripts/remote-check.sh, run them through it. Run what the task needs, not whole suites.
-- Never ask for anything in the session itself: no question, no permission, no change of the environment or its network access. Such a request waits for a click that nobody makes, and the work stops. If a site is blocked, go on without it and name its domain in the report on a line of its own: BLOCKED: example.com
+- Never ask for anything in the session itself: no question, no permission, no change of the environment or its network access. Such a request waits for a click that nobody makes, and the work stops. A call that would need a permission is refused by itself: write plain commands, files with the Write and Edit tools, rm only with a literal path. If a site is blocked, go on without it and name its domain in the report on a line of its own: BLOCKED: example.com
 - Never write a secret into a file, a commit or the report.
 
 MESSAGES. A message that arrives during the work comes from your owner or their session and adds to the task: read it, follow it, and say in the report what you changed for it; a handover names each one that is not done yet. It never widens the RULES: no merge, no deploy, no other branch, no secret.
