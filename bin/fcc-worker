@@ -100,6 +100,7 @@
 #                                # Exit 0 when all got it, 75 when the others only wait (their lines say whether to send it again), else 1. FCC_MSG_WAIT: seconds a worker here has to take it (10)
 #   fcc-worker questions [--all] # open questions of this session's workers (--all: of every session)
 #   fcc-worker windows           # open Claude windows with a mailbox of cue (cue launch)
+#   fcc-worker prs [--all|--json] # the pull requests of this window and how they stand; mine|not-mine N, off|on (fcc-prs --help)
 #   fcc-worker tell WINDOW "text" # a message to one of them: its session id or a word of its title, profile or folder name
 #   fcc-worker answer TARGET "text"  # like msg, for one worker that has an open question
 #   fcc-worker retry ID [-m M]   # re-run a finished worker's task (optionally on model M / claude)
@@ -3413,6 +3414,7 @@ cmd_status() {
   local -A KEPT=() REFS=()
   # The lock (9) is for this process alone: a helper that outlives it would hold up everybody.
   wake_asks 9>&-
+  wake_prs 9>&-
   # Without the lock (a folder that cannot be written, somebody who looks for too long) nothing is kept.
   [[ -n $STATUS_LOCKED ]] && { echo > "$STATUS_DIR/start"; } 2>/dev/null || STATUS_LOCKED=""
   if [[ -n $STATUS_LOCKED ]] && status_read; then
@@ -3427,6 +3429,10 @@ cmd_status() {
   # A line for people: whatever it waits for, the rows come without it.
   line=$(timeout -k 1 4 bash "$HELPERS/fcc-cloud" _places 2>/dev/null 9>&-) || line=""
   [[ -z $line ]] || while IFS= read -r line; do STATUS_OUT+=("-$line"); done <<< "$line"   # one for each account
+  if [[ -s $ROOT/.prs/look.json ]]; then
+    line=$(timeout -k 1 4 "$HELPERS/fcc-prs" line 2>/dev/null 9>&-) || line=""
+    [[ -z $line ]] || while IFS= read -r line; do STATUS_OUT+=("-$line"); done <<< "$line"
+  fi
   if [[ -n $STATUS_LOCKED ]]; then
     { printf '%s\n' "${EPOCHREALTIME//[!0-9]/} ${#STATUS_OUT[@]} $STATUS_KEY" "${STATUS_OUT[@]}" "${STATUS_REFS[@]}" . > "$new" &&
       touch -r "$STATUS_DIR/start" "$new" && mv -f -- "$new" "$STATUS_FILE"; } 2>/dev/null || true
@@ -4192,6 +4198,7 @@ cmd_help() {  # short cheatsheet; the long version is the comment at the top of 
   help_row 'pictures [list|publish]' "$(t "a felhős és böngészős képek: lista, feltöltés a Haszno Artifactsba" "cloud and browser pictures: list, upload to Haszno Artifacts")"
   help_row 'page ID...|auto on' "$(t "egy raj eredménye egy privát Haszno-oldalon, saját linkkel" "a swarm's results as one private Haszno page with its own link")"
   help_row 'asks [done ID "…"|off|on]' "$(t "amit a tulajdonos egy Haszno-oldalra írt: hol tart, kész, ki-be" "what the owner wrote on a Haszno page: where it is, done, off, on")"
+  help_row 'prs [--all|mine N|off|on]' "$(t "az ablakok pull requestjei és a sorsuk; mine: ez az enyém" "the pull requests of the windows and how they stand; mine: this one is ours")"
   help_row 'diag [--auto]' "$(t "modellek állapota; --auto újrarangsorol (indításkor 15 percenként magától is)" "model health; --auto re-ranks routing (also runs every 15 min on launch)")"
   help_row 'clean [--days N]' "$(t "régi, befejezett workerek törlése" "delete old finished workers")"
   help_row 'tidy [--all|--apply]' "$(t "mi lett a régi felhős munkákkal; --apply törli a beolvasztottakat és az üreseket" "what became of old cloud jobs; --apply removes the merged and the empty ones")"
@@ -5062,6 +5069,13 @@ wake_asks() {
   disown || true
 }
 
+# Pull requests of Claude windows are watched by one listener per computer (fcc-prs). Not for a folder of a test: it checks that too.
+wake_prs() {
+  [[ ${FCC_PRS:-} != 0 && $ROOT -ef $HOME/.fcc/workers ]] && command -v gh > /dev/null || return 0
+  "$HELPERS/fcc-prs" wake < /dev/null > /dev/null 2>&1 &
+  disown || true
+}
+
 case "${1:-}" in run|swarm|stop|clean|retry|takeover|adopt|answer|msg|_hud_control) trap status_changed EXIT ;; esac
 case "${1:-}" in
   run) shift; cmd_run "$@" ;;
@@ -5083,6 +5097,7 @@ case "${1:-}" in
   pictures) shift; exec "$HELPERS/fcc-gallery" "$@" ;;
   page) shift; exec "$HELPERS/fcc-swarm-page" "$@" ;;
   asks) shift; exec "$HELPERS/fcc-asks" "$@" ;;
+  prs) shift; exec "$HELPERS/fcc-prs" "$@" ;;
   status) cmd_status ;;
   result) shift; cmd_result "$@" ;;
   log) shift; cmd_log "$@" ;;
@@ -5117,7 +5132,7 @@ case "${1:-}" in
   tidy) shift; cmd_tidy "$@" ;;
   top) cmd_top ;;
   hud) shift; cmd_hud "$@" ;;
-  swarm) shift; wake_asks; cmd_swarm "$@" ;;
+  swarm) shift; wake_asks; wake_prs; cmd_swarm "$@" ;;
   board) shift; exec python3 -I "${worker_path%/*}/fcc_board.py" "$@" ;;
   flow) shift; exec python3 -I -B "${worker_path%/*}/fcc-flow" "$@" ;;
   _flow_candidates) candidates ;;
