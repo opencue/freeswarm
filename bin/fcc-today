@@ -211,7 +211,7 @@ def collect(base, days=1, now=None):
 def advice(data):
     out = []
     if data["lost_percent"] > 5:
-        out.append("Sok munkás el sem indul: indíts egyszerre kevesebbet (fcc-worker cloud-max N)."
+        out.append("Sok munkás el sem indult, mert a Claude egyszerre csak ennyit enged: az FCC most magától kevesebbet indít."
                    if 2 * data["never_started"] >= data["lost"] else
                    "Sok az elveszett munkás: nézd meg az okukat, mielőtt újraindítod őket.")
     if (data["wait_minutes"]["p90"] or 0) > 15:
