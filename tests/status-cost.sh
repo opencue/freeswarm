@@ -102,6 +102,44 @@ mkdir "$tmp/.claude"; echo '{"env": {"language": "x"}, "language": "Magyar"}' > 
 [[ $(env -u FCC_LANG "$worker" status) == *"újra lehet próbálni"* ]] || fail "the language of the settings"
 echo "ok: the words of one window do not get into another"
 
+# Word for word what `status` has always said, of records that need more than one look.
+(
+  export FCC_WORKER_DIR=$tmp/words; w=$tmp/words; mkdir -p "$w/.checks" "$w/.server" "$w/.cloud"/0101-1000{04-four-0004,05-five-0005,06-six-0006} "$w"/0101-00000{1-a,2-b,3-c,4-d}
+  printf 'kind=free\nmodel=evil\n' | tee "$w"/0101-00000{1-a,2-b}/meta > /dev/null
+  printf 'model=real/one\n' | tee "$w"/.checks/0101-00000{1-a,2-b}.policy > /dev/null; echo pinned=1 >> "$w/.checks/0101-000002-b.policy"
+  printf 'model=real/two\n' | tee "$w"/.checks/0101-00000{1-a,2-b}.policy.selection > /dev/null
+  printf '[swarm rules]\n- a\n\n\nreal task\n\nmore' > "$w/0101-000001-a/prompt.txt"; printf 'árvíztűrő tükörfúrógép ütvefúrógép árvíztűrő tükörfúrógép' > "$w/0101-000002-b/prompt.txt"
+  echo 0 | tee "$w"/0101-00000{1-a,2-b}/exit > /dev/null; echo 3 | tee "$w"/0101-00000{3-c,4-d}/exit > /dev/null
+  printf 'kind=free\nmodel=a/b/c\nengine=codex\ncheck_result=fail' > "$w/0101-000003-c/meta"; printf 'kind=free\nmodel=m\naccount=codex:work\n' > "$w/0101-000004-d/meta"
+  cloud=$tmp/bin/fcc-cloud
+  put() { printf "name=$2\nstate=$3\nsince=$now\nseen=$((now - $4))\nscript=$5\n$6" > "$w/.server/$1"; }
+  put 0101-100001-one-0001 one running 0 "$launcher" ''; put 0101-100002-two-0002 two queued 900 "$launcher" 'ahead=3\nahead=4\n'
+  put 0101-100003-three-0003 three done 0 "$cloud" 'reason=because'; put 0101-100004-four-0004 four queued 0 "$cloud" 'ahead=1\n'
+  printf 'after=0101-100003-three-0003 0101-100001-one-0001\n' > "$w/.cloud/0101-100004-four-0004/job"; touch "$w/.cloud/0101-100004-four-0004/queued"
+  mkdir "$w/.cloud/0101-100003-three-0003"; echo done > "$w/.cloud/0101-100003-three-0003/state"
+  put 0101-100005-five-0005 five running 0 "$cloud" ''; echo stuck=1300 > "$w/.cloud/0101-100005-five-0005/beat"
+  git init -q "$tmp/store"; commit() { git -C "$tmp/store" -c user.name=t -c user.email=t@t commit -q --allow-empty -m x; }; commit
+  printf 'store=%s\nbase=%s\n' "$tmp/store/.git" "$(git -C "$tmp/store" rev-parse HEAD)" > "$w/.cloud/0101-100006-six-0006/job"
+  put 0101-100006-six-0006 six lost 0 "$cloud" ''; touch -d "@$now" "$w/.server/.asked"
+  cat > "$tmp/words.want" <<'WANT'
+0101-000001-a                      done        [two] real task  more 
+0101-000002-b                      done        [one] árvíztűrő tükörfúrógép ütvefúrógép árvíztűrő tükörf
+0101-000003-c                      check-failed [codex·c] 
+0101-000004-d                      failed(3)   [codex:work] 
+0101-100001-one-0001               running    [server] one
+0101-100002-two-0002               queued     [server] two (4 before it) (no answer from the server for 15 min)
+0101-100003-three-0003             done       [cloud] three (opus: because)
+0101-100004-four-0004              queued     [cloud] four (waiting for: one)
+0101-100005-five-0005              running    [cloud] five ⚠ no progress for 21 min
+0101-100006-six-0006               lost       [cloud] six
+WANT
+  for _ in 1 2; do FCC_STATUS_TTL=0 "$worker" status > "$tmp/out"; diff "$tmp/words.want" "$tmp/out" || fail "other words"; done
+  # `result` fetches the branch of a lost job: its line changes though its record does not.
+  echo x > "$tmp/store/f"; git -C "$tmp/store" add f; commit; git -C "$tmp/store" update-ref refs/fcc-cloud/0101-100006-six-0006 HEAD
+  FCC_STATUS_TTL=0 "$worker" status > "$tmp/out"; grep -q 'six (partial work is on the branch: git fetch origin fcc-cloud/0101-100006-six-0006)$' "$tmp/out" || fail "the branch is not seen"
+)
+echo "ok: the same words as before"
+
 # Somebody looks (holds the lock): the last answer at once, also an older one; none that is too old or from before a change.
 "$worker" status > "$tmp/first"
 exec 8>> "$jobs/.status/lock"; flock 8
