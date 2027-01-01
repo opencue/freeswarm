@@ -213,6 +213,13 @@ FCC_CLOUD_ACCOUNT=own machine; [[ $rc == 75 ]] || fail "kept on its account: $(c
 machine; [[ $rc == 0 && $new == 1 && $(last "$h" account) == "$B" && $(last "$h" config) == "$two" ]] || fail "a new machine: $rc $(cat "$tmp/err")"
 rm -r "$cloud"/*-test-* "${cloud:?}/$h"; plan "$B" 10 95; machine; [[ $rc == 75 ]] || fail "a machine near the end of the plan"
 number "$A" 20; machine; [[ $rc == 0 && $new == 1 && $(last "$h" account) == "$A" ]] || fail "its own one first: $rc $(cat "$tmp/err")"
+# A new one opens where the week is nearly over, though there is room here; and here when that account is full.
+fresh; share "$A" "$B"; plan "$A" 5 50 3600 475200; plan "$B" 5 82 3600 80000; machine
+[[ $rc == 0 && $new == 1 && $(last "$h" account) == "$B" && $(last "$h" config) == "$two" ]] || fail "not where the week ends first: $rc $h $(cat "$tmp/err")"
+fresh; share "$A" "$B"; plan "$A" 5 50 3600 475200; plan "$B" 5 82 3600 80000; number "$B" 10; works 10 "$two"; machine
+[[ $rc == 0 && $new == 1 && $(last "$h" account) == "$A" && $(last "$h" config) == "$one" ]] || fail "it does not open here: $rc $h $(cat "$tmp/err")"
+signed "$two" private-b false; fresh; share "$A" "$B"; number "$A" 10; works 10 "$one"; machine
+[[ $rc == 75 ]] && ! compgen -G "$cloud/*-host-*" > /dev/null || fail "it opens on a full account by the figures of another: $rc $h"; signed "$two" private-b
 echo "ok: test machines go by the same rule"
 
 # While jobs wait for a place: tests fill the fullest machine, and one without a test makes room for a job.
