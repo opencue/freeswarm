@@ -309,7 +309,8 @@ for end in failed done; do
   ends $end; look; told "$([[ $end == failed ]] && echo 1 || echo 0)" "its merge has $end"
 done
 fresh; ran $A 'git push origin feat'; look; RUNS=1 ran $A 'gh pr merge 12' 1000; gh_has 12 "$(merged "$(now)")"; look; told 1 "a command without an end"
-for command in 'gh pr merge 12 || true' 'gh pr merge 12; true' 'gh pr merge 12 | tail' '! gh pr merge 12' 'gh pr merge 12 --auto'; do
+fresh; ran $A 'git push origin feat'; look; ran $A $'true &&\n  gh pr merge 12 --squash' 20; gh_has 12 "$(merged "$(now)")"; look; told 0 "a chain that ran to its end"
+for command in 'gh pr merge 12 || true' 'gh pr merge 12; true' 'gh pr merge 12 | tail' '! gh pr merge 12' 'gh pr merge 12 --auto' 'gx land feat --dry-run'; do
   fresh; ran $A 'git push origin feat'; look; ran $A "$command" 20; gh_has 12 "$(merged "$(now)")"; look; told 1 "no evidence: $command"
 done
 fresh; ran $A 'git push origin feat'; look; LATER=1 SAID='Command running in background with ID: x' ran $A 'gh pr merge 12' 20; gh_has 12 "$(merged "$(now)")"; look; told 1 "it runs on in the background"
@@ -366,7 +367,9 @@ python3 -c 'import time; from look import P; P.look(); time.sleep(2.1); P.look()
 fresh; git init -q "$tmp/other"; git -C "$tmp/other" remote add origin https://github.com/o/other 2> /dev/null || true; gh_has 7 '{}' o/other; ran $A 'git push origin feat'; ran $A 'git push origin feat' 900 "$tmp/other"; look
 python3 -c 'import json, sys; f = sys.argv[1]; d = json.load(open(f)); del d["o/other"]; json.dump(d, open(f, "w"))' "$tmp/github.json"; look
 touch "$prs/off"; "$bin/fcc-prs" --json > "$tmp/out"; python3 -c 'import json, sys; d = {p["repo"]: p for p in json.load(open(sys.argv[1]))}; assert d["o/other"]["stale"] and d["o/other"]["error"] and d["o/other"]["as_of"] and not d["o/r"]["stale"], d' "$tmp/out" || fail "an old state looks fresh in json"
-rm "$prs/off"; "$bin/fcc-prs" list > "$tmp/out"; grep -q 'no fresh answer from GitHub: o/other, .*not found' "$tmp/out" && ! grep -q 'GitHub: o/r,' "$tmp/out" || fail "an old state looks fresh"
+rm "$prs/off"; FCC_PRS_POLL=30 python3 -c 'from look import P; s = P.saved(); s["fresh"] = dict.fromkeys(s["fresh"], 1e9); s["prs"] = {}; P.saved = lambda: s; P.look = P.wake = lambda: 0; P.show(False, False)' > "$tmp/err"
+grep -q 'no fresh answer from GitHub, this is as of' "$tmp/err" || fail "an empty list of a listener that died"
+"$bin/fcc-prs" list > "$tmp/out"; grep -q 'no fresh answer from GitHub: o/other, .*not found' "$tmp/out" && ! grep -q 'GitHub: o/r,' "$tmp/out" || fail "an old state looks fresh"
 touch "$prs/off"; until_true "the listener of the list runs on" flock -n "$prs/.listener" true
 fresh; git config status.showUntrackedFiles no; mkdir "$tmp/wt/feat/new"; touch "$tmp/wt/feat/new/"{1,2}; ran $A 'git push origin feat'; gh_has 12 "{\"headRefOid\": \"$head\"}"; look; gh_has 12 "$(merged "$(now)")"; look; has 'NOT merged: 2 uncommitted files'
 git config --unset status.showUntrackedFiles; rm -r "$tmp/wt/feat/new"

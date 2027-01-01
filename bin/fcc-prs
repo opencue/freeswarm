@@ -98,6 +98,7 @@ def origin_of(where):
 HEREDOC = re.compile(r"(?<!<)<<-?[ \t]*(['\"]?)([A-Za-z_]\w*)\1([^\n]*)\n.*?^[ \t]*\2[ \t]*$", re.S | re.M)
 WRAPPERS = {"env", "command", "sudo", "nohup", "time", "exec", "nice", "then", "do", "else", "if", "while", "!", "{", "timeout", "stdbuf"}
 RUNNERS = {"npm", "pnpm", "yarn", "bun", "npx", "bunx", "pnpx"}
+NOT_NOW = {"--auto", "--disable-auto", "--dry-run", "--help"}   # merged later, or never
 VALUED = {"push": {"-o", "--push-option", "--repo", "--receive-pack", "--exec"}}
 
 
@@ -115,7 +116,7 @@ def parts(command, between):
                     words.pop()
                     skip = True
                     continue
-                between.append(word)
+                between.append(word.strip("\n") or "\n")
                 yield words
                 words, skip = [], False
             elif skip:
@@ -203,7 +204,7 @@ def deeds(command, cwd, between):
                                  - ({"-c", "--comment", "-r", "-m"} if words[2] in ("review", "merge") else set()))
             asked = said.get("-R") or said.get("--repo") or ""
             repo = asked.lower() if REPO.fullmatch(asked) else repo_in(asked)
-            if asked and not repo or said.keys() & {"--auto", "--disable-auto", "--dry-run", "--help"}:   # merged later, or never
+            if asked and not repo or said.keys() & NOT_NOW:
                 continue
             if words[2] == "create":
                 head = said.get("-H") or said.get("--head")
@@ -216,6 +217,8 @@ def deeds(command, cwd, between):
         elif program == "gx" and (words[1:2] == ["land"] or words[1:3] == ["branch", "finish"]):
             said, rest = options(words[2 if words[1] == "land" else 3:], {"--branch", "-b", "--base", "--target"})
             names = [n for n in [said.get("--branch") or said.get("-b"), *rest] if n]
+            if said.keys() & NOT_NOW:
+                continue
             yield where, [f"#{n.lstrip('#')}" if n.lstrip("#").isdigit() else n for n in names] or [on.get(where)], "", ("git", "gh", "merge")
         elif "migration:land" in words[:6] and (program in RUNNERS or words[0] == "migration:land"):
             yield where, [on.get(where)], "", ("git", "gh", "merge")
@@ -417,7 +420,7 @@ def names_of(p):
 
 
 def owner(key, p, seen, links, branches, hand):
-    """Its session; "" when it was said that it is not hers; None when nothing was found."""
+    """Its session; "" when it was said that it is not its own; None when nothing was found."""
     said = {}
     for name in [key, *names_of(p)[1:]]:
         for session, (yes, at) in hand.get(name, {}).items():
@@ -695,8 +698,8 @@ def still_news(state, did):
         # GitHub works out after a push whether there is a conflict.
         e["held"] = kind == "conflict" and p["mergeable"] == "UNKNOWN"
         if e["session"] and kind in VERBS:
-            own_ = lambda x: x.get("me", True) and did(p, e["session"], VERBS[kind], x.get("at") or e["time"])
-            answers = [(x, own_(x)) for x in (e.get("notes", []) if kind == "comments" else [e])]
+            answers = [(x, x.get("me", True) and did(p, e["session"], VERBS[kind], x.get("at") or e["time"]))
+                       for x in (e.get("notes", []) if kind == "comments" else [e])]
             left = [x for x, own_it in answers if own_it is not True]
             if not left:
                 A.note_down(f"{e['id']}: the window did it itself")
@@ -791,7 +794,7 @@ def due(repos, state, seen, hand, branches):
         if name and name[0] != "#" and key not in state["asked"]:
             names.setdefault(repo, set()).add(name)
     # Of those where nothing of ours is open REPOS in ten looks, the one that waited longest first.
-    calm = [r for r in repos if r not in busy]
+    calm = [r for r in repos if r not in busy and MISSES.get(r, (0, 0))[1] <= now]
     room = REPOS - sum(now - ASKED.get(r, 0) < 10 * pause() for r in calm)
     busy |= set(sorted((r for r in calm if now - ASKED.get(r, 0) >= 10 * pause()), key=lambda r: ASKED.get(r, 0))[:max(room, 0)])
     for repo in repos:
@@ -894,7 +897,7 @@ def look():
     for e in state["queue"]:
         e["session"] = window(e)
     state["queue"] = still_news(state, lambda *what: own(*what, seen, shipped, links))
-    waits = {e["pr"] for e in state["queue"]}
+    waits = {e["pr"] for e in state["queue"] + [e for m in state["out"].values() for e in m["events"]]}
     state["prs"] = {k: p for k, p in prs.items() if k in waits or p["repo"] in repos and (p["state"] == "OPEN" or now - p["over"] < KEPT)}
     for part in ("fresh", "errors"):
         state[part] = {r: x for r, x in state[part].items() if r in repos}
@@ -919,8 +922,8 @@ def pause():
 
 def ours():
     state = saved()
-    return bool(state["out"] or any(e["session"] for e in state["queue"]) or any(p["session"] for p in state["prs"].values()
-                                                      if p["state"] == "OPEN" or time.time() - p["over"] < KEPT))
+    return bool(state["out"] or any(e["session"] for e in state["queue"])
+                or any(p["session"] for p in state["prs"].values() if p["state"] == "OPEN" or time.time() - p["over"] < KEPT))
 
 
 def listen():
@@ -979,14 +982,16 @@ def words_of(p):
         L("ütközik", "conflict") if p["conflict"] == 2 else "") if x) or L("nyitott", "open")
 
 
-def stale(state, repo):
-    """Whether what is known of it may be old: the last question failed, nobody looks, or it is long not its turn."""
-    now, fresh = time.time(), state["fresh"]
-    return repo in state["errors"] or now - max(fresh.values(), default=0) > 2 * pause() + 60 or now - fresh.get(repo, 0) > 12 * pause() + 60
+def as_of(state, repo):
+    """(when GitHub last told how this repository stands, or any for "", whether that may be old: the last question failed, nobody looks,
+    or it was long not its turn)."""
+    now, newest = time.time(), max(state["fresh"].values(), default=0)
+    at = state["fresh"].get(repo, 0) if repo else newest
+    return at, repo in state["errors"] or now - newest > 2 * pause() + 60 or now - at > 12 * pause() + 60
 
 
 def show(everything, as_json):
-    if not is_off() and time.time() - max(saved()["fresh"].values(), default=0) > 2 * pause():
+    if not is_off() and time.time() - as_of(saved(), "")[0] > 2 * pause():
         with A.alone(".listener", wait=False, where=folder()) as free:   # when one runs, it has just looked or cannot
             if free:
                 look()
@@ -996,10 +1001,10 @@ def show(everything, as_json):
     repos = places(seen, jobs()[2], state, {}) if found else {}
     shown = found if as_json else found[:ROWS]
     for p in shown:
-        left = left_here(p, repos.get(p["repo"], []))
+        left, (at, old) = left_here(p, repos.get(p["repo"], [])), as_of(state, p["repo"])
         out.append({"repo": p["repo"], "number": p["n"], "title": p["title"], "branch": p["branch"], "base": p["base"], "state": p["state"].lower(), "draft": p["draft"],
                     "checks": p["checks"], "red": p["bad"], "review": p["review"], "conflict": p["conflict"] == 2, "how": p["how"], "by": p["by"],
-                    "commit": p["commit"], "window": p["session"] or None, "worktree": left[0] if left and left[3] else None, "stale": stale(state, p["repo"]), "as_of": int(state["fresh"].get(p["repo"], 0)), "error": state["errors"].get(p["repo"]),
+                    "commit": p["commit"], "window": p["session"] or None, "worktree": left[0] if left and left[3] else None, "stale": old, "as_of": int(at), "error": state["errors"].get(p["repo"]),
                     "commits_not_in_it": left and left[1], "changed_files": left and left[2]})
         if as_json:
             continue
@@ -1024,9 +1029,9 @@ def show(everything, as_json):
     if is_off():
         print(L("a figyelés ki van kapcsolva", "listening is switched off"))
         return 0
-    for repo in sorted({p["repo"] for p in found} or ({""} if not state["fresh"] else set())):
-        if stale(state, repo):
-            at = state["fresh"].get(repo, 0)
+    for repo in sorted({p["repo"] for p in found} or {""}):
+        at, old = as_of(state, repo)
+        if old:
             print(G.clean(L("nincs friss válasz a GitHubtól", "no fresh answer from GitHub") + (f": {repo}" if repo else "")
                           + (L(", ez a kép ekkori: ", ", this is as of ") + time.strftime("%m-%d %H:%M", time.localtime(at)) if at else "")
                           + (f" ({state['errors'][repo]})" if repo in state["errors"] else ""), 300))
