@@ -33,13 +33,13 @@ case $1 in
     w=$jobs/0101-local-$RANDOM; mkdir "$w"
     ( echo $BASHPID > "$w/pid"; until [[ -e $FAKE/go || -e $w/ctl.stop ]]; do sleep .1; done
       [[ ! -e $w/ctl.stop ]] || { echo 130 > "$w/exit"; exit; }
-      echo made > "$dir/made"; cat "$FAKE/code" > "$w/exit" ) > /dev/null 2>&1 &
+      echo "${FAKE_TEXT:-made}" > "$dir/$(cat "$FAKE/file")"; echo {} > "$w/out.json"; cat "$FAKE/code" > "$w/exit" ) > /dev/null 2>&1 &
     echo "${w##*/}" ;;
   stop) touch "$jobs/$2/ctl.stop" ;;
   result) echo "the local report" ;;
 esac
 STUB
-chmod +x "$tmp/claude" "$src/fcc-worker"; echo 0 > "$tmp/code"; touch "$tmp/runs"
+chmod +x "$tmp/claude" "$src/fcc-worker"; echo 0 > "$tmp/code"; touch "$tmp/runs"; echo made > "$tmp/file"
 hub=$tmp/hub.git; git init -q --bare "$hub"; repo=$tmp/repo; git init -q "$repo"; cd "$repo"
 echo one > file; git add -A; git commit -qm first; git remote add origin "$hub"; git push -q origin main
 printf '{"hasCompletedOnboarding":true,"oauthAccount":{"accountUuid":"a"},"projects":{"%s":{"hasTrustDialogAccepted":true}}}' "$repo" > "$tmp/.claude.json"
@@ -86,7 +86,14 @@ echo "ok: a stop ends it"
 # 5. What needs the cloud stays there.
 n=$(runs); d=$(start delta read $'look\nPLACE: cloud'); e=$(start epsilon read $'look\nSITES: a.com'); f=$(FCC_CLOUD_HERE=0 start zeta read)
 sleep 3; [[ $(runs) == "$n" && -e $cloud/$d/queued && -e $cloud/$e/queued && -e $cloud/$f/queued ]] || fail "one that needs the cloud was done here"
-echo off > "$cloud/.here"; g=$(start eta read); sleep 3; [[ $(runs) == "$n" && -e $cloud/$g/queued ]] || fail "the switch"
+echo off > "$cloud/.here"
+printf 'nu | write,model=opus,time=900 | @task.md\n' > "$tmp/row"; echo "MODEL: opus, because it is a test" > "$tmp/task.md"; o=$(bash "$src/fcc-cloud" swarm -f "$tmp/row" 2> /dev/null)
+here() { FCC_CLOUD_HERE_AFTER=$2 bash "$src/fcc-cloud" _here "$1"; }
+here "$o" 0; [[ $(runs) == "$n" && -e $cloud/$o/queued ]] || fail "opus was done here"
+m=$(start mu read); here "$m" 600; [[ $(runs) == "$n" && -e $cloud/$m/queued ]] || fail "before its ten minutes"
+echo unstarted=1 >> "$cloud/$m/job"; here "$m" 600 & soon '[[ -n $(last "$m" local) ]]' || fail "one that did not begin waits on"
+bash "$src/fcc-cloud" stop "$m"; soon '[[ -z $(last "$m" here) ]]' || fail "mu"; n=$(runs)
+g=$(start eta read); sleep 3; [[ $(runs) == "$n" && -e $cloud/$g/queued ]] || fail "the switch"
 echo "ok: what needs the cloud waits for it, and the switch holds for all"
 
 # 6. A start that is refused here goes back into the line and is not tried again. Its program gone: lost, not for ever at work.
@@ -101,6 +108,11 @@ bash "$src/fcc-cloud" stop "$h"; soon '[[ -s $tmp/jobs/$(last "$h" local)/exit ]
 echo 0 > "$tmp/code"; k=$(start kappa write); soon '[[ -n $(last "$k" local) ]]' || fail "kappa"
 mv "$hub" "$hub.away"; touch "$tmp/go"; soon '[[ $(state "$k") == failed && -z $(last "$k" here) ]]' || fail "kappa: $(state "$k")"
 mv "$hub.away" "$hub"; [[ -e $cloud/$k/tree/made ]] && grep -q "could not be pushed" "$cloud/$k/why" || fail "the files of an answer that was not pushed are gone"
+! bash "$src/fcc-cloud" clean "$k" 2> /dev/null && [[ -e $cloud/$k/tree/made ]] || fail "the only copy was cleaned away"
+rm -rf "$cloud/$k/tree"; bash "$src/fcc-cloud" clean "$k" && [[ ! -d $cloud/$k ]] || fail "clean after that"
+echo .env > "$tmp/file"; l=$(start lambda write); soon '[[ $(state "$l") == failed && -z $(last "$l" here) ]]' || fail "lambda: $(state "$l")"
+grep -q "refusing possible secret .env" "$cloud/$l/why" && [[ -e $cloud/$l/tree/.env ]] && ! git -C "$hub" rev-parse -q --verify "refs/heads/fcc-cloud/$l" || fail "a secret went to GitHub: $(cat "$cloud/$l/why")"
+echo made > "$tmp/file"
 echo "ok: a refused start and a lost program are told"
 
 # 7. Room: the real question, with a fake of the logins.
