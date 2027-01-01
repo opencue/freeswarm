@@ -320,6 +320,10 @@ late_answer() {  # ID, after look_around
   [[ -n $sha && $sha != "$seen" ]] || return 0
   take_late "$id" && echo "$sha" > "$dir/late"
 }
+record_changed() {  # FILE in .server, just renamed into place: a rename keeps the older time. `status` of every window looks again
+  touch -c "$1"
+  [[ ! -d ${1%/*}/../.status ]] || echo > "${1%/*}/../.status/changed"
+}
 take_late() {  # ID
   local id=$1 dir=$ROOT/$1 tip state list; list=$(dirname "$ROOT")/.server
   pull "$id" || return 96
@@ -332,7 +336,7 @@ take_late() {  # ID
   count_usage "$id" "$tip"; to_page "$id"
   # The record of fcc-worker is over, too, and nobody asks for it again.
   ( flock 8; [[ -f $list/$id ]] && grep -qx state=lost "$list/$id" || exit 0
-    { sed -E '/^(state|since|ahead|seen)=/d' "$list/$id"; printf 'state=%s\nsince=%s\n' "$state" "$(date +%s)"; } > "$list/.put" && mv -f "$list/.put" "$list/$id"
+    { sed -E '/^(state|since|ahead|seen)=/d' "$list/$id"; printf 'state=%s\nsince=%s\n' "$state" "$(date +%s)"; } > "$list/.put" && mv -f "$list/.put" "$list/$id" && record_changed "$list/$id"
   ) 2> /dev/null 8>> "$list/.write"
   return 0
 }
@@ -914,7 +918,7 @@ places() {  # after survey: one line for people
 }
 cmd__places() {  # for `status`; nothing when there is nothing in the cloud
   [[ -d $ROOT ]] || return 0
-  ( flock 9; survey; learn; (( JOBS + MACHINES + WAITING + ${#NOBEAT[@]} == 0 )) || places ) 9>> "$ROOT/.lock"
+  ( flock -w 2 9 || exit 0; survey; learn; (( JOBS + MACHINES + WAITING + ${#NOBEAT[@]} == 0 )) || places ) 9>> "$ROOT/.lock"
 }
 
 # Cloud jobs that may run at a time. The kept number is read at every start, so it also counts for a line that already waits.
@@ -1409,7 +1413,7 @@ cmd_swarm() {
 on_hud() {  # ID
   local list; list=$(dirname "$ROOT")/.server
   mkdir -p "$list" && { printf 'script=%s\ndir=%s\nname=%s\nsession=%s\nmodel=%s\naccess=%s\nstate=queued\nsince=%s\n' "$(realpath "$0")" "$PWD" \
-    "$(get "$1" name)" "$(owner)" "$(get "$1" model)" "$(get "$1" access)" "$(date +%s)"; source_line; } > "$list/$1" || true
+    "$(get "$1" name)" "$(owner)" "$(get "$1" model)" "$(get "$1" access)" "$(date +%s)"; source_line; } > "$list/$1" && record_changed "$list/$1" || true
 }
 
 # Makes the calling window the owner of a job. Whether it may and the write are one step under the lock, so of two windows one wins.
@@ -1441,6 +1445,7 @@ own() {  # ID WHEN [queued]
     elif [[ -n $me && $was == "$me" ]] && { [[ -n ${3:-} ]] || [[ $(sed -n 's/^asked=//p' "$list/$1" | tail -n 1) == "$me" ]]; }; then drop+='|asked'; fi
     { sed -E "/^($drop)=/d" "$list/$1" && printf 'session=%s\n' "$was" && { [[ -z $asked ]] || printf 'asked=%s\n' "$asked"; } &&
       { [[ -z ${3:-} ]] || printf 'state=queued\nsince=%s\n' "$(date +%s)"; }; } > "$list/.put" && mv -f "$list/.put" "$list/$1" || exit 1
+    record_changed "$list/$1" 2>/dev/null || true
     # A window that takes a job is open, however long ago its HUD was drawn. No new file: without a HUD it would soon count as closed.
     (( rc )) || touch -c "$(beat "$me")" 2>/dev/null
     exit "$rc"

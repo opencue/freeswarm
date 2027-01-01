@@ -119,7 +119,7 @@ echo "ok: the words of one window do not get into another"
   mkdir "$w/.cloud/0101-100003-three-0003"; echo done > "$w/.cloud/0101-100003-three-0003/state"
   put 0101-100005-five-0005 five running 0 "$cloud" ''; echo stuck=1300 > "$w/.cloud/0101-100005-five-0005/beat"
   git init -q "$tmp/store"; commit() { git -C "$tmp/store" -c user.name=t -c user.email=t@t commit -q --allow-empty -m x; }; commit
-  printf 'store=%s\nbase=%s\n' "$tmp/store/.git" "$(git -C "$tmp/store" rev-parse HEAD)" > "$w/.cloud/0101-100006-six-0006/job"
+  printf 'store=%s\nbase=%s\n' "$tmp/store/.git" "$(git -C "$tmp/store" rev-parse HEAD)" > "$w/.cloud/0101-100006-six-0006/job"; echo lost > "$w/.cloud/0101-100006-six-0006/state"
   put 0101-100006-six-0006 six lost 0 "$cloud" ''; touch -d "@$now" "$w/.server/.asked"
   cat > "$tmp/words.want" <<'WANT'
 0101-000001-a                      done        [two] real task  more 
@@ -139,6 +139,29 @@ WANT
   FCC_STATUS_TTL=0 "$worker" status > "$tmp/out"; grep -q 'six (partial work is on the branch: git fetch origin fcc-cloud/0101-100006-six-0006)$' "$tmp/out" || fail "the branch is not seen"
 )
 echo "ok: the same words as before"
+
+# Somebody keeps the lock of the cloud jobs: the rows come all the same, only without the line about places.
+(
+  export FCC_WORKER_DIR=$tmp/words; exec 7>> "$tmp/words/.cloud/.lock"; flock 7
+  FCC_STATUS_TTL=0 timeout 20 "$worker" status > "$tmp/out" 7>&- || fail "status hangs on the lock of the cloud jobs"
+  grep -q '^0101-100005-five-0005 ' "$tmp/out" || fail "no rows while the lock of the cloud jobs is held"
+)
+# A record written by fcc-cloud itself: no window gets the answer from before it.
+(
+  export FCC_WORKER_DIR=$tmp/words; id=0101-100003-three-0003; rm -f "$tmp/words/.status/changed"
+  CLAUDE_CODE_SESSION_ID=window-1 bash "$bin/fcc-cloud" _own "$id" force || fail "the job was not taken"
+  grep -q '^session=.*window-1' "$tmp/words/.server/$id" && [[ -f $tmp/words/.status/changed ]] || fail "fcc-cloud changed a record unseen"
+)
+# Nobody reads what one window prints: the others do not wait for it.
+(
+  export FCC_WORKER_DIR=$tmp/words FCC_STATUS_TTL=0; for i in {1..700}; do printf 'name=%0100d\nstate=done\n' 1 > "$tmp/words/.server/0101-2$(printf %05d "$i")-many-0001"; done
+  mkfifo "$tmp/pipe"; exec 6<> "$tmp/pipe"; "$worker" status > "$tmp/pipe" 6>&- & reader=$!
+  until_true test -s "$tmp/words/.status/start"; sleep 4
+  kill -0 "$reader" || fail "the pipe took everything: the check says nothing"
+  took=$(date +%s%N); "$worker" status > /dev/null 6>&-; took=$((($(date +%s%N) - took) / 1000000)); kill "$reader"
+  (( took < 8000 )) || fail "a window waited for the reader of another: $took ms"
+)
+echo "ok: a held lock of the cloud jobs, a record that fcc-cloud writes"
 
 # Somebody looks (holds the lock): the last answer at once, also an older one; none that is too old or from before a change.
 "$worker" status > "$tmp/first"

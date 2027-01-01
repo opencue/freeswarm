@@ -195,7 +195,7 @@ status_file() {  # sets STATUS_DIR, STATUS_KEY, STATUS_FILE. Windows whose answe
   STATUS_KEY=$_UI_LANG
   for v in 0 HOME FCC_HOME FCC_WORKER_DIR FCC_BIN_DIR FREESWARM_BIN FCC_URL XDG_CONFIG_HOME LC_ALL LC_CTYPE LANG FCC_MIN_FREE_MB \
     FCC_GX_RESERVE_MB FCC_RAM_KIND FCC_RAM_PATH FCC_MAX_LOAD_PER_CPU FCC_NPROC FCC_PROC FCC_PROC_DISK FCC_PROC_MEMINFO \
-    FCC_PROC_PRESSURE FCC_PROC_VMSTAT FCC_PROC_LOADAVG; do
+    FCC_PROC_PRESSURE FCC_PROC_VMSTAT FCC_PROC_LOADAVG FCC_CLOUD_SESSIONS FCC_CLOUD_BEGIN TZ; do
     STATUS_KEY+="|${!v-}"
   done
   if [[ "$0$root${FCC_HOME:-/}${FCC_BIN_DIR:-/}" != /*/* || -n ${FCC_RAM_PATH:-} ]] || [[ $0 != /* || $root != /* || ${FCC_HOME:-/} != /* || ${FCC_BIN_DIR:-${FREESWARM_BIN:-/}} != /* ]]; then
@@ -2952,7 +2952,7 @@ server_put() {  # ID STATE SINCE AHEAD
     exec 8>> "$ROOT/.server/.write"; flock 8
     server_open "$(server_get "$1" state)" || exit 0
     { sed -E '/^(state|since|ahead|seen)=/d' "$f"
-      printf 'state=%s\nsince=%s\nahead=%s\nseen=%s\n' "$2" "$3" "$4" "$(date +%s)"; } > "$ROOT/.server/.put" && mv -f "$ROOT/.server/.put" "$f"
+      printf 'state=%s\nsince=%s\nahead=%s\nseen=%s\n' "$2" "$3" "$4" "$(date +%s)"; } > "$ROOT/.server/.put" && mv -f "$ROOT/.server/.put" "$f" && touch "$f"   # a rename keeps the older time
   )
 }
 
@@ -3254,12 +3254,14 @@ cmd_status() {
   ! adaptive_ram || ram=$(exec 9>&-; ram_guard status)
   status_look "$ram" 9>&-
   (( ${#STATUS_OUT[@]} )) && [[ ${#STATUS_OUT[@]} != 1 || ${STATUS_OUT[0]} != "-RAM: "* ]] || STATUS_OUT+=("-no workers")
-  line=$(bash "$HELPERS/fcc-cloud" _places 2>/dev/null 9>&-) || line=""
+  # A line for people: whatever it waits for, the rows come without it.
+  line=$(timeout -k 1 10 bash "$HELPERS/fcc-cloud" _places 2>/dev/null 9>&-) || line=""
   [[ -z $line ]] || STATUS_OUT+=("-$line")
   if [[ -n $STATUS_LOCKED ]]; then
     { printf '%s\n' "${EPOCHREALTIME//[!0-9]/} ${#STATUS_OUT[@]} $STATUS_KEY" "${STATUS_OUT[@]}" "${STATUS_REFS[@]}" . > "$new" &&
       touch -r "$STATUS_DIR/start" "$new" && mv -f -- "$new" "$STATUS_FILE"; } 2>/dev/null || true
   fi
+  exec 9>&-   # a reader that does not read must not hold up the other windows
   printf '%s\n' "${STATUS_OUT[@]#?}"
 }
 
@@ -4827,7 +4829,7 @@ wake_asks() {
   disown || true
 }
 
-case "${1:-}" in run|swarm|stop|clean|retry|takeover|adopt) trap status_changed EXIT ;; esac
+case "${1:-}" in run|swarm|stop|clean|retry|takeover|adopt|answer|msg|_hud_control) trap status_changed EXIT ;; esac
 case "${1:-}" in
   run) shift; cmd_run "$@" ;;
   shots) shift; cmd_shots "$@" ;;
