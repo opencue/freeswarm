@@ -94,7 +94,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
 while (( $# )); do [[ $1 != -o ]] || echo 'done here' > "$2"; shift; done
 EOF
 chmod +x local-codex
-export FCC_BIN_DIR=$tmp/helpers FCC_CODEX_BIN=$tmp/local-codex
+export FCC_BIN_DIR=$tmp/helpers FCC_CODEX_BIN=$tmp/local-codex FCC_CLAUDE_BIN=/bin/false
 echo 'MemAvailable: 64000000 kB' > mem
 run read login 0
 grep -q 'saved/.codex' local-home
@@ -109,7 +109,7 @@ rm local-home
 run read quota 75
 run read begun 75
 [[ ! -e local-home ]]
-unset FCC_BIN_DIR FCC_CODEX_BIN
+unset FCC_BIN_DIR FCC_CODEX_BIN FCC_CLAUDE_BIN
 echo 'MemAvailable: 1024 kB' > mem
 for mode in dirty move; do
   run write "$mode" 1
