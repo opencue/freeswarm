@@ -820,7 +820,7 @@ fcc-worker diag [--auto]           # server, load, errors, per-model health
 ```
 
 A swarm file has one task per line, `KIND | NAME | DIR | ACCESS | TASK`. KIND is `free` (free
-Claude Code), `codex` (free Codex), `gpt` (real Codex, the same as `codex:auto`), `claude` (real Claude, no FCC slot), `design` (visual/UI work, see below) or an authmux
+Claude Code), `codex` (free Codex), `gpt` (real Codex, the same as `codex:auto`), `gpt-cloud` (Codex in its own cloud), `claude` (real Claude, no FCC slot), `design` (visual/UI work, see below) or an authmux
 account (see below). TASK is text or
 `@brief.md`. `#` lines are comments. Every line is checked before any worker starts, so a typo
 launches nothing. `-m` pinned to a model FCC does not list is rejected at launch.
@@ -832,6 +832,13 @@ codex  | refactor | ~/wt/b | write | @brief-b.md
 claude | auth-fix | ~/wt/c | write | @brief-c.md
 design | landing  | ~/wt/d | write | @brief-d.md
 ```
+
+**Codex in its own cloud.** Connect the repository to your GitHub account in ChatGPT, then commit and push.
+Use `gpt-cloud | docs | ~/wt/docs | write | Update the install example` or
+`fcc-worker run -e gpt-cloud -d . -a read "Check the example"`. Only `read` and `write` are supported.
+Give each writer a separate clean worktree. Verify each unstaged patch before committing.
+If the checkout changes, the worker keeps the patch and reports its path. Check usage with `fcc-worker codex-quota`.
+A saved cloud environment (ChatGPT, Settings, Codex Cloud) is used after `git config fcc.codexEnv ENV_ID` in the repository.
 
 Writing `gpt` workers run targeted tests, typechecks and builds in the Claude cloud with
 `fcc-worker test [-t SECONDS] "COMMAND"` (up to 20 per attempt). Each call temporarily
@@ -877,6 +884,7 @@ as KIND or with `run`/`retry -m`:
 | `claude2`, `work`, … | that Claude profile (`authmux parallel --list`) |
 | `claude-auto` | the Claude profile with most usage left, other than this session's |
 | `codex:NAME` | real Codex on that saved login (`authmux list`; a unique part of the name will do) |
+| `gpt-cloud` (use `run -e gpt-cloud`) | Codex cloud on your signed-in ChatGPT plan, independent of authmux |
 | `codex:auto`, in a swarm also `gpt` | the saved Codex login with most usage left |
 
 `fcc-worker accounts` lists them with the usage they have left. Before a start the account's own CLI is
