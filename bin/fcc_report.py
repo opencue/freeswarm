@@ -139,7 +139,8 @@ def changed(patch):
 
 # ---- what a worker answered -----------------------------------------------------------
 KINDS = (   # the first that fits
-    ("open", r"not (?:checked|tested|done|verified|run)|unsure|limits?\b|risks?\b|open (?:points|questions)|nem (?:ellenőr|próbál|tesztel|futott)|bizonytalan|korlát|nyitott"),
+    ("better", r"mi lett jobb|what (?:got|is) better"),
+    ("open", r"not (?:checked|tested|done|verified|run)|unsure|limits?\b|risks?\b|open (?:points|questions)|(?:nem|nincs) (?:ellenőr|próbál|tesztel|futott)|bizonytalan|korlát|nyitott"),
     ("checks", r"checks?\b|tests?\b|verif|ellenőrz|teszt"),
     ("files", r"files?\b|fájl"),
     ("why", r"assumptions?|decisions?|choices|feltevés|döntés|feltételez"),
