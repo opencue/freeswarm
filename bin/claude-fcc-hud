@@ -1521,7 +1521,7 @@ def worker_route(info):
     """The CLI engine alone says nothing about whose quota a worker uses."""
     if info.get("reason") in ("no-codex-capacity", "no-subscription-capacity"):
         return "Unavailable"
-    if info.get("planned_route") == "codex" or info.get("account", "").startswith("codex:"):
+    if info.get("engine") == "gpt-cloud" or info.get("planned_route") == "codex" or info.get("account", "").startswith("codex:"):
         return "Codex"
     if (info.get("planned_route") == "claude" or info.get("phase") == "claude"
             or info.get("model") == "claude" or info.get("kind") == "planned-design"):
