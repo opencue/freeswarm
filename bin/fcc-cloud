@@ -174,7 +174,7 @@ read_life() {  # ID → IS LOOKED STILL BEGAN, as the last look noted them for t
 }
 seconds_or() { [[ ${1:-} =~ ^[0-9]{1,9}$ ]] && REPLY=$((10#$1)) || REPLY=$2; }  # SETTING DEFAULT → REPLY
 hard_end() {  # SECONDS → REPLY: after how long a session of a job with this time is given up though it works, so that no place is held for ever
-  local end=$(($1 * 3)); seconds_or "${FCC_CLOUD_END:-}" 7200
+  local end; seconds_or "${1:-}" 0; end=$((REPLY * 3)); seconds_or "${FCC_CLOUD_END:-}" 7200   # a record may hold no time
   (( REPLY >= 7200 )) || REPLY=7200
   (( REPLY >= end )) || REPLY=$end
 }

@@ -160,4 +160,7 @@ q=$(start quiet read); beaten quiet "$q"; aged "$q" 7300; mv "$hub" "$hub.away";
 # One who asks for one job only notices it, too.
 s=$(start single read); beaten single "$s"; : > "$cloud/$s/restarted"; touch -d '-1 hour' "$cloud/$s/restarted"; quiet_for "$s" 1600
 bash "$src/fcc-cloud" _state "$s" > "$tmp/out"; [[ $(cat "$tmp/out") == lost ]] || fail "alone: $(cat "$tmp/out")"
+# A record without a time, as a hand-made one: it is no error, and its hard end is that of all.
+t=$(start timeless read); beaten timeless "$t"; sed -i '/^time=/d' "$cloud/$t/job"
+[[ $(bash "$src/fcc-cloud" _state "$t" 2>&1) == running ]] || fail "no time: $(bash "$src/fcc-cloud" _state "$t" 2>&1)"
 echo "ok: each end has its reason"
