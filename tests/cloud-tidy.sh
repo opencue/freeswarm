@@ -47,40 +47,34 @@ lib "count_usage $id HEAD"
 for f in "${old[@]}"; do [[ ! -e $cloud/$f ]] || fail "$f is still there"; done
 for f in "${kept[@]}" .usual.99; do [[ -e $cloud/$f ]] || fail "$f was removed"; done
 
-# publish: from the small store, and from the clone only where that may help.
+# publish: from the small store, but from the clone where git gives the clone alone a setting for the way there.
 job=0101-000000-b-0000; mkdir "$cloud/$job"; : > "$cloud/$job/job"
-# go URL → publish a commit of its own there; the git calls that push are written down.
+# go URL → publish a commit of its own there; the pushes git is asked for are written down.
 go() {
   : > "$tmp/pushes"
   git -C "$tmp/github.git" update-ref -d "refs/heads/fcc-cloud/$job"
   lib "test_commit() { git commit-tree -m test \"\$(git mktree < /dev/null)\"; }
-    timeout() { [[ \" \$* \" != *' push '* ]] || echo \"\$*\" >> '$tmp/pushes'; ${STUB:-} command timeout \"\$@\"; }
-    store='$repo/.git' url='$1'; publish $job"
+    timeout() { [[ \" \$* \" != *' push '* ]] || echo \"\$*\" >> '$tmp/pushes'; command timeout \"\$@\"; }
+    store='$repo/.git' url='$1'; publish $job" && git -C "$tmp/github.git" rev-parse -q --verify "refs/heads/fcc-cloud/$job" > /dev/null &&
+    (( $(lines "$tmp/pushes") == 1 ))
 }
-arrived() { git -C "$tmp/github.git" rev-parse -q --verify "refs/heads/fcc-cloud/$job" > /dev/null; }
-
-go "$tmp/github.git" || fail "a plain push failed"
-arrived && (( $(lines "$tmp/pushes") == 1 )) && grep -q -- '--git-dir=' "$tmp/pushes" || fail "a plain push is not the one of the small store"
-
-# A setting that git gives the clone alone: the small store lies elsewhere, so `includeIf "gitdir:"` does not hold there.
+small() { grep -q -- '--git-dir=.*/push.git push' "$tmp/pushes"; }
 printf '[url "%s"]\n insteadOf = fake:hub\n' "$tmp/github.git" > "$tmp/only"
+
+go "$tmp/github.git" && small || fail "a plain push is not the one of the small store"
+git -C "$repo" config "url.$tmp/github.git.insteadOf" fake:hub
+go fake:hub && small || fail "a setting of the clone's config is not in the small store"
+git -C "$repo" config --remove-section "url.$tmp/github.git"
+
+# The small store lies elsewhere, so `includeIf "gitdir:"` does not hold there.
+cp "$tmp/gitconfig" "$tmp/gitconfig.plain"
 printf '[includeIf "gitdir:%s/.git"]\n path = %s\n' "$repo" "$tmp/only" >> "$tmp/gitconfig"
-go fake:hub || fail "a push that works from the clone failed"
-arrived && (( $(lines "$tmp/pushes") == 2 )) || fail "no second try from the clone"
-[[ ! -e $cloud/$job/push.log ]] || fail "push.log is left"
+go fake:hub || fail "a push that works from the clone failed (includeIf)"
+! small && [[ ! -d $cloud/$job/push.git ]] || fail "includeIf: not from the clone, or the small store is left"
+cp "$tmp/gitconfig.plain" "$tmp/gitconfig"
 
-# A no to the push stays one, and so does a time limit that is over.
-printf '#!/bin/sh\necho no >&2\nexit 1\n' > "$tmp/github.git/hooks/pre-receive"; chmod +x "$tmp/github.git/hooks/pre-receive"
-! go "$tmp/github.git" 2> "$tmp/err" || fail "a rejected push passed"
-(( $(lines "$tmp/pushes") == 1 )) || fail "a rejected push was tried again"
-grep -q 'rejected' "$tmp/err" || fail "what git said is lost"
-rm "$tmp/github.git/hooks/pre-receive"
-STUB="[[ \" \$* \" != *' push '* ]] || return 124;"
-! go "$tmp/github.git" || fail "a push over its time limit passed"
-(( $(lines "$tmp/pushes") == 1 )) || fail "a push over its time limit was tried again"
-unset STUB
-
-# Both fail: what git said last is kept for the reason.
-! go "$tmp/nowhere" 2> "$tmp/err" || fail "a push to nowhere passed"
-(( $(lines "$tmp/pushes") == 2 )) && grep -q nowhere "$tmp/err" || fail "a push to nowhere: not both tried, or nothing said"
+# The settings of a work tree are not in the clone's config either.
+git -C "$repo" config extensions.worktreeConfig true
+git -C "$repo" config --worktree "url.$tmp/github.git.insteadOf" fake:hub
+go fake:hub && ! small || fail "a push that works from the clone failed (config.worktree)"
 echo "cloud-tidy: ok"

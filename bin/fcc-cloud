@@ -3280,28 +3280,21 @@ take_test() (  # attempt → test host new
 
 # The commit of a test stands alone: three small objects. From the big store git first walks all that GitHub has (thousands of branches),
 # which took 9 seconds on 2027-01-01 and under load more than the minute it may have; from a store of its own 3 seconds.
-small_store() {  # ID COMMIT → REPLY: what git pushes from, nothing when it could not be made
-  local small=$ROOT/$1/push.git all
+# It has the clone's config, not what git gives the clone alone (`includeIf "gitdir:"`, the settings of its work tree): where that
+# changes how GitHub is reached or who asks, the clone pushes. The two are only compared, so no secret of theirs is written anywhere.
+small_store() {  # ID COMMIT → REPLY: what git pushes from, nothing when the clone has to
+  local small=$ROOT/$1/push.git all net='^(url|credential|http|ssh|push|protocol)\.|^core\.(sshcommand|askpass|gitproxy)$'
   REPLY=""
   all=$(git rev-list --objects "$2" | cut -d' ' -f1) && (( $(wc -l <<< "$all") < 20 )) || return 0
   git init -q --bare "$small" && { [[ -z ${store:-} || ! -f $store/config ]] || git --git-dir="$small" config include.path "$store/config"; } &&
-    git pack-objects -q --stdout <<< "$all" | git --git-dir="$small" unpack-objects -q && REPLY=$small || rm -rf -- "$small"
+    git pack-objects -q --stdout <<< "$all" | git --git-dir="$small" unpack-objects -q &&
+    [[ $(git --git-dir="$small" config --get-regexp "$net") == "$(git config --get-regexp "$net")" ]] && REPLY=$small || rm -rf -- "$small"
 }
 publish() {  # ID [SHA COMMAND SECONDS]
-  local ref=refs/heads/fcc-cloud/$1 tip
+  local ref=refs/heads/fcc-cloud/$1 tip from=()
   job=$(test_commit "$@") && echo "job=$job" >> "$ROOT/$1/job" || return 1
-  small_store "$1" "$job" 2> /dev/null
-  local push=(push -q --no-verify --force-with-lease="$ref:" "$url" "$job:$ref") said=$ROOT/$1/push.log rc=1
-  : > "$said"
-  # The small store has the clone's config, not what git gives the clone alone: `includeIf "gitdir:"`, the settings of its work tree.
-  # So a push that fails from there is tried from the clone, but not after a time limit or a no to the push: those would not change.
-  # Nobody is asked for a password before that second try. What is said goes through a file: a helper that stays may hold a pipe open.
-  if [[ -n $REPLY ]]; then rc=0; GIT_TERMINAL_PROMPT=0 timeout 120 git --git-dir="$REPLY" "${push[@]}" > "$said" 2>&1 || rc=$?; fi
-  if (( rc && rc != 124 )) && ! grep -q 'rejected\]' "$said"; then
-    rc=0; timeout 120 git "${push[@]}" > "$said" 2>&1 || rc=$?
-  fi
-  cat "$said" >&2; rm -f "$said"
-  { (( ! rc )) || {
+  small_store "$1" "$job" 2> /dev/null; [[ -z $REPLY ]] || from=("--git-dir=$REPLY")
+  { timeout 120 git ${from[@]+"${from[@]}"} push -q --no-verify --force-with-lease="$ref:" "$url" "$job:$ref" || {
     # Had it arrived, and only the answer was lost? Then it may run already, and the branch has gone on from it.
     tip=$(timeout 30 git ls-remote "$url" "$ref" | cut -f1) && [[ -n $tip ]] && { [[ $tip == "$job" ]] ||
       { timeout 30 git fetch -q --no-tags --no-write-fetch-head "$url" "$ref" && git merge-base --is-ancestor "$job" "$tip"; }; }; }; }
