@@ -4480,7 +4480,9 @@ opus_reason() {  # INLINE TASK
 
 # A project may want to look at a swarm's work before it is merged: its scripts/after-swarm.sh gets the ids of the cloud and
 # server workers that may write, once per repository, right after the start. It returns at once and waits by itself.
+# FCC_AFTER_SWARM=0: the folders hold commits that nobody has looked at yet, so nothing of them runs here.
 after_swarm() {  # ID...
+  [[ ${FCC_AFTER_SWARM:-} != 0 ]] || return 0
   local id dir top store log
   local -A hook=() jobs=()
   for id in "$@"; do
