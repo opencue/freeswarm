@@ -2662,7 +2662,8 @@ on_github() {  # URL SHA
   git fetch -q --no-tags --no-write-fetch-head origin 2>/dev/null
   while read -r sha _; do
     ! git merge-base --is-ancestor "$2" "$sha" 2>/dev/null || return 0
-  done < <(grep -E 'refs/heads/(main|master|dev|develop)$' <<< "$heads"
+  done < <(exec 2> /dev/null   # the loop may end before they have written all
+           grep -E 'refs/heads/(main|master|dev|develop)$' <<< "$heads"
            grep -F "refs/heads/$(git symbolic-ref -q --short HEAD || echo /)" <<< "$heads")
   # An older commit of another branch that still stands there as this clone knows it.
   grep -qxFf <(git for-each-ref --contains "$2" --format='%(objectname)%09refs/heads/%(refname:lstrip=3)' refs/remotes/origin) <<< "$heads"

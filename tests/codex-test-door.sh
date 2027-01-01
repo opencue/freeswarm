@@ -254,6 +254,7 @@ calls=$(git --git-dir="$tmp/origin" rev-parse refs/heads/main)
 # A remote-tracking ref of a branch that is gone proves nothing.
 git update-ref refs/remotes/origin/gone HEAD
 cat > "$tmp/fcc-cloud" <<'CLOUD'
+shift
 [[ $(git rev-parse "$3^") == "$(cat "$HOME/pushed")" ]]
 CLOUD
 attempt gone claude Write part
