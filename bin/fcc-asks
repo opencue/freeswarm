@@ -127,6 +127,15 @@ def remember(key, session, ids, title, url, replies, cards, pulls=None, pictures
                 os.unlink(os.path.join(folder(), gone.partition("/")[2] + ".cards"))
 
 
+def forget(key):
+    with alone(".lock"):
+        known = pages()
+        if known.pop(key, None) is not None:
+            G.write_file(os.path.join(folder(), "pages.json"), json.dumps(known).encode())
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(os.path.join(folder(), key.partition("/")[2] + ".cards"))
+
+
 def page_of(ref):
     """Key and note of the page that an ask is about; None when there is no such ask."""
     j = read_json(path_of(ref)) if re.fullmatch(r"[0-9a-f]{12}", ref) else {}
