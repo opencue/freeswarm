@@ -406,17 +406,15 @@ def page(title, workers, root, found=()):
 
     def pairs(own):
         """The before and the after of one page belong together; every other picture stands alone."""
-        out, waiting = [], {}
-        for item in own:   # in order: the before comes before its after, other pictures may stand between
-            open_ones, side = waiting.setdefault(G.shot_key(item)[:2], []), G.label_of(item)
-            if side == "after" and open_ones:   # the same width if there is one: 375 goes with 375, not with 390
-                half = next((half for half in open_ones if half[0]["w"] == item["w"]), open_ones[0])
-                open_ones.remove(half)
-                half.append(item)
-                continue
-            out.append([item])
-            if side == "before":
-                open_ones.append(out[-1])
+        of = lambda item: (G.readable(item, True).lower(), G.shot_key(item)[1])   # error-404 is not error-500; only the width of a screen is no name
+        out, left = [[item] for item in own], [item for item in own if G.label_of(item) == "after"]
+        for same in (True, False):   # 375 goes with 375; only what is left over goes with another width of its kind
+            for half in list(out):
+                fits = next((i for i in left if of(i) == of(half[0]) and (i["w"] == half[0]["w"] or not same)), None)
+                if fits and len(half) == 1 and G.label_of(half[0]) == "before":
+                    left.remove(fits)
+                    out.remove([fits])
+                    half.append(fits)
         return out
 
     def shot(pair):

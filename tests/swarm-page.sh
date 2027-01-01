@@ -115,7 +115,7 @@ echo "ok: a single worker with pictures"
 
 # The before and the after of one page are one slider; a picture without its other half stands alone. Each is still one <figure.
 job 0101-000007-pair 'Paint the fence' 'Blue.' 0
-for shot in home-before home home-after cart-after; do
+for shot in home-before home home-after cart-after error-404-before error-500-after; do
   python3 - "$here/fcc-gallery" "$tmp/gate.png" "$shot" <<'PY' || fail "a picture of the pair"
 import importlib.machinery, importlib.util, sys
 sys.dont_write_bytecode = True
@@ -128,7 +128,7 @@ done
 python3 - "$tmp/sent.json" <<'PY' || fail "before and after side by side"
 import json, sys
 h = json.load(open(sys.argv[1]))["html"]
-assert h.count("<figure") == 4 and h.count('type="range"') == 1 and h.count('class="shot') == 3, (h.count("<figure"), h.count('type="range"'))
-assert 'data-side="Before"' in h and "1 / 3" in h and "prefers-reduced-motion" in h
+assert h.count("<figure") == 6 and h.count('type="range"') == 1 and h.count('class="shot') == 5, (h.count("<figure"), h.count('type="range"'))
+assert 'data-side="Before"' in h and "1 / 5" in h and "prefers-reduced-motion" in h
 PY
 echo "ok: before and after are one slider"
