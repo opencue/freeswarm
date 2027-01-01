@@ -60,6 +60,8 @@ shows() { echo '{"session_id":"test"}' | NO_COLOR=1 COLUMNS=200 LC_ALL=C.UTF-8 X
 p=$(start places write); look; quiet_for "$p" 130; look; "$src/fcc-worker" _server_refresh
 [[ $(shows) == *'not begun yet · waiting for 2 min'* ]] || fail "HUD before the first sign: $(shows)"
 "$src/fcc-worker" status > "$tmp/seen"; grep -q "^$p .*not begun yet, waiting for 2 min" "$tmp/seen" || fail "status before the first sign: $(cat "$tmp/seen")"
+# `status` and the HUD look in the background too, and would write over what is set here by hand: not from here to the end of this part.
+export FCC_SERVER_POLL=600; flock "$tmp/jobs/.server/.asking" true
 session at "$p"; git -C "$tmp/at" fetch -q origin main; git -C "$tmp/at" worktree add -q --detach job origin/main
 git -C "$tmp/at/job" commit -q --allow-empty -m "part one"; printf '2/5 writes the \033[31mtest\nstep=999\n' > "$tmp/at/progress"
 [[ -z $(git -C "$tmp/at" status --porcelain) ]] || fail "progress is no ignored file: $(git -C "$tmp/at" status --porcelain)"
@@ -71,8 +73,7 @@ was=$(cat "$cloud/$p/progress"); grep -qF '1 saved, sign 0 min ago' "$tmp/seen" 
 mv "$hub" "$hub.away"; look || true; mv "$hub.away" "$hub"; [[ $(cat "$cloud/$p/progress") == "$was" ]] || fail "without GitHub the last line is gone"
 [[ $(shows) == *'2/5 writes the [31mtest · step 1 · 1 saved'* && $(shows) != *'sign '* ]] || fail "HUD without an answer of GitHub: $(shows)"; look
 echo "started=$(($(date +%s) - 26000))" >> "$cloud/$p/job"; [[ $(shows) == *'min left at most · 2/5 writes'* ]] || fail "HUD near its end: $(shows)"
-# `status` looks itself and would read the line again: GitHub is away for it.
-sed -i 's/^at=.*/at=0123/' "$cloud/$p/progress"; mv "$hub" "$hub.away"; "$src/fcc-worker" status > "$tmp/seen"; mv "$hub.away" "$hub"
+sed -i 's/^at=.*/at=0123/' "$cloud/$p/progress"; "$src/fcc-worker" status > "$tmp/seen"
 grep -q "^$p " "$tmp/seen" || fail "status does not show the job: $(cat "$tmp/seen")"
 [[ $(shows) != *'2/5 writes'* ]] && ! grep -q '2/5 writes' "$tmp/seen" || fail "the line of another beat is shown"
 look; [[ $(cat "$cloud/$p/progress") == "$was" && $(shows) == *'2/5 writes'* ]] || fail "the line is not read again"
@@ -89,6 +90,7 @@ git -C "$hub" update-ref -d "refs/heads/fcc-cloud/$p-beat"; echo "session=anothe
 printf 'round=2\nrounds=3\n' >> "$cloud/$p/job"; sed -i 's/^state=.*/state=queued/' "$tmp/jobs/.server/$p"
 [[ $(shows) == *'round 2 of 3 is next'* ]] || fail "HUD between two rounds: $(shows)"
 echo stopped > "$cloud/$p/state"; sed -i 's/^state=.*/state=stopped/' "$tmp/jobs/.server/$p"
+export FCC_SERVER_POLL=0
 echo "ok: where a job stands is shown"
 
 # A push that is refused, or a slow one, is no matter of the session.
