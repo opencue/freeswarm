@@ -973,7 +973,7 @@ elsewhere() {  # ACCOUNT REPO rooms|machine_rooms → PLACE, PLACE_CONFIG; 1 non
   [[ -n $PLACE ]]
 }
 plan_use() {  # ACCOUNT → HOURS, WEEK in whole percent; empty: not known, or from a time that is over
-  local hours reset week until
+  local hours reset week until=""
   HOURS="" WEEK=""
   read -r hours reset week until 2> /dev/null < "$ROOT/.plan/$1" || [[ -n $until ]] || return 0
   hours=${hours%%.*} reset=${reset%%.*} week=${week%%.*} until=${until%%.*}
