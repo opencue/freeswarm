@@ -1211,8 +1211,8 @@ title() {  # ID
 
 # Only what a headless worker cannot use is denied, and no CLAUDE.md is pulled in by itself when it reads a file of job/.
 # Claude asks before some commands in every mode, such as `rm` with a variable in its path, and nobody is there to click: the job stood
-# still until it was given up. Its machine is thrown away afterwards, so a command is allowed (the owner's word, 2027-01-01; what
-# `deny` names stays denied). Any other question is answered with no, and the worker goes on in another way.
+# still until it was given up. Every such question is answered with no and a reason, and the worker writes the call in a plainly safe
+# form or leaves it out. Never with yes: a worker reads foreign pages and may push (the owner's choice between the two, 2027-01-01).
 job_settings() {
   cat <<'JSON'
 {"permissions": {"deny": ["Agent", "Task", "Skill", "NotebookEdit", "Artifact", "Workflow", "Monitor", "AskUserQuestion", "TodoWrite",
@@ -1225,9 +1225,7 @@ job_settings() {
   "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/steps.sh\" begins", "timeout": 10}]}],
     "PostToolUse": [{"hooks": [{"type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/steps.sh\"", "timeout": 10}]}],
     "PostToolUseFailure": [{"hooks": [{"type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/steps.sh\" failed", "timeout": 10}]}],
-    "PermissionRequest": [
-      {"matcher": "Bash", "hooks": [{"type": "command", "timeout": 10, "command": "echo '{\"hookSpecificOutput\": {\"hookEventName\": \"PermissionRequest\", \"decision\": {\"behavior\": \"allow\"}}}'"}]},
-      {"matcher": "^(?!Bash$).*", "hooks": [{"type": "command", "timeout": 10, "command": "echo '{\"hookSpecificOutput\": {\"hookEventName\": \"PermissionRequest\", \"decision\": {\"behavior\": \"deny\", \"message\": \"Nobody is here to allow this. Do it in another way, or leave it out and say so in your report.\"}}}'"}]}]}}
+    "PermissionRequest": [{"hooks": [{"type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/steps.sh\" asked", "timeout": 10}]}]}}
 JSON
 }
 
@@ -1237,6 +1235,7 @@ steps_script() {  # ID
   printf '#!/usr/bin/env bash\nid=%q from=%q max=%q\n' "$1" "$from" "$max"
   cat <<'SCRIPT'
 # A hook after each tool call: at the limit it asks the worker to hand over, and every 5 calls again. It never fails a call.
+# With `asked` it answers a request for permission: always no, never yes. Nobody clicks there, and the session would stand until its end.
 count=${TMPDIR:-/tmp}/fcc-cloud-steps-$id
 later() { touch -d '-240 seconds' "$count.beat"; }   # GitHub did not take it: once more in a minute, not in five
 rested() { (( $(date +%s) - $(stat -c %Y "$count.beat" 2>/dev/null || echo 0) >= 300 )); }
@@ -1271,6 +1270,12 @@ if [[ ${1:-} == during ]]; then
     [[ -n $(find "${count%/*}" -maxdepth 1 -name "${count##*/}.open-*" -mmin -25 2> /dev/null) ]] || exit 0
     ! rested || ( beat "$(stat -c %s "$count" 2> /dev/null || echo 0)" ) > /dev/null 2>&1
   done
+  exit 0
+fi
+if [[ ${1:-} == asked ]]; then
+  # The refused command never ran, and no hook tells its end. It is the one that began last.
+  ! grep -qE '"tool_name": *"Bash"' 2> /dev/null || rm -f -- "$(ls -t "$count".open-* 2> /dev/null | head -n 1)"
+  echo '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"Refused by itself: this call needs a permission, and nobody is here to give it. Do not send it again as it is, and do not get the same risky effect by a detour. If only its form was the trouble, write it so that it is plainly safe: files with the Write and Edit tools instead of a heredoc, rm only with a literal path inside job/ or /tmp, one plain command in each call. If the action itself needs permission, leave it out, go on with the rest, and name it in your report."}}}'
   exit 0
 fi
 # Of what the hook is told only the number of the call is used.
@@ -1549,7 +1554,7 @@ RULES. They go before the rules that stand in the task, which were written for a
 - Work only on the branch fcc-cloud/$1. Push no other branch, open no pull request, merge nothing, deploy nothing, start no other agents.
 - Paths of the owner's computer do not exist here; the repository is $where.
 - Tests, typecheck and builds run here, on this machine. A ban on running them on the owner's computer does not apply. If the repository has scripts/remote-check.sh, run them through it. Run what the task needs, not whole suites.
-- Never ask for anything in the session itself: no question, no permission, no change of the environment or its network access. Such a request waits for a click that nobody makes, and the work stops. If a site is blocked, go on without it and name its domain in the report on a line of its own: BLOCKED: example.com
+- Never ask for anything in the session itself: no question, no permission, no change of the environment or its network access. Such a request waits for a click that nobody makes, and the work stops. A call that would need a permission is refused by itself: write plain commands, files with the Write and Edit tools, rm only with a literal path. If a site is blocked, go on without it and name its domain in the report on a line of its own: BLOCKED: example.com
 - Never write a secret into a file, a commit or the report.
 - If GitHub refuses your push because the branch has moved on (no fast-forward), the job was given to another session: do not fetch, merge or force it, stop.
 
