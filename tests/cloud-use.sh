@@ -77,11 +77,16 @@ two_of() { fresh; share "$A" "$B"; number "$A" 10; number "$B" 10; }
 two_of; use; [[ $rc == 0 ]] && grep -q '^use: auto' "$tmp/out" && [[ ! -e $cloud/.use ]] || fail "alone it only tells: $(cat "$tmp/out" "$tmp/err")"
 use one; [[ $rc == 0 && $(cat "$cloud/.use") == "jobs $A" ]] && grep -q "only to one (${A:0:8}), new test machines open on the other" "$tmp/out" || fail "one: $(cat "$tmp/out" "$tmp/err")"
 bash "$src/fcc-cloud" accounts > "$tmp/out"; grep -q '^use: new jobs go only to one' "$tmp/out" || fail "the list does not say it"
-use "$B" all until 23:59; [[ $rc == 0 && $(head -n 2 "$cloud/.use") == "jobs $B"$'\n'"tests $B" ]] && grep -Eq '^until [0-9]+$' "$cloud/.use" && ! grep -q '@' "$tmp/out" || fail "all until: $(cat "$cloud/.use" "$tmp/out")"
+use "$B" all until "@$((now + 3600))"; [[ $rc == 0 && $(head -n 2 "$cloud/.use") == "jobs $B"$'\n'"tests $B" ]] && grep -qx "until $((now + 3600))" "$cloud/.use" && ! grep -q '@' "$tmp/out" || fail "all until: $(cat "$cloud/.use" "$tmp/out")"
 kept=$(cat "$cloud/.use")
 for bad in "nobody" "third" "one until 25:99" "one until" "all" "auto one"; do use $bad; [[ $rc != 0 && $(cat "$cloud/.use") == "$kept" ]] || fail "use $bad: $rc $(cat "$tmp/out")"; done
 use auto; [[ $rc == 0 && ! -e $cloud/.use ]] || fail auto
 fresh; use one; [[ $rc != 0 && ! -e $cloud/.use ]] || fail "nobody shares"
+# A folder of that name goes before what stands behind an @; two accounts behind one @ are no answer.
+p=$tmp/.config/cue/runtime; signed "$p/x@four/claude" private-a; signed "$p/y@four/claude" private-b; signed "$p/z@one/claude" private-b
+two_of; use four; [[ $rc != 0 && ! -e $cloud/.use ]] && grep -q 'more than one account' "$tmp/err" || fail "two accounts: $(cat "$tmp/out" "$tmp/err")"
+use one; [[ $rc == 0 && $(cat "$cloud/.use") == "jobs $A" ]] || fail "the folder goes first: $(cat "$tmp/err")"
+rm -r "$p/x@four" "$p/z@one"; use four; [[ $rc == 0 && $(cat "$cloud/.use") == "jobs $B" ]] || fail "behind the @: $(cat "$tmp/err")"; rm -r "$p/y@four"
 echo "ok: the words"
 
 # Jobs: to the chosen account though there is room here, and they wait while it is full.
@@ -95,6 +100,16 @@ two_of; echo "jobs $B" > "$cloud/.use"; waits a "$one" share=own; goes "$id" "$A
 signed "$two" private-b false; two_of; echo "jobs $B" > "$cloud/.use"; waits a "$one"; goes "$id" "$A" "$one" "no trust there"; signed "$two" private-b
 two_of; echo "jobs $B" > "$cloud/.use"; plan "$B" 5 99; waits a "$one"; goes "$id" "$A" "$one" "its plan is used up"
 two_of; echo "jobs $B" > "$cloud/.use"; echo "$now no" > "$cloud/.refused-$B"; waits a "$one"; goes "$id" "$A" "$one" "it refused"
+# One that waits for the chosen account does not ride along here, and closes no test machine here.
+ride() { two_of; number "$A" 12; works 11 "$one"; works 10 "$two"; echo "jobs $B" > "$cloud/.use"; waits a "$one" share=own time=900; x=$id; echo x > "$cloud/$id/brief"
+  for n in 1 2 3; do waits "r$n" "$one" time=900 "$@"; echo x > "$cloud/$id/brief"; done; lib take "$x" || fail "a bound one has a place here"; FCC_CLOUD_CREW=auto lib crew "$x" || fail crew; n=$(last "$x" mates | wc -w); }
+ride; [[ $n == 0 ]] || fail "$n ride along on the account they were kept from"
+ride share=own; [[ $n -gt 0 ]] || fail "bound ones ride along as before"
+export FCC_CLOUD_YIELD=0
+idle() { two_of; works 4 "$one"; works 10 "$two"; for n in 1 2 3 4 5 6; do host "$one" "$A"; done; clock 300; echo "jobs $B" > "$cloud/.use"; waits q "$one" "$@"; }
+idle; ! lib idle_machine "$id" > "$tmp/out" || fail "a machine is closed for a job that waits elsewhere"
+idle share=own; lib idle_machine "$id" > "$tmp/out" || fail "a bound one gets the place of an idle machine"
+unset FCC_CLOUD_YIELD
 echo "ok: jobs go where they are told"
 
 # Tests: with `use B` on the machines of the others while those have room, also when jobs wait; with `all` only on B.
@@ -126,4 +141,5 @@ push "send-pack: unexpected disconnect while reading sideband packet"
 [[ $rc == 75 && $(wc -l < "$tmp/pushes") == 4 ]] && grep -q 'no place now: GitHub' "$tmp/err" || fail "a broken line: $rc $(wc -l < "$tmp/pushes") $(cat "$tmp/err")"
 ! compgen -G "$cloud/*-test-*" > /dev/null && ! compgen -G "$cloud/*-host-*" > /dev/null || fail "something stays behind: $(ls "$cloud")"
 push "remote: Permission to x denied"; [[ $rc == 96 && $(wc -l < "$tmp/pushes") == 1 ]] || fail "a no: $rc $(cat "$tmp/err")"
+push "fatal: unable to access 'x': The requested URL returned error: 403"; [[ $rc == 96 && $(wc -l < "$tmp/pushes") == 1 ]] || fail "403: $rc $(cat "$tmp/err")"
 echo "ok: a test whose way to GitHub broke"
