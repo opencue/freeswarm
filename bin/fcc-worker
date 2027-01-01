@@ -42,6 +42,7 @@
 #   fcc-worker cloud-here [on|off] # what the cloud has no place for is done on this computer by gpt when it has room (off until you say on)
 #   fcc-worker cloud-max [N|auto] # how many cloud rows run at a time; with N this many from now on, `auto`: as many as the plan bears
 #   fcc-worker cloud-accounts [on ID...|off ID...] # the Claude accounts signed in here, and which of them share their cloud rows and test machines
+#   fcc-worker use [NAME... [all] [until HH:MM]|auto] # new cloud jobs go only to these accounts at once, tests to the machines of the others (all: these too)
 #   fcc-worker usage-cloud       # what the cloud jobs seen today have used, by model
 #   fcc-worker sites [check|add|probe] [NAME...]  # websites that cloud workers may open. A swarm sees to the ones its cloud tasks name
 #                                #   (a line `SITES: a.com, b.org`): missing ones are added in the browser before it starts
@@ -4172,6 +4173,7 @@ cmd_help() {  # short cheatsheet; the long version is the comment at the top of 
   help_row 'cloud-here [on|off]' "$(t "amire a felhőben nincs hely, azt ez a gép csinálja, ha ráér (alapból: off)" "what the cloud has no place for is done on this computer when it has room (off at first)")"
   help_row 'cloud-max [N|auto]' "$(t "hány munka fut egyszerre a felhőben (auto: a heti keret szerint)" "how many jobs run in the cloud at a time (auto: by the week's quota)")"
   help_row 'cloud-accounts' "$(t "a felhős munkát megosztó Claude-fiókok (on ID... | off ID...)" "the Claude accounts that share the cloud work (on ID... | off ID...)")"
+  help_row 'use' "$(t "melyik fiókon fusson a felhős munka: use claude7 | use claude7 all | until 11:00 | auto" "which account the cloud work goes to: use claude7 | use claude7 all | until 11:00 | auto")"
   help_row 'board [--watch|--json]' "$(t "projektek, keretek, modellranglista" "projects, quotas, model rankings")"
   help_row 'flow start|resume ID FILE' "$(t "függőségek, prioritás, független ellenőrzés" "dependencies, priorities, independent review")"
   help_row 'hud [--watch|--open]' "$(t "saját munkamenet (élőben vagy a Codex alatt)" "this session only (live or below Codex)")"
@@ -5087,6 +5089,7 @@ case "${1:-}" in
   cloud-max) shift; exec bash "$HELPERS/fcc-cloud" max "$@" ;;
   cloud-here) shift; exec bash "$HELPERS/fcc-cloud" here "$@" ;;
   _room_gpt) shift; cmd_room_gpt "$@" ;;
+  use) shift; exec bash "$HELPERS/fcc-cloud" use "$@" ;;
   cloud-accounts) shift; exec bash "$HELPERS/fcc-cloud" accounts "$@" ;;
   usage-cloud) exec bash "$HELPERS/fcc-cloud" usage ;;
   today) shift; exec python3 -I "$HELPERS/fcc-today" "$@" ;;
