@@ -108,6 +108,8 @@
 #   fcc-worker tidy [--all]      # what became of this repository's cloud jobs that are over: merged, useful, stale, empty or unknown.
 #                                # Changes nothing; --all: names also the merged and the empty ones, which are else only counted
 #   fcc-worker tidy --apply      # removes the merged and the empty ones older than a day, of this window, a closed one or nobody
+#   fcc-worker left [--all|--json] # the branches of this repository whose work is not in its default branch, and why; it changes nothing
+#                                # drop BRANCH "REASON" | undrop BRANCH | finish BRANCH... | clean [--yes]  (fcc-left --help)
 #
 # -a  allowed tools: "read" (default: Read,Glob,Grep), "write" (Read,Glob,Grep,Edit,Write,Bash)
 #     or an explicit comma list.
@@ -276,12 +278,43 @@ status_print() {  # LINES, each with its mark
   fi
   printf '%s\n' "${out[@]}"
 }
+# What `fcc-worker left` last knew of the repository of this folder. By this window's folder, so it is in no kept answer. Builtins only,
+# and never the network: an answer older than an hour is not shown, and from three quarters on a new one is made in the background.
+status_left() {
+  local d=$PWD g="" made="" count="" oldest="" tried="" age word root=${FCC_WORKER_DIR:-${FCC_HOME:-$HOME/.fcc}/workers}
+  while [[ -n $d && ! -e $d/.git ]]; do d=${d%/*}; done
+  if [[ -d $d/.git ]]; then g=$d/.git
+  elif [[ -f $d/.git ]] && IFS= read -r g < "$d/.git" && [[ $g == "gitdir: "* ]]; then
+    g=${g#gitdir: }; [[ $g == /* ]] || g=$d/$g
+    if [[ -f $g/commondir ]] && IFS= read -r word < "$g/commondir"; then [[ $word == /* ]] && g=$word || g=$g/$word; fi
+  fi 2>/dev/null
+  [[ -n $g && -f $g/config ]] || return 0
+  { read -r made count oldest tried < "$g/fcc-left/status"; } 2>/dev/null || true
+  [[ "$made $count $oldest $tried" =~ ^[0-9]{1,12}\ [0-9]{1,9}\ [0-9]{1,12}\ [0-9]{1,12}$ ]] || made=0 count=0 oldest=0 tried=0
+  if (( count > 0 && EPOCHSECONDS - made <= 3600 )); then
+    age=$((EPOCHSECONDS > oldest ? (EPOCHSECONDS - oldest) / 3600 : 0))
+    if [[ $_UI_LANG == hu ]]; then
+      (( age < 24 )) && word="$age órás" || word="$((age / 24)) napos"
+      echo "left: $count munka nincs beolvasztva (a legrégebbi $word): fcc-worker left"
+    else
+      (( age < 24 )) && word="$age hour" || word="$((age /= 24, age)) day"
+      (( age == 1 )) || word+=s
+      (( count == 1 )) && g="1 work" || g="$count works"
+      echo "left: $g not merged (oldest $word): fcc-worker left"
+    fi
+  fi
+  # Not for the jobs folder of a test, as it would ask GitHub.
+  (( EPOCHSECONDS - tried >= 2700 )) && [[ $root -ef $HOME/.fcc/workers ]] && command -v gh > /dev/null || return 0
+  word=${FCC_BIN_DIR:-${FREESWARM_BIN:-}}; [[ -n $word ]] || word=$(dirname -- "$(realpath -- "$0")")
+  "$word/fcc-left" _refresh < /dev/null > /dev/null 2>&1 9>&- &
+  disown || true
+}
 status_kept() {  # SECONDS: prints the kept answer when it is younger and nothing was changed since
   (( STATUS_TTL > 0 )) && [[ $STATUS_FILE -nt $STATUS_DIR/changed ]] && status_read &&
     (( ${EPOCHREALTIME//[!0-9]/} - STATUS_MADE < $1 * 1000000 )) || return 1
   STATUS_LINES=("${STATUS_LINES[@]:1:STATUS_COUNT}")
   exec 9>&-   # a reader that does not read must not hold up the other windows
-  status_print "${STATUS_LINES[@]}" || exit 1   # not a look without the lock
+  status_print "${STATUS_LINES[@]}" && status_left || exit 1   # not a look without the lock
 }
 status_changed() {  # the next `status` looks again
   local dir=${ROOT:-}/.status
@@ -3439,6 +3472,7 @@ cmd_status() {
   fi
   exec 9>&-   # a reader that does not read must not hold up the other windows
   status_print "${STATUS_OUT[@]}"
+  status_left
 }
 
 own_named() {  # NAME → the newest worker of this window that is called so
@@ -4164,6 +4198,7 @@ cmd_help() {  # short cheatsheet; the long version is the comment at the top of 
   printf '  %s\n' "$(t "KIND gpt = valódi GPT (Codex) a saját előfizetésedből, ezen a gépen; codex = ingyenes modell" "KIND gpt = real GPT (Codex) from your own plan, on this computer; codex = a free model")"
   printf '  %s\n' "$(t "KIND cloud[:MODELL] = saját gép a Claude felhőjében, a tesztjei is ott futnak (feltöltött kódból)" "KIND cloud[:MODEL] = a machine of its own in the Claude cloud, its tests run there too (code that is on GitHub)")"
   printf '\n%s\n' "$(t "Vezérlés (fcc-worker …):" "Control (fcc-worker …):")"
+  help_row 'left [finish|drop|clean]' "$(t "ágak, amelyek munkája nincs beolvasztva: lista, befejezés, feladás, a készek törlése" "branches whose work is not merged: list, finish, give up, delete the done ones")"
   help_row 'top' "$(t "minden worker élőben (tmux: prefix + F)" "live view of every worker (tmux: prefix + F)")"
   help_row 'test --machines [N]' "$(t "hány tesztgép lehet nyitva egyszerre (1-25)" "how many test machines may be open at a time (1 to 25)")"
   help_row 'run -e gpt-cloud' "$(t "KIND gpt-cloud, fizetős Codex a felhőben" "KIND gpt-cloud, paid Codex in its own cloud") (read|write)"
@@ -4481,7 +4516,9 @@ opus_reason() {  # INLINE TASK
 
 # A project may want to look at a swarm's work before it is merged: its scripts/after-swarm.sh gets the ids of the cloud and
 # server workers that may write, once per repository, right after the start. It returns at once and waits by itself.
+# FCC_AFTER_SWARM=0: the folders hold commits that nobody has looked at yet, so nothing of them runs here.
 after_swarm() {  # ID...
+  [[ ${FCC_AFTER_SWARM:-} != 0 ]] || return 0
   local id dir top store log
   local -A hook=() jobs=()
   for id in "$@"; do
@@ -5130,6 +5167,7 @@ case "${1:-}" in
   retry) shift; cmd_retry "$@" ;;
   clean) shift; cmd_clean "$@" ;;
   tidy) shift; cmd_tidy "$@" ;;
+  left) shift; FCC_LANG=$(ui_lang) exec python3 -I "$HELPERS/fcc-left" "$@" ;;
   top) cmd_top ;;
   hud) shift; cmd_hud "$@" ;;
   swarm) shift; wake_asks; wake_prs; cmd_swarm "$@" ;;
