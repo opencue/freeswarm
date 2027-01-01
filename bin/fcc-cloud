@@ -19,6 +19,8 @@
 #   fcc-cloud accounts [on ID...|off ID...]   the Claude accounts signed in here, and which of them share their jobs and test machines:
 #                      with two or more on, what has no place on its own account goes to another one that has room
 #   fcc-cloud cloud-state   how the cloud stands, as one line of JSON for another program; it changes nothing (README)
+#   fcc-cloud use [NAME... [all] [until HH:MM]|auto]   new jobs go only to these accounts from now on, test machines open on the others first;
+#                      with `all` the tests go there too; `auto` ends it; alone it says what holds
 #
 # Real Claude, on the quota of the signed-in account; the machine itself costs nothing extra. A session has its own machine
 # (about 4 cores, 16 GB) and its own clone, so its tests run there. It only sees what is on GitHub.
@@ -1015,6 +1017,7 @@ focus() {  # ACCOUNT, after survey
   WAITING=${N["$1 waiting"]:-0} NEWEST=${N["$1 newest"]:-0}
   read -ra NOBEAT <<< "${LOST[$1]:-}"
   CROWD=$WAITING; ! shares "$1" || CROWD=$((WAITING + ${N[free]:-0} - ${N["$1 free"]:-0}))   # all that may come to this account
+  ! tests_only "$1" || CROWD=0
   known_ceiling
 }
 # Accounts of one owner that share (`accounts on`), kept in $ROOT/.accounts, an id on a line. One alone shares with nobody.
@@ -1025,6 +1028,39 @@ known_sharing() {  # → SHARING
     [[ $id =~ ^[0-9a-f]{16}$ && " $SHARING " != *" $id "* ]] && SHARING+="${SHARING:+ }$id" n=$((n + 1))
   done 2> /dev/null < "$ROOT/.accounts"
   (( n >= 2 )) || SHARING=""
+  known_use
+}
+# What the owner said with `use`: the accounts that new jobs go to, and those that tests go to (empty: any). Of accounts that share only.
+known_use() {  # → USE_JOBS, USE_TESTS, USE_UNTIL
+  local what rest id list
+  USE_JOBS="" USE_TESTS="" USE_UNTIL=0
+  while read -r what rest; do
+    list=""
+    for id in $rest; do ! shares "$id" || list+="${list:+ }$id"; done
+    case $what in
+      until) [[ ! $rest =~ ^[1-9][0-9]{0,11}$ ]] || USE_UNTIL=$rest ;;
+      jobs) USE_JOBS=$list ;;
+      tests) USE_TESTS=$list ;;
+    esac
+  done 2> /dev/null < "$ROOT/.use"
+  (( ! USE_UNTIL || USE_UNTIL > ${NOW:-$(date +%s)} )) || USE_JOBS="" USE_TESTS="" USE_UNTIL=0
+}
+tests_only() { [[ -n ${USE_JOBS:-} && " $USE_JOBS " != *" $1 "* ]]; }   # ACCOUNT: no new job comes here
+# After survey: a job of the line that waits for an account of `use`, and may not start or ride along here.
+held_by_use() {  # ACCOUNT ID
+  local i repo="" PROFILES=""
+  tests_only "$1" || return 1
+  for i in "${!LINE[@]}"; do [[ ${LINE[i]} != "$2" ]] || repo=${LINE_REPO[i]}; done
+  [[ -n $repo ]] && able "$USE_JOBS" "$repo"
+}
+# One of these could take work of the repository, now or when a place is free. If none can, `use` holds nothing up.
+able() {  # ACCOUNTS REPO
+  local id
+  [[ -n $PROFILES ]] || PROFILES=$(profiles "${!REPOS[@]}")$'\n'
+  for id in $1; do
+    plan_bears "$id" && ! refused "$id" && [[ $'\n'$PROFILES =~ $'\n'"$id"$'\x1f'[^$'\n']*$'\x1f'"$2"$'\n' ]] && return 0
+  done
+  return 1
 }
 shares() { [[ " $SHARING " == *" $1 "* ]]; }  # ACCOUNT
 # Whose turn it is: NEXT, and PLACE, the account it goes to, with PLACE_CONFIG when that is not its own. One that no account has room
@@ -1048,7 +1084,14 @@ choose() {
   NEXT=${NEXT:-$first} PLACE=$to PLACE_CONFIG=$config
 }
 place_for() {  # ACCOUNT REPO LOW → PLACE, PLACE_CONFIG; REPO is empty for a job that stays with its account
-  local CALM=$3 SOONER=""   # what may wait goes only where the week's plan is not used too fast
+  local CALM=$3 SOONER="" ONLY=${USE_JOBS:-}   # what may wait goes only where the week's plan is not used too fast
+  # `use`: to one of those, and it waits while they are full. What cannot go there runs at home: nothing stands still for it.
+  if [[ -n $2 ]] && tests_only "$1"; then
+    PLACE_CONFIG=""
+    ! elsewhere "$1" "$2" rooms || return 0
+    ! able "$ONLY" "$2" || return 1
+    ONLY=""
+  fi
   # First the account whose week is nearly over: what is not used of it by then is lost.
   if [[ -n $2 ]]; then urgent "$1"; SOONER=$REPLY; ! elsewhere "$1" "$2" rooms || return 0; SOONER=""; fi
   PLACE=$1 PLACE_CONFIG="" FAST=0
@@ -1073,6 +1116,7 @@ elsewhere() {  # ACCOUNT REPO rooms|machine_rooms → PLACE, PLACE_CONFIG; 1 non
   PLACE=""
   for id in $SHARING; do
     [[ $id != "$1" ]] && plan_bears "$id" && ! refused "$id" || continue
+    [[ -z ${ONLY:-} || " $ONLY " == *" $id "* ]] || continue
     [[ -z ${CALM:-} ]] || { plan_pace "$id"; (( ! FAST )) || continue; }
     [[ -z ${SOONER:-} ]] || { urgent "$id"; (( REPLY > SOONER )) || continue; }
     "$3" "$id"; (( REPLY > most )) || continue
@@ -1289,6 +1333,57 @@ cmd_max() {  # [N|auto]
 }
 
 # Who shares. The plan's use, and the sessions at work, are those this computer knows of.
+# Which accounts the work goes to, from now on: for every window, and for what waits in the line too. What runs is left alone.
+cmd_use() {  # [NAME... [all] [until WHEN] | auto]
+  local usage="usage: fcc-worker use [NAME... [all] [until HH:MM] | auto]" all="" name id config repo ids="" found near both="" end=""
+  mkdir -p "$ROOT" || exit 1
+  NOW=$(date +%s); known_sharing
+  if [[ $# == 1 && $1 == auto ]]; then
+    ( flock 9; rm -f "$ROOT/.use" ) 9>> "$ROOT/.lock"; wake
+  elif (( $# )); then
+    [[ -n $SHARING ]] || die "fewer than two accounts share: fcc-worker cloud-accounts on ID..."
+    all=$(profiles)
+    while (( $# )); do
+      case $1 in
+        all) both=1; shift; continue ;;
+        until)
+          end=$(date -d "${2:-nothing}" +%s 2> /dev/null) && [[ -n ${2:-} ]] || die "$usage"
+          (( end > NOW )) || [[ ! $2 =~ ^[0-9]{1,2}:[0-9]{2}$ ]] || end=$(date -d "tomorrow $2" +%s)
+          (( end > NOW )) || die "that time is over: $2"
+          shift 2; continue ;;
+      esac
+      found="" near=""   # the name of a folder, or what stands behind its @ when no folder is called so
+      while IFS=$'\x1f' read -r id config repo; do
+        name=${config%/claude}; name=${name##*/}
+        [[ $1 != "${name##*@}" || " $near " == *" $id "* ]] || near+="${near:+ }$id"
+        [[ $1 == "$id" || $1 == "$name" || ( -z $config && $1 == .claude ) ]] || continue
+        [[ " $found " == *" $id "* ]] || found+="${found:+ }$id"
+      done <<< "$all"
+      found=${found:-$near}
+      [[ -n $found ]] || die "no account $1 is signed in here: fcc-worker cloud-accounts"
+      [[ $found != *' '* ]] || die "$1 is the name of more than one account, take the id: fcc-worker cloud-accounts"
+      shares "$found" || die "$1 does not share: fcc-worker cloud-accounts on $found"
+      [[ " $ids " == *" $found "* ]] || ids+="${ids:+ }$found"; shift
+    done
+    [[ -n $ids ]] || die "$usage"
+    (
+      flock 9
+      { echo "jobs $ids"; [[ -z $both ]] || echo "tests $ids"; [[ -z $end ]] || echo "until $end"; } > "$ROOT/.use.new" && mv -f "$ROOT/.use.new" "$ROOT/.use"
+    ) 9>> "$ROOT/.lock" || die "it could not be kept in $ROOT/.use" 1
+    wake
+  fi
+  known_sharing; use_line
+}
+use_line() {  # after known_sharing: one line for people
+  local id config repo jobs="" name
+  local -A seen=()
+  [[ -n $USE_JOBS ]] || { echo "use: auto, every account that shares; the one whose week ends first goes first"; return; }
+  while IFS=$'\x1f' read -r id config repo; do
+    [[ -z ${seen[$id]:-} && " $USE_JOBS " == *" $id "* ]] || continue
+    seen[$id]=1; name_of "$config"; jobs+="${jobs:+, }$REPLY (${id:0:8})"
+  done <<< "$(profiles)"
+  echo "use: new jobs go only to ${jobs:-$USE_JOBS}, $([[ -n $USE_TESTS ]] && echo "new tests too" || echo "new test machines open on the other accounts first")$( (( ! USE_UNTIL )) || date -d "@$USE_UNTIL" '+, until %a %H:%M'); back: fcc-worker use auto"
+}
 cmd_accounts() {  # [on|off ID...]
   local usage="usage: fcc-cloud accounts [on ID...|off ID...]" way=${1:-} id config repo all="" line
   [[ $way =~ ^(on|off)?$ ]] && { [[ -z $way ]] || (( $# > 1 )); } || die "$usage"
@@ -1322,6 +1417,7 @@ cmd_accounts() {  # [on|off ID...]
       urgent "$id"; (( ! REPLY )) || [[ -z ${on[$id]:-} ]] || ! plan_bears "$id" || echo "  its week ends $(date -d "@$UNTIL" '+%a %H:%M'): jobs go there first, so that nothing of it is lost"
       ! refused "$id" || echo "  it refused a job $AGE min ago and gets none of another account for an hour: ${WHY:-no reason given}"
     done <<< "$all"
+    [[ -z $USE_JOBS ]] || use_line
     (( ${#on[@]} != 1 )) || echo "one account alone shares with nobody: switch on another one too"
   ) 9>> "$ROOT/.lock"
   [[ -z $way ]] || wake
@@ -1384,6 +1480,8 @@ state_json() {
     if [[ -n ${folder[$id]+x} ]]; then name_of "${folder[$id]}"; [[ $REPLY == redacted ]] || name=$REPLY; fi
     why=""; ! refused "$id" || { why=${WHY//[[:cntrl:]]/}; why=${why:-no reason given}; }
     first=0; ! shares "$id" || [[ -n $why ]] || ! plan_bears "$id" || { urgent "$id"; (( ! REPLY )) || first=1; }
+    # What the owner said with `use` goes before the week that ends.
+    [[ -z $USE_JOBS ]] || { first=0; tests_only "$id" || [[ -n $why ]] || ! plan_bears "$id" || first=1; }
     plan_pace "$id"; pace=$OUT
     week="" hours=""
     [[ -z $WEEK ]] || week="$WEEK $UNTIL $pace"
@@ -1510,6 +1608,7 @@ crew() (  # ID, just taken: notes in its record and in theirs which jobs go alon
   bytes=$(stat -c %s "$ROOT/$1/brief")   # all go in one argument, which Linux ends at 128 KB
   while read -r _ _ id; do
     (( size > 1 && room > 0 )) || break
+    ! held_by_use "$account" "$id" || continue
     for key in url config model access; do [[ $(get "$id" "$key") == "$(get "$1" "$key")" ]] || continue 2; done
     weight "$id"; load=$REPLY; (( load <= room )) || continue
     joins "$id" && more=$(stat -c %s "$ROOT/$id/brief") && (( bytes + more < 100000 )) || continue
@@ -1929,6 +2028,7 @@ wake() {
 idle_machine() (  # ID of the job → the machine, closed in the records; 1 none, or it would not help
   flock 9; survey; [[ $NEXT == "$1" && -z $PLACE ]] || exit 1
   account_of_job "$1"; account=$REPLY
+  ! held_by_use "$account" "$1" || exit 1   # it waits for another account, a place here is no help
   [[ $(get "$1" priority) != low ]] || { plan_pace "$account"; (( ! FAST )) || exit 1; }   # it waits for the plan, not for a place
   now=$(date +%s) busy=" "; focus "$account"; limit=$(job_limit "$account")
   kept=$((CEILING / 4)); (( kept <= 3 )) || kept=3
@@ -2857,13 +2957,30 @@ day_limit() {
 other_account() { REPOS[$repo]=1 PROFILES=""; elsewhere "$account" "$repo" machine_rooms; }
 take_test() (  # attempt → test host new
   flock 9 || exit 96
-  limit=$(machine_limit) repo=""
+  limit=$(machine_limit) repo="" only="" barred=""; local ONLY="" id
   look; survey; learn; counted "$account"; focus "$REPLY"
   if [[ ${FCC_CLOUD_ACCOUNT:-} != own ]] && shares "$account"; then
     repo=${store%/.git} here=$ACCOUNT
-    # As with the jobs: a new machine opens first where the week is nearly over, then here, then where there is room.
-    urgent "$here"; SOONER=$REPLY
-    other_account || { SOONER=""; focus "$here"; may_add_machine || other_account || true; }
+    PLACE=""
+    if [[ -n $USE_TESTS ]]; then
+      # `use NAME all`: on those accounts or, when none of them can take tests of this clone, as always.
+      REPOS[$repo]=1 PROFILES="" ONLY=$USE_TESTS
+      if able "$ONLY" "$repo" || { [[ " $ONLY " == *" $here "* ]] && plan_bears "$here"; }; then
+        only=$ONLY
+        if [[ " $ONLY " == *" $here "* ]] && { focus "$here"; may_add_machine; }; then :
+        elif ! other_account; then [[ " $ONLY " == *" $here "* ]] || barred=1; fi
+      else ONLY=""; fi
+    elif [[ -n $USE_JOBS ]]; then
+      # `use NAME`: the places there are for the jobs, so a new machine opens on the others while they have room.
+      for id in $SHARING; do ! tests_only "$id" || ONLY+=" $id"; done
+      if tests_only "$here" && plan_bears "$here" && { focus "$here"; may_add_machine; }; then :
+      elif [[ -n $ONLY ]] && other_account; then :
+      else ONLY=""; focus "$here"; may_add_machine || other_account || true; fi
+    else
+      # As with the jobs: a new machine opens first where the week is nearly over, then here, then where there is room.
+      urgent "$here"; SOONER=$REPLY
+      other_account || { SOONER=""; focus "$here"; may_add_machine || other_account || true; }
+    fi
     [[ -z $PLACE ]] || account=$PLACE config=$PLACE_CONFIG
     focus "$account"   # always: the search leaves the figures of the last one it looked at
   fi
@@ -2881,7 +2998,7 @@ take_test() (  # attempt → test host new
     [[ ! -s $ROOT/$h/state && " $avoid " != *" $h "* ]] || continue
     n=${load[$h]:-0} most=$(get "$h" per)
     # Of this clone alone: whether Claude may work in another folder is for its owner to say, and only a start asks that.
-    if [[ $(get "$h" store) == "$store" && $(get "$h" url) == "$url" && $(get "$h" model) == "$model" && $(get "$h" version) == "$version" ]] &&
+    if [[ -z $only || " $only " == *" $(get "$h" account) "* ]] && [[ $(get "$h" store) == "$store" && $(get "$h" url) == "$url" && $(get "$h" model) == "$model" && $(get "$h" version) == "$version" ]] &&
       { [[ $(get "$h" account) == "$account" ]] || { [[ -n $repo ]] && shares "$(get "$h" account)"; }; }; then
       (( n < ${most:-5} && n < per && ${mem[$h]:-0} + want <= MACHINE_MB )) || continue
       # Below two tests the fullest one is filled first: the others stay idle and can be replaced. Then the least loaded.
@@ -2895,7 +3012,8 @@ take_test() (  # attempt → test host new
     fi
   done
   [[ -z $low ]] || { host=$low; least=$fill; }
-  (( open >= limit || mine >= cap )) || ! may_add_machine || may=1
+  [[ -z $host && -n $barred ]] && { echo "[fcc-cloud] no place now: tests go only to the accounts that were chosen, and those are full (fcc-worker use auto ends that)" >&2; exit 75; }
+  [[ -n $barred ]] || (( open >= limit || mine >= cap )) || ! may_add_machine || may=1
   if [[ -z $host ]] || (( least >= 2 && may && ! CROWD )); then
     spent
     if (( ! may )); then
@@ -2929,13 +3047,23 @@ take_test() (  # attempt → test host new
   echo "$id $host $new"
 ) 9>> "$ROOT/.lock"
 
+# The commit of a test stands alone: three small objects. From the big store git first walks all that GitHub has (thousands of branches),
+# which took 9 seconds on 2027-01-01 and under load more than the minute it may have; from a store of its own 3 seconds.
+small_store() {  # ID COMMIT → REPLY: what git pushes from, nothing when it could not be made
+  local small=$ROOT/$1/push.git all
+  REPLY=""
+  all=$(git rev-list --objects "$2" | cut -d' ' -f1) && (( $(wc -l <<< "$all") < 20 )) || return 0
+  git init -q --bare "$small" && { [[ -z ${store:-} || ! -f $store/config ]] || git --git-dir="$small" config include.path "$store/config"; } &&
+    git pack-objects -q --stdout <<< "$all" | git --git-dir="$small" unpack-objects -q && REPLY=$small || rm -rf -- "$small"
+}
 publish() {  # ID [SHA COMMAND SECONDS]
-  local ref=refs/heads/fcc-cloud/$1 tip
-  job=$(test_commit "$@") && echo "job=$job" >> "$ROOT/$1/job" &&
-    { timeout 60 git push -q --no-verify --force-with-lease="$ref:" "$url" "$job:$ref" || {
-      # Had it arrived, and only the answer was lost? Then it may run already, and the branch has gone on from it.
-      tip=$(timeout 30 git ls-remote "$url" "$ref" | cut -f1) && [[ -n $tip ]] && { [[ $tip == "$job" ]] ||
-        { timeout 30 git fetch -q --no-tags --no-write-fetch-head "$url" "$ref" && git merge-base --is-ancestor "$job" "$tip"; }; }; }; }
+  local ref=refs/heads/fcc-cloud/$1 tip from=()
+  job=$(test_commit "$@") && echo "job=$job" >> "$ROOT/$1/job" || return 1
+  small_store "$1" "$job" 2> /dev/null; [[ -z $REPLY ]] || from=("--git-dir=$REPLY")
+  { timeout 120 git ${from[@]+"${from[@]}"} push -q --no-verify --force-with-lease="$ref:" "$url" "$job:$ref" || {
+    # Had it arrived, and only the answer was lost? Then it may run already, and the branch has gone on from it.
+    tip=$(timeout 30 git ls-remote "$url" "$ref" | cut -f1) && [[ -n $tip ]] && { [[ $tip == "$job" ]] ||
+      { timeout 30 git fetch -q --no-tags --no-write-fetch-head "$url" "$ref" && git merge-base --is-ancestor "$job" "$tip"; }; }; }; }
 }
 
 start_host() (
@@ -2977,6 +3105,14 @@ room() {
   done
   limit=$(machine_limit); survey; counted "$account"; focus "$REPLY"
   (( n < limit && m < $(share) )) || return 1
+  if [[ -n $USE_TESTS && ${FCC_CLOUD_ACCOUNT:-} != own ]] && shares "$account"; then   # `use NAME all`: only a place there counts
+    local repo=${store%/.git} PROFILES=""; REPOS[$repo]=1
+    if able "$USE_TESTS" "$repo"; then
+      for id in $USE_TESTS; do plan_bears "$id" && ! refused "$id" || continue; machine_rooms "$id"; (( REPLY <= 0 )) || return 0; done
+      return 1
+    fi
+    counted "$account"; focus "$REPLY"
+  fi
   may_add_machine || { local repo=${store%/.git}; [[ ${FCC_CLOUD_ACCOUNT:-} != own ]] && shares "$account" && other_account; }
 }
 
@@ -3052,11 +3188,15 @@ cmd_test() {
     trap 'trap "" INT TERM HUP; [[ -z $nap ]] || kill "$nap" 2>/dev/null; setsid -f bash -c '"'"'for _ in 1 2 3; do ! bash "$0" clean "$1" || break; sleep 3; done'"'"' "$0" "$id" > /dev/null 2>&1 < /dev/null; exit 143' INT TERM HUP
     # The first look should find the work, also when another caller starts the machine.
     if ! publish "$id" "$sha" "$1" "$secs" > "$dir/start.log" 2>&1; then
-      why_not "$id" >&2
+      told=$(why_not "$id"); echo "$told" >&2
       ( cmd_clean "$id" ) > /dev/null 2>&1
       if (( new )); then forget "$host"
       elif [[ ! -f $ROOT/$host/job ]] && (( attempt < 3 )); then continue; fi
-      die "the job could not be pushed to GitHub"
+      # A no of GitHub stays a no. A line that broke does not: again, and then "no place now", so that the caller asks later and does
+      # not give up the cloud for good (on 2027-01-01 seven checks stood in line at home for that, beside free machines).
+      [[ ! $told =~ (rejected|denied|[Nn]ot\ found|[Aa]uthentication|protected|not\ authorized|returned\ error:\ 40[134]|could\ not\ read) ]] || die "the job could not be pushed to GitHub"
+      (( attempt == 3 )) || { sleep "${FCC_CLOUD_PUSH_WAIT:-$((3 * attempt + 3))}"; continue; }
+      NO_RESULT=75; die "no place now: GitHub did not take the job, the line to it broke"
     fi
     if (( new )); then
       asked=$(get "$host" account)
@@ -3429,11 +3569,11 @@ cmd_clean() {  # ID [COMMIT|none]
 
 case ${1:-} in
   cloud-state) shift; cmd_state_json "$@" ;;
-  swarm|test|max|crew|result|blocked|fetch|fix|msg|stop|clean|usage|accounts|_places|_week|_pump|_state|_own|_source|_drop_start|_restart|here|_here) c=$1; shift; "cmd_$c" "$@" ;;
+  swarm|test|max|crew|result|blocked|fetch|fix|msg|stop|clean|usage|accounts|use|_places|_week|_pump|_state|_own|_source|_drop_start|_restart|here|_here) c=$1; shift; "cmd_$c" "$@" ;;
   check) cmd_check ;;
   doctor) cmd_doctor ;;
   status) rc=0; cmd_status || rc=$?; cmd__places >&2; exit "$rc" ;;   # stdout is read by programs, a line for each job
   partial) known "${2:-}"; partial "$2" ;;
   waiting) known "${2:-}"; waits_for "$2" ;;   # the names it waits for
-  *) sed -n '2,57p' "$0"; exit 2 ;;
+  *) sed -n '2,59p' "$0"; exit 2 ;;
 esac; exit   # read at once: the file may be replaced while a test runs
