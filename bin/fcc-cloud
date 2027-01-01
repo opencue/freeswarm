@@ -9,7 +9,8 @@
 #   fcc-cloud fix ID [--again] [--log] < FINDINGS   a finished write job goes on from its own commits, with this report about them;
 #                      --again: though it was gathered; --log: of a long text keep the end, not the start
 #   fcc-cloud usage    what the jobs seen today have used, by model
-#   fcc-cloud test [-s COMMIT] [-t SECONDS] "COMMAND"   run one command there and wait: its output, its exit code
+#   fcc-cloud test [--again] [-s COMMIT] [-t SECONDS] "COMMAND"   run one command there and wait: its output, its exit code. What has passed
+#                      on that commit in the last 6 hours is not run again, one line says so; --again or FCC_TEST_REUSE=0: it is
 #   fcc-cloud test --detach [-s COMMIT] [-t SECONDS] "COMMAND"   return once it has begun there: `detached ID SHA URL`, not its result
 #   fcc-cloud test --day [N]   how many tests have started today and how many may; with N this many from now on
 #   fcc-cloud test --machines [N]   how many test machines may be open at a time (default 16); with N (1 to 25) this many from now on
@@ -508,18 +509,32 @@ seen_result() {  # ID
   (( at <= $(stat -c %Y "$ROOT/$host/last" 2>/dev/null || echo 0) )) || touch -d "@$at" "$ROOT/$host/last"
 }
 
-# Measures only how often the same test runs again: a line "TIME SECONDS EXIT COMMIT HASH-OF-COMMAND" and nothing else.
+# A line "TIME SECONDS EXIT COMMIT HASH-OF-COMMAND" for each finished test: how often does the same one run again? One whose answer its
+# caller has checked has " REUSE-KEY END" behind it, and only such a pass is reused (passed_before).
 note_tested() {  # ID REPORT
-  local commit sum rc secs
+  local commit sum rc secs key now at
   commit=$(get "$1" base) sum=$(get "$1" sum)
   rc=$(sed -nE 's/^exit=(0|[1-9][0-9]{0,2})$/\1/p' <<< "$2" | head -n 1) secs=$(sed -nE 's/^seconds=([0-9]{1,9})$/\1/p' <<< "$2" | head -n 1)
   # One that ran out of memory says nothing about the command, and runs again by itself.
   [[ -n $rc && $commit =~ ^[0-9a-f]{40,64}$ && $sum =~ ^[0-9a-f]{64}$ ]] && grep -qx "head=$commit" <<< "$2" && ! grep -qx oom=1 <<< "$2" || return 0
+  # Its end by the clock of its machine: this computer may have slept since. Never later than now.
+  key=$(get "$1" reuse) now=$(date +%s) at=$((${2%%$'\n'*} + 10#${secs:-0})); (( at <= now )) || at=$now
   (
     umask 077; flock 8
-    echo "$(date +%s) ${secs:-0} $rc $commit $sum" >> "$ROOT/.tested"; chmod 600 "$ROOT/.tested"
+    echo "$now ${secs:-0} $rc $commit $sum${key:+ $key $at}" >> "$ROOT/.tested"; chmod 600 "$ROOT/.tested"
     (( $(wc -l < "$ROOT/.tested") <= 5000 )) || { tail -n 5000 "$ROOT/.tested" > "$ROOT/.tested.new" && mv -f "$ROOT/.tested.new" "$ROOT/.tested"; }   # under the lock
   ) 8>> "$ROOT/.tested.lock"
+}
+# What the result of a test may depend on beside its commit and command: the repository, its time, the account whose cloud it is, and how
+# this version runs it.
+reuse_key() { printf '%s\0' "$url" "$secs" "${FCC_CLOUD_ACCOUNT:-}" "$account" "$(declare -f host_script test_script)" | sha256sum | cut -c1-64; }
+# The last pass of the same test within 6 hours, as "END SECONDS", or nothing. A red run since then, with whatever key, takes it back.
+passed_before() {  # COMMIT HASH-OF-COMMAND KEY
+  cat "$ROOT/.tested" 2> /dev/null | awk -v commit="$1" -v sum="$2" -v key="$3" -v now="$(date +%s)" '
+    $4 "" != commit "" || $5 "" != sum "" { next }
+    $3 != "0" { hit = ""; next }
+    NF == 7 && $6 "" == key "" && $7 ~ /^[0-9]+$/ && $7 <= now && now - $7 <= 21600 { hit = $7 " " $2 }
+    END { if (hit) print hit }'
 }
 # How many of the tests of today had run before on that commit, by what .tested keeps.
 tested_today() {
@@ -3381,7 +3396,7 @@ day_tokens() {
 cmd_test() {
   local detach=0
   if [[ ${1:-} == --detach ]]; then detach=1; shift; fi
-  local NO_RESULT=96 want="" secs=1800 url sha id dir job="" state rc told store nap="" begun="" red=""
+  local NO_RESULT=96 want="" secs=1800 url sha id dir job="" state rc told store nap="" begun="" red="" again=0 reuse answered=""
   local -A load=() mem=()
   local -a machines=()
   local host new choice attempt session config account asked seen sign model=${FCC_CLOUD_TEST_MODEL:-haiku} idle=${FCC_CLOUD_MACHINE_IDLE:-1200} life=${FCC_CLOUD_MACHINE_LIFE:-10800} beat=${FCC_CLOUD_MACHINE_BEAT:-120} per=${FCC_CLOUD_PER_MACHINE:-4} limit avoid="" noted="" patience=${FCC_CLOUD_PLACE_WAIT:-0} waited=0 warm=${FCC_CLOUD_TEST_WARM:-45}
@@ -3414,11 +3429,11 @@ cmd_test() {
     sweep_tests > /dev/null 2>&1
     return 0
   fi
-  while [[ ${1:-} == -[st] && -n ${2:-} ]]; do
-    if [[ $1 == -s ]]; then want=$2; else secs=$2; fi; shift 2
+  while [[ ${1:-} == --again || ${1:-} == -[st] && -n ${2:-} ]]; do
+    case $1 in --again) again=1; shift; continue ;; -s) want=$2 ;; *) secs=$2 ;; esac; shift 2
   done
   # No command begins with a dash: `test --help` must not start a session.
-  [[ $# == 1 && -n $1 && $1 != -* && $secs =~ ^[1-9][0-9]{0,5}$ ]] || die 'usage: fcc-cloud test [--detach] [-s COMMIT] [-t SECONDS] "COMMAND" | --day [N] | --machines [N], N from 1 to 25'
+  [[ $# == 1 && -n $1 && $1 != -* && $secs =~ ^[1-9][0-9]{0,5}$ ]] || die 'usage: fcc-cloud test [--detach] [--again] [-s COMMIT] [-t SECONDS] "COMMAND" | --day [N] | --machines [N], N from 1 to 25'
   cmd_check "$want"
   store=$(git rev-parse --path-format=absolute --git-common-dir)
   mkdir -p "$ROOT"
@@ -3426,6 +3441,17 @@ cmd_test() {
   local notes
   notes=$(profile 2>&1)
   config=${notes##*$'\n'}; notes=${notes%"$config"} account=$(whose "$config")
+  reuse=$(reuse_key)
+  # Not for one that is let go, whose caller wants its ID, nor for the second run of one that ran out of memory.
+  if [[ $again$detach == 00 && ${FCC_TEST_REUSE:-1} != 0 && ${FCC_CLOUD_WHOLE:-} != 1 ]]; then
+    told=$(passed_before "$sha" "$(printf %s "$1" | sha256sum | cut -c1-64)" "$reuse")
+    if [[ -n $told ]]; then
+      echo "[fcc-cloud] ${sha:0:12} exit=0 (reused, not run again: it passed on this commit at $(date -d "@${told% *}" '+%F %H:%M') and took ${told#* } s; --again runs it)" >&2
+      # A pass all the same for the red tests of this branch, which may be another one than it ran for.
+      red=$(mktemp) && { python3 -I "${0%/*}/fcc-red" 0 "$sha" "$red" "$1" < /dev/null >&2 || true; rm -f -- "$red"; }
+      return 0
+    fi
+  fi
   for attempt in 0 1 2 3; do
     # A detached test that is over may still hold the place nobody got: the next caller finds it free.
     # With FCC_CLOUD_PLACE_WAIT it waits for a place here, in short sleeps and without the lock; the last refusal is the one that is said.
@@ -3522,6 +3548,11 @@ cmd_test() {
   done
   told=$(git --git-dir="$store" log -1 --no-show-signature --format=%b "refs/fcc-cloud/$id" 2>/dev/null)
   rc=$(sed -nE 's/^exit=(0|[1-9][0-9]{0,2})$/\1/p' <<< "$told")
+  if [[ $rc =~ ^[0-9]+$ && $state == $( (( rc )) && echo failed || echo done) ]] && (( rc < 256 )) && [[ $(sed -n 's/^head=//p' <<< "$told") == "$sha" ]] &&
+    [[ $(git --git-dir="$store" log -1 --no-show-signature --format='%P %s' "refs/fcc-cloud/$id~1") == "$job FCC-CLOUD $id started" ]] &&
+    git --git-dir="$store" cat-file blob "refs/fcc-cloud/$id:log" > "$dir/log" 2>/dev/null; then
+    answered=1; echo "reuse=$reuse" >> "$dir/job"   # before its line is written: only an answer that counts here may be reused
+  fi
   seen_result "$id"
   if [[ ${FCC_CLOUD_WHOLE:-} != 1 ]] && grep -qx oom=1 <<< "$told"; then
     echo "[fcc-cloud] ${sha:0:12} ran out of memory there: once more, on a machine for itself" >&2
@@ -3531,9 +3562,7 @@ cmd_test() {
     rc=0; FCC_CLOUD_WHOLE=1 FCC_CLOUD_PLACE_WAIT=$((patience > 900 ? patience : 900)) cmd_test -s "$sha" -t "$secs" "$1" || rc=$?
     return "$rc"
   fi
-  if [[ $rc =~ ^[0-9]+$ && $state == $( (( rc )) && echo failed || echo done) ]] && (( rc < 256 )) && [[ $(sed -n 's/^head=//p' <<< "$told") == "$sha" ]] &&
-    [[ $(git --git-dir="$store" log -1 --no-show-signature --format='%P %s' "refs/fcc-cloud/$id~1") == "$job FCC-CLOUD $id started" ]] &&
-    git --git-dir="$store" cat-file blob "refs/fcc-cloud/$id:log" > "$dir/log" 2>/dev/null; then
+  if [[ -n $answered ]]; then
     < "$dir/log" LC_ALL=C tr -d '\000-\010\013-\037\177'
     echo "[fcc-cloud] ${sha:0:12} exit=$rc ($(sed -nE 's/^seconds=([0-9]+)$/\1/p' <<< "$told") s in the cloud, test $(sed -nE 's/^number=([0-9]+)$/\1/p' <<< "$told") of this machine, $(grep -xE 'USAGE( [a-z_]+=[0-9]+)+' <<< "$told")$(sed -nE 's/^peak=([0-9]+)$/, \1 MB memory/p' <<< "$told"))" >&2
     red=$(mktemp) && cp "$dir/log" "$red" || red=""
