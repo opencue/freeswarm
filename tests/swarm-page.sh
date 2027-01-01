@@ -41,12 +41,14 @@ python3 - "$tmp/sent.json" <<'PY' || fail "what the page says"
 import json, sys
 d = json.load(open(sys.argv[1])); h = d["html"]
 assert h.index("It is blue.") < h.index("It is shut.")
-assert "revision" not in d and d["title"] == "Swarm: one, two", d["title"]
+assert "revision" not in d and d["title"] == "Swarm: two, one", d["title"]
 for word in ("It is blue.", "It is shut.", "Look at the door", "1 of 2 tasks are done", "skeleton-loading-state-is-fine", "&lt;b&gt;button"): assert word in h, word
 for word in ("abcdefghij0123456789", "anna@example.com", "hunter2", "a rule nobody", "its second line", "<b>button"): assert word not in h, word
 PY
 grep -q 'ownPage=x' "$tmp/ego.js" || fail "not shown in ego-browser"
-"$here/fcc-swarm-page" 0101-000001-one 0101-000002-two > "$tmp/out" 2> "$tmp/err" || fail "second time"
+"$here/fcc-swarm-page" 0101-000002-two 0101-000001-one > "$tmp/out" 2> "$tmp/err" || fail "second time"
+python3 -c 'import json,sys; h = json.load(open(sys.argv[1]))["html"]; assert h.index("It is blue.") < h.index("It is shut.")' "$tmp/sent.json" || fail "the same command turned the order round"
+"$here/fcc-swarm-page" 0101-000001-one 0101-000002-two > "$tmp/out" 2> "$tmp/err" || fail "in another order"
 python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["revision"] == 3' "$tmp/sent.json" || fail "not a new version"
 [[ $(grep -o 'raj-[0-9a-f]*' "$tmp/haszno.log" | sort -u | wc -l) == 1 ]] || fail "another order made another page"
 grep -q '"T1"' "$tmp/ego.js" || fail "does not look for its tab"

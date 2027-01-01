@@ -246,8 +246,9 @@ all('a.pr').forEach(a=>a.addEventListener('click',()=>{if(top!==window)top.postM
 all('.two input').forEach(i=>i.oninput=()=>{i.parentNode.classList.remove('demo');i.parentNode.style.setProperty('--at',i.value+'%')});
 all('.two').slice(0,1).forEach(v=>v.classList.add('demo'));
 all('.turn').forEach(t=>{const row=t.previousElementSibling,shots=all('.shot',row),[back,on]=all('button',t),says=t.querySelector('span');let at=0;
-const see=()=>{t.hidden=row.scrollWidth<=row.clientWidth+4;const mid=row.scrollLeft+row.clientWidth/2,far=s=>Math.abs(s.offsetLeft-row.offsetLeft+s.offsetWidth/2-mid);at=row.scrollLeft<4?0:row.scrollLeft+row.clientWidth>row.scrollWidth-4?shots.length-1:shots.reduce((b,s,n)=>far(s)<far(shots[b])?n:b,0);says.textContent=at+1+' / '+shots.length;back.disabled=at===0;on.disabled=at===shots.length-1};
-const go=n=>{const s=shots[n];row.scrollTo({left:s.offsetLeft-row.offsetLeft-(row.clientWidth-s.offsetWidth)/2,behavior:still?'auto':'smooth'})};back.onclick=()=>go(at-1);on.onclick=()=>go(at+1);row.addEventListener('scroll',see,{passive:true});new ResizeObserver(see).observe(row);see()});
+const see=()=>{t.hidden=row.scrollWidth<=row.clientWidth+4;const mid=row.scrollLeft+row.clientWidth/2,far=s=>Math.abs(s.offsetLeft-row.offsetLeft+s.offsetWidth/2-mid);at=row.scrollLeft<4?0:row.scrollLeft+row.clientWidth>row.scrollWidth-4?shots.length-1:shots.reduce((b,s,n)=>far(s)<far(shots[b])?n:b,0);says.textContent=at+1+' / '+shots.length;back.disabled=row.scrollLeft<4;on.disabled=row.scrollLeft+row.clientWidth>row.scrollWidth-4};
+const place=s=>Math.max(0,Math.min(row.scrollWidth-row.clientWidth,s.offsetLeft-row.offsetLeft-(row.clientWidth-s.offsetWidth)/2));
+const go=by=>{const to=shots.map(place).filter(x=>by>0?x>row.scrollLeft+4:x<row.scrollLeft-4);if(to.length)row.scrollTo({left:by>0?Math.min(...to):Math.max(...to),behavior:still?'auto':'smooth'})};back.onclick=()=>go(-1);on.onclick=()=>go(1);row.addEventListener('scroll',see,{passive:true});new ResizeObserver(see).observe(row);see()});
 const tabs=big.querySelector('div'),image=big.querySelector('img');
 all('.zoom').forEach(b=>b.onclick=()=>{const two=all('figure img',b.parentNode);const put=n=>{image.src=two[n].src;image.alt=two[n].alt;all('button',tabs).forEach((t,i)=>t.setAttribute('aria-pressed',i===n))};
 tabs.replaceChildren(...(two.length>1?two.map((i,n)=>{const t=document.createElement('button');t.type='button';t.textContent=i.dataset.side;t.onclick=()=>put(n);return t}):[]));put(two.length-1);big.showModal()});
@@ -407,13 +408,15 @@ def page(title, workers, root, found=()):
         """The before and the after of one page belong together; every other picture stands alone."""
         out, waiting = [], {}
         for item in own:   # in order: the before comes before its after, other pictures may stand between
-            of, side = G.shot_key(item)[:2], G.label_of(item)
-            if side == "after" and of in waiting:
-                waiting.pop(of).append(item)
+            open_ones, side = waiting.setdefault(G.shot_key(item)[:2], []), G.label_of(item)
+            if side == "after" and open_ones:   # the same width if there is one: 375 goes with 375, not with 390
+                half = next((half for half in open_ones if half[0]["w"] == item["w"]), open_ones[0])
+                open_ones.remove(half)
+                half.append(item)
                 continue
             out.append([item])
             if side == "before":
-                waiting[of] = out[-1]
+                open_ones.append(out[-1])
         return out
 
     def shot(pair):
@@ -437,7 +440,7 @@ def page(title, workers, root, found=()):
     names = {"done": ("ok", "ok", L("Kész", "Done")), "running": ("wait", "wait", L("Még fut", "Still running")), "queued": ("wait", "wait", L("Sorban áll", "Waiting"))}
     ended = {"stopped": L("leállítva", "stopped"), "lost": L("elveszett", "lost"), "failed": L("hibás", "failed"), "timeout": L("lejárt az ideje", "out of time")}
     body, crew, passed, looked = [], [], 0, 0
-    for n, w in enumerate(workers):
+    for n, w in enumerate(sorted(workers, key=lambda w: 0 if w.get("asked") else 1 + (w["state"] != "done"))):   # what an ask of the owner brought, then what is done
         good = w["state"] == "done"
         own = [i for i in fits if i["job"] == w["id"]]
         kinds = " ".join(filter(None, ("good" if good else "bad", "shots" if own else "")))
@@ -723,8 +726,6 @@ def main():
         now.update(states([i for i in ids if i not in now]))
     except (OSError, subprocess.SubprocessError):
         pass
-    if not noted and args.on is None:   # what there is to see comes first; a page that exists keeps its order, with the newest ask on top
-        ids.sort(key=lambda i: now.get(i) != "done")
     now = {i: now.get(i, "unknown") for i in ids}
     before = A.cards_of(key)
     session = G.env_session()
@@ -734,6 +735,8 @@ def main():
         workers = [before[w["id"]] if w["id"] in before and not w["answer"] and (before[w["id"]].get("answer") or not w["task"]) else w for w in workers]
         for w in workers:   # the folder may be gone or on another branch by now: the page stays with the first one
             old = before.get(w["id"]) or {}
+            if old.get("asked") or args.on is not None and w["id"] in asked_for:
+                w["asked"] = True
             if "branch" in old:
                 w["repo"], w["branch"] = old["repo"], old["branch"]
         cards = {w["id"]: dict(w) for w in workers}
