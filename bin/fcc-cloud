@@ -1797,8 +1797,10 @@ cmd__here() {  # ID
   local id=$1 dir=$ROOT/$1 tree=$ROOT/$1/tree store url tip new window secs w="" code state=failed n g pid="" at="" kept="" old="" ours=""
   (
     flock 9; may_move "$id" || exit 1
-    printf 'here_since=%s\nhere=%s\nstarted=%s\n' "$(since $$)" "$$" "$(date +%s)" >> "$dir/job" && rm -f "$dir/queued" || { echo here= >> "$dir/job"; exit 1; }
+    rm -f "$dir/queued" || exit 1
+    printf 'here_since=%s\nhere=%s\nstarted=%s\n' "$(since $$)" "$$" "$(date +%s)" >> "$dir/job" || { echo here= >> "$dir/job"; touch "$dir/queued"; exit 1; }
   ) 9>> "$ROOT/.lock" || return 0
+  untouched() { local has; has=$(git -C "$tree" status --porcelain --untracked-files=all --ignored 2>&1) && [[ -z $has && $(git -C "$tree" rev-parse HEAD) == "$tip" ]]; }   # nothing was done in its folder
   store=$(get "$id" store) url=$(get "$id" url) secs=$(get "$id" time) g=(git --git-dir="$store")
   tip=$("${g[@]}" rev-parse -q --verify "refs/fcc-cloud/$id") || tip=$(get "$id" base)
   window=$(sed -n 's/^session=//p' "${ROOT%/*}/.server/$id" 2> /dev/null | tail -n 1); window=${window:-$(get "$id" window)}
@@ -1845,7 +1847,7 @@ cmd__here() {  # ID
     return 0
   fi
   # No room after all when its turn came, and nothing was done: back into the line, for the cloud.
-  if [[ $code == 75 && ! -s $w/out.json && ! -s $dir/state ]] && flock -o -w 120 "$ROOT/.trees" "${g[@]}" worktree remove "$tree" 2>> "$dir/here.log"; then
+  if [[ $code == 75 && ! -s $w/out.json && ! -s $dir/state ]] && untouched && flock -o -w 120 "$ROOT/.trees" "${g[@]}" worktree remove "$tree" 2>> "$dir/here.log"; then
     ( flock 9; printf 'here=\nlocal=\nstay=1\n' >> "$dir/job"; [[ -s $dir/state ]] || touch "$dir/queued" ) 9>> "$ROOT/.lock"
     wake; return 0
   fi
@@ -1861,8 +1863,9 @@ d = json.loads(open(sys.argv[1]).read().strip().splitlines()[-1]); sys.exit(not 
       [[ -z $n ]] || rm -rf -- "$n"; }
     { printf 'FCC-CLOUD %s %s\n\nDone on this computer by GPT, the cloud had no place (%s).\n\n' "$id" "$state" "${w##*/}"
       "$WORKER" result "${w##*/}" 2>&1; } > "$dir/here.raw" || new=""
-    python3 -I "${WORKER%/*}/fcc-testdoor" text "$dir" "$dir/here.raw" 2>> "$dir/here.log" && cp "$dir/here.raw" "$dir/here.md" ||
-      printf 'FCC-CLOUD %s %s\n\nIts report holds what looks like a key, so it stays on this computer: fcc-worker result %s\n' "$id" "$state" "${w##*/}" > "$dir/here.md" || new=""
+    python3 -I "${WORKER%/*}/fcc-testdoor" text "$dir" "$dir/here.raw" 2>> "$dir/here.log" && cp "$dir/here.raw" "$dir/here.md" || {
+      [[ $(get "$id" access) == write ]] || state=failed   # its report is all it was to bring
+      printf 'FCC-CLOUD %s %s\n\nIts report holds what looks like a key, so it stays on this computer: fcc-worker result %s\n' "$id" "$state" "${w##*/}" > "$dir/here.md" || new=""; }
     [[ -z $new ]] || new=$("${g[@]}" commit-tree -p "$tip" -F "$dir/here.md" "$new") || new=""
     for n in 1 2 3 4 5; do
       [[ -n $new && ! -s $dir/state ]] || break
@@ -1882,7 +1885,7 @@ d = json.loads(open(sys.argv[1]).read().strip().splitlines()[-1]); sys.exit(not 
   fi
   # Without its answer on GitHub the folder stays when there is work in it, also after a stop: nothing else has it.
   if [[ -z $kept && $(get "$id" access) == write ]]; then
-    new=$(git -C "$tree" status --porcelain --untracked-files=all --ignored 2>&1) && [[ -z $new && $(git -C "$tree" rev-parse HEAD) == "$tip" ]] && kept=1
+    ! untouched || kept=1
   else kept=1; fi
   [[ -z $kept ]] || drop_tree "$id"
   echo here= >> "$dir/job"
@@ -3063,7 +3066,10 @@ cmd_clean() {  # ID [COMMIT|none]
   ! arriving "$1" || die "$1 is just being started: clean it again in a minute" 1
   # Held until this program ends: one clean at a time, and this computer begins no job that is being cleaned away (may_move).
   exec 6>> "$ROOT/$1/.clean"; flock -n 6 || die "$1 is being cleaned away already" 1
-  ( flock 9; ! busy_here "$1" && [[ ! -d $ROOT/$1/tree ]] ) 9>> "$ROOT/.lock" || die "$1 stays: this computer has just begun it, look at it with fcc-worker status" 1
+  ( flock 9; ! busy_here "$1" && [[ ! -d $ROOT/$1/tree ]] || exit 1
+    # Out of the line, without a session and not ended: the cloud is just beginning it.
+    [[ -n $(get "$1" kind)$(get "$1" session) || -e $ROOT/$1/queued || -s $ROOT/$1/state ]] || (( $(date +%s) - $(get "$1" started) >= 300 ))
+  ) 9>> "$ROOT/.lock" || die "$1 stays: it has just begun, look at it with fcc-worker status" 1
   # The clone it was started from is gone: an empty one is enough to delete the branch.
   [[ -d $store ]] || { store=$ROOT/$1/store; git init -q --bare "$store" && sed -i "s|^store=.*|store=$store|" "$ROOT/$1/job"; }
   pull "$1" || die "$1 stays: GitHub did not answer, so its branch could not be deleted" 96
