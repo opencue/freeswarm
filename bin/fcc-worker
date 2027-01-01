@@ -4633,6 +4633,11 @@ case "${1:-}" in
   asks) shift; exec "$HELPERS/fcc-asks" "$@" ;;
   status) wake_asks; cmd_status ;;
   wait) shift; exec python3 "$HELPERS/fcc-wait" "$@" ;;
+  ready) shift; exec python3 "$HELPERS/fcc-ready" "$@" ;;
+  sync) shift; exec python3 "$HELPERS/fcc-sync" "$@" ;;
+  back) shift; exec python3 "$HELPERS/fcc-back" "$@" ;;
+  day) shift; exec python3 "$HELPERS/fcc-day" "$@" ;;
+  overview) shift; exec python3 "$HELPERS/fcc-overview" "$@" ;;
   result) shift; cmd_result "$@" ;;
   log) shift; cmd_log "$@" ;;
   _server_refresh) server_refresh ;;

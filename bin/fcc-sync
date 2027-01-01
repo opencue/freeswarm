@@ -1,0 +1,5 @@
+#!/usr/bin/env python3
+"""fcc-worker sync: one git fetch for all windows."""
+import sys
+
+sys.exit("fcc-worker sync: not built yet")

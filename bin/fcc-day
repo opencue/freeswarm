@@ -1,0 +1,5 @@
+#!/usr/bin/env python3
+"""fcc-worker day: what the workers did today."""
+import sys
+
+sys.exit("fcc-worker day: not built yet")

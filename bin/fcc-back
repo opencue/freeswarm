@@ -1,0 +1,5 @@
+#!/usr/bin/env python3
+"""fcc-worker back: opens the windows again that a restart has closed."""
+import sys
+
+sys.exit("fcc-worker back: not built yet")

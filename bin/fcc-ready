@@ -1,0 +1,5 @@
+#!/usr/bin/env python3
+"""fcc-worker ready: looks at the rows of a swarm before anything starts."""
+import sys
+
+sys.exit("fcc-worker ready: not built yet")
