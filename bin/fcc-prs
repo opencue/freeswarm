@@ -37,6 +37,7 @@ KEY = re.compile(r"([\w.-]+/[\w.-]+)(?:#(\d{1,10})|:((?!-)[^\s\x00-\x1f\x7f\ud80
 PUSHED = re.compile(r" ([ +*!=-]) (\[[^]]+\]|[0-9a-f]+\.{2,3}[0-9a-f]+) +\S+ +-> (\S+)(?: \(.*\))?")   # a row under `To ADDRESS`
 when = lambda text: datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
 LANDS = re.compile(r"\[gx land\] (\S+) [0-9a-f]{12}: .* logs in (/.+)/\.git/guardex/.*")   # gx pushes that branch of that repository without a word
+LANDED = re.compile(r"\[gx land\] merged: (https://\S+) as [0-9a-f]{7,40}\b.*")
 # A command that pushes, lands or opens. What the output of another one shows (a log that is read) is weaker.
 WRITES = re.compile(r"\bgit\b[^;|&\n]*?\bpush\b|\bgx\b|:land\b|\bgh\b[^;|&\n]*?\bpr\b|\bfcc-worker\b[^;|&\n]*?\b(?:ship|gather)\b")
 CREATE = re.compile(r"\bgh\b[^;|&\n]*?\bpr\s+create\b")
@@ -121,7 +122,9 @@ def printed(text, creates):
     """The keys of what git says it pushed, gx that it lands and gh that it opened. None of them when it names two branches or two pull requests."""
     branches, pushed, pulls, repo, before = set(), set(), set(), "", ""
     for row in (r.rstrip("\r") for r in text.split("\n")):
-        m, link, gx = PUSHED.fullmatch(row), PULL.fullmatch(row), LANDS.fullmatch(row)
+        m, link, gx, done = PUSHED.fullmatch(row), PULL.fullmatch(row), LANDS.fullmatch(row), LANDED.fullmatch(row)
+        if done and (landed := PULL.fullmatch(done[1])):
+            pulls.add(f"{landed[1].lower()}#{landed[2]}")
         if gx and home_of(gx[2]):
             branches.add(key := f"{home_of(gx[2])}:{gx[1]}")
             pushed.add(key)
@@ -157,10 +160,12 @@ def read_line(seen, line):
             text = block.get("content")
             text = text if isinstance(text, str) else "\n".join(str(t.get("text")) for t in text or [] if isinstance(t, dict))
             call = seen["calls"].pop(block.get("tool_use_id"), None)
-            # Its own command did it; or it reads what ran behind its back, which counts only for a window that pushes at all, and while no command did it.
+            # Its own command did it: the last one. Or it reads what ran behind its back: the first that saw it, of those that push at all, and only
+            # while no command did it.
             mine = 1 if call else 0
             for key in printed(text, call and call[1]) if call or session in seen["writers"] else ():
-                if [mine, at] >= (seen["writes"].get(key) or [0, 0])[:2]:
+                rank, before = (seen["writes"].get(key) or [-1, 0])[:2]
+                if mine > rank or mine == rank and (at >= before if mine else at < before):
                     seen["writes"][key] = [mine, at, session, str(d.get("cwd") or "")]
 
 

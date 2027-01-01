@@ -170,6 +170,8 @@ gx="[gx land] feat aaaaaaaaaaaa: 2 check(s) and the review by claude, logs in $r
 fresh; gh_has 12 '{}'; ran $B 'gx land --check x' "$gx" 500; look; is $B "who lands it with gx"; ran $A 'cat land.log' "$gx" 400; look; is $B "a window that only reads logs"
 ran $A 'git push -q' '' 300; ran $A 'cat land.log' "$gx" 200; look; is $B "reading does not beat the command itself"; ran $A 'git push' "${to}   1234567..89abcde  feat -> feat" 100; look; is $A "who pushed later"
 fresh; gh_has 12 '{}'; ran $A 'cat land.log' "$gx" 500; look; is '' "read by a window that never pushes"; ran $B 'pnpm migration:land > land.log' '' 400; ran $B 'tail land.log' "$gx" 300; look; is $B "who reads the log of its own run"
+done='[gx land] merged: https://github.com/o/r/pull/12 as cccccccccccc on main. gx cleanup removes the worktree.'
+fresh; gh_has 12 "$(merged "$(now)")"; ran $A 'gx land > land.log' '' 500; ran $B 'git push -q' '' 490; ran $B 'tail land.log' "$done" 300; ran $A 'tail land.log' "$done" 400; look; is $A "the first that read that it is merged"
 fresh; gh_has 12 '{}'; ran $B 'gx land' "$gx"$'\n'"${gx/ feat / b2 }"; look; is '' "two landings in one output"; ran $B 'gx land' "${gx/$repo/$tmp/other}" 500; look; is '' "the same branch name in another repository"
 fresh; gh_has 12 '{}'; pushed $A feat 500; look; pushed $B feat 400; say $B not-mine 12; look; is $A "who had it before the one that says not-mine"
 # A claim of one that is known and nobody's, and too old for the lists.
