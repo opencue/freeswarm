@@ -1016,7 +1016,10 @@ ACCOUNT_ENV=(-u CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR -u CLAUDE_CODE_OAUTH_TOKEN -
 runs_codex() {
   local REPLY
   meta_read "$1" phase || true
-  if [[ $REPLY == claude ]]; then meta_read "$1" account || true; [[ $REPLY == codex:* ]]; else meta_read "$1" engine || true; [[ $REPLY == codex ]]; fi
+  if [[ $REPLY == claude ]]; then
+    meta_read "$1" account || true; [[ $REPLY == codex:* ]] && return
+    meta_read "$1" planned_account || true; [[ $REPLY == codex:* ]]
+  else meta_read "$1" engine || true; [[ $REPLY == codex ]]; fi
 }
 
 # Called for every row before any work starts, and again for standalone runs.
@@ -1399,6 +1402,22 @@ cmd_exec() {
   fi
   [ "$lane" = claude ] && meta_set "$w" phase claude
   run_checked "$w" "$lane" "$timeout" "$model" "$allow" "$adddir"; reason=$ATTEMPT_REASON
+  # Codex's cloud cannot see the repository (77): nothing began there, so a saved login takes the task here.
+  if [[ $lane == gpt-cloud && $reason == failed && $ATTEMPT_CODE == 77 && ! -e $w/ctl.stop ]]; then
+    local picked
+    read -r picked planned_account _ <<< "$(accounts pick codex:auto)" || true
+    if [[ $picked == ok && $planned_account == codex:* ]]; then
+      lane=claude
+      mv -f "$w/out.json" "$w/cloud.json" 2>/dev/null
+      meta_set "$w" planned_account "$planned_account"; meta_set "$w" planned_route codex
+      meta_set "$w" phase claude; meta_set "$w" takeover_reason cloud-repository; meta_set "$w" reason ""
+      echo "fcc-worker: the repository is not connected in ChatGPT; going on here with $planned_account" >> "$w/stderr.log"
+      ATTEMPT_LAUNCHED=0 ATTEMPT_CODE=0
+      run_checked "$w" claude "$timeout" "" "$allow" "$adddir"; reason=$ATTEMPT_REASON
+      (( ATTEMPT_LAUNCHED )) || mv -f "$w/cloud.json" "$w/out.json" 2>/dev/null
+    else planned_account=""
+    fi
+  fi
   [ "$lane" = fcc ] && case "$reason" in stalled|thinking|timeout|failed|notools|nowrites) stall_diag "$w" "$reason" ;; esac
   # Another free model first (FCC_FREE_RETRIES, default 1; not for a pinned -m model), then Claude.
   local tries=${FCC_FREE_RETRIES:-1} tried=("$(slot_model "$w")") next
@@ -3360,7 +3379,7 @@ status_look() {  # RAM → STATUS_OUT, STATUS_REFS. KEPT, REFS: what the last an
     case $st in queued|no-memory|"failed(75)") meta_read "$w" waiting_reason || true; why=$REPLY ;; esac
     [[ $st != "failed(75)" || $why != "$LOAD_HELD" ]] || st="$st ($LOAD_HELD)"
     f=""
-    if [[ $st == failed* ]] && { meta_read "$w" engine || true; [[ $REPLY == gpt-cloud ]]; }; then
+    if [[ $st == failed* ]] && { meta_read "$w" engine || true; [[ $REPLY == gpt-cloud ]]; } && { meta_read "$w" planned_route || true; [[ $REPLY != codex ]]; }; then
       # Words in the language of the window that looks: kept for windows of that language, not in the file of the job.
       f=localized
       case $st in
@@ -4085,6 +4104,8 @@ cmd_retry() {
   elif [[ -z $m && $(meta_get "$w" pinned) == 1 ]]; then
     m=$(meta_get "$w" model)
     [[ -n $m && $m != claude ]] || die "could not recover pinned model"
+  elif [[ -z $m && $(meta_get "$w" engine) == gpt-cloud && $(meta_get "$w" planned_route) == codex ]]; then
+    m=codex:auto   # it went on here: the cloud cannot see the repository, and refuses a folder with edits
   fi
   local check=""
   if has_check "$w"; then
@@ -4097,6 +4118,7 @@ cmd_retry() {
   access=$(meta_get "$w" allow)
   if [[ $engine == gpt-cloud ]]; then
     if can_edit "$access"; then access=write; else access=read; fi
+    [[ -z $m ]] || engine=claude
   fi
   retry_kind=$(meta_get "$w" kind)
   # A retry cannot re-authorize a planner decision to consume a subscription.

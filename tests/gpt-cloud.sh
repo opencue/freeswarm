@@ -28,7 +28,8 @@ case $6 in
   *slow-test*) sleep 30 ;;
   *place-test*) sleep 4; echo reviewed > "$5"; exit ;;
   *quota-test*) echo 429; exit 1 ;;
-  *login-test*) echo 'thread/start failed code: 7'; exit 1 ;;
+  *begun-test*) echo '{"type":"thread.started","thread_id":"a"}'; echo '{"type":"item.completed","text":"thread/start failed code: 7"}'; echo 429; exit 1 ;;
+  *login-test*) echo 'Error: thread/start failed: gRPC failed; request outcome may be unknown: RpcStatus { code: 7, .. } (code -32000)'; exit 1 ;;
   *read-test*) [[ $6 != *BEGIN* ]]; echo reviewed > "$5"; exit ;;
   *dirty-test*) touch untracked ;;
   *move-test*) git -c user.name=test -c user.email=test@example.org commit -qm moved --allow-empty ;;
@@ -73,6 +74,43 @@ run read login 77
 "$worker" status | grep "quota or rate limit"
 FCC_LANG=hu "$worker" status | grep kvóta
 "$worker" status | grep GitHub
+# With a saved Codex login the task goes on here. Other failures of the cloud do not.
+mkdir -p saved/.codex
+cat > accounts-stub <<'PY'
+import os, sys
+if sys.argv[1] == 'pick': print('ok codex:me 1')
+elif sys.argv[1] == 'home': print(os.environ['HOME'] + '/saved/.codex')
+PY
+mkdir helpers
+for file in "$(dirname "$worker")"/*; do ln -s "$file" helpers/; done
+rm helpers/fcc-accounts
+cp accounts-stub helpers/fcc-accounts
+cat > local-codex <<'EOF'
+#!/usr/bin/env bash
+echo "$CODEX_HOME" > "$HOME/local-home"
+echo '{"type":"item.completed","item":{"type":"command_execution","command":"true","exit_code":0,"status":"completed"}}'
+echo '{"type":"item.completed","item":{"type":"agent_message","text":"done here"}}'
+echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
+while (( $# )); do [[ $1 != -o ]] || echo 'done here' > "$2"; shift; done
+EOF
+chmod +x local-codex
+export FCC_BIN_DIR=$tmp/helpers FCC_CODEX_BIN=$tmp/local-codex FCC_CLAUDE_BIN=/bin/false
+echo 'MemAvailable: 64000000 kB' > mem
+run read login 0
+grep -q 'saved/.codex' local-home
+"$worker" result "$id" | grep 'done here'
+# A retry of it starts here at once.
+rm local-home
+id=$("$worker" retry "$id")
+w=$FCC_WORKER_DIR/$id
+for _ in {1..100}; do [[ ! -s $w/exit ]] || break; sleep .1; done
+[[ $(cat "$w/exit") == 0 && ! -e $w/cloud.json && -e local-home ]]
+rm local-home
+run read quota 75
+run read begun 75
+[[ ! -e local-home ]]
+unset FCC_BIN_DIR FCC_CODEX_BIN FCC_CLAUDE_BIN
+echo 'MemAvailable: 1024 kB' > mem
 for mode in dirty move; do
   run write "$mode" 1
   cmp change "$w/patch"

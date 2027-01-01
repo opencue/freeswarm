@@ -227,7 +227,8 @@ const open = async (session) => {
   const edit = 'button[aria-label="Edit cloud environment"]'
   if (!await until(() => count(edit), 20)) return null
   await pause(1000)
-  await page.locator(edit).click()
+  // A mouse click only shows the button's hint while the page is in the background.
+  await page.evaluate((s) => document.querySelector(s).click(), edit)
   if (!await until(() => count(FIELD), 10)) return null
   // Twice the same text: the dialog has filled the field.
   let before = null
@@ -238,6 +239,8 @@ try {
   await cdp('Emulation.setFocusEmulationEnabled', { enabled: true })
   let old = null, session = null
   for (session of sessions) { old = await open(session); if (old) break }
+  // Never filled by itself: somebody may have emptied it on purpose.
+  if (!old && await count(FIELD)) throw new Error('the list "Allowed domains" is empty on claude.ai/code. Nothing was changed: put the sites back there (a copy is in ~/.fcc/cloud-sites.txt)')
   if (!old) throw new Error('the list "Allowed domains" was not found (signed in to claude.ai? is there a session of the environment?)')
   const have = new Set(words(old))
   // A field that shows only a part would drop the rest when it is saved.

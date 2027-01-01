@@ -876,6 +876,7 @@ Use `gpt-cloud | docs | ~/wt/docs | write | Update the install example` or
 `fcc-worker run -e gpt-cloud -d . -a read "Check the example"`. Only `read` and `write` are supported.
 Give each writer a separate clean worktree. Verify each unstaged patch before committing.
 If the checkout changes, the worker keeps the patch and reports its path. Check usage with `fcc-worker codex-quota`.
+If the cloud cannot see the repository, the task goes on here with the same kind of login as `gpt`.
 A saved cloud environment (ChatGPT, Settings, Codex Cloud) is used after `git config fcc.codexEnv ENV_ID` in the repository.
 
 Writing `gpt` workers run targeted tests, typechecks and builds in the Claude cloud with
@@ -922,7 +923,7 @@ as KIND or with `run`/`retry -m`:
 | `claude2`, `work`, … | that Claude profile (`authmux parallel --list`) |
 | `claude-auto` | the Claude profile with most usage left, other than this session's |
 | `codex:NAME` | real Codex on that saved login (`authmux list`; a unique part of the name will do) |
-| `gpt-cloud` (use `run -e gpt-cloud`) | Codex cloud on your signed-in ChatGPT plan, independent of authmux |
+| `gpt-cloud` (use `run -e gpt-cloud`) | Codex cloud on your signed-in ChatGPT plan; a saved login takes over when it cannot see the repository |
 | `codex:auto`, in a swarm also `gpt` | the saved Codex login with most usage left |
 
 `fcc-worker accounts` lists them with the usage they have left. Before a start the account's own CLI is
