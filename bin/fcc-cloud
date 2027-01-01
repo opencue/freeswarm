@@ -1537,8 +1537,8 @@ cmd__here() {  # ID
   { echo "You work in a worktree of your own on the owner's computer. Tests, typechecks and builds never run on it: run targeted ones with fcc-worker test \"COMMAND\". It takes your uncommitted files along."
     echo "Do not commit, push, merge, deploy or open a pull request: your changed files are taken over when you end. Leave no file behind that is not part of the work."
     [[ $(get "$id" access) == write ]] || echo "This task only reads: change no file."
-    echo; cat "$dir/task"; } > "$dir/task.here"
-  if flock -o -w 120 "$ROOT/.trees" "${g[@]}" -c core.hooksPath=/dev/null worktree add -q --detach "$tree" "$tip" 2> "$dir/here.log" && [[ ! -s $dir/state ]]; then
+    echo; cat "$dir/task"; } > "$dir/task.here" || rm -f "$dir/task.here"
+  if [[ -s $dir/task.here ]] && flock -o -w 120 "$ROOT/.trees" "${g[@]}" -c core.hooksPath=/dev/null worktree add -q --detach "$tree" "$tip" 2> "$dir/here.log" && [[ ! -s $dir/state ]]; then
     w=$(cd "$tree" && env -u CLAUDE_CODE_SESSION_ID -u CODEX_THREAD_ID -u TMUX_PANE FCC_SESSION_ID="$window" "$WORKER" run -n "$(get "$id" name)" -d "$tree" \
       -a "$(get "$id" access)" -t "$secs" -m codex:auto -P "$dir/task.here" 2>> "$dir/here.log" < /dev/null | tail -n 1)
     [[ -n $w && -d ${ROOT%/*}/$w ]] || w=$(local_of "$id")   # its start failed after it had begun: it works all the same
@@ -1558,7 +1558,7 @@ cmd__here() {  # ID
     if [[ -n $at && $(since "$pid") == "$at" ]]; then n=0; else n=$((n + 1)); fi
     sleep "${FCC_CLOUD_HERE_POLL:-5}"
   done
-  if ! code=$(cat "$w/exit" 2> /dev/null); then   # it may be at work all the same: nothing of it is handed over or removed
+  if ! code=$(cat "$w/exit" 2> /dev/null) || [[ ! $code =~ ^[0-9]{1,3}$ ]]; then   # it may be at work all the same: nothing of it is handed over or removed
     ( flock 9; [[ -s $dir/state ]] || echo lost > "$dir/state" ) 9>> "$dir/.more"
     because "$id" "its worker on this computer is gone without an end: fcc-worker result ${w##*/}, its files are in $tree"
     return 0
@@ -1570,7 +1570,7 @@ cmd__here() {  # ID
     [[ $(get "$id" access) != write ]] || {
       # Keys lie on this computer: what looks like one is not pushed, by the rules of the tests of a worker.
       n=$(mktemp -d) && new=$(cd "$tree" && python3 -I "${WORKER%/*}/fcc-testdoor" tree "$n" 2>> "$dir/here.log") && new=$new^{tree} || new=""
-      rm -rf -- "${n:?}"; }
+      [[ -z $n ]] || rm -rf -- "$n"; }
     { printf 'FCC-CLOUD %s %s\n\nDone on this computer by GPT, the cloud had no place (%s).\n\n' "$id" "$state" "${w##*/}"
       "$WORKER" result "${w##*/}" 2>&1; } > "$dir/here.raw" || new=""
     python3 -I "${WORKER%/*}/fcc-testdoor" text "$dir" "$dir/here.raw" 2>> "$dir/here.log" && cp "$dir/here.raw" "$dir/here.md" ||
