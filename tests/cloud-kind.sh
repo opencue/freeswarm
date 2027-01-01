@@ -266,7 +266,7 @@ for n in 0 x 1000; do ! "$worker" cloud-max "$n" > /dev/null 2>&1 || fail "cloud
 "$worker" cloud-max 2 > /dev/null
 for _ in $(seq 20); do "$worker" _server_refresh; seen queued || break; sleep .5; done
 ! seen queued || fail "a new place did not start the waiting job"
-[[ $("$worker" cloud-max) == "2 of 2 cloud jobs run" ]] || fail "cloud-max: $("$worker" cloud-max)"
+[[ $("$worker" cloud-max) == *$'\n'"2 of 2 cloud jobs run" ]] || fail "cloud-max: $("$worker" cloud-max)"
 "$worker" cloud-max 9 > /dev/null
 echo "ok: cloud-max changes the line that already waits"
 
