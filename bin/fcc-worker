@@ -42,6 +42,7 @@
 #   fcc-worker cloud-here [on|off] # what the cloud has no place for is done on this computer by gpt when it has room (off until you say on)
 #   fcc-worker cloud-max [N|auto] # how many cloud rows run at a time; with N this many from now on, `auto`: as many as the plan bears
 #   fcc-worker cloud-accounts [on ID...|off ID...] # the Claude accounts signed in here, and which of them share their cloud rows and test machines
+#   fcc-worker cloud-state       # how the Claude cloud stands, as one line of JSON for other programs: accounts, plan, places, line (read-only)
 #   fcc-worker usage-cloud       # what the cloud jobs seen today have used, by model
 #   fcc-worker sites [check|add|probe] [NAME...]  # websites that cloud workers may open. A swarm sees to the ones its cloud tasks name
 #                                #   (a line `SITES: a.com, b.org`): missing ones are added in the browser before it starts
@@ -4187,6 +4188,7 @@ cmd_help() {  # short cheatsheet; the long version is the comment at the top of 
   help_row 'windows' "$(t "nyitott Claude-ablakok, amelyeknek írni lehet (cue)" "open Claude windows that take messages (cue)")"
   help_row 'tell <window> "text"' "$(t "üzenet egy nyitott Claude-ablaknak" "message an open Claude window")"
   help_row 'red on|off' "$(t "másodszor is piros teszt: felhős munkás javítja" "a test that is red again: a cloud worker repairs it")"
+  help_row 'cloud-state' "$(t "a Claude felhő állása egy sor JSON-ban, programoknak (csak olvas)" "how the Claude cloud stands, as one line of JSON for programs (read-only)")"
   help_row 'usage-cloud' "$(t "a mai felhős feladatok tokenjei modellenként" "tokens of today's cloud jobs, by model")"
   help_row 'today [--html FILE]' "$(t "a felhős munkások napja röviden" "the day of the cloud workers, in Hungarian")"
   help_row 'takeover <id|all>' "$(t "futó ingyenes workert most átad Claude-nak" "hand a running free worker to Claude now")"
@@ -5088,6 +5090,7 @@ case "${1:-}" in
   cloud-here) shift; exec bash "$HELPERS/fcc-cloud" here "$@" ;;
   _room_gpt) shift; cmd_room_gpt "$@" ;;
   cloud-accounts) shift; exec bash "$HELPERS/fcc-cloud" accounts "$@" ;;
+  cloud-state) shift; exec bash "$HELPERS/fcc-cloud" cloud-state "$@" ;;
   usage-cloud) exec bash "$HELPERS/fcc-cloud" usage ;;
   today) shift; exec python3 -I "$HELPERS/fcc-today" "$@" ;;
   _exec) shift; cmd_exec "$@" ;;
