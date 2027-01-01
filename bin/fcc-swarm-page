@@ -563,6 +563,24 @@ def show(url):
     return done.returncode == 0 and "FCC_SWARM_SIGN_IN" not in done.stdout
 
 
+def over(now):
+    """How the jobs ended, for the window: that a swarm is over does not say that anything came of it."""
+    done = sum(state == "done" for state in now.values())
+    if len(now) == 1:
+        head = L("A munkás kész", "The worker is done") if done else L("A munkás véget ért, de nem készült el", "The worker ended without finishing")
+    elif done == len(now):
+        head = L(f"A raj kész, mind a {done} munka elkészült", f"The swarm is over, all {done} jobs are done")
+    else:
+        head = L(f"A raj véget ért: {len(now)} munkából {done} készült el", f"The swarm is over: {done} of {len(now)} jobs are done")
+    words = {"lost": L("elveszett", "lost"), "failed": L("hibás", "failed"), "stopped": L("leállítva", "stopped")}
+    bad = []
+    for ident, state in now.items():
+        if state != "done":
+            why = G.clean(read(G.workers_root(), ".cloud", ident, "why").split("\n")[0], 80)
+            bad.append(f"{ident}: {words.get(state, state)}" + (f", {why}" if why else ""))
+    return head + (" (" + "; ".join(bad[:10]) + (" …" if len(bad) > 10 else "") + ")" if bad else "")
+
+
 def tell(session, text):
     if session:
         try:
@@ -687,8 +705,7 @@ def main():
         G.say(why)
         if args.title_only or args.quiet:
             return 1
-        tell(session, (L("A munkás kész, de az eredményoldala nem került fel a Hasznóba: ", "The worker is done, but its page was not uploaded to Haszno: ") if len(ids) == 1 else
-                       L("A raj kész, de az eredményoldala nem került fel a Hasznóba: ", "The swarm is over, but its page was not uploaded to Haszno: ")) + why)
+        tell(session, over(now) + L(". Az oldala nem került fel a Hasznóba: ", ". Its page was not uploaded to Haszno: ") + why)
         return 1
     print(url, flush=True)
     try:
@@ -700,8 +717,7 @@ def main():
     if args.quiet:
         return 0
     opened = not args.no_show and show(url)
-    tell(session, (L("A munkás kész. Az eredménye a Hasznóban: ", "The worker is done. Its result in Haszno: ") if len(ids) == 1 else
-                  L("A raj kész. Az eredménye a Hasznóban: ", "The swarm is over. Its results in Haszno: ")) + url
+    tell(session, over(now) + L(". Az oldala a Hasznóban: ", ". Its page in Haszno: ") + url
          + (L(" (az Egóban is nyitva van)", " (also open in ego-browser)") if opened else "")
          + L(". Add meg a linket a felhasználónak.", ". Give the user this link."))
     return 0

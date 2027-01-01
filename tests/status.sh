@@ -58,3 +58,16 @@ rm -r "$FCC_WORKER_DIR"/{a,b,c,d}
 hud=$(echo '{"session_id":"test"}' | FCC_LANG=en NO_COLOR=1 COLUMNS=160 bin/claude-fcc-hud)
 [[ $hud == *"1 held back: low memory"* && $hud == *"held back: low memory, can be retried"* && $hud != *failed* ]] || fail "held back in the HUD: $hud"
 echo "ok: held back for memory"
+
+# The short list: what is open anywhere, and this window's own of today and yesterday. The rest is counted.
+rm -rf "$FCC_WORKER_DIR"; mkdir -p "$FCC_WORKER_DIR/.server"; today=$(date +%m%d); old=$(date -d '5 days ago' +%m%d)
+server() { printf 'script=/x/server-worker.sh\nname=%s\nsession=%s\nstate=%s\nsince=%s\nseen=%s\n' "$2" "$3" "$4" "$(date +%s)" "$(date +%s)" >"$FCC_WORKER_DIR/.server/$1"; }
+server "$today-101010-mine-ab12" mine test done; server "$today-101011-theirs-ab13" theirs other failed
+server "$old-101012-mine-ab14" mine test done; server "$old-101013-open-ab15" open other queued
+worker "$today-101014-CV editor-123" 0; echo session=test >>"$FCC_WORKER_DIR/$today-101014-CV editor-123/meta"
+short=$(FCC_LANG=en status 2>/dev/null)
+[[ $short == *"-mine-ab12 "* && $short == *"-open-ab15 "* && $short == *"CV editor-123 "* ]] || fail "short list: $short"
+[[ $short != *ab13* && $short != *ab14* && $short == *"(+ 2 finished ones of other windows or older: fcc-worker status --all)"* ]] || fail "not short: $short"
+all=$(bin/fcc-worker status --all); [[ $all == *ab13* && $all == *ab14* && $all != *"--all)"* ]] || fail "--all: $all"
+none=$(env -u FCC_SESSION_ID -u CLAUDE_CODE_SESSION_ID -u CODEX_THREAD_ID bin/fcc-worker status); [[ $none == *ab13* && $none != *ab14* ]] || fail "without a window: $none"
+echo "ok: the short list"

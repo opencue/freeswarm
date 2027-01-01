@@ -55,6 +55,26 @@ soon '[[ $(on_hub "$w-beat") != "$one" ]]' || fail "no second beat"
 [[ $(git -C "$hub" log -1 --format=%s "fcc-cloud/$w-beat") == 'beat 2' ]] || fail "a failed call counts as a step"
 echo "ok: a beat, every five minutes at most"
 
+# Where it stands: its line, its commits and its steps come with the beat, and are shown. Nothing of it is a file of the repository.
+shows() { echo '{"session_id":"test"}' | NO_COLOR=1 COLUMNS=200 LC_ALL=C.UTF-8 XDG_STATE_HOME="$tmp/state" "$src/claude-fcc-hud"; }
+p=$(start places write); look; quiet_for "$p" 130; look; "$src/fcc-worker" _server_refresh
+[[ $(shows) == *'not begun yet · waiting for 2 min'* ]] || fail "HUD before the first sign: $(shows)"
+"$src/fcc-worker" status > "$tmp/seen"; grep -q "^$p .*not begun yet, waiting for 2 min" "$tmp/seen" || fail "status before the first sign: $(cat "$tmp/seen")"
+session at "$p"; git -C "$tmp/at" fetch -q origin main; git -C "$tmp/at" worktree add -q --detach job origin/main
+git -C "$tmp/at/job" commit -q --allow-empty -m "part one"; printf '2/5 writes the \033[31mtest\nstep=999\n' > "$tmp/at/progress"
+[[ -z $(git -C "$tmp/at" status --porcelain) ]] || fail "progress is no ignored file: $(git -C "$tmp/at" status --porcelain)"
+call at; soon '[[ -n $(on_hub "$p-beat") ]]' || fail "no beat with a line"; look
+[[ $(grep -v '^at=' "$cloud/$p/progress") == $'step=1\nsaved=1\nnote=2/5 writes the [31mtest' ]] || fail "progress: $(cat -v "$cloud/$p/progress")"
+[[ $(shows) == *'2/5 writes the [31mtest · step 1 · 1 saved · sign just now'* ]] || fail "HUD at work: $(shows)"
+"$src/fcc-worker" status > "$tmp/seen"; grep -qF '· 2/5 writes the [31mtest, step 1, 1 saved' "$tmp/seen" || fail "status at work: $(cat "$tmp/seen")"
+was=$(cat "$cloud/$p/progress"); mv "$hub" "$hub.away"; look || true; mv "$hub.away" "$hub"; [[ $(cat "$cloud/$p/progress") == "$was" ]] || fail "without GitHub the last line is gone"
+echo "started=$(($(date +%s) - 26000))" >> "$cloud/$p/job"; [[ $(shows) == *'min left at most · 2/5 writes'* ]] || fail "HUD near its end: $(shows)"
+echo "session=another" >> "$cloud/$p/job"; [[ $(shows) != *'2/5 writes'* ]] || fail "the line of the session before is shown for the new one"
+printf 'round=2\nrounds=3\n' >> "$cloud/$p/job"; sed -i 's/^state=.*/state=queued/' "$tmp/jobs/.server/$p"
+[[ $(shows) == *'round 2 of 3 is next'* ]] || fail "HUD between two rounds: $(shows)"
+echo stopped > "$cloud/$p/state"; sed -i 's/^state=.*/state=stopped/' "$tmp/jobs/.server/$p"
+echo "ok: where a job stands is shown"
+
 # A push that is refused, or a slow one, is no matter of the session.
 session refused "$w"; git -C "$tmp/refused" remote set-url origin "$tmp/nowhere"
 call refused > "$tmp/out" 2>&1 && [[ ! -s $tmp/out ]] || fail "a refused push reaches the session: $(cat "$tmp/out")"

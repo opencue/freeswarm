@@ -1940,6 +1940,41 @@ def no_progress(job):
     return L(f"⚠ {mins} perce nem halad", f"⚠ no progress for {mins} min") if mins else ""
 
 
+def cloud_at(job, now):
+    """Where a running cloud job stands, from what fcc-cloud keeps in .cloud/ID: beat (signs of life) and progress (its last beat).
+    Empty for a job without signs of life, as one that did not start lean."""
+    folder = ROOT / ".cloud" / job
+    beat, record = meta(folder / "beat"), meta(folder / "job")
+    def number(info, key):
+        return int(info[key]) if re.fullmatch(r"[0-9]{1,12}", info.get(key, "")) else 0
+    looked = number(beat, "looked")
+    if not looked or not record.get("session") or beat.get("is", "").split(" ")[0] != record["session"]:
+        return ""
+    quiet = number(beat, "still") + max(0, now - looked)
+    mins = int(quiet // 60)
+    if not number(beat, "began"):
+        return L(f"még nem kezdte el · {mins} perce vár", f"not begun yet · waiting for {mins} min") if mins else L("most indul", "starting")
+    told = meta(folder / "progress")
+    step, saved = number(told, "step"), number(told, "saved")
+    left = max(7200, 3 * number(record, "time")) - (now - number(record, "started"))   # hard_end in fcc-cloud
+    return " · ".join(filter(None, (
+        L(f"legfeljebb {max(0, int(left // 60))} perce van", f"{max(0, int(left // 60))} min left at most") if left < 1800 else "",
+        clean(told.get("note", ""), 160) or L("dolgozik", "working"),
+        L(f"{step}. lépés", f"step {step}") if step else "",
+        L(f"{saved} mentés", f"{saved} saved") if saved else "",
+        L(f"jel {mins} perce", f"sign {mins} min ago") if mins else L("jel most", "sign just now"))))
+
+
+def next_round(job):
+    """A job that has handed over waits for its next session: not one that has done nothing yet."""
+    record = meta(ROOT / ".cloud" / job / "job")
+    at, most = record.get("round", ""), record.get("rounds", "")
+    if not re.fullmatch(r"[1-9][0-9]?", at) or int(at) < 2:
+        return ""
+    most = most if re.fullmatch(r"[1-9][0-9]?", most) else at
+    return L(f" · a {at}/{most}. kör jön", f" · round {at} of {most} is next")
+
+
 def waits_for(job):
     """The names of the jobs that a queued cloud job waits for (fcc-cloud keeps their ids in its record)."""
     folder = ROOT / ".cloud"
@@ -2002,10 +2037,11 @@ def server_rows(batches=None):
             ahead = info.get("ahead", "")
             names = waits_for(record.name) if cloud else ""
             act = L(f"⏳ sorban vár, erre: {names}", f"⏳ queued, waiting for {names}") if names else (L("⏳ sorban vár a felhőre", "⏳ waiting for the cloud") if cloud else L("⏳ sorban vár a szerveren", "⏳ queued on the server")) + (L(f" · {ahead} van előtte", f" · {ahead} before it") if ahead else "")
+            act += next_round(record.name) if cloud else ""
         elif state == "checking":
             act, part = L("a módosítás ellenőrzése", "checking the change"), part_label("check", False)
         else:
-            act = L("dolgozik a felhőben", "working in the cloud") if cloud else L("dolgozik a szerveren", "working on the server")
+            act = (cloud_at(record.name, now) or L("dolgozik a felhőben", "working in the cloud")) if cloud else L("dolgozik a szerveren", "working on the server")
         whose = L("javítást kértél · más ablak munkája", "you asked for the fix · job of another window") if asked else started_by(owner, info.get("source", ""))
         whose = " · ".join(filter(None, (moved_why(info), whose)))
         if whose:

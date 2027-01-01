@@ -74,7 +74,7 @@
 #                                # -r classic: the older tool-using review prompt
 #   fcc-worker diag [--auto]     # health/load/model probes; --auto routes best healthy model first
 #   fcc-worker accounts [--json] # authmux accounts with the usage they have left
-#   fcc-worker status            # all workers: running / done / failed
+#   fcc-worker status [--all]    # what is open anywhere, and this window's of today and yesterday; --all: every one that is kept
 #   fcc-worker result ID|NAME    # final result text of one worker (NAME: the newest of this window that is called so)
 #   fcc-worker log ID            # raw stderr/stdout of one worker
 #   fcc-worker help              # short cheatsheet (also -h, --help, no arguments)
@@ -2978,6 +2978,45 @@ cloud_still() {  # ID; sets STILL: the minutes a running cloud job has given no 
   done 2>/dev/null < "$ROOT/.cloud/$1/beat"
   (( ${STILL:-0} > 0 ))
 }
+cloud_at() {  # ID; sets AT: what a running cloud job does now, by its last sign of life, or that it has not begun. Builtins only
+  local line began="" looked="" still=0 step="" saved="" note="" now; AT=""
+  while IFS= read -r line; do
+    case $line in looked=*) looked=${line#*=} ;; still=*) still=${line#*=} ;; began=*) began=${line#*=} ;; esac
+  done 2>/dev/null < "$ROOT/.cloud/$1/beat"
+  [[ $looked =~ ^[1-9][0-9]{0,11}$ && $still =~ ^[0-9]{1,9}$ ]] || return 1
+  if [[ -z $began ]]; then
+    printf -v now '%(%s)T' -1; still=$(( (still + now - looked) / 60 ))
+    (( still > 0 )) || return 1
+    AT=$(t "még nem kezdte el, $still perce vár" "not begun yet, waiting for $still min"); return 0
+  fi
+  while IFS= read -r line; do
+    case $line in step=*) step=${line#*=} ;; saved=*) saved=${line#*=} ;; note=*) note=${line#*=} ;; esac
+  done 2>/dev/null < "$ROOT/.cloud/$1/progress"
+  [[ -n $step ]] || return 1
+  AT="${note:+$note, }$(t "$step. lépés" "step $step")"
+  [[ ! $saved =~ ^[1-9] ]] || AT+=", $(t "$saved mentés" "$saved saved")"
+}
+# Two thousand lines hid the few that matter. Shown: what is open in any window, and what this window started today or yesterday (without
+# a window: whoever did). The rest is counted. An id without a date is always shown.
+status_short() {  # < the lines of cmd_status
+  local own="" me
+  me=$(session_id 2>/dev/null) || me=""
+  [[ -z $me ]] || own=$(grep -lsxF -e "session=$me" -e "asked=$me" -e "owner=$me" -- "$ROOT"/.server/* "$ROOT"/*/meta "$ROOT"/.checks/*.owner 2>/dev/null |
+    sed -E 's#/meta$##; s#.*/##; s#\.owner$##') || true   # grep fails for a folder that is not there
+  OWN=$own awk -v me="$me" -v today="$(date +%m%d)" -v before="$(date -d yesterday +%m%d)" \
+    -v word="$(t "régebbi vagy más ablaké, befejezve" "finished ones of other windows or older")" '
+    BEGIN { n = split(ENVIRON["OWN"], ids, "\n"); for (i = 1; i <= n; i++) mine[ids[i]] = 1; n = 0 }
+    /^[0-9][0-9][0-9][0-9]-[0-9]+-/ {
+      # A name may hold blanks: the state comes after the first "-hex" that ends before one.
+      found = match($0, /-[0-9a-f]+ +[a-z]/)
+      rest = found ? substr($0, RSTART + RLENGTH - 1) : ""
+      id = found ? substr($0, 1, RSTART + RLENGTH - 2) : $1; sub(/ +$/, "", id)
+      day = substr($0, 1, 4)
+      if (rest !~ /^(running|queued|checking)/ && $0 !~ /❓/ && !((day == today || day == before) && (me == "" || id in mine))) { hidden++; next }
+    }
+    { print }
+    END { if (hidden) printf "(+ %d %s: fcc-worker status --all)\n", hidden, word }'
+}
 cloud_why() {  # ID; sets CLOUD_WHY: why a cloud job was given up, has failed or did not start. Builtins only
   CLOUD_WHY=""
   read -r CLOUD_WHY 2>/dev/null < "$ROOT/.cloud/$1/why" || true
@@ -3054,7 +3093,10 @@ cmd_status() {
         ! msg_tool question "$ROOT/.cloud/${f##*/}" >/dev/null 2>&1 || why+=" ❓"
       if [[ $st != checking && $place == cloud ]] && cloud_why "${f##*/}"; then why+=" ⚠ $CLOUD_WHY"
       elif [[ $st != running || $why == *❓ ]]; then :
-      else ! cloud_still "${f##*/}" || why+=" $(t "⚠ $STILL perce nem halad" "⚠ no progress for $STILL min")"; fi
+      else
+        [[ $place != cloud ]] || ! cloud_at "${f##*/}" || why+=" · $AT"
+        ! cloud_still "${f##*/}" || why+=" $(t "⚠ $STILL perce nem halad" "⚠ no progress for $STILL min")"
+      fi
     fi
     [[ $st != lost || $place != cloud ]] || ! cloud_why "${f##*/}" || name+=" ($CLOUD_WHY)"
     if [[ $st == lost && $(server_place "${f##*/}") == cloud ]] && bash "$HELPERS/fcc-cloud" partial "${f##*/}" 2>/dev/null; then
@@ -4108,10 +4150,10 @@ WEB_WORK='\b(search|browse|crawl|scrape|research)\b[^.]{0,40}\b(the (web|interne
 
 cmd_swarm() {
   local plan=0 dry=0 codex_only=0 collect=""
-  local OPTIND=1 file="" timeout=900 wait_flag=0 check="" opt lean=0 takeover="" rules=1 strict_owns=0
+  local OPTIND=1 file="" timeout=900 time_given="" wait_flag=0 check="" opt lean=0 takeover="" rules=1 strict_owns=0
   while getopts "f:t:wc:F:-:" opt; do
     case $opt in
-      f) file=$OPTARG ;; t) timeout=$OPTARG ;; w) wait_flag=1 ;;
+      f) file=$OPTARG ;; t) timeout=$OPTARG time_given=1 ;; w) wait_flag=1 ;;
       c) [[ $OPTARG == *[![:space:]]* ]] || die "-c requires a check command"; check=$OPTARG ;;
       F) [[ $OPTARG == on || $OPTARG == off ]] || die "-F must be on or off"
          [[ -z $takeover || $takeover == "$OPTARG" ]] || die "conflicting -F options"
@@ -4339,6 +4381,12 @@ cmd_swarm() {
     for i in "${deps[@]}"; do follows[${i%%:*}]=${i#*:}; done
   fi
   owns_conflict "$ordered" <<< "$owns_rows" || exit 2
+  # The default time ends a worker of this computer in the middle of its work; one of the cloud goes on while it works.
+  for i in "${!kinds[@]}"; do
+    [[ -z $time_given && ${kinds[$i]} != cloud* && ${#tasks[$i]} -gt 1500 ]] && { [[ ${access[$i]} == write || ${access[$i]} == full ]] || can_edit "${access[$i]}"; } || continue
+    printf 'warning: line %d (%s): a long task that writes, and it is ended after %d minutes; -t SECONDS gives it more\n' \
+      "${linenos[$i]}" "$(printf '%s' "${names[$i]}" | LC_ALL=C tr -d '\000-\037\177')" "$((timeout / 60))" >&2
+  done
   for i in "${cloud_writes[@]}"; do
     (( ${writers[${repos[$i]}]} > 1 )) && ! grep -qE '^[[:space:]]*OWNS:' <<< "${tasks[$i]}" || continue
     warned[$i]=1
@@ -4646,7 +4694,7 @@ case "${1:-}" in
   pictures) shift; exec "$HELPERS/fcc-gallery" "$@" ;;
   page) shift; exec "$HELPERS/fcc-swarm-page" "$@" ;;
   asks) shift; exec "$HELPERS/fcc-asks" "$@" ;;
-  status) wake_asks; cmd_status; bash "$HELPERS/fcc-cloud" _places 2>/dev/null || true ;;
+  status) wake_asks; if [[ ${2:-} == --all ]]; then cmd_status; else cmd_status | status_short; fi; bash "$HELPERS/fcc-cloud" _places 2>/dev/null || true ;;
   result) shift; cmd_result "$@" ;;
   log) shift; cmd_log "$@" ;;
   _server_refresh) server_refresh ;;
