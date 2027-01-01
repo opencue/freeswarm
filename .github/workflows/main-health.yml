@@ -8,6 +8,9 @@ on:
       - bin/fcc-worker
       - bin/fcc-cue
       - bin/fcc-flow
+      - bin/fcc-prs
+      - bin/fcc-asks
+      - tests/prs.sh
       - tests/main-health.sh
       - tests/hud-owners.sh
       - tests/adopt.sh
@@ -30,6 +33,7 @@ jobs:
           persist-credentials: false
       - run: bash tests/main-health.sh
       - run: bash tests/hud-owners.sh
+      - run: bash tests/prs.sh
       - run: bash tests/adopt.sh
       - run: bash tests/tidy.sh
       - run: bash tests/main-owner.sh

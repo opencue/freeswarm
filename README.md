@@ -598,6 +598,29 @@ flowchart LR
 4. **Recover:** try another healthy free model with a handoff. In lean mode, stop there.
    Mixed mode may escalate to paid Claude.
 
+## Pull requests
+
+Every Claude window knows which pull requests are its own and is told when one is merged or closed, goes red (and green again),
+gets a review, comments or a conflict, or is opened again.
+
+```bash
+fcc-worker prs                     # those of this window: open, or merged or closed in the last 3 days (--all, --json)
+fcc-worker prs mine 12             # this one is ours, whatever was found: NUMBER, BRANCH or URL, --repo OWNER/NAME (`not-mine`: it is not)
+fcc-worker prs off|on              # nothing looks and nobody is told (FCC_PRS=0: for one call)
+```
+
+One listener per computer looks every 30 seconds (`FCC_PRS_POLL`), with one question to GitHub for each repository. It starts by itself at
+`fcc-worker status` and `swarm` and after `ship` and `gather`, and ends when no pull request of a window is open or younger than 3 days.
+The repositories are the GitHub `origin` of the folders that windows worked in during the last 7 days; a fork's upstream is never asked.
+A pull request belongs to the window that said `mine`, else to the one whose cloud jobs it was made of, else to the one that last
+committed, pushed or landed on its branch. For that the transcripts of Claude Code are read on from where they were left; only branch,
+folder, session and time are kept. What nobody wrote on stands in `prs --all` as "no window", and nobody is told.
+
+A message (`[fcc-pr] …`) says what happened and, after a merge, which commits and files of the folder are not in it. The text of a comment is never
+passed on. What a window landed itself is not told to it. Messages need cue and `gh`; one for a closed window waits up to 3 days.
+This only reads: it never merges, closes, comments, pushes, fetches or deletes. Notes are in `~/.fcc/workers/.prs`; with workers in
+another folder (`FCC_HOME`, `FCC_WORKER_DIR`) the listener does not start by itself, `fcc-worker prs listen` runs it there.
+
 ## Pictures
 
 Pictures that cloud jobs commit, and browser screenshots, collect in `~/.fcc/gallery` (`FCC_GALLERY_DIR`), each task with
@@ -803,6 +826,7 @@ fcc-worker loop ID [-c "TEST"]... [--rounds N]   # test, review, fix, until it i
 fcc-worker ship WORD-or-ID ... [-c "TEST"]... [-t TITLE] [-b BRANCH] [--rounds N] [--merge]  # a swarm: one tested, reviewed PR
 fcc-worker questions [--all]       # what workers ask
 fcc-worker answer ID|NAME "text"
+fcc-worker prs [--all]             # pull requests of this window, and what became of them
 fcc-worker windows                 # open Claude windows that take messages (needs cue)
 fcc-worker tell WINDOW "text"
 fcc-worker stop ID|all             # stop, no takeover
