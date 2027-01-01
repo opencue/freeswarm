@@ -150,7 +150,7 @@ KINDS = (   # the first that fits
 )
 SHOUTED = re.compile(r"[A-ZÁÉÍÓÖŐÚÜŰ][A-ZÁÉÍÓÖŐÚÜŰ /&-]{2,50}(?:\s*\([^\n]{1,160}\))?:?")
 TITLED = re.compile(r"[A-ZÁÉÍÓÖŐÚÜŰ][^.!?:`]{1,70}:")
-INLINE = re.compile(r"(Warnings?|Questions?(?: for the owner)?|Figyelem|Erre figyelj|Kérdés(?:ek)?(?: hozzád)?|Not (?:checked|tested|done|verified)|Limits?|Unsure|Assumptions?|Checks?|Tests?|Nem ellenőriztem|Korlátok?): +(?=\S)")
+INLINE = re.compile(r"(Warnings?|Risks?|Keep in mind|Watch out|Attention|(?:Open q|Q)uestions?(?: for the owner)?|Figyelem|Figyelmeztetés(?:ek)?|Kockázat(?:ok)?|Erre figyelj|Kérdés(?:ek)?(?: hozzád)?|Not (?:checked|tested|done|verified)|Limits?|Unsure|Assumptions?|Checks?|Tests?|Nem ellenőriztem|Korlátok?): +(?=\S)")
 BULLET = re.compile(r"(\s*)(?:[-*•]|\d{1,2}[.)])\s+")
 EXIT = re.compile(r"\bexit(?: code)?[ :=]+(\d{1,3})\b", re.I)
 

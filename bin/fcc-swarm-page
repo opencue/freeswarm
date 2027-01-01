@@ -226,7 +226,7 @@ all('a.pr,a[data-pull]').forEach(a=>a.addEventListener('click',()=>{if(top!==win
 const chips=all('.filter button');chips.forEach(c=>c.onclick=()=>{chips.forEach(o=>o.setAttribute('aria-pressed',o===c));all('.tile').forEach(t=>t.hidden=!(c.dataset.of==='all'||t.dataset.is===c.dataset.of))});
 all('.open').forEach(b=>b.onclick=()=>{const tile=b.closest('.tile'),pairs=all('.pair',tile).map(p=>{const c=p.cloneNode(true);c.classList.remove('cover','wide');return c}),devs=[...new Set(pairs.map(p=>p.dataset.dev))];
 big.querySelector('h2').textContent=tile.querySelector('h3').textContent;into.replaceChildren(...pairs);
-const put=dev=>{pairs.forEach(p=>p.hidden=p.dataset.dev!==dev);all('button',tabs).forEach(t=>t.setAttribute('aria-pressed',t.dataset.dev===dev))};
+const put=dev=>{pairs.forEach(p=>p.hidden=p.dataset.dev!==dev);all('button',tabs).forEach(t=>t.setAttribute('aria-pressed',t.dataset.dev===dev));big.scrollTop=0};
 tabs.replaceChildren(...(devs.length>1?devs.map(d=>{const t=document.createElement('button');t.type='button';t.dataset.dev=d;t.textContent=tabs.dataset[d];t.onclick=()=>put(d);return t}):[]));
 put(tile.querySelector('.cover').dataset.dev);big.showModal();big.scrollTop=0});
 big.querySelector('.shut').onclick=()=>big.close();big.onclick=e=>{if(e.target===big)big.close()};"""
@@ -356,7 +356,7 @@ def titled(text):
 def to_owner(parts, kind):
     """The blocks of one kind that say something: "Questions: none" asks nothing."""
     return [b for p in parts if p["kind"] == kind for b in p["blocks"]
-            if not re.fullmatch(r"(?i)\W*(?:none|nothing|no|n/a|nincs(?:en|enek)?|nem volt)?\W*", b[1])]
+            if not re.fullmatch(r"(?i)[\s*_.–—-]*(?:none|nothing|no|n/a|nincs(?:en|enek)?|nem volt)?[\s*_.–—-]*", b[1])]
 
 
 def report(w, parts, notes):
@@ -417,13 +417,13 @@ def page(title, workers, root, found=()):
         """One page: its before and after on the tile, every picture of it in the large view."""
         phone = [i for i in own if G.is_phone(i)]
         by_dev = [(dev, pairs(of)) for dev, of in (("phone", phone), ("pc", [i for i in own if not G.is_phone(i)])) if of]
-        # The cover: a before and after, on the phone if there is one; else the newest picture.
-        dev, cover = next(((d, p) for d, ps in by_dev for p in ps if len(p) == 2), (by_dev[0][0], by_dev[0][1][-1]))
+        # The cover: a before and after, on the phone if there is one; else the newest picture, an after before a before.
+        every = [(d, p) for d, ps in by_dev for p in ps]
+        dev, cover = next((e for e in every if len(e[1]) == 2), None) or max(every, key=lambda e: (G.label_of(e[1][0]) != "before", e[1][0]["id"]))
         groups = "".join(f'<div class="pair{(" cover wide" if dev == "pc" else " cover") if p is cover else ""}" data-dev="{d}">{"".join(map(figure, p))}</div>' for d, ps in by_dev for p in ps)
         last = sorted(own, key=lambda i: G.label_of(i) != "after")
         note = next((black_out(i["note"]) for i in last if i.get("note") and not foreign(black_out(i["note"]))), "")
-        labels = {G.label_of(i) for i in own}
-        kind = L("Előtte és utána", "Before and after") if {"before", "after"} <= labels else L("Kép", "Picture")
+        kind = L("Előtte és utána", "Before and after") if len(cover) == 2 else L("Kép", "Picture")
         says = note or brief or kind + " · " + L(" és ", " and ").join(screens[d].lower() for d, _ in by_dev)
         name = black_out(named(own[0]))
         return (f'<div class="pics">{groups}</div><div class="words">{extra}<h3>{esc(name)}</h3><p>{esc(says)}</p></div>'
@@ -468,7 +468,7 @@ def page(title, workers, root, found=()):
             first = next((text for p in parts if p["kind"] == "what" for kind, text in p["blocks"] if kind != "pre"), "")
             says = of_tile or ("" if foreign(first) else re.sub(r"[`*]", "", first)) or L("A munkás leírása a Részletekben van.", "Its own report is under Details.")
             tiles.append((good, f'<div class="pics"><span class="blank" style="display:grid">{icon("picture")}</span></div><div class="words">{badge}<h3>{esc(label)}</h3><p>{esc(says)}</p></div>'))
-        notes = [f'{named(i)}: {black_out(i["note"])}' for i in own if i.get("note") and foreign(black_out(i["note"]))]
+        notes = [f'{black_out(named(i))}: {black_out(i["note"])}' for i in own if i.get("note") and foreign(black_out(i["note"]))]
         meta = " · ".join(filter(None, (state, w.get("model"), L(f"{len(own)} kép", f"{len(own)} pictures") if own else "")))
         details.append(f'<section class="worker"><h3>{esc(label)}</h3><p>{esc(meta)}</p>' + (f"<p>{esc(brief)}</p>" if brief else "") + report(w, parts, notes) + "</section>")
 

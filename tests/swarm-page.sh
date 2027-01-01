@@ -161,6 +161,7 @@ sys.dont_write_bytecode = True
 load = importlib.machinery.SourceFileLoader("g", sys.argv[1]); g = importlib.util.module_from_spec(importlib.util.spec_from_loader("g", load)); load.exec_module(g)
 meta = dict.fromkeys(("model", "url", "before_url", "after_url", "variant"), "")
 assert isinstance(g.put(g.store(), open(sys.argv[2], "rb").read(), dict(meta, source="cloud", session="s", job="0101-000008-hu", group="hu", title="penztar-before", name="penztar-before.png", note="the old address step")), dict)
+assert isinstance(g.put(g.store(), open(sys.argv[2], "rb").read(), dict(meta, source="cloud", session="s", job="0101-000008-hu", group="hu", title="ghr_QQ34567890abcdefgh", name="key.png", note="the page with the new button")), dict)
 PY
 FCC_LANG=hu FCC_SWARM_TITLE=0 "$here/fcc-swarm-page" -o "$tmp/hu.html" 0101-000008-hu 0101-000009-off > "$tmp/out" 2> "$tmp/err" || fail "the Hungarian page"
 python3 - "$tmp/hu.html" <<'PY' || fail "what the owner has to do"
@@ -173,7 +174,8 @@ for word in ("Teendőid", "Kérdések hozzád", "Kell vendegvasarlas?", "Erre fi
 assert top.count('class="item ask"') == 1 and "<details" not in top and "&lt;script&gt;" in top, "a question nobody asked, or hidden"
 assert "the old address step" not in top + grid and "the old address step" in details and "Fizetes" in details
 assert 'class="filter"' in grid and h.count("<details") == 1 and "Questions for the owner" not in h
-assert "<h3>Penztar</h3>" in grid
+assert "<h3>Penztar</h3>" in grid and "the page with the new button" in details
+assert "QQ34567890" not in h, "a key in the name of a picture"
 PY
 python3 - "$here" <<'PY' || fail "a question in one line takes the rest along"
 import sys
@@ -181,5 +183,14 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, sys.argv[1]); import fcc_report as R
 got = [(p["kind"], len(p["blocks"])) for p in R.sections("Done.\n\nWarning: the payment is untried.\n\nThe rest of the story.")]
 assert got == [("what", 1), ("warn", 1), ("what", 1)], got
+for line, kind in (("Risks: payment is untested", "warn"), ("Keep in mind: rotate the key", "warn"), ("Open questions: which account?", "ask"), ("Kockázat: nincs mentés", "warn")):
+    assert [p["kind"] for p in R.sections("Done.\n\n" + line)] == ["what", kind], line
+PY
+python3 - "$here/fcc-swarm-page" <<'PY' || fail "an answer that was dropped as if it said nothing"
+import importlib.machinery, importlib.util, sys
+sys.dont_write_bytecode = True
+load = importlib.machinery.SourceFileLoader("p", sys.argv[1]); p = importlib.util.module_from_spec(importlib.util.spec_from_loader("p", load)); load.exec_module(p)
+kept = lambda *texts: [b[1] for b in p.to_owner([{"kind": "ask", "blocks": [["p", t] for t in texts]}], "ask")]
+assert kept("none.", "- nincs", "**None**", "-", "") == [] and kept("No!", "⚠️") == ["No!", "⚠️"]
 PY
 echo "ok: the questions first, English notes under the details"
