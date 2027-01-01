@@ -4570,7 +4570,7 @@ cmd_swarm() {
   local kinds=() names=() dirs=() access=() tasks=() line kind name d acc task n=0
   local inlines=() checks=() dir_ids=() linenos=() row_check engine dir_id design_model=claude here=0 reasons=() reason inline why
   local -A spared=() row_times=()
-  local row_time row_priority
+  local row_time row_priority value
   local -A doctored=()   # folders the cloud's doctor has passed, so that each is asked once
   local -A moved=()      # claude rows that go to the cloud because this computer is overloaded
   local asked cause
@@ -4617,7 +4617,8 @@ cmd_swarm() {
     row_time="" row_priority=""
     while [[ $acc =~ ^(.*),[[:space:]]*(time|priority)=([^,]*)(,.*)?$ ]]; do
       acc=${BASH_REMATCH[1]}${BASH_REMATCH[4]}
-      if [[ ${BASH_REMATCH[2]} == time ]]; then row_time=${BASH_REMATCH[3]%% *}; else row_priority=${BASH_REMATCH[3]%% *}; fi
+      value=${BASH_REMATCH[3]}
+      if [[ ${BASH_REMATCH[2]} == time ]]; then row_time=$(trim "$value"); else row_priority=$(trim "$value"); fi
     done
     acc=$(trim "$acc")
     [[ $row_time =~ ^([1-9][0-9]{0,5})?$ && $row_priority =~ ^(high|normal|low)?$ ]] || die "line $n: time= takes seconds, priority= takes high, normal or low"
@@ -4703,7 +4704,7 @@ cmd_swarm() {
     elif [[ $kind == free || $kind == codex ]] && (( edits )) && looks_visual "$task"; then
       echo "warning: line $n: this looks like visual work; consider KIND design (paid real Claude)" >&2
     fi
-    [[ -z $row_priority ]] || task=$(grep -vE '^PRIORITY:[[:space:]]*(high|normal|low)[[:space:]]*$' <<< "$task")$'\n'"PRIORITY: $row_priority"   # the row goes before its brief
+    [[ -z $row_priority ]] || task=$(grep -avE '^PRIORITY:[[:space:]]*(high|normal|low)[[:space:]]*$' <<< "$task")$'\n'"PRIORITY: $row_priority"   # the row goes before its brief
     if (( wait_flag && ! dry )) && [[ $kind == cloud* ]] && grep -qx 'PRIORITY:[[:space:]]*low[[:space:]]*' <<< "$task"; then
       echo "$(t "figyelem: ${name//[[:cntrl:]]/} ráér (PRIORITY: low): ha a heti keret gyorsan fogy, napokig várhat, és a -w vele együtt vár" "warning: ${name//[[:cntrl:]]/} can wait (PRIORITY: low): while the week's plan is used too fast that may be days, and -w waits with it")" >&2
     fi

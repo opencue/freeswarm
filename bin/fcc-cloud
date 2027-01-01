@@ -1010,7 +1010,7 @@ shares() { [[ " $SHARING " == *" $1 "* ]]; }  # ACCOUNT
 # Whose turn it is: NEXT, and PLACE, the account it goes to, with PLACE_CONFIG when that is not its own. One that no account has room
 # for now is passed over. With an empty PLACE there is room for none, and NEXT is the first of them.
 choose() {
-  local i rank key best=9 least=0 first="" low=9 few=0 to="" config=""
+  local i rank late key best=9 least=0 first="" low=9 few=0 to="" config=""
   ROOMS=() NEXT=""
   # First what has waited two hours, the oldest before the others, so that nobody is passed for ever. Then what finished work waits for:
   # those that only read (reviews) and the urgent ones. Then the others, the window with the fewest running jobs first, so that forty
@@ -1018,7 +1018,9 @@ choose() {
   for i in "${!LINE[@]}"; do
     rank=${LINE_RANK[i]}
     case $rank in 0) key=${LINE_SINCE[i]} ;; 1) key=0 ;; *) key=${RUNS["${LINE_WINDOW[i]}"]:-0} ;; esac
-    if (( rank < low || (rank == low && key < few) )); then low=$rank few=$key first=${LINE[i]}; fi
+    late=$rank   # one that waits for the plan stands for none that waits for room
+    [[ -z ${LINE_LOW[i]} ]] || { plan_pace "${LINE_ACCOUNT[i]}"; (( ! FAST )) || late=8; }
+    if (( late < low || (late == low && key < few) )); then low=$late few=$key first=${LINE[i]}; fi
     if (( rank < best || (rank == best && key < least) )) && place_for "${LINE_ACCOUNT[i]}" "${LINE_REPO[i]}" "${LINE_LOW[i]}"; then
       best=$rank least=$key NEXT=${LINE[i]} to=$PLACE config=$PLACE_CONFIG
     fi

@@ -49,9 +49,9 @@ touch "$tmp/mute"; swarm quiet:SAY-sonnet; is quiet opus; grep -q "no answer to 
 swarm long:"$(printf 'x%.0s' $(seq 9000)) SAY-opus $(printf 'y%.0s' $(seq 9000))"; is long opus; grep -q ' 3 opus long' "$tmp/jobs/.models" || fail "the middle was not read"
 [[ $(stat -c %a "$tmp/jobs/.models") == 600 ]] || fail "others may read it"
 # Options behind the access are options, not tools: the row still writes.
-printf 'cloud | later | %s | write , time=777 , priority=low | do it\ncloud | now | %s | read | look\n' "$repo" "$repo" > "$tmp/rows"; "$worker" swarm -f "$tmp/rows" > "$tmp/out" 2>&1 || fail "options: $(cat "$tmp/out")"
+printf 'cloud | later | %s | write , time=777 , priority= low | do it\ncloud | now | %s | read | look\n' "$repo" "$repo" > "$tmp/rows"; "$worker" swarm -f "$tmp/rows" > "$tmp/out" 2>&1 || fail "options: $(cat "$tmp/out")"
 for line in access=write time=777 priority=low; do grep -qx "$line" "$tmp"/jobs/.cloud/*-later-*/job || fail "not $line: $(cat "$tmp"/jobs/.cloud/*-later-*/job)"; done
-sed -i 's/priority=low/priority=soon/' "$tmp/rows"; ! "$worker" swarm -f "$tmp/rows" > "$tmp/out" 2>&1 && grep -q 'priority= takes' "$tmp/out" || fail "a wrong priority: $(cat "$tmp/out")"
+sed -i 's/priority= low/priority=low soon/' "$tmp/rows"; ! "$worker" swarm -f "$tmp/rows" > "$tmp/out" 2>&1 && grep -q 'priority= takes' "$tmp/out" || fail "a wrong priority: $(cat "$tmp/out")"
 echo "ok: what is decided stays, and so does a row without an answer"
 
 # Three quarters of the week's plan used after half of it: also a mere design decision goes to Sonnet, and the swarm says when it will be used up.
