@@ -49,8 +49,8 @@ puts() { wc -l < "$tmp/puts"; }
 echo '[]' > "$tmp/pulls.json"
 "$here/fcc-swarm-page" --no-show "$id" > "$tmp/out" 2> "$tmp/err" || fail "a page without a pull request"
 holds 'No pull request yet' 'https://github.com/acme/shop/pulls?q=is%3Apr+head%3Afeat%2Fbasket' || fail "what it says without one"
-holds 'The basket is &lt;i&gt;nicer' '!<i>nicer' '1 green · 1 failed' 'Keep in mind' '&lt;u&gt;phone' '!<u>phone' || fail "the answer"
-python3 - "$tmp/sent.json" <<'PY' || fail "one fold for one kind"
+holds 'The basket is &lt;i&gt;nicer' '!<i>nicer' '1 green · 1 failed' 'A check did not pass' 'Not checked or unsure' '&lt;u&gt;phone' '!<u>phone' || fail "the answer"
+python3 - "$tmp/sent.json" <<'PY' || fail "one heading for one kind"
 import json, sys
 h = json.load(open(sys.argv[1]))["html"]
 assert h.count("Decisions and assumptions") == 1 and h.count("made up") == 1 and "<li>blue</li><li>a phone</li>" in h
@@ -66,8 +66,8 @@ holds 'Checks are running' 'href="https://github.com/acme/shop/pull/7"' 'Nicer &
 pull OPEN SUCCESS UNKNOWN; "$here/fcc-swarm-page" --refresh; [[ $(puts) == 2 ]] || fail "GitHub does not know yet"
 mv "$tmp/pulls.json" "$tmp/kept"; "$here/fcc-swarm-page" --refresh; [[ $(puts) == 2 ]] || fail "GitHub gave no answer"
 mv "$tmp/kept" "$tmp/pulls.json"
-pull OPEN SUCCESS MERGEABLE; "$here/fcc-swarm-page" --refresh; holds 'Ready to merge' || fail "the gate alone decides"
-pull OPEN FAILURE MERGEABLE; "$here/fcc-swarm-page" --refresh; holds 'A check failed' || fail "a red gate"
+pull OPEN SUCCESS MERGEABLE; "$here/fcc-swarm-page" --refresh; holds 'Ready to merge' 'Your call: the change can be merged' 'data-pull href="https://github.com/acme/shop/pull/7"' || fail "the gate alone decides"
+pull OPEN FAILURE MERGEABLE; "$here/fcc-swarm-page" --refresh; holds 'A check failed' 'The change is stuck: a check did not pass' '!Your call' || fail "a red gate"
 pull OPEN SUCCESS CONFLICTING; "$here/fcc-swarm-page" --refresh; holds 'Conflict' || fail "a conflict"
 
 rm -rf "$tmp/tree" "$tmp/jobs/$id"   # the folder and the worker are long gone when it is merged
