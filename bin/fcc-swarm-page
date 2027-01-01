@@ -606,7 +606,7 @@ def refresh():
                 continue
             if not there:   # the owner deleted it: an upload would bring it back. Any other answer: the next round asks again.
                 if A.status_in(said) == 404:
-                    A.forget(key)
+                    A.page_is_gone(key)
                 continue
             A.tried(key, marked)   # a page that was renewed forgets it again
             with contextlib.suppress(OSError, subprocess.SubprocessError):

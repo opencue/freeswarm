@@ -127,7 +127,7 @@ def remember(key, session, ids, title, url, replies, cards, pulls=None, pictures
                 os.unlink(os.path.join(folder(), gone.partition("/")[2] + ".cards"))
 
 
-def forget(key):
+def page_is_gone(key):
     with alone(".lock"):
         known = pages()
         if known.pop(key, None) is not None:
