@@ -50,6 +50,8 @@
 #                    FCC_CLOUD_STARTS  sessions that are tried so, each for longer than the one before (default 4)
 #                    FCC_CLOUD_HERE=0  this job waits for the cloud, also when this computer has room and `here on` was said (move_here)
 #                    FCC_CLOUD_HERE_AFTER  seconds in the line before this computer does a job (default 600)
+#                    A start that broke before claude ran, or in which claude reached nothing, is tried again after 1, 3 and 9 minutes;
+#                    one that may have made a session is not. `why` names the step that broke and its exit code
 #   FCC_CLOUD_RESTART=0  nothing is told or started again, only marked and given up
 #   FCC_CLOUD_REUSE=0  each job gets a new chat (else a small one that writes may take over the chat of one that has just ended)
 #   FCC_CLOUD_CREW   goes before the number that `crew` keeps (1 to 8, 1 = never, auto). The loop that starts waiting jobs keeps the value it
@@ -752,7 +754,7 @@ requeue() {  # ID TIP [fix|anew]
   [[ -z $(get "$1" crew) ]] || printf 'crew=\n' >> "$dir/job"   # from here on it has a machine of its own
   echo "from=$2" >> "$dir/job"   # the hook of its session knows by it a session that was given up and wakes up late
   # A fix may go on from what a given-up session pushed over its restart. Its answer would never hold that restart, and be thrown away.
-  [[ ${3:-} != fix ]] || { ! of_old "$1" "$2" || echo again=; echo unstarted=0; } >> "$dir/job"
+  [[ ${3:-} != fix ]] || { ! of_old "$1" "$2" || echo again=; printf 'unstarted=0\ntries=\nretry=\n'; } >> "$dir/job"
   rm -f "$dir/why"
 }
 
@@ -2060,15 +2062,30 @@ start_commit() {  # ID
     "${g[@]}" commit-tree -m "FCC-CLOUD $1 start" "$tree"
 }
 
+broken() { [[ $2 == 124 ]] && echo "$1 was cut after $3 s (exit code 124)" || echo "$1 broke (exit code $2)"; }   # WHAT CODE SECONDS → one plain line
+# A step before claude runs, with what it said and then, in the last line, that it broke and how: one that is cut says nothing itself.
+# No session can exist yet, so the mark `safe` lets it be tried again, unless the answer was a real no.
+step() {  # ID WHAT SECONDS COMMAND...
+  local rc=0 log=$ROOT/$1/step.log said
+  "${@:4}" > "$log" 2>&1 || rc=$?
+  cat "$log"
+  if (( rc )); then
+    said=$(grep -av '^[[:space:]]*$' "$log" | tail -n 1)
+    echo "$(broken "$2" "$rc" "$3")${said:+: $said}"
+    grep -aqiE "$REAL_NO" "$log" || : > "$ROOT/$1/safe"
+  fi
+  rm -f "$log"
+  return "$rc"
+}
 # Two starts in one clone must not add or remove a folder together: git now and then fails then, and the job with it.
 # The branch and the folder a lean session is started from. All through the job's own clone: the caller may stand anywhere.
 publish_start() {  # ID
   local store name=fcc-cloud/$1-start sha
   store=$(get "$1" store)
   sha=$(start_commit "$1") && echo "start=$sha" >> "$ROOT/$1/job" &&
-    { timeout 60 git --git-dir="$store" push -q --no-verify "$(get "$1" url)" "+$sha:refs/heads/$name" || { (( $? != 124 )) || echo "the push timed out"; false; }; } &&
+    step "$1" "the push to GitHub" 60 timeout 60 git --git-dir="$store" push -q --no-verify "$(get "$1" url)" "+$sha:refs/heads/$name" &&
     git --git-dir="$store" update-ref "refs/remotes/origin/$name" "$sha" &&
-    flock -o -w 120 "$ROOT/.trees" git --git-dir="$store" -c core.hooksPath=/dev/null worktree add -q -b "$name" "$store/$name" "$sha"
+    step "$1" "making the start folder" 120 flock -o -E 124 -w 120 "$ROOT/.trees" git --git-dir="$store" -c core.hooksPath=/dev/null worktree add -q -b "$name" "$store/$name" "$sha"
 }
 drop_branch() {  # ID BRANCH; 1: it is still on GitHub, or nobody could say
   local url left; url=$(get "$1" url)
@@ -2094,12 +2111,19 @@ cmd__drop_start() { known "$1"; drop_start "$1"; }   # for fcc-tidy: a job that 
 # through a file, not through the command line of a shell.
 # 75 from the claude program: this computer has no memory for one more just now. The job goes back into the line.
 launch() {  # ID → 0 started, 75 later, 1 refused
-  local rc=0 moved=""
-  rm -f "$ROOT/$1/unsure"
+  local rc=0 moved="" m
+  rm -f "$ROOT/$1/unsure" "$ROOT/$1/safe"
   ( start_session "$1" ) || rc=$?   # it goes into the start folder, which must not be under the feet of the one who removes it
   (( ! rc )) || drop_start "$1"
   # The no of another account is noted before the others stand in the line again: else they would be sent there once more.
-  if (( rc )) && [[ $(get "$1" share) == moved ]] && ! grep -q '^session=.' "$ROOT/$1/job"; then moved=1; note_refusal "$1"; fi
+  if (( rc )) && [[ $(get "$1" share) == moved ]] && ! grep -q '^session=.' "$ROOT/$1/job"; then
+    # Where there may be a session, a start at home would be a second one. A machine for tests has no work that could be done twice.
+    [[ -e $ROOT/$1/unsure && -z $(get "$1" kind) ]] || { moved=1; note_refusal "$1"; }
+  fi
+  # A session that may exist has the tasks of the whole crew: none of them is started again.
+  [[ ! -e $ROOT/$1/unsure ]] || for m in $(mates "$1"); do
+    [[ -s $ROOT/$m/state ]] || { cp "$ROOT/$1/start.log" "$ROOT/$m/start.log"; echo failed > "$ROOT/$m/state"; }
+  done
   # A crew that did not start comes apart. A no of Claude then counts for the first one only; the others try for themselves.
   (( ! rc )) || [[ -z $(get "$1" crew) ]] || alone "$1"
   if (( ! rc )); then
@@ -2111,17 +2135,28 @@ launch() {  # ID → 0 started, 75 later, 1 refused
   [[ $rc != 75 || $(get "$1" kind) == host ]] || touch "$ROOT/$1/queued"
   return "$rc"
 }
-# A push or a start that broke for a passing reason, not one that was answered with a real no.
-PASSING='unexpected disconnect|hung up unexpectedly|early EOF|timed? ?out|could not resolve|connection (was )?(reset|refused|closed)|connection error|unable to connect|failed to connect|ENOTFOUND|EAI_AGAIN|ECONN|ETIMEDOUT|socket hang up|fetch failed|network|overloaded|RPC failed|(HTTP[/0-9.]*|returned error:|API Error:?) *(429|5[0-9][0-9])|\b(429|50[0-9])\b|too many requests|internal server error|bad gateway|service unavailable|gateway time.?out'
+# A line that broke for a passing reason, and a real no.
+PASSING='unexpected disconnect|hung up unexpectedly|early EOF|timed? ?out|could not resolve|connection (was )?(reset|refused|closed)|connection error|unable to connect|failed to connect|ENOTFOUND|EAI_AGAIN|ECONN|ETIMEDOUT|socket hang up|fetch failed|network|overloaded|RPC failed|(HTTP[/0-9.]*|returned error:|API Error:?) *(429|5[0-9][0-9])|SSL_ERROR_SYSCALL|empty reply from server|gnutls_handshake.*failed|\b(429|50[0-9])\b|too many requests|internal server error|bad gateway|service unavailable|gateway time.?out'
 REAL_NO='rule violation|hook declined|protected branch|permission denied|permission to .* denied|access denied|write access .*not granted|repository not found|does not appear to be a git repository|authentication failed|invalid (username|credentials)|not (logged|signed) in|run /login|/login to|could not read (username|password)|(returned error:|HTTP[/0-9.]*) *40[134]|forbidden|not authorized|unauthorized'
-passing() {  # ID → 0 its start.log tells of such a break
-  local log; log=$(sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g' "$ROOT/$1/start.log" 2> /dev/null | tr -d '\000')
-  ! grep -qiE "$REAL_NO" <<< "$log" && grep -qiE "$PASSING" <<< "$log"
+# Nothing was reached at all, or the request was turned away: no session was made. A line that broke later may have lost only the answer.
+UNREACHED='could not resolve|getaddrinfo|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|connection (was )?refused|connect ETIMEDOUT|failed to connect to [^ ]+ port .*|failed to connect|unable to connect|network is unreachable|ENETUNREACH|EHOSTUNREACH|(HTTP[/0-9.]*|returned error:|API Error:?) *429|\b429 too many requests|too many requests'
+no_address() {  # ID CODE: claude itself ran and gave no session address. Marks it `safe` to try again, `unsure` or `refused`, and says so in the log
+  local dir=$ROOT/$1 log rest said text
+  log=$(sed -E 's/\x1b\[[0-9]*C/ /g; s/\x1b\[[0-9;?<>=]*[a-zA-Z]//g; s/\x1b(\([A-Z0-9]|[0-9=>])//g' "$dir/start.log" 2> /dev/null | LC_ALL=C tr -d '\000-\010\013-\037\177' | grep -av 'Session terminated, killing shell')   # the last is said by `script`
+  rest=$(sed -E "s#$UNREACHED|fetch failed|connection error|network##Ig" <<< "$log")   # one try of several may have got through
+  text="$(broken claude "$2" "${FCC_CLOUD_START:-90}") and gave no session address"
+  if (( $2 < 124 )) && grep -qiE "$REAL_NO" <<< "$log"; then : > "$dir/refused"
+  elif (( $2 < 124 )) && grep -qiE "$UNREACHED" <<< "$log" && ! grep -qiE "$PASSING" <<< "$rest"; then : > "$dir/safe"
+  elif (( $2 >= 124 )) || [[ -z ${log//[[:space:]]/} ]] || grep -qiE "$PASSING" <<< "$log"; then
+    : > "$dir/unsure"; text+=" (there may be a session, so it is not started again)"
+  else : > "$dir/refused"; fi
+  said=$(grep -v '^[[:space:]]*$' <<< "$log" | tail -n 1)
+  printf '\n%s\n' "$text${said:+: $said}" >> "$dir/start.log"
 }
 # Such a job goes back into the line with its age, three times, 1, 3 and 9 minutes apart. Only a job: a test has a caller who waits.
 again_later() {  # ID, whose start failed → 0 it tries again later
   local dir=$ROOT/$1 tries since
-  [[ -z $(get "$1" kind)$(get "$1" session) && ! -e $dir/refused && ! -e $dir/unsure && ! -s $dir/state ]] && passing "$1" || return 1
+  [[ -z $(get "$1" kind)$(get "$1" session) && -e $dir/safe && ! -s $dir/state ]] || return 1
   tries=$(get "$1" tries); [[ $tries =~ ^[0-9]$ ]] || tries=0
   (( tries < 3 )) || { since=$(why_not "$1" 2> /dev/null | tail -n 1 | head -c 300); because "$1" "never started: $since (tried 3 times)"; return 1; }
   since=$(get "$1" queued_at); [[ -n $since ]] || since=$(sed -n 's/^started=//p' "$dir/job" | head -n 1)
@@ -2220,15 +2255,14 @@ start_session() {  # ID
       sleep .5
     done
     wait "$pid"; rc=$?
-    (( rc < 124 )) || : > "$dir/unsure"   # ended by the time limit: there may be a session, so it is not started again
     # The start folder lies inside .git, and from there claude (2.1.358) refuses the upload by itself, without the question.
     ! grep -aiqE 'upload.{1,12}does.{1,12}not.{1,12}take.{1,12}a.{1,12}repository' "$dir/start.log" || { no_github "$1"; : > "$dir/refused"; return 1; }
   fi
   session=$(grep -aoE 'claude\.ai/code/session_[A-Za-z0-9]+' "$dir/start.log" | head -n 1); session=${session##*/}
   if [[ -z $session ]]; then
     [[ $rc == 75 ]] && return 75
-    # A no of the account, not a start that took too long or a line that was down.
-    [[ -z ${pid:-} ]] || (( rc >= 124 )) || passing "$1" || : > "$dir/refused"
+    if [[ -n ${pid:-} ]]; then no_address "$1" "$rc"
+    else grep -aq '[^[:space:]]' "$dir/start.log" || echo "the start broke before claude ran, without a message" > "$dir/start.log"; fi
     return 1
   fi
   echo "session=$session" >> "$dir/job"
@@ -3279,13 +3313,13 @@ small_store() {  # ID COMMIT → REPLY: what git pushes from, nothing when it co
     git pack-objects -q --stdout <<< "$all" | git --git-dir="$small" unpack-objects -q && REPLY=$small || rm -rf -- "$small"
 }
 publish() {  # ID [SHA COMMAND SECONDS]
-  local ref=refs/heads/fcc-cloud/$1 tip from=()
+  local ref=refs/heads/fcc-cloud/$1 tip rc from=()
   job=$(test_commit "$@") && echo "job=$job" >> "$ROOT/$1/job" || return 1
   small_store "$1" "$job" 2> /dev/null; [[ -z $REPLY ]] || from=("--git-dir=$REPLY")
-  { timeout 120 git ${from[@]+"${from[@]}"} push -q --no-verify --force-with-lease="$ref:" "$url" "$job:$ref" || {
+  { timeout 120 git ${from[@]+"${from[@]}"} push -q --no-verify --force-with-lease="$ref:" "$url" "$job:$ref" || { rc=$?
     # Had it arrived, and only the answer was lost? Then it may run already, and the branch has gone on from it.
     tip=$(timeout 30 git ls-remote "$url" "$ref" | cut -f1) && [[ -n $tip ]] && { [[ $tip == "$job" ]] ||
-      { timeout 30 git fetch -q --no-tags --no-write-fetch-head "$url" "$ref" && git merge-base --is-ancestor "$job" "$tip"; }; }; }; }
+      { timeout 30 git fetch -q --no-tags --no-write-fetch-head "$url" "$ref" && git merge-base --is-ancestor "$job" "$tip"; }; }; } || { broken "the push to GitHub" "$rc" 120; false; }; }
 }
 
 start_host() (

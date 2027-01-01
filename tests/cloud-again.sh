@@ -16,11 +16,16 @@ cloud=$tmp/jobs/.cloud; mkdir -p "$cloud"; echo 30 > "$cloud/.max"
 fail() { echo "FAIL: $*"; exit 1; }
 soon() { for _ in $(seq 100); do ! eval "$1" || return 0; sleep .1; done; return 1; }
 
-# The push of a start branch breaks as long as $FAKE/push_says is there; claude fails as long as $FAKE/claude_says is there.
+# The push of a start branch breaks as long as $FAKE/push_says is there, with the code in $FAKE/push_code; claude fails as long as $FAKE/claude_says is there.
 cat > "$tmp/git" <<STUB
 #!/usr/bin/env bash
-[[ ! -e $tmp/push_says || " \$* " != *" push "* || " \$* " != *" +"*"-start "* ]] || { cat "$tmp/push_says" >&2; exit 128; }
+[[ ! -e $tmp/push_says || " \$* " != *" push "* || " \$* " != *" +"*"-start "* ]] || { cat "$tmp/push_says" >&2; exit "\$(cat "$tmp/push_code" 2> /dev/null || echo 128)"; }
 exec "$real_git" "\$@"
+STUB
+cat > "$tmp/flock" <<STUB
+#!/usr/bin/env bash
+[[ ! -e $tmp/locked || " \$* " != *" -E 124 "*" worktree add "* ]] || exit 124
+exec "$(command -v flock)" "\$@"
 STUB
 cat > "$tmp/date" <<STUB
 #!/usr/bin/env bash
@@ -36,10 +41,11 @@ cat > "$tmp/claude" <<'STUB'
 #!/usr/bin/env bash
 echo x >> "$FAKE/starts"
 [[ ! -e $FAKE/hangs ]] || exec sleep 20
+[[ ! -e $FAKE/claude_silent ]] || exit 1
 [[ ! -e $FAKE/claude_says ]] || { cat "$FAKE/claude_says"; exit 1; }
 echo "View: https://claude.ai/code/session_01Fake$RANDOM$RANDOM?from=cli"
 STUB
-chmod +x "$tmp/git" "$tmp/date" "$tmp/sleep" "$tmp/claude"
+chmod +x "$tmp/git" "$tmp/flock" "$tmp/date" "$tmp/sleep" "$tmp/claude"
 # Later than the real time, which `fcc-worker status` goes by.
 now=$(($("$real_date" +%s) + 100000))
 clock() { now=$((now + $1)); echo "$now" > "$tmp/clock"; }
@@ -84,7 +90,7 @@ n=$(naps); "$real_sleep" 3; n=$(($(naps) - n))
 clock 60; waits 2 180 "second break"
 clock 180; waits 3 540 "third break"
 clock 540; soon '[[ $(state "$id") == failed ]]' || fail "not given up: $(cat "$cloud/$id/job")"
-[[ $(cat "$cloud/$id/why") == "never started: $broken (tried 3 times)" ]] || fail "reason: $(cat "$cloud/$id/why")"
+[[ $(cat "$cloud/$id/why") == "never started: the push to GitHub broke (exit code 128): $broken (tried 3 times)" ]] || fail "reason: $(cat "$cloud/$id/why")"
 echo "ok: three more tries, then failed with the reason"
 
 # One that breaks once starts by itself.
@@ -93,8 +99,34 @@ soon '[[ -n $(last "$id" session) ]]' || fail "not started again: $(cat "$cloud/
 [[ -z $(last "$id" tries) && -z $(last "$id" retry) && $(state "$id") == open && ! -e $cloud/$id/queued ]] || fail "record: $(cat "$cloud/$id/job")"
 echo "ok: started again by itself"
 
-# The same for claude's own breaks.
-for said in 'API Error: 429 too many requests' 'getaddrinfo ENOTFOUND api.anthropic.com' 'fatal: early EOF' 'Could not resolve host: claude.ai' 'read: Connection reset by peer' 'API Error: 503'; do
+# A step that is cut says nothing itself: it is tried again all the same, and the reason names it.
+says() { [[ $(bash -c 'tail -n 1 "$1"' _ "$cloud/$id/start.log") == "$1" ]] || fail "the reason: $(cat "$cloud/$id/start.log")"; }
+: > "$tmp/push_says"
+for code in 124 143; do
+  echo "$code" > "$tmp/push_code"; n=$(starts); swarm silent || fail "a silent cut ends the swarm: $(cat "$tmp/err")"; waits 1 60 "silent push $code"
+  [[ $(starts) == "$n" ]] || fail "claude ran"
+  [[ $code == 124 ]] && says 'the push to GitHub was cut after 60 s (exit code 124)' || says 'the push to GitHub broke (exit code 143)'
+  grep -q "did not start (the push to GitHub" "$tmp/err" || fail "swarm does not say why: $(cat "$tmp/err")"; rm "$cloud/$id/queued"
+done
+rm "$tmp/push_says" "$tmp/push_code"
+touch "$tmp/locked"; swarm locked || fail "a busy clone ends the swarm: $(cat "$tmp/err")"; waits 1 60 "a busy clone"; rm "$tmp/locked"
+says 'making the start folder was cut after 120 s (exit code 124)'; rm "$cloud/$id/queued"
+echo "ok: a cut that says nothing is tried again, with its reason"
+
+# The push of a test and its machine, too: the caller comes again later, and reads why.
+cat > "$tmp/git.new" <<STUB
+#!/usr/bin/env bash
+[[ " \$* " != *" push "*":refs/heads/fcc-cloud/"*"-host-"* ]] || exit 124
+exec "$real_git" "\$@"
+STUB
+chmod +x "$tmp/git.new"; cp "$tmp/git" "$tmp/git.old"; mv "$tmp/git.new" "$tmp/git"
+rc=0; FCC_CLOUD_PUSH_WAIT=0 bash "$src/fcc-cloud" test true > "$tmp/out" 2> "$tmp/err" || rc=$?; mv "$tmp/git.old" "$tmp/git"
+(( rc )) && grep -q 'the push to GitHub was cut after 120 s (exit code 124)' "$tmp/err" || fail "a test whose push is cut: $rc $(cat "$tmp/err")"
+echo "ok: a test whose push is cut says so"
+
+# The same when claude reached nothing at all, or was turned away.
+for said in 'API Error: 429 too many requests' 'getaddrinfo ENOTFOUND api.anthropic.com' 'Could not resolve host: claude.ai' 'API Error: Unable to connect to API (ECONNREFUSED)' \
+  'TypeError: fetch failed: connect ETIMEDOUT 1.2.3.4:443' 'curl: (28) Failed to connect to claude.ai port 443 after 9 ms: Connection timed out'; do
   echo "$said" > "$tmp/claude_says"; swarm claude || fail "$said ends the swarm: $(cat "$tmp/err")"; waits 1 60 "$said"; rm "$cloud/$id/queued"
 done
 rm "$tmp/claude_says"
@@ -116,7 +148,24 @@ echo "ok: a real no fails at once"
 # claude ended by the time limit may have made a session: never a second one.
 touch "$tmp/hangs"; n=$(starts); FCC_CLOUD_START=1 refused "time limit"; rm "$tmp/hangs"
 [[ $(($(starts) - n)) == 1 ]] || fail "started $(($(starts) - n)) times"
+grep -q 'claude was cut after 1 s (exit code 124) and gave no session address (there may be a session' "$tmp/err" || fail "the reason: $(cat "$tmp/err")"
+# Nor one whose line broke on the way, or that says nothing: only the answer may be lost.
+for said in 'API Error: 500 internal server error' 'API Error: 503' 'socket hang up' 'read ECONNRESET' 'Connection reset by peer' 'fatal: early EOF' 'API Error: Unable to connect to API (ECONNRESET)' \
+  'OpenSSL SSL_connect: SSL_ERROR_SYSCALL in connection to claude.ai:443' 'Empty reply from server' 'gnutls_handshake() failed: The TLS connection was non-properly terminated.' \
+  $'read ECONNRESET\ngetaddrinfo ENOTFOUND api.anthropic.com' ''; do
+  echo "$said" > "$tmp/claude_says"; [[ -n $said ]] || touch "$tmp/claude_silent"; n=$(starts); refused "${said:-silence}"
+  [[ $(($(starts) - n)) == 1 ]] || fail "$said: started $(($(starts) - n)) times"
+  grep -q 'claude broke (exit code 1) and gave no session address (there may be a session, so it is not started again)' "$tmp/err" || fail "$said: $(cat "$tmp/err")"
+done
+rm "$tmp/claude_says" "$tmp/claude_silent"
 echo "ok: what may have a session is not started again"
+
+# A fix of a job that had used all its tries counts them anew.
+swarm spent; git -C "$repo" push -q origin "+main:refs/heads/fcc-cloud/$id"; git -C "$repo" update-ref "refs/fcc-cloud/$id" main
+printf 'tries=3\nretry=%s\n' "$((now - 9))" >> "$cloud/$id/job"; echo failed > "$cloud/$id/state"
+echo "$broken" > "$tmp/push_says"; echo "repair it" | bash "$src/fcc-cloud" fix "$id" > "$tmp/out" 2>&1 || fail "fix: $(cat "$tmp/out")"
+waits 1 60 "a fix after three tries"; rm "$tmp/push_says" "$cloud/$id/queued"
+echo "ok: a fix has three tries of its own"
 
 # A login without a refresh token is told when it is the only one of its account, by the name of its folder.
 signed() {  # FOLDER UUID SECONDS [refresh]: SECONDS from now until the login ends
