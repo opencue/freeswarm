@@ -13,8 +13,9 @@
 #   fcc-cloud test --detach [-s COMMIT] [-t SECONDS] "COMMAND"   return once it has begun there: `detached ID SHA URL`, not its result
 #   fcc-cloud test --day [N]   how many tests have started today and how many may; with N this many from now on
 #   fcc-cloud test --machines [N]   how many test machines may be open at a time (default 16); with N (1 to 25) this many from now on
-#   fcc-cloud max [N|auto]   how many cloud jobs run at a time, in all windows together; with N this many from now on, with
+#   fcc-cloud max [N|auto]   how many cloud jobs run at a time, in all windows together (those on one machine count as one); with N this many from now on, with
 #                      `auto` as many as the plan bears: the less of its week is left per day, the fewer
+#   fcc-cloud crew [N|auto]   how many jobs may share one machine when places are short: at most N (1 to 8), or decided at each start
 #   fcc-cloud accounts [on ID...|off ID...]   the Claude accounts signed in here, and which of them share their jobs and test machines:
 #                      with two or more on, what has no place on its own account goes to another one that has room
 #
@@ -47,7 +48,8 @@
 #                    FCC_CLOUD_HERE_AFTER  seconds in the line before this computer does a job (default 600)
 #   FCC_CLOUD_RESTART=0  nothing is told or started again, only marked and given up
 #   FCC_CLOUD_REUSE=0  each job gets a new chat (else a small one that writes may take over the chat of one that has just ended)
-#   FCC_CLOUD_CREW   jobs that share one machine when there are more waiting than free places (default 3, 1 = never)
+#   FCC_CLOUD_CREW   goes before the number that `crew` keeps (1 to 8, 1 = never, auto). The loop that starts waiting jobs keeps the value it
+#                    was started with for as long as jobs wait
 #   FCC_CLOUD_END    seconds after which a session is given up though it works (default and least: 7200, and three times its time)
 #   FCC_CLAUDE_BIN   the claude program (default ~/.local/bin/claude, never a wrapper that rebuilds its login)
 set -uo pipefail
@@ -933,7 +935,7 @@ survey() {
     # Jobs on one machine are one session. It counts with the first of them, and when that is over, with the next one that is open.
     if [[ -n $crew ]]; then
       if [[ -n ${CREWS[$crew]:-} || ( $crew != "$id" && -f $ROOT/$crew/job && ! -s $ROOT/$crew/state && $(get "$crew" crew) == "$crew" ) ]]; then
-        RUNS["x$window"]=$((${RUNS["x$window"]:-0} + 1)); continue
+        add along; RUNS["x$window"]=$((${RUNS["x$window"]:-0} + 1)); continue
       fi
       CREWS[$crew]=1
     fi
@@ -1141,7 +1143,7 @@ paused() { printf 'two sessions did not begin, nothing new before %s' "$(date -d
 lets() { [[ -n $FIXED ]] && echo "at most $CEILING may work at once (FCC_CLOUD_SESSIONS)" || echo "Claude lets about $CEILING work at once"; }
 places() {  # after focus: one line for people
   local new=$((JOBS - BEGUN + MACHINES - UP))
-  echo "$((BEGUN + UP)) work$( (( ! new )) || echo ", $new are starting")$( (( ! ${#NOBEAT[@]} )) || echo ", ${#NOBEAT[@]} never began"), $(lets), $WAITING wait for a place$( (( NOW >= PAUSE )) || echo " ($(paused))")"
+  echo "$((BEGUN + UP)) work$( (( ! new )) || echo ", $new are starting")$( (( ! ${#NOBEAT[@]} )) || echo ", ${#NOBEAT[@]} never began"), $(lets), $WAITING wait for a place$( (( ! ${N["$ACCOUNT along"]:-0} )) || echo ", ${N["$ACCOUNT along"]} more on the same machines")$( (( NOW >= PAUSE )) || echo " ($(paused))")"
 }
 cmd__places() {  # for `status`; nothing when there is nothing in the cloud
   [[ -d $ROOT ]] || return 0
@@ -1257,27 +1259,62 @@ take() (  # ID
 ) 9>> "$ROOT/.lock"
 
 # Jobs that share a machine. Claude counts sessions, and a machine mostly waits for the model: when more jobs wait than may start, one
-# session takes up to three of them, each with a helper, a folder, a branch, signs of life and an answer of its own. With room for all
+# session takes several of them, eight at most, each with a helper, a folder, a branch, signs of life and an answer of its own. With room for all
 # each gets a machine of its own, for that is faster. What does not end there (silent, handed over, a fix) goes on alone.
+crew_size() {  # → REPLY: 1 to 8, or auto
+  local n kept=""
+  read -r kept 2> /dev/null < "$ROOT/.crew"
+  [[ ${FCC_CLOUD_CREW:-} != 0 ]] || { REPLY=1; return; }
+  for n in "${FCC_CLOUD_CREW:-}" "$kept" auto; do [[ ! $n =~ ^([1-8]|auto)$ ]] || { REPLY=$n; return; }; done
+}
+# The most that one machine takes now: as many as it needs to share the line out over the places that are free, this one included. With a
+# place for each that is one. Near the end of the week's plan three, so that it is not gone at a stroke. A fixed number counts as it is.
+crew_most() {  # ACCOUNT FREE WAITING, after survey → REPLY
+  local most=8 free=$2
+  crew_size; [[ $REPLY == auto ]] || { most=$REPLY; (( $3 > free )) || most=1; REPLY=$most; return; }
+  plan_use "$1"; (( ${WEEK:-0} < 80 )) || most=3
+  REPLY=$(( ($3 + 1 + free) / (free + 1) )); (( REPLY <= most )) || REPLY=$most
+}
+# A machine has 4 cores and 16 GB. A job planned for a quarter of an hour counts once, a longer one twice; eight are the whole machine.
+weight() { seconds_or "$(get "$1" time)" 9999; REPLY=$((REPLY > 900 ? 2 : 1)); }  # ID → REPLY
+cmd_crew() {  # [N|auto]
+  [[ $# -le 1 && ${1:-1} =~ ^([1-8]|auto)$ ]] || die "usage: fcc-cloud crew [N|auto], N from 1 to 8"
+  mkdir -p "$ROOT" && { [[ -z ${1:-} ]] || { echo "$1" > "$ROOT/.crew.$$" && mv -f "$ROOT/.crew.$$" "$ROOT/.crew"; }; } || die "the number could not be kept in $ROOT/.crew" 1
+  crew_size; [[ $REPLY != auto ]] || REPLY="8 (auto: by the line, the length of the jobs and the plan)"
+  [[ $REPLY != 1 ]] || { echo "each job gets a machine of its own"; return; }
+  echo "up to $REPLY jobs share one machine when more wait than may start"
+}
 joins() {  # ID → 0 it may share a machine
   [[ -z $(get "$1" kind)$(get "$1" helper)$(get "$1" solo) && $(get "$1" lean) == 1 && $(get "$1" round) =~ ^1?$ && $(get "$1" unstarted) =~ ^0?$ ]] || return 1
   [[ -z $(get "$1" share) || $(get "$1" share) == own ]] && seconds_or "$(get "$1" time)" 9999 && (( REPLY <= 2400 )) && (( $(stat -c %s "$ROOT/$1/brief") < 30000 ))
 }
 crew() (  # ID, just taken: notes in its record and in theirs which jobs go along
-  seconds_or "${FCC_CLOUD_CREW:-}" 3; size=$REPLY mates=""
-  (( size > 1 )) && joins "$1" || exit 0
+  crew_size; [[ $REPLY != 1 ]] && joins "$1" || exit 0
+  mates=""
   flock 9
-  survey; account_of_job "$1"; account=$REPLY; rooms "$account"; spare=$(( ${N["$account waiting"]:-0} - REPLY ))
-  (( spare > 0 )) || exit 0
-  (( size <= 5 )) || size=5
+  survey; account_of_job "$1"; account=$REPLY; rooms "$account"; (( REPLY > 0 )) || REPLY=0
+  free=$REPLY waiting=${N["$account waiting"]:-0} away=0
+  # A place on another account that shares takes one of those that may go there, so they need no room here.
+  if shares "$account"; then
+    repo=$(get "$1" store); repo=${repo%/.git}; PROFILES=$(profiles "$repo")
+    for id in $SHARING; do
+      [[ $id != "$account" ]] && plan_bears "$id" && ! refused "$id" && grep -q "^$id"$'\x1f'".*"$'\x1f'"." <<< "$PROFILES" || continue
+      rooms "$id"; (( REPLY <= 0 )) || away=$((away + REPLY))
+    done
+    (( away <= ${N["$account free"]:-0} )) || away=${N["$account free"]:-0}
+  fi
+  crew_most "$account" "$free" "$((waiting - away))"; size=$REPLY
+  (( size > 1 )) || exit 0
+  weight "$1"; room=$((8 - REPLY))
   bytes=$(stat -c %s "$ROOT/$1/brief")   # all go in one argument, which Linux ends at 128 KB
   while read -r _ _ id; do
-    (( size > 1 && spare > 0 )) || break
-    for key in url config model; do [[ $(get "$id" "$key") == "$(get "$1" "$key")" ]] || continue 2; done
+    (( size > 1 && room > 0 )) || break
+    for key in url config model access; do [[ $(get "$id" "$key") == "$(get "$1" "$key")" ]] || continue 2; done
+    weight "$id"; load=$REPLY; (( load <= room )) || continue
     joins "$id" && more=$(stat -c %s "$ROOT/$id/brief") && (( bytes + more < 100000 )) || continue
     bytes=$((bytes + more))
     printf 'crew=%s\nstarted=%s\n' "$1" "$(date +%s)" >> "$ROOT/$id/job"; rm -f "$ROOT/$id/queued"
-    mates+="${mates:+ }$id" size=$((size - 1)) spare=$((spare - 1))
+    mates+="${mates:+ }$id" size=$((size - 1)) room=$((room - load))
   done < <(for i in "${!LINE[@]}"; do [[ ${LINE_ACCOUNT[i]} != "$account" ]] || echo "${LINE_RANK[i]} ${LINE_SINCE[i]} ${LINE[i]}"; done | sort -k1,1n -k2,2n)
   [[ -z $mates ]] || printf 'crew=%s\nmates=%s\n' "$1" "$mates" >> "$ROOT/$1/job"
 ) 9>> "$ROOT/.lock"
@@ -1321,6 +1358,7 @@ You are one of $(wc -w <<< "$ids") workers on one machine. Each has a job of its
 - YOUR FOLDER, which the text below calls the folder you start in: @FOLDER@
   Every Bash call of yours begins somewhere else, so begin each one with: cd @FOLDER@ && (after START: cd @FOLDER@/job &&). Give Read, Edit and Write whole paths below it.
 - The machine is shared (about 4 cores, 16 GB, no swap). Put whatever is heavy (a test suite, typecheck, build, install, browser) behind the others: flock /tmp/fcc-heavy COMMAND
+- Do not write with > in a command that begins with cd, also not your line in progress: that may be refused. Use the Write tool, or cd @FOLDER@/job && COMMAND 2>&1 | tee FILE | tail
 - Use folders in /tmp, ports, databases and containers under names of your own (job $n: for example ports from $((20000 + n * 1000)) on). Stop only processes you started, by their number, never by name.
 - The .git folder is shared too: no git stash, no git gc, no change of another branch or folder.
 - The last line of your report, USAGE, comes from this command in place of the one below: python3 @TOP@/.claude/crew.py usage $m
@@ -1375,7 +1413,8 @@ for job, commit in jobs:
         if any(subprocess.run(["git", "-C", top] + a).returncode for a in (["fetch", "-q", "origin", commit], ["worktree", "add", "-q", "--detach", folder, commit])):
             print(job, "was stopped meanwhile: start no helper for it"); continue
     task = text.split("\n<<<< %s %s\n" % (mark, job), 1)[1].split("\n>>>> %s %s\n" % (mark, job), 1)[0]
-    with open(top + "/crew/" + job + ".md", "w") as f: f.write(task.replace("@FOLDER@", folder).replace("@TOP@", top) + "\n")
+    head, _, task = task.partition("\n\n")   # only what stands before the task itself is filled in
+    with open(top + "/crew/" + job + ".md", "w") as f: f.write(head.replace("@FOLDER@", folder).replace("@TOP@", top) + "\n\n" + task + "\n")
     print(job, top + "/crew/" + job + ".md")
 SCRIPT
 }
@@ -1425,10 +1464,9 @@ count=${TMPDIR:-/tmp}/fcc-cloud-steps-$id
 if [[ -d ${CLAUDE_PROJECT_DIR:-/nowhere}/crew && ${1:-} != beat && ${1:-} != during ]]; then
   told=$(cat); agent=$(grep -oE '"agent_id": *"[A-Za-z0-9_-]+"' <<< "$told" | head -n 1); agent=${agent%\"} agent=${agent##*\"}
   if [[ -n $agent ]]; then
-    [[ -s $count.agent-$agent ]] || for one in "$CLAUDE_PROJECT_DIR"/crew/*.md; do
-      one=${one##*/} one=${one%.md}
-      [[ $told != *"/crew/$one"* ]] || { echo "$one" > "$count.agent-$agent"; break; }
-    done
+    # The first folder in the text, for a task may name that of another job.
+    one=$(grep -oE '/crew/[0-9]{4}-[0-9]{6}-[a-z0-9-]+' <<< "$told" | head -n 1); one=${one#/crew/}
+    [[ -s $count.agent-$agent || -z $one || ! -e $CLAUDE_PROJECT_DIR/crew/$one.md ]] || echo "$one" > "$count.agent-$agent"
     one=$(cat "$count.agent-$agent" 2> /dev/null)
     if [[ -n $one && $one != "$id" && -f $CLAUDE_PROJECT_DIR/crew/$one/.claude/steps.sh ]]; then
       export CLAUDE_PROJECT_DIR=$CLAUDE_PROJECT_DIR/crew/$one; exec bash "$CLAUDE_PROJECT_DIR/.claude/steps.sh" "$@" <<< "$told"
@@ -3037,7 +3075,7 @@ cmd_clean() {  # ID [COMMIT|none]
 }
 
 case ${1:-} in
-  swarm|test|max|result|blocked|fetch|fix|msg|stop|clean|usage|accounts|_places|_pump|_state|_own|_source|_drop_start|_restart|_here) c=$1; shift; "cmd_$c" "$@" ;;
+  swarm|test|max|crew|result|blocked|fetch|fix|msg|stop|clean|usage|accounts|_places|_pump|_state|_own|_source|_drop_start|_restart|_here) c=$1; shift; "cmd_$c" "$@" ;;
   check) cmd_check ;;
   doctor) cmd_doctor ;;
   status) rc=0; cmd_status || rc=$?; cmd__places >&2; exit "$rc" ;;   # stdout is read by programs, a line for each job
