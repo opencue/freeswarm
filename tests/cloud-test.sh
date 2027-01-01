@@ -332,7 +332,10 @@ again 'sleep 8; exit 1' 1
 [[ $rc == 1 && $(grep -c 'on a machine for itself' "$tmp/err") == 1 && $(grep -c 'exit=1 (' "$tmp/err") == 1 ]] || fail "red without memory: $rc $(cat "$tmp/out" "$tmp/err")"
 again 'sleep 8; exit 0' 2; [[ $rc == 0 ]] && ! grep -q 'for itself' "$tmp/err" || fail "green without memory: $rc $(cat "$tmp/err")"
 run 'exit 1'; [[ $rc == 1 ]] && ! grep -q 'for itself' "$tmp/err" || fail "an ordinary red: $rc $(cat "$tmp/err")"
-run 'exit 137'; [[ $rc == 96 && $(grep -c 'for itself' "$tmp/err") == 1 ]] && grep -q 'ran out of memory: no result' "$tmp/out" || fail "killed twice: $rc $(cat "$tmp/out" "$tmp/err")"
+run 'exit 137'; [[ $rc == 137 ]] && ! grep -q 'for itself' "$tmp/err" || fail "137 without a kill: $rc $(cat "$tmp/err")"
+printf '#!/bin/sh\ncase "$*" in *oom_kill*) date +%%s%%N ;; *) exec %s "$@" ;; esac\n' "$(PATH=$(getconf PATH); command -v awk)" > "$tmp/awk"   # one more at every look
+# The second try is no new test of the day: this is the last one allowed.
+export FCC_CLOUD_TESTS_DAY=$(($(wc -l < "$cloud/.tests-$(date +%F)") + 1)); run 'exit 1'; unset FCC_CLOUD_TESTS_DAY; [[ $rc == 96 && $(grep -c 'for itself' "$tmp/err") == 1 ]] && grep -q 'ran out of memory: no result' "$tmp/out" || fail "killed twice: $rc $(cat "$tmp/out" "$tmp/err")"
 rm "$tmp/awk" "$tmp/kills"; close_hosts
 echo "ok: tests kept apart, or alone"
 

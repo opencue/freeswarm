@@ -1107,9 +1107,10 @@ if timeout 600 flock "$repo/fcc-cloud.lock" git --git-dir="$repo" -c gc.auto=0 -
   [ -s "$work/ready" ] || { echo "[fcc-cloud] it could not be kept apart from the other tests, so it did not run: no result"; rc=none; }
   (( SECONDS <= end )) && [ ! -e "$work/late" ] || { echo "[fcc-cloud] stopped after $secs s: no result"; rc=none; }
   # Red while the machine ran out of memory, its own fault or that of a neighbour: that says nothing about the code.
+  # 137 alone is a sign of it only where the kernel does not count: a test may end its own program that way.
   case $rc in
     0 | none) ;;
-    *) [ "$rc" != 137 ] && [ "$(killed)" = "$kills" ] || { echo "[fcc-cloud] the machine ran out of memory: no result"; rc=none oom=1; } ;;
+    *) [ "$(killed)" = "$kills" ] && { [ -n "$kills" ] || [ "$rc" != 137 ]; } || { echo "[fcc-cloud] the machine ran out of memory: no result"; rc=none oom=1; } ;;
   esac
 else echo "[fcc-cloud] the commit could not be checked out: no result"; fi
 state=failed; [ "$rc" != 0 ] || state=done
@@ -1408,7 +1409,7 @@ take_test() (  # attempt → test host new
   version=$(declare -f host_script test_script | sha256sum | cut -c1-12)
   # What costs is a new machine: a test that opens one for its second try counts once more.
   told=$(touch "$book" && wc -l < "$book") || { echo "[fcc-cloud] cannot count the tests of today in $book" >&2; exit 96; }
-  spent() { (( told < day )) || { echo "[fcc-cloud] no more tests today: all $day are used up (more: fcc-worker test --day N)" >&2; exit 75; }; }
+  spent() { [[ ${FCC_CLOUD_WHOLE:-} == 1 ]] || (( told < day )) || { echo "[fcc-cloud] no more tests today: all $day are used up (more: fcc-worker test --day N)" >&2; exit 75; }; }
   (( $1 )) || spent
   least=$per host="" spare="" new=0 low="" fill=-1 own="" other="" cap=$(share) may=0 want=$(need_mb "$2")
   for h in "${machines[@]}"; do
