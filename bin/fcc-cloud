@@ -2001,7 +2001,7 @@ MACHINE_MB=15000
 need_mb() {  # COMMAND
   local heavy='(^|[^a-z])(gate|build|typecheck|tsc|(pnpm|npm|yarn)( -[^ ]+( [^- ][^ ]*)?| run)* test)([^a-z]|$)'
   if [[ ${FCC_CLOUD_WHOLE:-} == 1 ]]; then echo "$MACHINE_MB"
-  elif [[ $1 =~ $heavy ]]; then echo 8000
+  elif [[ $1 =~ $heavy ]]; then echo 6500   # measured on 2027-01-01 in the Haszno repository: typecheck 5600, build 5200
   else echo 4500; fi
 }
 

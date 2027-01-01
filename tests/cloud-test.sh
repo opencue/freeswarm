@@ -357,13 +357,17 @@ for per in 2 1; do
   kill "$pid"; wait "$pid" 2>/dev/null || true; soon only_hosts || fail "a stopped test left something"; close_hosts
 done
 rm "$tmp/awk"
-# Two heavy checks never share a machine, a heavy and a light one do.
-for pair in '2 true # pnpm gate' '1 true'; do
-  "$worker" test 'sleep 30 # pnpm gate' > /dev/null 2> "$tmp/err1" & pid=$!
+# Two heavy checks share a machine, a third test of any kind goes to another.
+export FCC_CLOUD_PER_MACHINE=3
+for pair in '2 true # pnpm gate' '2 true'; do
+  "$worker" test 'sleep 40 # pnpm gate' > /dev/null 2> "$tmp/err1" & pid=$!
   soon 'grep -q "has begun there" "$tmp/err1"' || fail "the heavy one did not start: $(cat "$tmp/err1")"
-  run "${pair#* }"; [[ $rc == 0 && $(hosts | wc -l) == "${pair%% *}" ]] || fail "beside a heavy test, $pair: $rc $(hosts) $(cat "$tmp/err")"
-  kill "$pid"; wait "$pid" 2>/dev/null || true; soon only_hosts || fail "a stopped heavy test left something"; close_hosts
+  "$worker" test 'sleep 40 # pnpm build' > /dev/null 2> "$tmp/err2" & second=$!
+  soon 'grep -q "has begun there" "$tmp/err2"' && [[ $(hosts | wc -l) == 1 ]] || fail "two heavy tests: $(hosts) $(cat "$tmp/err2")"
+  run "${pair#* }"; [[ $rc == 0 && $(hosts | wc -l) == "${pair%% *}" ]] || fail "beside two heavy tests, $pair: $rc $(hosts) $(cat "$tmp/err")"
+  kill "$pid" "$second"; wait "$pid" "$second" 2>/dev/null || true; soon only_hosts || fail "a stopped heavy test left something"; close_hosts
 done
+export FCC_CLOUD_PER_MACHINE=2
 # Red while the kernel ended programs for want of memory: no result, but one more try alone. Green stays green, red without it red.
 printf '#!/bin/sh\ncase "$*" in *oom_kill*) cat "%s/kills" ;; *) exec %s "$@" ;; esac\n' "$tmp" "$(command -v awk)" > "$tmp/awk"; chmod +x "$tmp/awk"
 echo 0 > "$tmp/kills"
