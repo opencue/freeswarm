@@ -51,6 +51,7 @@
 #   FCC_CLOUD_REUSE=0  each job gets a new chat (else a small one that writes may take over the chat of one that has just ended)
 #   FCC_CLOUD_CREW   goes before the number that `crew` keeps (1 to 8, 1 = never, auto). The loop that starts waiting jobs keeps the value it
 #                    was started with for as long as jobs wait
+#   FCC_CLOUD_DAY    the owner's working hours, default 8-22: on the last such day of an account's week its plan is used first
 #   FCC_CLOUD_END    seconds after which a session is given up though it works (default and least: 7200, and three times its time)
 #   FCC_CLAUDE_BIN   the claude program (default ~/.local/bin/claude, never a wrapper that rebuilds its login)
 set -uo pipefail
@@ -1011,7 +1012,7 @@ shares() { [[ " $SHARING " == *" $1 "* ]]; }  # ACCOUNT
 # for now is passed over. With an empty PLACE there is room for none, and NEXT is the first of them.
 choose() {
   local i rank late key best=9 least=0 first="" low=9 few=0 to="" config=""
-  ROOMS=() NEXT=""
+  ROOMS=() URGE=() NEXT=""
   # First what has waited two hours, the oldest before the others, so that nobody is passed for ever. Then what finished work waits for:
   # those that only read (reviews) and the urgent ones. Then the others, the window with the fewest running jobs first, so that forty
   # rows of one window do not block the one row of another. At last those that may wait. Else by age, which is the order of the names.
@@ -1028,7 +1029,9 @@ choose() {
   NEXT=${NEXT:-$first} PLACE=$to PLACE_CONFIG=$config
 }
 place_for() {  # ACCOUNT REPO LOW → PLACE, PLACE_CONFIG; REPO is empty for a job that stays with its account
-  local CALM=$3   # what may wait goes only where the week's plan is not used too fast
+  local CALM=$3 SOONER=""   # what may wait goes only where the week's plan is not used too fast
+  # First the account whose week is nearly over: what is not used of it by then is lost.
+  if [[ -n $2 ]]; then urgent "$1"; SOONER=$REPLY; ! elsewhere "$1" "$2" rooms || return 0; SOONER=""; fi
   PLACE=$1 PLACE_CONFIG="" FAST=0
   [[ -z $CALM ]] || plan_pace "$1"
   if (( ! FAST )); then rooms "$1"; (( REPLY <= 0 )) || return 0; fi
@@ -1052,6 +1055,7 @@ elsewhere() {  # ACCOUNT REPO rooms|machine_rooms → PLACE, PLACE_CONFIG; 1 non
   for id in $SHARING; do
     [[ $id != "$1" ]] && plan_bears "$id" && ! refused "$id" || continue
     [[ -z ${CALM:-} ]] || { plan_pace "$id"; (( ! FAST )) || continue; }
+    [[ -z ${SOONER:-} ]] || { urgent "$id"; (( REPLY > SOONER )) || continue; }
     "$3" "$id"; (( REPLY > most )) || continue
     [[ -n $PROFILES ]] || PROFILES=$(profiles "${!REPOS[@]}")$'\n'
     while IFS=$'\x1f' read -r one config repo; do
@@ -1101,7 +1105,24 @@ held_jobs() { ls "$ROOT"/*/held > /dev/null 2>&1 && grep -lx 'priority=low' "$RO
 cmd__week() {  # WEEK FAST OUT AGAIN of the account in use, 0 for what is not known
   NOW=$(date +%s); account_id "${CLAUDE_CONFIG_DIR:-}"; plan_pace "$REPLY"; echo "${WEEK:-0} $FAST ${OUT:-0} ${AGAIN:-0}"
 }
-plan_bears() { plan_use "$1"; (( ${HOURS:-0} < 90 && ${WEEK:-0} < 90 )); }  # ACCOUNT
+plan_bears() {  # ACCOUNT: a tenth stays for the windows that are open there, on the last day of its week a twentieth
+  local most=90
+  plan_use "$1"; [[ -z $WEEK ]] || (( UNTIL - NOW > 86400 )) || most=95
+  (( ${HOURS:-0} < 90 && ${WEEK:-0} < most ))
+}
+# The hours in which the owner works count, 8 to 22 (FCC_CLOUD_DAY=8-22): the last of them before its week is over are one such day.
+declare -A URGE=()
+urgent() {  # ACCOUNT → REPLY: how much of its week must be used in each of those hours so that nothing is lost, in hundredths of a percent; 0: there is more time
+  local t hour hours=0 from=8 to=22
+  REPLY=${URGE[$1]:-}; [[ -z $REPLY ]] || return 0
+  [[ ! ${FCC_CLOUD_DAY:-} =~ ^([0-9]{1,2})-([0-9]{1,2})$ ]] || from=$((10#${BASH_REMATCH[1]})) to=$((10#${BASH_REMATCH[2]}))
+  plan_use "$1"
+  if [[ -n $WEEK ]] && (( WEEK < 100 && UNTIL - NOW <= 172800 )); then
+    for (( t = NOW; t < UNTIL; t += 3600 )); do printf -v hour '%(%H)T' "$t"; hour=$((10#$hour)); (( hour < from || hour >= to )) || hours=$((hours + 1)); done
+    (( hours > to - from )) || REPLY=$(( (100 - WEEK) * 100 / (hours + 1) ))
+  fi
+  REPLY=${REPLY:-0}; URGE[$1]=$REPLY
+}
 next_job() { survey; [[ -n $NEXT ]] && echo "$NEXT"; }
 
 # How many sessions Claude lets work at once, jobs and test machines together. Nothing official says the number: above it a session is
@@ -1279,6 +1300,7 @@ cmd_accounts() {  # [on|off ID...]
       if [[ -n $HOURS$WEEK ]]; then line+="${WEEK:-?} % of the week and ${HOURS:-?} % of the 5 hours used"; else line+="the plan's use is not known"; fi
       plan_pace "$id"; (( ! FAST )) || (( WEEK >= 100 )) || line+=", used up about $(date -d "@$OUT" '+%a %H:%M') at this pace, begins anew $(date -d "@$AGAIN" '+%a %H:%M')"
       echo "$line, $((JOBS + MACHINES)) at work, $(lets), $([[ -n ${on[$id]:-} ]] && echo shares || echo "does not share")"
+      urgent "$id"; (( ! REPLY )) || [[ -z ${on[$id]:-} ]] || ! plan_bears "$id" || echo "  its week ends $(date -d "@$UNTIL" '+%a %H:%M'): jobs go there first, so that nothing of it is lost"
       ! refused "$id" || echo "  it refused a job $AGE min ago and gets none of another account for an hour: ${WHY:-no reason given}"
     done <<< "$all"
     (( ${#on[@]} != 1 )) || echo "one account alone shares with nobody: switch on another one too"
@@ -3305,5 +3327,5 @@ case ${1:-} in
   status) rc=0; cmd_status || rc=$?; cmd__places >&2; exit "$rc" ;;   # stdout is read by programs, a line for each job
   partial) known "${2:-}"; partial "$2" ;;
   waiting) known "${2:-}"; waits_for "$2" ;;   # the names it waits for
-  *) sed -n '2,55p' "$0"; exit 2 ;;
+  *) sed -n '2,56p' "$0"; exit 2 ;;
 esac; exit   # read at once: the file may be replaced while a test runs

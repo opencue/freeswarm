@@ -94,10 +94,23 @@ echo "5 $((now + 3600)) 20 $((now + 475200))" > "$cloud/.plan/$A"; waits soon "$
 # Another account that shares and is not in haste takes it; one that is in haste does not.
 rm "$cloud/$id/queued"; share "$A" "$B"; echo "5 $((now + 3600)) 50 $((now + 475200))" > "$cloud/.plan/$A"; echo "5 $((now + 3600)) 5 $((now + 475200))" > "$cloud/.plan/$B"
 goes "$x" "$B" "$two" "the calm account"
-echo share=own >> "$cloud/$x/job"; ! lib next_job > /dev/null && [[ $(lib held_jobs) == "$x" ]] || fail "one that may not move is not held"
+waits stuck "$one" priority=low share=own; ! lib next_job > /dev/null && [[ $(lib held_jobs) == "$id" ]] || fail "one that may not move is not held"
 fresh; share "$A" "$B"; number "$A" 10; works 10 "$one"; echo "5 $((now + 3600)) 20 $((now + 475200))" > "$cloud/.plan/$A"; echo "5 $((now + 3600)) 60 $((now + 475200))" > "$cloud/.plan/$B"
 waits idle "$one" priority=low; stays "$id" "the other account is in haste"; waits plain "$one"; goes "$id" "$B" "$two" "what may not wait"
 echo "ok: the week's plan is shared out"
+
+# A week that is nearly over is used first, for what is left of it is lost: B has 18 % left and a day, A has room too.
+ends() { fresh; share "$A" "$B"; plan "$A" 5 50 3600 475200; plan "$B" 5 "$1" 3600 "$2"; waits soon "${3:-$one}"; }   # WEEK SECONDS [CONFIG]
+ends 82 80000; goes "$id" "$B" "$two" "the week that ends first"
+ends 92 80000; goes "$id" "$B" "$two" "on the last day a little more"
+ends 95 80000; goes "$id" "$A" "$one" "the last twentieth stays for its windows"
+ends 92 100000; goes "$id" "$A" "$one" "not yet the last day"
+ends 82 300000; goes "$id" "$A" "$one" "its week is long"
+ends 82 80000 "$two"; goes "$id" "$B" "$two" "its own job stays there"
+ends 82 80000; number "$B" 10; works 10 "$two"; goes "$id" "$A" "$one" "no room there"
+ends 82 80000; plan "$A" 5 40 3600 70000; goes "$id" "$A" "$one" "its own week has more to lose"
+ends 82 80000; echo share=own >> "$cloud/$id/job"; goes "$id" "$A" "$one" "one that may not move"
+echo "ok: a week that ends soon is used first"
 
 # How long a job takes is known from its like, not from what it was planned with.
 heavy() { lib eval "weight $1; echo \$REPLY"; }
