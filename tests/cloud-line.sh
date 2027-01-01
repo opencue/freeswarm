@@ -131,7 +131,8 @@ bash -xc '. "$1"; next_job' "$src/fcc-cloud" "$tmp/lib.sh" > "$tmp/out" 2> "$tmp
 (( $(grep -cE '^\++ (date|cat|sed|awk|stat|grep) ' "$tmp/trace") <= 2 )) || fail "a process for each old job"
 echo "ok: the order of the line, shared between the windows"
 
-knows() { [[ $(sed -n 's/^sessions=//p' "$hand/.sessions" 2> /dev/null) == "$1" ]] || fail "$2: $(cat "$hand/.sessions" 2>&1)"; }
+kept=$hand/.sessions-$(printf aNone | sha256sum | cut -c1-16)   # of the one account here
+knows() { [[ $(sed -n 's/^sessions=//p' "$kept" 2> /dev/null) == "$1" ]] || fail "$2: $(cat "$kept" 2>&1)"; }
 silent() { for id in "$@"; do printf 'is=s  \nlooked=%s\n' "$now" > "$hand/$id/beat"; done; }
 places() { bash "$src/fcc-cloud" _places > "$tmp/out"; }
 starts() { lib take "$1"; }   # does it get a place?
@@ -146,7 +147,7 @@ places; grep -q 'about 28' "$tmp/out" || fail "one counted twice: $(cat "$tmp/ou
 clock 900; job lost a session=s; two=$id; clock 241; silent "$one" "$two"; places; grep -q 'about 28' "$tmp/out" || fail "two far apart: $(cat "$tmp/out")"
 # Its record may be gone by the time of the second.
 rm -rf "${hand:?}/$two"; job lost a session=s; two=$id; clock 241; silent "$two"; places; knows 17 "two did not begin"
-grep -q '^why=17 worked when two sessions did not begin$' "$hand/.sessions" && grep -qx "changed=$now" "$hand/.sessions" || fail "time and reason: $(cat "$hand/.sessions")"
+grep -q '^why=17 worked when two sessions did not begin$' "$kept" && grep -qx "changed=$now" "$kept" || fail "time and reason: $(cat "$kept")"
 grep -q 'two sessions did not begin, nothing new before ' "$tmp/out" || fail "it does not say why: $(cat "$tmp/out")"
 rm -r "$hand"/*-w-0001 "$hand"/*-w-0002 "$hand"/*-w-0003 "$hand"/*-w-0004
 waits next a; clock 290; ! starts "$id" || fail "a start right after that"
@@ -170,8 +171,8 @@ echo "ok: more when starts succeed"
 
 # Never below ten; by hand it stays; an unreadable file is the beginning.
 fresh; works w a; job lost a session=s; one=$id; job lost a session=s; clock 241; silent "$one" "$id"
-FCC_CLOUD_SESSIONS=12 places; [[ ! -e $hand/.sessions ]] && grep -q 'at most 12 may' "$tmp/out" || fail "a number by hand is learned away"
+FCC_CLOUD_SESSIONS=12 places; [[ ! -e $kept ]] && grep -q 'at most 12 may' "$tmp/out" || fail "a number by hand is learned away"
 places; knows 10 "the lowest"
 clock 300; places; knows 10 "the same two again"
-echo 'sessions=many' > "$hand/.sessions"; rm -r "${hand:?}/$one"; places; grep -q 'about 28' "$tmp/out" || fail "an unreadable file: $(cat "$tmp/out")"
+echo 'sessions=many' > "$kept"; rm -r "${hand:?}/$one"; places; grep -q 'about 28' "$tmp/out" || fail "an unreadable file: $(cat "$tmp/out")"
 echo "ok: never below ten, and fixed by hand"

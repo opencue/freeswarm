@@ -39,6 +39,7 @@
 #                                #   tests run too; only code that is on GitHub. Started by fcc-cloud, 15 at a time in all windows together, the rest wait
 #                                #   Sonnet (the default) writes code; cloud:haiku for lookups, cloud:opus for security, money and hard bugs
 #   fcc-worker cloud-max [N|auto] # how many cloud rows run at a time; with N this many from now on, `auto`: as many as the plan bears
+#   fcc-worker cloud-accounts [on ID...|off ID...] # the Claude accounts signed in here, and which of them share their cloud rows and test machines
 #   fcc-worker usage-cloud       # what the cloud jobs seen today have used, by model
 #   fcc-worker sites [check|add|probe] [NAME...]  # websites that cloud workers may open. A swarm sees to the ones its cloud tasks name
 #                                #   (a line `SITES: a.com, b.org`): missing ones are added in the browser before it starts
@@ -3869,6 +3870,7 @@ cmd_help() {  # short cheatsheet; the long version is the comment at the top of 
   help_row 'run -e gpt-cloud' "$(t "KIND gpt-cloud, fizetős Codex a felhőben" "KIND gpt-cloud, paid Codex in its own cloud") (read|write)"
   help_row 'codex-quota' "$(t "Codex keret" "Codex plan usage")"
   help_row 'cloud-max [N|auto]' "$(t "hány munka fut egyszerre a felhőben (auto: a heti keret szerint)" "how many jobs run in the cloud at a time (auto: by the week's quota)")"
+  help_row 'cloud-accounts' "$(t "a felhős munkát megosztó Claude-fiókok (on ID... | off ID...)" "the Claude accounts that share the cloud work (on ID... | off ID...)")"
   help_row 'board [--watch|--json]' "$(t "projektek, keretek, modellranglista" "projects, quotas, model rankings")"
   help_row 'flow start|resume ID FILE' "$(t "függőségek, prioritás, független ellenőrzés" "dependencies, priorities, independent review")"
   help_row 'hud [--watch|--open]' "$(t "saját munkamenet (élőben vagy a Codex alatt)" "this session only (live or below Codex)")"
@@ -4721,6 +4723,7 @@ case "${1:-}" in
   red) shift; cmd_red "$@" ;;
   sites) shift; FCC_LANG=$(ui_lang) exec "$HELPERS/fcc-sites" "$@" ;;
   cloud-max) shift; exec bash "$HELPERS/fcc-cloud" max "$@" ;;
+  cloud-accounts) shift; exec bash "$HELPERS/fcc-cloud" accounts "$@" ;;
   usage-cloud) exec bash "$HELPERS/fcc-cloud" usage ;;
   today) shift; exec python3 -I "$HELPERS/fcc-today" "$@" ;;
   _exec) shift; cmd_exec "$@" ;;
