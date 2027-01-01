@@ -197,8 +197,8 @@ status_file() {  # sets STATUS_DIR, STATUS_KEY, STATUS_FILE. Windows whose answe
   STATUS_KEY=$_UI_LANG
   for v in 0 HOME FCC_HOME FCC_WORKER_DIR FCC_BIN_DIR FREESWARM_BIN FCC_URL XDG_CONFIG_HOME LC_ALL LC_CTYPE LANG FCC_MIN_FREE_MB \
     FCC_GX_RESERVE_MB FCC_RAM_KIND FCC_RAM_PATH FCC_MAX_LOAD_PER_CPU FCC_NPROC FCC_PROC FCC_PROC_DISK FCC_PROC_MEMINFO \
-    FCC_PROC_PRESSURE FCC_PROC_VMSTAT FCC_PROC_LOADAVG FCC_CLOUD_SESSIONS FCC_CLOUD_BEGIN TZ; do
-    STATUS_KEY+="|${!v-}"
+    FCC_PROC_PRESSURE FCC_PROC_VMSTAT FCC_PROC_LOADAVG FCC_CLOUD_SESSIONS FCC_CLOUD_BEGIN FCC_CLOUD_START TZ; do
+    STATUS_KEY+="|${!v-unset}"
   done
   if [[ "$0$root${FCC_HOME:-/}${FCC_BIN_DIR:-/}" != /*/* || -n ${FCC_RAM_PATH:-} ]] || [[ $0 != /* || $root != /* || ${FCC_HOME:-/} != /* || ${FCC_BIN_DIR:-${FREESWARM_BIN:-/}} != /* ]]; then
     STATUS_KEY+="|$PWD"
@@ -231,6 +231,7 @@ status_kept() {  # SECONDS: prints the kept answer when it is younger and nothin
   (( STATUS_TTL > 0 )) && [[ $STATUS_FILE -nt $STATUS_DIR/changed ]] && status_read &&
     (( ${EPOCHREALTIME//[!0-9]/} - STATUS_MADE < $1 * 1000000 )) || return 1
   STATUS_LINES=("${STATUS_LINES[@]:1:STATUS_COUNT}")
+  exec 9>&-   # a reader that does not read must not hold up the other windows
   printf '%s\n' "${STATUS_LINES[@]#?}"
 }
 status_changed() {  # the next `status` looks again
@@ -3330,7 +3331,7 @@ cmd_status() {
   status_look "$ram" 9>&-
   (( ${#STATUS_OUT[@]} )) && [[ ${#STATUS_OUT[@]} != 1 || ${STATUS_OUT[0]} != "-RAM: "* ]] || STATUS_OUT+=("-no workers")
   # A line for people: whatever it waits for, the rows come without it.
-  line=$(timeout -k 1 10 bash "$HELPERS/fcc-cloud" _places 2>/dev/null 9>&-) || line=""
+  line=$(timeout -k 1 4 bash "$HELPERS/fcc-cloud" _places 2>/dev/null 9>&-) || line=""
   [[ -z $line ]] || STATUS_OUT+=("-$line")
   if [[ -n $STATUS_LOCKED ]]; then
     { printf '%s\n' "${EPOCHREALTIME//[!0-9]/} ${#STATUS_OUT[@]} $STATUS_KEY" "${STATUS_OUT[@]}" "${STATUS_REFS[@]}" . > "$new" &&

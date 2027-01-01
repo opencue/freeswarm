@@ -322,7 +322,8 @@ late_answer() {  # ID, after look_around
 }
 record_changed() {  # FILE in .server, just renamed into place: a rename keeps the older time. `status` of every window looks again
   touch -c "$1"
-  [[ ! -d ${1%/*}/../.status ]] || echo > "${1%/*}/../.status/changed"
+  local dir=${1%/*}/../.status
+  [[ ! -d $dir ]] || { echo > "$dir/changed"; } 2>/dev/null || rm -f -- "$dir"/[0-9]* 2>/dev/null || true
 }
 take_late() {  # ID
   local id=$1 dir=$ROOT/$1 tip state list; list=$(dirname "$ROOT")/.server
@@ -2335,6 +2336,7 @@ cmd_clean() {  # ID [COMMIT|none]
   drop_start "$1" || die "$1 stays: its start branch could not be deleted" 1
   forget "$1"
   rm -f -- "$(dirname "$ROOT")/.server/$1"   # else the HUD would ask for it again and call it lost
+  record_changed "$(dirname "$ROOT")/.server/$1"
 }
 
 case ${1:-} in
