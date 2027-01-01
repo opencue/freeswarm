@@ -7,6 +7,7 @@ on:
       - tests/cloud-line.sh
       - tests/cloud-chat.sh
       - tests/cloud-crew.sh
+      - tests/cloud-crew-size.sh
       - tests/cloud-accounts.sh
       - .github/workflows/cloud-test.yml
 permissions:
@@ -22,5 +23,6 @@ jobs:
       - run: bash tests/cloud-line.sh
       - run: bash tests/cloud-chat.sh
       - run: bash tests/cloud-crew.sh
+      - run: bash tests/cloud-crew-size.sh
       - run: bash tests/cloud-accounts.sh
       - run: sudo bash tests/cloud-test.sh

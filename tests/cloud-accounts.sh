@@ -62,6 +62,20 @@ goes() {  # ID ACCOUNT CONFIG WHAT: it gets a place, and there
 }
 stays() { ! lib take "$1" || fail "$2: it started: $(cat "$cloud/$1/job")"; [[ -e $cloud/$1/queued && -z $(last "$1" asked_account) ]] || fail "$2: $(cat "$cloud/$1/job")"; }
 
+# How many share a machine: each place on the other account takes one of those that wait, and only the rest is packed together.
+rides() {  # WAITING MATES WHAT
+  local n first
+  fresh; share "$A" "$B"; number "$A" 12; works 8 "$one"; number "$B" 12; works 4 "$two"   # one place here, five there
+  waits first "$one" time=900; first=$id; echo x > "$cloud/$id/brief"
+  for n in $(seq "$1"); do waits "r$n" "$one" time=900; echo x > "$cloud/$id/brief"; done
+  lib take "$first" && [[ $(last "$first" config) == "$one" ]] || fail "$3: the first does not start here: $(cat "$cloud/$first/job")"
+  FCC_CLOUD_CREW=auto lib crew "$first" || fail "$3"
+  n=$(last "$first" mates | wc -w); [[ $n == "$2" ]] || fail "$3: $n ride along, not $2"
+}
+rides 20 7 "many wait"; rides 7 2 "two too many"; rides 5 0 "a place for each, here or there"
+signed "$two" private-b false; rides 5 5 "the other account does not trust the repository"; signed "$two" private-b
+echo "ok: places of the other account count for those who share a machine"
+
 # Two accounts learn apart.
 fresh; works 12 "$one"; works 3 "$two"
 places; [[ $(cat "$tmp/out") == "$A one: 12 work, Claude lets about 28 work at once, 0 wait for a place

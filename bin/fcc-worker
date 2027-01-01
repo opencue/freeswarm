@@ -38,6 +38,7 @@
 #                                # cloud[:MODEL]: paid Claude in a cloud session (claude.ai/code) with a machine of its own, where its
 #                                #   tests run too; only code that is on GitHub. Started by fcc-cloud, 15 at a time in all windows together, the rest wait
 #                                #   Sonnet (the default) writes code; cloud:haiku for lookups, cloud:opus for security, money and hard bugs
+#   fcc-worker cloud-crew [N|auto]  # how many cloud rows may share one machine when places are short: at most N (1 to 8), or decided at each start
 #   fcc-worker cloud-max [N|auto] # how many cloud rows run at a time; with N this many from now on, `auto`: as many as the plan bears
 #   fcc-worker cloud-accounts [on ID...|off ID...] # the Claude accounts signed in here, and which of them share their cloud rows and test machines
 #   fcc-worker usage-cloud       # what the cloud jobs seen today have used, by model
@@ -4144,6 +4145,7 @@ cmd_help() {  # short cheatsheet; the long version is the comment at the top of 
   help_row 'test --machines [N]' "$(t "hány tesztgép lehet nyitva egyszerre (1-25)" "how many test machines may be open at a time (1 to 25)")"
   help_row 'run -e gpt-cloud' "$(t "KIND gpt-cloud, fizetős Codex a felhőben" "KIND gpt-cloud, paid Codex in its own cloud") (read|write)"
   help_row 'codex-quota' "$(t "Codex keret" "Codex plan usage")"
+  help_row 'cloud-crew [N|auto]' "$(t "hány munka osztozhat egy felhős gépen, ha kevés a hely (1: soha; auto: az fcc dönti el, legfeljebb 8)" "how many jobs may share one cloud machine when places are short (1: never; auto: fcc decides, 8 at most)")"
   help_row 'cloud-max [N|auto]' "$(t "hány munka fut egyszerre a felhőben (auto: a heti keret szerint)" "how many jobs run in the cloud at a time (auto: by the week's quota)")"
   help_row 'cloud-accounts' "$(t "a felhős munkát megosztó Claude-fiókok (on ID... | off ID...)" "the Claude accounts that share the cloud work (on ID... | off ID...)")"
   help_row 'board [--watch|--json]' "$(t "projektek, keretek, modellranglista" "projects, quotas, model rankings")"
@@ -5004,6 +5006,7 @@ case "${1:-}" in
   test) shift; cmd_test "$@" ;;
   red) shift; cmd_red "$@" ;;
   sites) shift; FCC_LANG=$(ui_lang) exec "$HELPERS/fcc-sites" "$@" ;;
+  cloud-crew) shift; exec bash "$HELPERS/fcc-cloud" crew "$@" ;;
   cloud-max) shift; exec bash "$HELPERS/fcc-cloud" max "$@" ;;
   cloud-accounts) shift; exec bash "$HELPERS/fcc-cloud" accounts "$@" ;;
   usage-cloud) exec bash "$HELPERS/fcc-cloud" usage ;;
