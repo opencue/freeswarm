@@ -225,7 +225,7 @@ next_step() {  # ID → STEP WHY
   fi
 }
 note_life() {  # ID, after look_around
-  local id=$1 dir=$ROOT/$1 now url session beat head is stuck=0 began started
+  local id=$1 dir=$ROOT/$1 now url session beat head is stuck=0 began started line
   look_up "$id" lean; [[ $REPLY == 1 ]] || return 0
   look_up "$id" kind; [[ -z $REPLY ]] || return 0
   look_up "$id" url; url=$REPLY; look_up "$id" session; session=$REPLY
@@ -243,9 +243,11 @@ note_life() {  # ID, after look_around
     LOOKED=$now
   fi
   life() { printf 'is=%s\nlooked=%s\nstill=%s\nbegan=%s\nstuck=%s\n' "$is" "$LOOKED" "$STILL" "$began" "$stuck" > "$dir/.beat.$$" && mv -f "$dir/.beat.$$" "$dir/beat"; }
+  # next_step reads what is written here. The mark of before stays until the new one is known, else `status` would miss it for a moment.
+  while read -r line; do [[ ! $line =~ ^stuck=([0-9]{1,9})$ ]] || stuck=${BASH_REMATCH[1]}; done 2> /dev/null < "$dir/beat"
   life 2> /dev/null || return 0
-  next_step "$id"
-  if [[ -n $STEP ]]; then stuck=$STILL; life 2> /dev/null || return 0; fi
+  next_step "$id"; line=0; [[ -z $STEP ]] || line=$STILL
+  if [[ $line != "$stuck" ]]; then stuck=$line; life 2> /dev/null || return 0; fi
   if [[ -n $began || -z $STEP ]]; then
     [[ ! -e $dir/why ]] || rm -f "$dir/why"   # it works after all, or has just been given a new session
     look_up "$id" unstarted; [[ -z $began || ${REPLY:-0} == 0 ]] || echo unstarted=0 >> "$dir/job"
