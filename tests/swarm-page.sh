@@ -109,3 +109,23 @@ PY
 "$here/fcc-swarm-page" --no-show --if-pictures 0101-000006-solo > "$tmp/out" 2> "$tmp/err" || fail "the page of one worker: $(cat "$tmp/err")"
 python3 -c 'import json,sys; d = json.load(open(sys.argv[1])); assert d["title"] == "solo" and "data:image/" in d["html"], d["title"]' "$tmp/sent.json" || fail "what the page of one worker holds"
 echo "ok: a single worker with pictures"
+
+# The before and the after of one page are one slider; a picture without its other half stands alone. Each is still one <figure.
+job 0101-000007-pair 'Paint the fence' 'Blue.' 0
+for shot in home-before home-after cart-after; do
+  python3 - "$here/fcc-gallery" "$tmp/gate.png" "$shot" <<'PY' || fail "a picture of the pair"
+import importlib.machinery, importlib.util, sys
+sys.dont_write_bytecode = True
+load = importlib.machinery.SourceFileLoader("g", sys.argv[1]); g = importlib.util.module_from_spec(importlib.util.spec_from_loader("g", load)); load.exec_module(g)
+meta = dict.fromkeys(("model", "url", "before_url", "after_url", "variant"), "")
+assert isinstance(g.put(g.store(), open(sys.argv[2], "rb").read(), dict(meta, source="cloud", session="s", job="0101-000007-pair", group="pair", title=sys.argv[3], name=sys.argv[3] + ".png")), dict)
+PY
+done
+"$here/fcc-swarm-page" --no-show 0101-000007-pair > "$tmp/out" 2> "$tmp/err" || fail "the page of a pair"
+python3 - "$tmp/sent.json" <<'PY' || fail "before and after side by side"
+import json, sys
+h = json.load(open(sys.argv[1]))["html"]
+assert h.count("<figure") == 3 and h.count('type="range"') == 1 and h.count('class="shot') == 2, (h.count("<figure"), h.count('type="range"'))
+assert 'data-side="Before"' in h and "1 / 2" in h and "prefers-reduced-motion" in h
+PY
+echo "ok: before and after are one slider"
