@@ -2831,12 +2831,7 @@ claim_slot() {
 # UI language: FCC_LANG, else Claude Code's "language" setting; English by default.
 t() { [ "$_UI_LANG" = hu ] && printf '%s' "$1" || printf '%s' "$2"; }  # t "magyar" "english"
 
-is_running() {
-  local pid=""
-  [[ ! -f $1/exit && -f $1/pid ]] || return 1
-  IFS= read -r pid 2>/dev/null < "$1/pid" || true
-  kill -0 "$pid" 2>/dev/null
-}
+is_running() { local pid=""; [[ ! -f $1/exit && -f $1/pid ]] && { IFS= read -r pid < "$1/pid" || true; } 2>/dev/null && kill -0 "$pid" 2>/dev/null; }
 
 # Push the running count into a tmux option; the status bar only reads it
 # (no #() polling — see ~/.tmux.conf). Cleared when nothing runs.
