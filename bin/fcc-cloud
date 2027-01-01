@@ -296,7 +296,7 @@ given_up() {  # ID → 0, and WHY
   look_up "$id" here
   if [[ -n $REPLY ]]; then
     ! works_here "$id" || return 1
-    WHY="the program that did it on this computer is gone"; return 0
+    look_up "$id" local; WHY="the program that did it on this computer is gone${REPLY:+: fcc-worker result $REPLY}"; return 0
   fi
   look_up "$id" started; age=$((now - ${REPLY:-0}))
   look_up "$id" kind
@@ -1200,6 +1200,11 @@ works_here() {  # ID
   local pid; pid=$(get "$1" here)
   [[ -n $pid ]] && kill -0 "$pid" 2> /dev/null && [[ $(since "$pid") == "$(get "$1" here_since)" ]]
 }
+# Its worker is a program of its own and may outlive the one that watches it.
+busy_here() {  # ID
+  local w; w=$(get "$1" local)
+  works_here "$1" || { [[ -n $w && ! -s ${ROOT%/*}/$w/exit && -s ${ROOT%/*}/$w/pid ]] && kill -0 "$(< "${ROOT%/*}/$w/pid")" 2> /dev/null; }
+}
 may_move() {  # ID, which stands in the line
   local dir=$ROOT/$1 at
   [[ -e $dir/queued && ! -s $dir/state && -f $dir/task && -z $(get "$1" kind)$(get "$1" stay)$(get "$1" after)$(get "$1" helper)$(get "$1" fixed)$(get "$1" local) ]] || return 1
@@ -1212,13 +1217,15 @@ may_move() {  # ID, which stands in the line
 move_here() {  # → 0 one was sent to work here
   local d id=""
   [[ $(cat "$ROOT/.here" 2> /dev/null) != off ]] || return 1
+  # One that is just starting here does not show in the numbers yet: the next comes after it.
+  while IFS= read -r d; do d=${d%/job}; [[ -s $d/state || -n $(get "${d##*/}" local) ]] || ! works_here "${d##*/}" || return 1; done < <(grep -l '^here=.' "$ROOT"/*/job 2> /dev/null)
   for d in "$ROOT"/*/; do d=${d%/}; [[ ! -e $d/queued ]] || ! may_move "${d##*/}" || { id=${d##*/}; break; }; done   # the oldest
   [[ -n $id ]] && "$WORKER" _room_gpt "$(get "$id" store)" > /dev/null 2>&1 < /dev/null || return 1
   setsid -f bash "$0" _here "$id" > /dev/null 2>&1 < /dev/null
 }
 cmd__here() {  # ID
   known "$1"
-  local id=$1 dir=$ROOT/$1 tree=$ROOT/$1/tree store url tip new window secs w="" code state=failed n g
+  local id=$1 dir=$ROOT/$1 tree=$ROOT/$1/tree store url tip new window secs w="" code state=failed n g pid="" at="" kept=""
   (
     flock 9; may_move "$id" || exit 1
     printf 'here_since=%s\nhere=%s\nstarted=%s\n' "$(since $$)" "$$" "$(date +%s)" >> "$dir/job"; rm -f "$dir/queued"
@@ -1226,12 +1233,13 @@ cmd__here() {  # ID
   store=$(get "$id" store) url=$(get "$id" url) secs=$(get "$id" time) g=(git --git-dir="$store")
   tip=$("${g[@]}" rev-parse -q --verify "refs/fcc-cloud/$id") || tip=$(get "$id" base)
   window=$(sed -n 's/^session=//p' "${ROOT%/*}/.server/$id" 2> /dev/null | tail -n 1); window=${window:-$(get "$id" window)}
+  # A session in the cloud may go on past its time as long as it works. Here the time is an end, so it is never a short one.
   [[ $secs =~ ^[0-9]{1,6}$ ]] && (( secs >= 3600 )) || secs=3600
   { echo "You work in a worktree of your own on the owner's computer. Tests, typechecks and builds never run on it: run targeted ones with fcc-worker test \"COMMAND\"."
     echo "Do not commit, push, merge, deploy or open a pull request: your changed files are taken over when you end. Leave no file behind that is not part of the work."
     [[ $(get "$id" access) == write ]] || echo "This task only reads: change no file."
     echo; cat "$dir/task"; } > "$dir/task.here"
-  if flock -o -w 120 "$ROOT/.trees" "${g[@]}" -c core.hooksPath=/dev/null worktree add -q --detach "$tree" "$tip" 2> "$dir/here.log"; then
+  if flock -o -w 120 "$ROOT/.trees" "${g[@]}" -c core.hooksPath=/dev/null worktree add -q --detach "$tree" "$tip" 2> "$dir/here.log" && [[ ! -s $dir/state ]]; then
     w=$(cd "$tree" && env -u CLAUDE_CODE_SESSION_ID -u CODEX_THREAD_ID -u TMUX_PANE FCC_SESSION_ID="$window" "$WORKER" run -n "$(get "$id" name)" -d "$tree" \
       -a "$(get "$id" access)" -t "$secs" -m codex:auto -P "$dir/task.here" 2>> "$dir/here.log" < /dev/null | tail -n 1)
   fi
@@ -1246,7 +1254,8 @@ cmd__here() {  # ID
   n=0
   while [[ ! -s $w/exit ]] && (( n < 12 )); do
     [[ ! -s $dir/state ]] || "$WORKER" stop "${w##*/}" > /dev/null 2>&1 || true
-    if [[ -s $w/pid ]] && kill -0 "$(< "$w/pid")" 2> /dev/null; then n=0; else n=$((n + 1)); fi
+    [[ -n $at || ! -s $w/pid ]] || { pid=$(< "$w/pid") at=$(since "$pid"); }
+    if [[ -n $at && $(since "$pid") == "$at" ]]; then n=0; else n=$((n + 1)); fi
     sleep "${FCC_CLOUD_HERE_POLL:-5}"
   done
   code=$(cat "$w/exit" 2> /dev/null) || code=none
@@ -1254,21 +1263,28 @@ cmd__here() {  # ID
   if [[ ! -s $dir/state ]]; then
     export GIT_AUTHOR_NAME=fcc-cloud GIT_AUTHOR_EMAIL=fcc-cloud@localhost GIT_COMMITTER_NAME=fcc-cloud GIT_COMMITTER_EMAIL=fcc-cloud@localhost
     new=$tip^{tree}
-    [[ $(get "$id" access) != write ]] || { git -C "$tree" add -A && new=$(git -C "$tree" write-tree); } 2>> "$dir/here.log" || state=failed new=$tip^{tree}
-    new=$({ printf 'FCC-CLOUD %s %s\n\nDone on this computer by GPT, the cloud had no place (%s).\n\n' "$id" "$state" "${w##*/}"
-        "$WORKER" result "${w##*/}" 2>&1 | head -c 60000; } | "${g[@]}" commit-tree -p "$tip" "$new") || new=""
+    [[ $(get "$id" access) != write ]] || { git -C "$tree" add -A && new=$(git -C "$tree" write-tree); } 2>> "$dir/here.log" || new=""
+    { printf 'FCC-CLOUD %s %s\n\nDone on this computer by GPT, the cloud had no place (%s).\n\n' "$id" "$state" "${w##*/}"
+      "$WORKER" result "${w##*/}" 2>&1; } > "$dir/here.md" || true
+    [[ -z $new ]] || new=$("${g[@]}" commit-tree -p "$tip" -F "$dir/here.md" "$new") || new=""
     for n in 1 2 3 4 5; do
       [[ -n $new && ! -s $dir/state ]] || break
-      # Only on top of what it started from.
-      timeout 60 "${g[@]}" push -q --no-verify "$url" "$new:refs/heads/fcc-cloud/$id" 2>> "$dir/here.log" && break
+      # Only on top of what it started from, and a `stop` comes either before it or after the end.
+      (
+        flock 9; [[ ! -s $dir/state ]] && timeout 60 "${g[@]}" push -q --no-verify "$url" "$new:refs/heads/fcc-cloud/$id" 2>> "$dir/here.log" || exit 1
+        "${g[@]}" update-ref "refs/fcc-cloud/$id" "$new"
+        HEADS=(); refresh "$id" > /dev/null 9>&- || true
+        [[ -s $dir/state ]] || echo "$state" > "$dir/state"
+      ) 9>> "$dir/.more" && { kept=1; break; }
       sleep "${FCC_CLOUD_PUMP:-30}"
     done
-    refresh "$id" > /dev/null || true
-    [[ -s $dir/state ]] || { because "$id" "its answer could not be pushed, it is in fcc-worker result ${w##*/}"; echo failed > "$dir/state"; new=""; }
-    [[ $state == done || -z $new ]] || because "$id" "its worker on this computer ended with $code: ${w##*/}"
+    if [[ -n $kept ]]; then [[ $state == done ]] || because "$id" "its worker on this computer ended with $code: ${w##*/}"
+    elif ( flock 9; [[ ! -s $dir/state ]] && echo failed > "$dir/state" ) 9>> "$dir/.more"; then
+      because "$id" "its answer could not be pushed: fcc-worker result ${w##*/}, its files are in $tree"
+    fi
   fi
   # Without its answer on GitHub the folder stays: it is the only place that has the work.
-  [[ -z ${new:-} && $(cat "$dir/state") != stopped ]] || drop_tree "$id"
+  [[ -z $kept && $(< "$dir/state") != stopped ]] || drop_tree "$id"
   echo here= >> "$dir/job"
 }
 drop_tree() { flock -o -w 120 "$ROOT/.trees" git --git-dir="$(get "$1" store)" worktree remove --force "$ROOT/$1/tree" 2> /dev/null || true; }   # ID
@@ -2413,7 +2429,7 @@ cmd_clean() {  # ID [COMMIT|none]
     done
   fi
   store=$(get "$1" store)
-  ! works_here "$1" || die "$1 works on this computer: fcc-worker stop $1 first" 1
+  ! busy_here "$1" || die "$1 works on this computer: fcc-worker stop $1 first" 1
   ! arriving "$1" || die "$1 is just being started: clean it again in a minute" 1
   # The clone it was started from is gone: an empty one is enough to delete the branch.
   [[ -d $store ]] || { store=$ROOT/$1/store; git init -q --bare "$store" && sed -i "s|^store=.*|store=$store|" "$ROOT/$1/job"; }

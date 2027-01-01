@@ -39,7 +39,7 @@ case $1 in
   result) echo "the local report" ;;
 esac
 STUB
-chmod +x "$tmp/claude" "$src/fcc-worker"; echo 0 > "$tmp/code"
+chmod +x "$tmp/claude" "$src/fcc-worker"; echo 0 > "$tmp/code"; touch "$tmp/runs"
 hub=$tmp/hub.git; git init -q --bare "$hub"; repo=$tmp/repo; git init -q "$repo"; cd "$repo"
 echo one > file; git add -A; git commit -qm first; git remote add origin "$hub"; git push -q origin main
 printf '{"hasCompletedOnboarding":true,"oauthAccount":{"accountUuid":"a"},"projects":{"%s":{"hasTrustDialogAccepted":true}}}' "$repo" > "$tmp/.claude.json"
@@ -49,7 +49,7 @@ start() {  # NAME ACCESS [TASK] → id
   printf '%s | %s,time=900 | @task.md\n' "$1" "$2" > "$tmp/row"; printf '%s\n' "${3:-look at it}" > "$tmp/task.md"
   bash "$src/fcc-cloud" swarm -f "$tmp/row" 2> "$tmp/err" || fail "start: $(cat "$tmp/err")"
 }
-runs() { grep -c . "$tmp/runs" 2> /dev/null || true; }
+runs() { grep -c . "$tmp/runs" || true; }
 
 # The one place of the cloud is taken by the first.
 first=$(start first read); [[ -n $(last "$first" session) ]] || fail "the first has no session"
@@ -95,6 +95,12 @@ sleep 2; [[ $(runs) == $((n + 1)) && -z $(last "$g" here) ]] || fail "tried agai
 rm "$tmp/refuse"; h=$(start theta write); soon '[[ -n $(last "$h" local) ]]' || fail "theta"
 kill -9 "$(last "$h" here)"; soon 'bash "$src/fcc-cloud" status > /dev/null 2>&1; [[ $(state "$h") == lost ]]' || fail "not lost: $(state "$h")"
 grep -q "on this computer is gone" "$cloud/$h/why" || fail "why: $(cat "$cloud/$h/why")"
+! bash "$src/fcc-cloud" clean "$h" 2> /dev/null && [[ -d $cloud/$h/tree ]] || fail "cleaned under the hands of its worker"
+bash "$src/fcc-cloud" stop "$h"; soon '[[ -s $tmp/jobs/$(last "$h" local)/exit ]]' || fail "its worker goes on"
+# GitHub does not take the answer: the files stay.
+echo 0 > "$tmp/code"; k=$(start kappa write); soon '[[ -n $(last "$k" local) ]]' || fail "kappa"
+mv "$hub" "$hub.away"; touch "$tmp/go"; soon '[[ $(state "$k") == failed && -z $(last "$k" here) ]]' || fail "kappa: $(state "$k")"
+mv "$hub.away" "$hub"; [[ -e $cloud/$k/tree/made ]] && grep -q "could not be pushed" "$cloud/$k/why" || fail "the files of an answer that was not pushed are gone"
 echo "ok: a refused start and a lost program are told"
 
 # 7. Room: the real question, with a fake of the logins.
