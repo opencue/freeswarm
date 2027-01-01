@@ -95,9 +95,14 @@ sleep 3; [[ $(runs) == "$n" && -e $cloud/$d/queued && -e $cloud/$e/queued && -e 
 echo off > "$cloud/.here"
 printf 'nu | write,model=opus,time=900 | @task.md\n' > "$tmp/row"; echo "MODEL: opus, because it is a test" > "$tmp/task.md"; o=$(bash "$src/fcc-cloud" swarm -f "$tmp/row" 2> /dev/null)
 here() { FCC_CLOUD_HERE_AFTER=$2 bash "$src/fcc-cloud" _here "$1"; }
-here "$o" 0; [[ $(runs) == "$n" && -e $cloud/$o/queued ]] || fail "opus was done here"
-m=$(start mu read); here "$m" 600; [[ $(runs) == "$n" && -e $cloud/$m/queued ]] || fail "before its ten minutes"
-echo unstarted=1 >> "$cloud/$m/job"; here "$m" 600 & soon '[[ -n $(last "$m" local) ]]' || fail "one that did not begin waits on"
+calm() { pkill -f "$src/fcc-cloud _pump" || true; sleep 2; rm -f "$cloud/.here"; }   # only the calls below; the next start brings the loop back
+calm; here "$o" 0; [[ $(runs) == "$n" && -e $cloud/$o/queued ]] || fail "opus was done here"
+echo off > "$cloud/.here"; m=$(start mu read); here "$m" 0; [[ $(runs) == "$n" ]] || fail "the switch does not hold for a start that is under way"
+calm; here "$m" 600; [[ $(runs) == "$n" && -e $cloud/$m/queued ]] || fail "before its ten minutes"
+rm "$tmp/room"; here "$m" 0; touch "$tmp/room"; [[ $(runs) == "$n" ]] || fail "a start that is under way does not look for room"
+printf 'here=999999999\nhere_since=1\nunstarted=1\n' >> "$cloud/$m/job"   # a program that died while it took the job
+here "$m" 600 & soon '[[ -n $(last "$m" local) ]]' || fail "one that did not begin waits on"
+echo off > "$cloud/.here"
 bash "$src/fcc-cloud" stop "$m"; soon '[[ -z $(last "$m" here) ]]' || fail "mu"; n=$(runs)
 g=$(start eta read); sleep 3; [[ $(runs) == "$n" && -e $cloud/$g/queued ]] || fail "the switch"
 echo "ok: what needs the cloud waits for it, and the switch holds for all"
@@ -124,7 +129,7 @@ touch "$tmp/mute"; r=$(start rho write); soon '[[ $(state "$r") == done && -z $(
 cp "$tmp/answer" "$tmp/good"; echo '{"resu' > "$tmp/answer"; r=$(start omicron read); soon '[[ $(state "$r") == failed && -z $(last "$r" here) ]]' || fail "half an answer counts as done: $(state "$r")"
 mv "$tmp/good" "$tmp/answer"; echo 75 > "$tmp/code"; r=$(start pi write); soon '[[ $(last "$r" stay) == 1 && -e $cloud/$r/queued && -z $(last "$r" here) ]]' || fail "no memory after all: $(state "$r")"
 echo 0 > "$tmp/code"; [[ $(state "$r") == open && ! -d $cloud/$r/tree ]] || fail "pi: $(state "$r")"; bash "$src/fcc-cloud" stop "$r" > /dev/null
-r=$(start pi2 write); rm "$tmp/go"; soon '[[ -n $(last "$r" local) ]]' || fail "pi2"
+rm "$tmp/go"; r=$(start pi2 write); soon '[[ -n $(last "$r" local) ]]' || fail "pi2"
 echo early > "$cloud/$r/tree/early"; echo 75 > "$tmp/code"; touch "$tmp/go"; soon '[[ -s $cloud/$r/state && -z $(last "$r" here) ]]' || fail "pi2 does not end"
 [[ ! -e $cloud/$r/queued ]] && git -C "$hub" show "fcc-cloud/$r:early" > /dev/null || fail "work that was begun was thrown away and is done again"; echo 0 > "$tmp/code"
 f=$(start phi read); soon '[[ -s $cloud/$f/state ]]' || fail phi; d=$cloud/0101-000000-psi-0000; mkdir "$d"; { grep -v '^here\|^local\|^session\|^started' "$cloud/$f/job"; echo "started=$(date +%s)"; } > "$d/job"
