@@ -32,6 +32,7 @@ export GIT_CONFIG_GLOBAL="$tmp/gitconfig" FCC_CLAUDE_BIN="$tmp/claude" FCC_CLOUD
 export FCC_CLOUD_MACHINES=3 FCC_CLOUD_PER_MACHINE=2 FCC_CLOUD_MACHINE_IDLE=600 FCC_CLOUD_MACHINE_LIFE=3000 FCC_CLOUD_TEST_WARM=10 FCC_CLOUD_TEST_WAIT=25
 # Sessions that stay silent are made here on purpose: what is learned from them has a test of its own below.
 export FCC_CLOUD_SESSIONS=28
+export FCC_TEST_REUSE=0   # the same command runs again and again here; what is reused: cloud-reuse.sh
 unset TMUX TMUX_PANE FCC_CLOUD_PLACE_WAIT FCC_CLOUD_TESTS FCC_CLOUD_TESTS_DAY FCC_CLOUD_MACHINES_ALL FCC_CLOUD_TEST_MODEL CODEX_THREAD_ID CLAUDE_CONFIG_DIR
 printf '[user]\n name = t\n email = t@t\n[init]\n defaultBranch = main\n' > "$tmp/gitconfig"
 fail() { echo "FAIL: $*"; exit 1; }
