@@ -124,6 +124,8 @@
 #   FCC_CLOUD_MODEL    the model of `cloud` rows that name none (default sonnet); FCC_CLOUD_MAX: how many run at a time (default 15, or `cloud-max N|auto`; the variable only decides whether a new row starts at once)
 #   FCC_CLOUD_STUCK    seconds without a sign of life after which a cloud job is marked `no progress` (default 1200, 0 = never);
 #                      FCC_CLOUD_RESTART=0: one that only reads is then not started again (else once, five minutes later)
+#   FCC_STATUS_TTL   seconds for which `status` prints the answer that another call has just made (default 5,
+#                    0 = always look again)
 #   FCC_MAX_ACTIVE   free attempts across providers and sessions in one FCC_WORKER_DIR (default 6);
 #                    the rest wait as `queued`. Claude workers do not count.
 #   FCC_CLAUDE_MAX_USE  an account this % used (5-hour or weekly window) counts as out of usage (default 90)
@@ -148,6 +150,108 @@ set -euo pipefail
 SHOT_CAP=6000   # tallest screenshot `shots` takes
 
 die() { printf 'fcc-worker: %s\n' "$*" >&2; exit 2; }
+
+settings_lang() {  # settings.json → REPLY: its language; 1: only a JSON parser can tell. No process
+  local text before open close
+  REPLY=""
+  IFS= read -r -d '' text 2>/dev/null < "$1" || true
+  [[ $text != *'\u'* ]] || return 1
+  [[ $text == *'"language"'* ]] || return 0
+  before=${text%%'"language"'*} text=${text#*'"language"'}
+  open=${before//[!\{]/} close=${before//[!\}]/}
+  [[ $text != *'"language"'* && $((${#open} - ${#close})) == 1 && $text =~ ^[[:space:]]*:[[:space:]]*\"([^\"\\]*)\" ]] || return 1
+  REPLY=${BASH_REMATCH[1]}
+}
+ui_lang() { echo "$_UI_LANG"; }
+if [[ -z ${_UI_LANG:-} ]]; then
+  _UI_LANG=${FCC_LANG:-}
+  if [[ -z $_UI_LANG ]]; then
+    for REPLY in "${CLAUDE_CONFIG_DIR:-}" "$HOME/.claude"; do
+      [[ -n $REPLY && -f $REPLY/settings.json ]] || continue
+      _UI_LANG=$REPLY/settings.json
+      settings_lang "$_UI_LANG" ||
+        REPLY=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("language",""))' "$_UI_LANG" 2>/dev/null) || REPLY=""
+      _UI_LANG=$REPLY
+      [[ -z $_UI_LANG ]] || break
+    done
+  fi
+  case "${_UI_LANG,,}" in hu*|magyar*) _UI_LANG=hu ;; *) _UI_LANG=en ;; esac
+fi
+
+# ── One answer of `status` for all windows ──────────────────────────────────────────────────────
+# Many windows ask at the same moment, so one of them looks (it holds .status/lock, which the kernel gives back when it is
+# killed) and the others print its answer. The file: a line MADE COUNT KEY (MADE: when it was ready, for on a busy computer a
+# look can take longer than its answer is good for), COUNT lines each with a mark before it (L, S: a local or server record
+# that is over and is not opened again before it changes; -: worked out every time), lines ID<TAB>REF (a branch on
+# which that line depends) and a dot. Its time is the moment the look began: what changed since then is not in it.
+# .status/changed is touched by everything here that changes a job; an answer from before it is never printed.
+# This stands before the rest of the script, whose start alone takes more than ten processes.
+STATUS_DIR="" STATUS_LOCKED=""
+status_file() {  # sets STATUS_DIR, STATUS_KEY, STATUS_FILE. Windows whose answers could differ get different files
+  local root=${FCC_WORKER_DIR:-${FCC_HOME:-$HOME/.fcc}/workers} v i hash=5381 at="" line
+  [[ -d $root && ! $root =~ [[:cntrl:]] ]] || return 1
+  STATUS_KEY=$_UI_LANG
+  for v in 0 HOME FCC_HOME FCC_WORKER_DIR FCC_BIN_DIR FREESWARM_BIN FCC_URL XDG_CONFIG_HOME LC_ALL LC_CTYPE LANG FCC_MIN_FREE_MB \
+    FCC_GX_RESERVE_MB FCC_RAM_KIND FCC_RAM_PATH FCC_MAX_LOAD_PER_CPU FCC_NPROC FCC_PROC FCC_PROC_DISK FCC_PROC_MEMINFO \
+    FCC_PROC_PRESSURE FCC_PROC_VMSTAT FCC_PROC_LOADAVG; do
+    STATUS_KEY+="|${!v-}"
+  done
+  if [[ "$0$root${FCC_HOME:-/}${FCC_BIN_DIR:-/}" != /*/* || -n ${FCC_RAM_PATH:-} ]] || [[ $0 != /* || $root != /* || ${FCC_HOME:-/} != /* || ${FCC_BIN_DIR:-${FREESWARM_BIN:-/}} != /* ]]; then
+    STATUS_KEY+="|$PWD"
+  elif [[ -f ${FCC_HOME:-$HOME/.fcc}/adaptive-memory ]]; then
+    # The RAM line also tells how full the disk of the caller's folder is.
+    cd -P . 2>/dev/null || true
+    while read -r _ v _; do
+      [[ $v != *\\* ]] || printf -v v %b "$v"
+      [[ ${#v} -lt ${#at} || $PWD/ != "${v%/}"/* ]] || at=$v
+    done 2>/dev/null < /proc/self/mounts || true
+    STATUS_KEY+="|${at:-$PWD}"
+  fi
+  STATUS_KEY=${STATUS_KEY//[[:cntrl:]]/ }
+  for ((i = 0; i < ${#STATUS_KEY}; i++)); do
+    printf -v v %d "'${STATUS_KEY:i:1}"
+    hash=$(((hash * 33 + v) & 0xffffffffffff))
+  done
+  STATUS_DIR=$root/.status STATUS_FILE=$root/.status/$hash
+}
+status_read() {  # → STATUS_LINES, STATUS_MADE, STATUS_COUNT; 1: no whole answer of ours
+  local key
+  STATUS_LINES=() STATUS_COUNT=0
+  # An updated script may print other words.
+  [[ $STATUS_FILE -nt $0 ]] && mapfile -t STATUS_LINES 2>/dev/null < "$STATUS_FILE" || return 1
+  IFS=' ' read -r STATUS_MADE STATUS_COUNT key <<< "${STATUS_LINES[0]:-}"
+  [[ $key == "$STATUS_KEY" && $STATUS_MADE =~ ^[0-9]{1,18}$ && $STATUS_COUNT =~ ^[0-9]{1,9}$ && ${STATUS_LINES[-1]} == . ]] &&
+    (( STATUS_COUNT > 0 && ${#STATUS_LINES[@]} >= STATUS_COUNT + 2 && STATUS_MADE <= ${EPOCHREALTIME//[!0-9]/} ))
+}
+status_kept() {  # SECONDS: prints the kept answer when it is younger and nothing was changed since
+  (( STATUS_TTL > 0 )) && [[ $STATUS_FILE -nt $STATUS_DIR/changed ]] && status_read &&
+    (( ${EPOCHREALTIME//[!0-9]/} - STATUS_MADE < $1 * 1000000 )) || return 1
+  STATUS_LINES=("${STATUS_LINES[@]:1:STATUS_COUNT}")
+  printf '%s\n' "${STATUS_LINES[@]#?}"
+}
+status_changed() {  # the next `status` looks again
+  local dir=${ROOT:-}/.status
+  [[ -d $dir ]] || return 0
+  { echo > "$dir/changed"; } 2>/dev/null || rm -f -- "$dir"/[0-9]* 2>/dev/null || true
+}
+if [[ ${1:-} == status ]] && status_file; then
+  STATUS_TTL=${FCC_STATUS_TTL:-5}
+  [[ $STATUS_TTL =~ ^[0-9]{1,4}$ ]] && STATUS_TTL=$((10#$STATUS_TTL)) || STATUS_TTL=5
+  ! status_kept "$STATUS_TTL" || exit 0
+  if { [[ -d $STATUS_DIR ]] || mkdir -m 700 "$STATUS_DIR" || [[ -d $STATUS_DIR ]]; } 2>/dev/null && { exec 9>> "$STATUS_DIR/lock"; } 2>/dev/null; then
+    if flock -n 9; then
+      STATUS_LOCKED=1
+      ! status_kept "$STATUS_TTL" || exit 0   # made between our look and the lock
+    else
+      ! status_kept 60 || exit 0
+      # Nothing that may be shown. Whoever looks needs no longer than this, or is stopped: then look without it.
+      if flock -w 10 9; then
+        STATUS_LOCKED=1
+        ! status_kept 60 || exit 0
+      fi
+    fi
+  fi
+fi
 
 # A. Swarm rules preamble — prints the rules block to stdout.
 swarm_rules() {
@@ -820,7 +924,11 @@ accounts() { python3 "$HELPERS/fcc-accounts" "$@"; }
 # A login token inherited from the session would win over the account's own login.
 ACCOUNT_ENV=(-u CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR -u CLAUDE_CODE_OAUTH_REFRESH_TOKEN)
 # Free Codex, or real Codex on an authmux account?
-runs_codex() { if [ "$(meta_get "$1" phase)" = claude ]; then [[ $(meta_get "$1" account) == codex:* ]]; else [ "$(meta_get "$1" engine)" = codex ]; fi; }
+runs_codex() {
+  local REPLY
+  meta_read "$1" phase || true
+  if [[ $REPLY == claude ]]; then meta_read "$1" account || true; [[ $REPLY == codex:* ]]; else meta_read "$1" engine || true; [[ $REPLY == codex ]]; fi
+}
 
 # Called for every row before any work starts, and again for standalone runs.
 validate_launch() {
@@ -1133,7 +1241,8 @@ cmd_exec() {
   [[ $model != claude || $takeover != on ]] || paid=1
   echo $$ > "$w/pid"
   # The EXIT trap can run after cmd_exec's local variables have gone away.
-  trap 'rm -f -- "$1/active" "$1/queued"; messages_close "$1"; tmux_update' EXIT
+  trap 'rm -f -- "$1/active" "$1/queued"; messages_close "$1"; status_changed; tmux_update' EXIT
+  status_changed   # until the pid was there, `status` called it lost
   tmux_update
   if [[ $model == claude && ( $takeover != on || $kind == lean ) ]]; then
     echo 2 > "$w/exit"; return
@@ -2227,16 +2336,19 @@ sys.exit(0 if time.time()-d.get("ts",0)<900 and not d.get("healthy") and not d.g
     "${FCC_DIAG_CACHE:-$HOME/.fcc/diag.json}" 2>/dev/null
 }
 
-meta_get() {
-  local file=$1/meta policy=$ROOT/.checks/${1##*/}.policy
+meta_get() {  # DIR KEY [quiet]: prints the value, or only sets REPLY. No process: `status` asks for more than a thousand
+  local file=$1/meta policy=$ROOT/.checks/${1##*/}.policy line fixed=""
   case $2 in
     model|reserved_model)
       # Use only the original launch or a supervisor-recorded free switch.
       # Never let an append inside a job change its provider or cost.
       if [[ -f $policy && ! -L $policy ]]; then
         file=$policy
-        if [[ -f $policy.selection && ! -L $policy.selection ]] && ! grep -Eqx 'pinned=1|model=claude' "$policy"; then
-          file=$policy.selection
+        if [[ -f $policy.selection && ! -L $policy.selection ]]; then
+          while IFS= read -r line || [[ -n $line ]]; do
+            [[ $line != pinned=1 && $line != model=claude ]] || fixed=1
+          done 2>/dev/null < "$policy" || true
+          [[ -n $fixed ]] || file=$policy.selection
         fi
       fi ;;
     dir|dir_id|adddir|allow|engine|kind|takeover|endpoint|timeout|role|pinned|check|name|session|account)
@@ -2246,9 +2358,18 @@ meta_get() {
       # `session` is who started it and stays; this is whose it is now. Only `adopt` writes the mark, beside the launch record:
       # a line owner= in the meta, where the worker can write, counts for nothing.
       file=${policy%.policy}.owner
-      [[ -f $file && ! -L $file && ! -L $ROOT/.checks ]] || { meta_get "$1" session; return; } ;;
+      [[ -f $file && ! -L $file && ! -L $ROOT/.checks ]] || { meta_get "$1" session "${3:-}"; return; } ;;
   esac
-  sed -n "s/^$2=//p" "$file" 2>/dev/null | tail -1
+  REPLY=""
+  while IFS= read -r line || [[ -n $line ]]; do [[ $line != "$2="* ]] || REPLY=${line#*=}; done 2>/dev/null < "$file" || return
+  [[ -z $REPLY || -n ${3:-} ]] || printf '%s\n' "$REPLY"
+}
+meta_read() { meta_get "$1" "$2" quiet; }
+# The last value of KEY= in FILE → REPLY
+last_value() {  # FILE KEY
+  local line
+  REPLY=""
+  while IFS= read -r line || [[ -n $line ]]; do [[ $line != "$2="* ]] || REPLY=${line#*=}; done 2>/dev/null < "$1"
 }
 meta_set() {
   if [[ $2 == model || $2 == reserved_model ]]; then
@@ -2708,22 +2829,9 @@ claim_slot() {
 }
 
 # UI language: FCC_LANG, else Claude Code's "language" setting; English by default.
-ui_lang() {
-  [ -n "${_UI_LANG:-}" ] && { echo "$_UI_LANG"; return; }
-  local v=${FCC_LANG:-} d
-  if [ -z "$v" ]; then
-    for d in "${CLAUDE_CONFIG_DIR:-}" "$HOME/.claude"; do
-      [ -n "$d" ] && [ -f "$d/settings.json" ] || continue
-      v=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("language",""))' "$d/settings.json" 2>/dev/null)
-      [ -n "$v" ] && break
-    done
-  fi
-  case "${v,,}" in hu*|magyar*) echo hu ;; *) echo en ;; esac
-}
-_UI_LANG=$(ui_lang)
-t() { [ "$(ui_lang)" = hu ] && printf '%s' "$1" || printf '%s' "$2"; }  # t "magyar" "english"
+t() { [ "$_UI_LANG" = hu ] && printf '%s' "$1" || printf '%s' "$2"; }  # t "magyar" "english"
 
-is_running() { [ ! -f "$1/exit" ] && [ -f "$1/pid" ] && kill -0 "$(cat "$1/pid")" 2>/dev/null; }
+is_running() { local pid=""; [[ ! -f $1/exit && -f $1/pid ]] && { IFS= read -r pid < "$1/pid" || true; } 2>/dev/null && kill -0 "$pid" 2>/dev/null; }
 
 # Push the running count into a tmux option; the status bar only reads it
 # (no #() polling — see ~/.tmux.conf). Cleared when nothing runs.
@@ -2738,35 +2846,43 @@ tmux_update() {
   fi
 }
 
-state_of() {
-  local w=$1
-  if [ ! -f "$w/exit" ]; then is_running "$w" && echo running || echo lost; return; fi
-  local code; code=$(cat "$w/exit")
-  if [ "$code" = 124 ]; then echo timeout; return; fi
-  if [ "$code" = 125 ]; then echo stalled; return; fi
-  if [ "$code" = 126 ]; then echo denied; return; fi
-  if [ "$code" = 130 ]; then echo stopped; return; fi
-  if [ "$code" = 75 ] && [[ $(meta_get "$w" waiting_reason) == "low memory"* ]]; then echo no-memory; return; fi
-  # check_result too: a worker without -c may exit 3 for its own reasons.
-  if [ "$code" = 3 ] && [ "$(meta_get "$w" check_result)" = fail ]; then echo check-failed; return; fi
-  if [ "$code" = 3 ] && [ "$(meta_get "$w" check_result)" = error ]; then echo check-error; return; fi
-  if [ "$code" = 4 ] && [ "$(meta_get "$w" design_result)" = no-shots ]; then echo no-shots; return; fi
-  if grep -q '^kind=' "$w/meta" 2>/dev/null; then
-    [ "$code" = 0 ] && echo done || echo "failed($code)"; return
-  fi
-  if python3 -I -c 'import json,sys; d=json.loads(open(sys.argv[1]).read().strip().splitlines()[-1]); sys.exit(1 if d.get("is_error") else 0)' "$w/out.json" 2>/dev/null; then
-    echo done
-  else
-    echo "failed($code)"
+state_of() { local REPLY; state_read "$1"; echo "$REPLY"; }
+state_read() {  # DIR → REPLY. A process only for old workers without a kind
+  local w=$1 code=""
+  if [[ ! -f $w/exit ]]; then is_running "$w" && REPLY=running || REPLY=lost; return 0; fi
+  IFS= read -r code 2>/dev/null < "$w/exit" || true
+  case $code in
+    124) REPLY=timeout; return ;;
+    125) REPLY=stalled; return ;;
+    126) REPLY=denied; return ;;
+    130) REPLY=stopped; return ;;
+    75) meta_read "$w" waiting_reason || true
+      [[ $REPLY != "low memory"* ]] || { REPLY=no-memory; return; } ;;
+    3) # check_result too: a worker without -c may exit 3 for its own reasons.
+      meta_read "$w" check_result || true
+      case $REPLY in fail) REPLY=check-failed; return ;; error) REPLY=check-error; return ;; esac ;;
+    4) meta_read "$w" design_result || true
+      [[ $REPLY != no-shots ]] || return 0 ;;
+  esac
+  REPLY="failed($code)"
+  if has_kind "$w"; then
+    [[ $code != 0 ]] || REPLY=done
+  elif python3 -I -c 'import json,sys; d=json.loads(open(sys.argv[1]).read().strip().splitlines()[-1]); sys.exit(1 if d.get("is_error") else 0)' "$w/out.json" 2>/dev/null; then
+    REPLY=done
   fi
 }
+has_kind() {
+  local line
+  while IFS= read -r line || [[ -n $line ]]; do [[ $line != kind=* ]] || return 0; done 2>/dev/null < "$1/meta" || true
+  return 1
+}
 
-model_short() {
-  local w=$1 m
-  m=$(meta_get "$w" model)
-  local account; account=$(meta_get "$w" account)
-  if [[ -n $account ]]; then m=$account; elif runs_codex "$w"; then m="codex·${m##*/}"; fi
-  [ -n "$m" ] && printf ' [%s]' "${m##*/}"
+model_short() {  # DIR → REPLY
+  local m
+  meta_read "$1" model || true; m=$REPLY
+  meta_read "$1" account || true
+  if [[ -n $REPLY ]]; then m=$REPLY; elif runs_codex "$1"; then m="codex·${m##*/}"; fi
+  REPLY=${m:+" [${m##*/}]"}
 }
 
 # Alive but still waiting for a slot. state_of keeps saying "running" (swarm -w relies on it).
@@ -2785,21 +2901,22 @@ server_script() {  # DIR → the launcher
   else top=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null)/scripts/server-worker.sh; fi
   [[ -f $top ]] && printf '%s\n' "$top"
 }
-server_get() { sed -n "s/^$2=//p" "$ROOT/.server/$1" 2>/dev/null | tail -n 1; }
-server_place() { local s; s=$(server_get "$1" script); [[ ${s##*/} == fcc-cloud ]] && echo cloud || echo server; }
+server_get() { local REPLY; last_value "$ROOT/.server/$1" "$2" || return; [[ -z $REPLY ]] || printf '%s\n' "$REPLY"; }
+server_place() { local REPLY; last_value "$ROOT/.server/$1" script || true; [[ ${REPLY##*/} == fcc-cloud ]] && echo cloud || echo server; }
 on_place() { [[ $(server_place "$1") == cloud ]] && echo "in the cloud" || echo "on the server"; }
 is_server_job() { [[ ${1:-} =~ $SERVER_ID && -f $ROOT/.server/$1 ]]; }
 # The launcher a job was started with, or (its worktree is gone) that of any other job: all are for the same machine.
 server_launcher() {  # ID
-  local f script
+  local f script REPLY
   for f in "$ROOT/.server/$1" "$ROOT"/.server/*; do
     is_server_job "${f##*/}" || continue
-    script=$(server_get "${f##*/}" script)
+    last_value "$f" script || true; script=$REPLY
     # The launcher of the cloud only knows its own jobs.
     [[ ! -f $script || ( ${script##*/} == fcc-cloud && ${f##*/} != "$1" ) ]] || { printf '%s\n' "$script"; return 0; }
   done
   server_script "$(server_get "$1" dir)" 2>/dev/null
 }
+is_open_job() { local REPLY; is_server_job "$1" && last_value "$ROOT/.server/$1" state && server_open "$REPLY"; }  # ID
 server_open() { case $1 in queued|running|checking|unknown) return 0 ;; *) return 1 ;; esac; }
 
 server_start() {  # NAME DIR ACCESS TIMEOUT MODEL [LAUNCHER [ID+ID that it waits for]] < task → id
@@ -2839,18 +2956,21 @@ server_put() {  # ID STATE SINCE AHEAD
 
 # Ask for the state of the jobs that are not finished, at most every FCC_SERVER_POLL seconds (default 60). It can take
 # long, so `status` and the HUD run it in the background (server_ask) and show the last known state. No answer leaves
-# that as it is: an unreachable machine is not a failed job.
+# that as it is: an unreachable machine is not a failed job. While somebody else asks, only a caller that needs the answer
+# of now (FCC_SERVER_POLL=0: stop, result) waits; the others leave at once.
 server_refresh() {
-  local stamp=$ROOT/.server/.asked now last=0 f id script out seen="" asked=" " answered=" " first="" state secs since ahead
+  local stamp=$ROOT/.server/.asked now last=0 f id script out seen="" asked=" " answered=" " first="" state secs since ahead put=""
+  local wait=(-n)
+  (( ${FCC_SERVER_POLL:-60} )) || wait=(-w "${FCC_SERVER_TIMEOUT:-60}")
   [[ -d $ROOT/.server ]] || return 0
   exec 7>> "$ROOT/.server/.asking"
-  flock -w "${FCC_SERVER_TIMEOUT:-60}" 7 || { exec 7>&-; return 0; }
+  flock "${wait[@]}" 7 || { exec 7>&-; return 0; }
   now=$(date +%s)
   [[ ! -f $stamp ]] || last=$(stat -c %Y "$stamp")
   if (( now - last < ${FCC_SERVER_POLL:-60} )); then exec 7>&-; return 0; fi
   for f in "$ROOT"/.server/*; do
     id=${f##*/}
-    is_server_job "$id" && server_open "$(server_get "$id" state)" || continue
+    is_open_job "$id" || continue
     script=$(server_launcher "$id") || script=""
     # Every worktree has its own copy of the launcher, all for the same machine: one answer usually has all jobs.
     if ! grep -q "^$id"$'\t' <<< "$seen" && [[ -n $script && $asked != *" $script "* ]]; then
@@ -2882,9 +3002,10 @@ server_refresh() {
         $2 == "queued" && $6 == "" && ($4 == "cloud") == (p == "cloud") && (rank($1) < rank(id) || rank($1) == rank(id) && $1 < id) { n++ } END { print n + 0 }' <<< "$seen")
     elif ! server_open "$state"; then since=$now
     elif [[ $secs =~ ^[0-9]{1,9}$ ]]; then since=$((now - 10#$secs)); fi
-    server_put "$id" "$state" "$since" "$ahead"
+    server_put "$id" "$state" "$since" "$ahead"; put=1
     server_open "$state" || red_done "$id" "$state"
   done
+  [[ -z $put ]] || status_changed
   exec 7>&-
 }
 # A worker of fcc-red is over: its window hears it once, when it has a mailbox. The HUD shows it anyway.
@@ -2898,21 +3019,22 @@ red_done() {  # ID STATE
 }
 # Has the server been asked for this job for $2 seconds without an answer? Nobody asking is not silence.
 SILENT=0
-server_silent() {  # ID SECONDS; sets SILENT
-  local seen asked
-  seen=$(server_get "$1" seen); [[ $seen =~ ^[0-9]+$ ]] || seen=$(server_get "$1" since)
+server_silent() {  # ID SECONDS [ASKED, the time of .asked when it is known]; sets SILENT
+  local seen asked=${3:-} REPLY
+  last_value "$ROOT/.server/$1" seen || true; seen=$REPLY
+  [[ $seen =~ ^[0-9]+$ ]] || { last_value "$ROOT/.server/$1" since || true; seen=$REPLY; }
   [[ $seen =~ ^[0-9]+$ && -f $ROOT/.server/.asked ]] || return 1
-  asked=$(stat -c %Y "$ROOT/.server/.asked")
+  [[ -n $asked ]] || asked=$(stat -c %Y "$ROOT/.server/.asked")
   SILENT=$((asked - seen)); (( SILENT >= $2 ))
 }
-server_ask() {  # the same in the background, when it is due and a job is open
-  local f stamp=$ROOT/.server/.asked
-  [[ ! -f $stamp ]] || (( $(date +%s) - $(stat -c %Y "$stamp") >= ${FCC_SERVER_POLL:-60} )) || return 0
-  for f in "$ROOT"/.server/*; do
-    is_server_job "${f##*/}" && server_open "$(server_get "${f##*/}" state)" || continue
-    setsid -f "$0" _server_refresh > /dev/null 2>&1 < /dev/null || true
-    return 0
-  done
+server_ask() {  # [ASKED]: the same in the background, when it is due. For a caller that has seen an open job
+  local poll=${FCC_SERVER_POLL:-60} begun=0
+  (( EPOCHSECONDS - ${1:-0} >= poll )) || return 0
+  # .begun: somebody has started one a moment ago and it has not asked yet. The HUD of every window looks at it too.
+  [[ ! -f $ROOT/.server/.begun ]] || begun=$(stat -c %Y "$ROOT/.server/.begun") || begun=0
+  (( EPOCHSECONDS - begun >= poll )) || return 0
+  touch "$ROOT/.server/.begun" 2>/dev/null || true
+  setsid -f "$0" _server_refresh > /dev/null 2>&1 < /dev/null || true
 }
 
 server_result() {  # ID
@@ -2965,8 +3087,32 @@ movable_task() {  # TASK
 }
 
 # The start of a worker's task, without the rule blocks (swarm_rules, design_rules) before it.
-task_head() {
-  awk '/^\[[a-z ]+ rules\]$/ { rules = 1 } /^$/ && !task { rules = 0; next } rules { next } { task = 1; print }' "$1" 2>/dev/null | head -c 70 | tr '\n' ' '
+task_head() {  # PROMPT → REPLY: 70 bytes, without a process
+  local LC_ALL=C line rules="" task=""
+  REPLY=""
+  while (( ${#REPLY} < 70 )) && { IFS= read -r line || [[ -n $line ]]; }; do
+    [[ ! $line =~ ^\[[a-z\ ]+\ rules\]$ ]] || rules=1
+    if [[ -z $line && -z $task ]]; then rules=""; continue; fi
+    [[ -z $rules ]] || continue
+    task=1 REPLY+="$line "
+  done 2>/dev/null < "$1" || true
+  REPLY=${REPLY:0:70}
+}
+
+waits_for() {  # ID → REPLY: the names of the cloud jobs it waits for, as `fcc-cloud waiting` tells them, without a process
+  local job=$ROOT/.cloud/$1 after p names="" state
+  REPLY=""
+  [[ -f $job/job && -e $job/queued && ! -s $job/state ]] || return 0
+  last_value "$job/job" after || true; after=$REPLY
+  last_value "$job/job" took || true
+  [[ -z $REPLY ]] || { REPLY=""; return 0; }
+  for p in $after; do
+    state=""
+    IFS= read -r state 2>/dev/null < "$ROOT/.cloud/$p/state" || true
+    p=${p:12}
+    [[ $state == done ]] || names+="${names:+, }${p%-*}"
+  done
+  REPLY=$names
 }
 
 cloud_still() {  # ID; sets STILL: the minutes a running cloud job has given no sign of life, once that is too long. Builtins only
@@ -2977,81 +3123,128 @@ cloud_still() {  # ID; sets STILL: the minutes a running cloud job has given no 
   (( ${STILL:-0} > 0 ))
 }
 
-cmd_status() {
-  local any=0 st w line f why ask place name reason
-  if adaptive_ram; then
-    local summary
-    summary=$(ram_guard status)
-    [[ -z $summary ]] || printf 'RAM: %s\n' "$summary"
-  fi
-  server_ask
+# Shows one line and, with a mark other than -, keeps it until its record changes.
+status_out() { STATUS_OUT+=("$1$2"); }  # MARK LINE
+status_look() {  # RAM → STATUS_OUT, STATUS_REFS. KEPT, REFS: what the last answer knew of records that are over
+  local REPLY st w id line f why ask place name reason ahead open="" asked="" child mark ref
+  STATUS_OUT=() STATUS_REFS=()
+  [[ -z $1 ]] || status_out - "RAM: $1"
   for w in "$ROOT"/*/; do
-    [ -d "$w" ] || continue; any=1
-    w=${w%/}
+    [ -d "$w" ] || continue
+    w=${w%/} id=${w##*/}
+    if [[ -n ${KEPT[L$id]:-} && $STATUS_FILE -nt $w/exit && $STATUS_FILE -nt $w/pid && $STATUS_FILE -nt $w/meta && $STATUS_FILE -nt $w/out.json &&
+      $STATUS_FILE -nt $w/prompt.txt && $STATUS_FILE -nt $w/status-line && ( -f $w/exit || ! -s $w/child ) ]]; then
+      status_out L "${KEPT[L$id]}"
+      continue
+    fi
+    mark=L
+    [[ $id != *[[:space:]]* ]] || mark=-   # the kept lines are found by their first word
     line=""
     for f in exit pid meta out.json prompt.txt; do
       [ ! -e "$w/$f" ] || [ "$w/status-line" -nt "$w/$f" ] || { f=stale; break; }
     done
-    # Builtins only. Without the final newline the line is still being written.
-    if [ "$f" != stale ] && IFS= read -r line 2>/dev/null <"$w/status-line" && [ -n "$line" ] && [[ ! $line =~ \[[a-z\ ]+\ rules\] ]] && [[ -f $w/exit || ! -s $w/child ]]; then
-      printf '%s\n' "$line"
+    # Builtins only. Without the final newline the line is still being written. One held back for memory has words in the
+    # language of the window that looked, so it is not remembered here.
+    if [ "$f" != stale ] && IFS= read -r line 2>/dev/null <"$w/status-line" && [ -n "$line" ] && [[ ! $line =~ \[[a-z\ ]+\ rules\] && $line != *" no-memory ("* ]] && [[ -f $w/exit || ! -s $w/child ]]; then
+      status_out "$mark" "$line"
       continue
     fi
-    st=$(state_of "$w")
+    state_read "$w"; st=$REPLY
     is_queued "$w" && st=queued
     if [[ $st == lost && -s $w/child ]]; then
-      local child
-      child=$(<"$w/child")
+      child=""
+      IFS= read -r child 2>/dev/null < "$w/child" || true
       if [[ $child =~ ^[1-9][0-9]{0,8}$ ]] && { kill -0 "$child" 2>/dev/null || kill -0 -- "-$child" 2>/dev/null; }; then
         st="lost (possible orphan PID/PGID $child)"
       fi
     fi
     why=""
-    [[ $st != queued && $st != no-memory ]] || why=$(meta_get "$w" waiting_reason)
-    [[ $st != "failed(75)" || $(meta_get "$w" waiting_reason) != "$LOAD_HELD" ]] || st="$st ($LOAD_HELD)"
-    if [[ $why == "low memory"* ]]; then
+    case $st in queued|no-memory|"failed(75)") meta_read "$w" waiting_reason || true; why=$REPLY ;; esac
+    [[ $st != "failed(75)" || $why != "$LOAD_HELD" ]] || st="$st ($LOAD_HELD)"
+    if [[ $why == "low memory"* && $st != failed* ]]; then
       [[ $st != no-memory ]] || why+="; $(t "a memória hiánya tartotta vissza, újra lehet próbálni" "held back for lack of memory, can be retried")"
       st="$st ($why)"
     fi
     ask=""
     [[ ! -f $w/question ]] || ! is_running "$w" || ! msg_tool question "$w" >/dev/null 2>&1 || ask=" ❓"
-    line=$(printf '%-34s %-11s%s %s' "${w##*/}" "$st" "$(model_short "$w")" "$(task_head "$w/prompt.txt")")
-    printf '%s%s\n' "$line" "$ask"
-    case $st in running | queued*) ;; *) { printf '%s\n' "$line" >"$w/status-line"; } 2>/dev/null || true ;; esac
+    model_short "$w"; f=$REPLY
+    task_head "$w/prompt.txt"
+    printf -v line '%-34s %-11s%s %s' "$id" "$st" "$f" "$REPLY"
+    case $st in
+      running | queued*) mark=- ;;
+      no-memory*) ;;
+      *) { printf '%s\n' "$line" >"$w/status-line"; } 2>/dev/null || true ;;
+    esac
+    [[ -f $w/exit || ! -s $w/child ]] || mark=-
+    status_out "$mark" "$line$ask"
   done
+  [[ ! -f $ROOT/.server/.asked ]] || asked=$(stat -c %Y "$ROOT/.server/.asked" 2>/dev/null) || asked=""
   for f in "$ROOT"/.server/*; do
-    is_server_job "${f##*/}" || continue; any=1
+    id=${f##*/}
+    is_server_job "$id" || continue
+    ref=${REFS[$id]:-}
+    if [[ -n ${KEPT[S$id]:-} && $STATUS_FILE -nt $f && ( -z $ref || ( $STATUS_FILE -nt $ref && $STATUS_FILE -nt $ROOT/.cloud/$id/job ) ) ]]; then
+      status_out S "${KEPT[S$id]}"
+      [[ -z $ref ]] || STATUS_REFS+=("$id"$'\t'"$ref")
+      continue
+    fi
     # Finished jobs are kept for weeks. Builtins only: a dozen processes for each of a thousand jobs held up the whole computer.
-    st="" why="" place=server name="" reason=""
+    st="" why="" place=server name="" reason="" ahead="" mark=S
     while IFS= read -r line || [[ -n $line ]]; do
       case $line in
         state=*) st=${line#*=} ;;
         name=*) name=${line#*=} ;;
         reason=*) reason=${line#*=} ;;
+        ahead=*) ahead=${line#*=} ;;
         script=*) line=${line#*=}; [[ ${line##*/} == fcc-cloud ]] && place=cloud || place=server ;;
       esac
     done 2>/dev/null < "$f" || true
-    if [[ $st != lost ]] && ! server_open "$st"; then
-      printf '%-34s %-11s[%s] %s%s\n' "${f##*/}" "$st" "$place" "$name" "${reason:+ (opus: $reason)}"
-      continue
-    fi
     if server_open "$st"; then
-      [[ $st != queued || -z $(server_get "${f##*/}" ahead) ]] || why=" ($(server_get "${f##*/}" ahead) before it)"
-      if [[ $st == queued ]] && grep -qs '^after=' "$ROOT/.cloud/${f##*/}/job"; then
-        ask=$(bash "$HELPERS/fcc-cloud" waiting "${f##*/}" 2>/dev/null); [[ -z $ask ]] || why=" ($(t "erre vár" "waiting for"): $ask)"
+      open=1 mark=-
+      if [[ $st == queued ]]; then
+        [[ -z $ahead ]] || why=" ($ahead before it)"
+        waits_for "$id"
+        [[ -z $REPLY ]] || why=" ($(t "erre vár" "waiting for"): $REPLY)"
       fi
-      server_silent "${f##*/}" 300 && why+=" (no answer from the $(server_place "${f##*/}") for $(( SILENT / 60 )) min)"
-      [[ ! -f $ROOT/.cloud/${f##*/}/question || $(server_place "${f##*/}") != cloud ]] ||
-        ! msg_tool question "$ROOT/.cloud/${f##*/}" >/dev/null 2>&1 || why+=" ❓"
-      [[ $st != running || $why == *❓ ]] || ! cloud_still "${f##*/}" || why+=" $(t "⚠ $STILL perce nem halad" "⚠ no progress for $STILL min")"
+      ! server_silent "$id" 300 "$asked" || why+=" (no answer from the $place for $(( SILENT / 60 )) min)"
+      [[ ! -f $ROOT/.cloud/$id/question || $place != cloud ]] ||
+        ! msg_tool question "$ROOT/.cloud/$id" >/dev/null 2>&1 || why+=" ❓"
+      [[ $st != running || $why == *❓ ]] || ! cloud_still "$id" || why+=" $(t "⚠ $STILL perce nem halad" "⚠ no progress for $STILL min")"
+    elif [[ $st == lost && $place == cloud ]]; then
+      if bash "$HELPERS/fcc-cloud" partial "$id" 2>/dev/null; then
+        why=" ($(t "részmunka van az ágon" "partial work is on the branch"): git fetch origin fcc-cloud/$id)"
+      fi
+      # `result` may still fetch the branch, which changes this answer.
+      last_value "$ROOT/.cloud/$id/job" store || true
+      STATUS_REFS+=("$id"$'\t'"$REPLY/refs/fcc-cloud/$id")
     fi
-    if [[ $st == lost && $(server_place "${f##*/}") == cloud ]] && bash "$HELPERS/fcc-cloud" partial "${f##*/}" 2>/dev/null; then
-      why=" ($(t "részmunka van az ágon" "partial work is on the branch"): git fetch origin fcc-cloud/${f##*/})"
-    fi
-    [[ -z $(server_get "${f##*/}" reason) ]] || why+=" (opus: $(server_get "${f##*/}" reason))"
-    printf '%-34s %-11s[%s] %s%s\n' "${f##*/}" "$st" "$(server_place "${f##*/}")" "$(server_get "${f##*/}" name)" "$why"
+    [[ -z $reason ]] || why+=" (opus: $reason)"
+    printf -v line '%-34s %-11s[%s] %s%s' "$id" "$st" "$place" "$name" "$why"
+    status_out "$mark" "$line"
   done
-  [ $any = 1 ] || echo "no workers"
+  [[ -z $open ]] || server_ask "$asked"
+}
+cmd_status() {
+  local line ram="" new=$STATUS_DIR/new
+  local -A KEPT=() REFS=()
+  # The lock (9) is for this process alone: a helper that outlives it would hold up everybody.
+  wake_asks 9>&-
+  # Without the lock (a folder that cannot be written, somebody who looks for too long) nothing is kept.
+  [[ -n $STATUS_LOCKED ]] && { echo > "$STATUS_DIR/start"; } 2>/dev/null || STATUS_LOCKED=""
+  if [[ -n $STATUS_LOCKED ]] && status_read; then
+    for line in "${STATUS_LINES[@]:1:STATUS_COUNT}"; do [[ $line == -* ]] || KEPT[${line%% *}]=${line#?}; done
+    for line in "${STATUS_LINES[@]:STATUS_COUNT+1}"; do [[ $line != *$'\t'* ]] || REFS[${line%%$'\t'*}]=${line#*$'\t'}; done
+  elif [[ -n $STATUS_LOCKED ]]; then
+    find "$STATUS_DIR" -type f -name '[0-9]*' -mtime +0 -delete 2>/dev/null || true   # of windows that are gone
+  fi
+  ! adaptive_ram || ram=$(exec 9>&-; ram_guard status)
+  status_look "$ram" 9>&-
+  (( ${#STATUS_OUT[@]} )) && [[ ${#STATUS_OUT[@]} != 1 || ${STATUS_OUT[0]} != "-RAM: "* ]] || STATUS_OUT+=("-no workers")
+  if [[ -n $STATUS_LOCKED ]]; then
+    { printf '%s\n' "${EPOCHREALTIME//[!0-9]/} ${#STATUS_OUT[@]} $STATUS_KEY" "${STATUS_OUT[@]}" "${STATUS_REFS[@]}" . > "$new" &&
+      touch -r "$STATUS_DIR/start" "$new" && mv -f -- "$new" "$STATUS_FILE"; } 2>/dev/null || true
+  fi
+  printf '%s\n' "${STATUS_OUT[@]#?}"
 }
 
 own_named() {  # NAME → the newest worker of this window that is called so
@@ -4616,6 +4809,7 @@ wake_asks() {
   disown || true
 }
 
+case "${1:-}" in run|swarm|stop|clean|retry|takeover|adopt) trap status_changed EXIT ;; esac
 case "${1:-}" in
   run) shift; cmd_run "$@" ;;
   shots) shift; cmd_shots "$@" ;;
@@ -4631,7 +4825,7 @@ case "${1:-}" in
   pictures) shift; exec "$HELPERS/fcc-gallery" "$@" ;;
   page) shift; exec "$HELPERS/fcc-swarm-page" "$@" ;;
   asks) shift; exec "$HELPERS/fcc-asks" "$@" ;;
-  status) wake_asks; cmd_status ;;
+  status) cmd_status ;;
   wait) shift; exec python3 "$HELPERS/fcc-wait" "$@" ;;
   ready) shift; exec python3 "$HELPERS/fcc-ready" "$@" ;;
   sync) shift; exec python3 "$HELPERS/fcc-sync" "$@" ;;
