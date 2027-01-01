@@ -134,6 +134,8 @@ echo early > "$cloud/$r/tree/early"; echo 75 > "$tmp/code"; touch "$tmp/go"; soo
 [[ ! -e $cloud/$r/queued ]] && git -C "$hub" show "fcc-cloud/$r:early" > /dev/null || fail "work that was begun was thrown away and is done again"; echo 0 > "$tmp/code"
 f=$(start phi read); soon '[[ -s $cloud/$f/state ]]' || fail phi; d=$cloud/0101-000000-psi-0000; mkdir "$d"; { grep -v '^here\|^local\|^session\|^started' "$cloud/$f/job"; echo "started=$(date +%s)"; } > "$d/job"
 ! bash "$src/fcc-cloud" clean "${d##*/}" 2> /dev/null && [[ -d $d ]] || fail "one the cloud is just beginning was cleaned away"; rm -rf "$d"
+echo off > "$cloud/.here"; r=$(start omega read); rm "$cloud/$r/queued"; printf 'here=999999999\nhere_since=1\n' >> "$cloud/$r/job"; bash "$src/fcc-cloud" status > /dev/null 2>&1 || true
+[[ -e $cloud/$r/queued && $(last "$r" stay) == 1 && $(state "$r") == open ]] || fail "gone before it started anything, and lost: $(state "$r")"; bash "$src/fcc-cloud" stop "$r" > /dev/null; rm "$cloud/.here"
 touch "$tmp/late"; r=$(start rho2 write); soon '[[ $(state "$r") == done && -z $(last "$r" here) ]]' || fail "a start that was noted late: $(state "$r")"; rm "$tmp/late"
 touch "$tmp/lost"; r=$(start rho3 write); soon '[[ $(state "$r") == lost ]]' || fail "a start nobody knows of: $(state "$r")"; rm "$tmp/lost"
 [[ -d $cloud/$r/tree && ! -e $cloud/$r/queued ]] || fail "a start nobody knows of is done twice"
