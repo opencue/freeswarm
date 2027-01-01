@@ -2945,6 +2945,15 @@ room_here() {
   [[ -z $free ]] || (( free - $1 * 1024 >= 10#$min ))
 }
 
+# For fcc-cloud: may a job that waits for the cloud be done here by GPT? Room, a Codex login with usage left, and at most three at a time.
+cmd_room_gpt() {  # DIR
+  local w n=0 state
+  room_here 0 "$1" || return 1
+  for w in "$ROOT"/*/; do w=${w%/}; ! is_running "$w" || [[ $(meta_get "$w" account) != codex:* ]] || n=$((n + 1)); done
+  (( n < 3 )) || return 1
+  read -r state _ <<< "$(accounts pick codex:auto)"; [[ $state == ok ]]
+}
+
 # Why this computer is overloaded for one more Claude worker; fails when it is not.
 load_cause() {  # LOCAL_ROWS DIR
   if host_busy; then t "CPU-terhelés" "CPU load"
@@ -3052,7 +3061,9 @@ cmd_status() {
       server_silent "${f##*/}" 300 && why+=" (no answer from the $(server_place "${f##*/}") for $(( SILENT / 60 )) min)"
       [[ ! -f $ROOT/.cloud/${f##*/}/question || $(server_place "${f##*/}") != cloud ]] ||
         ! msg_tool question "$ROOT/.cloud/${f##*/}" >/dev/null 2>&1 || why+=" ❓"
-      if [[ $st != checking && $place == cloud ]] && cloud_why "${f##*/}"; then why+=" ⚠ $CLOUD_WHY"
+      ask=""; [[ $place != cloud || $st != running ]] || ask=$(sed -n 's/^local=//p' "$ROOT/.cloud/${f##*/}/job" 2>/dev/null | tail -n 1)
+      if [[ -n $ask ]]; then why+=" ($(t "a felhőben nem volt hely, ezen a gépen fut" "the cloud had no place, it runs on this computer"): $ask)"
+      elif [[ $st != checking && $place == cloud ]] && cloud_why "${f##*/}"; then why+=" ⚠ $CLOUD_WHY"
       elif [[ $st != running || $why == *❓ ]]; then :
       else ! cloud_still "${f##*/}" || why+=" $(t "⚠ $STILL perce nem halad" "⚠ no progress for $STILL min")"; fi
     fi
@@ -4637,6 +4648,7 @@ case "${1:-}" in
   red) shift; cmd_red "$@" ;;
   sites) shift; FCC_LANG=$(ui_lang) exec "$HELPERS/fcc-sites" "$@" ;;
   cloud-max) shift; exec bash "$HELPERS/fcc-cloud" max "$@" ;;
+  _room_gpt) shift; cmd_room_gpt "$@" ;;
   usage-cloud) exec bash "$HELPERS/fcc-cloud" usage ;;
   today) shift; exec python3 -I "$HELPERS/fcc-today" "$@" ;;
   _exec) shift; cmd_exec "$@" ;;

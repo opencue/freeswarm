@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# A job the cloud has no place for is done on this computer: only when there is room, never in both places, and its answer is read like
+# any other. Claude and the local worker are fakes and GitHub a local repository: no network, no model.
+set -euo pipefail
+src=$(realpath "$(dirname "$0")/../bin")
+tmp=$(mktemp -d)
+cp -r "$src" "$tmp/bin"; src=$tmp/bin
+trap 'rm -f "$tmp/jobs/.cloud"/*/queued; pkill -f "$src/fcc-cloud _" || true; sleep .3; rm -rf -- "$tmp"' EXIT
+export FCC_GALLERY=off; unset FCC_GALLERY_DIR FCC_HOME FCC_LOOP_ID FCC_CLOUD_STUCK FCC_CLOUD_BEGIN FCC_CLOUD_STARTS FCC_CLOUD_END FCC_CLOUD_RESTART FCC_CLOUD_HELPER FCC_CLOUD_HERE CLAUDE_PROJECT_DIR
+export PATH="$tmp:$(getconf PATH)" HOME=$tmp FCC_WORKER_DIR="$tmp/jobs" FCC_BIN_DIR="$src" FCC_SESSION_ID=test FCC_SERVER_POLL=0 FCC_LANG=en
+export GIT_CONFIG_GLOBAL="$tmp/gitconfig" FCC_CLAUDE_BIN="$tmp/claude" FCC_CLOUD_ANY_REMOTE=1 FCC_CLOUD_PUMP=1 FAKE=$tmp
+export FCC_CLOUD_HERE_AFTER=0 FCC_CLOUD_HERE_GAP=0 FCC_CLOUD_HERE_POLL=.2
+unset CLAUDE_CONFIG_DIR TMUX TMUX_PANE FCC_CLOUD_MODEL FCC_CLOUD_MAX FCC_CLOUD_LEAN FCC_CLOUD_STEPS FCC_CLOUD_ROUNDS CODEX_THREAD_ID
+printf '[user]\n name = t\n email = t@t\n[init]\n defaultBranch = main\n' > "$tmp/gitconfig"
+cloud=$tmp/jobs/.cloud; mkdir -p "$cloud"; echo 1 > "$cloud/.max"
+fail() { echo "FAIL: $*"; cat "$cloud"/*/here.log 2> /dev/null || true; exit 1; }
+soon() { for _ in $(seq 200); do ! eval "$1" || return 0; sleep .1; done; return 1; }
+cat > "$tmp/claude" <<'STUB'
+#!/usr/bin/env bash
+echo "$*" >> "$FAKE/sessions"
+[[ $1 != -p ]] || { echo '{"ok": true}'; exit; }
+echo "View: https://claude.ai/code/session_01Fake$RANDOM$RANDOM?from=cli"
+STUB
+mv "$src/fcc-worker" "$src/real-worker"
+cat > "$src/fcc-worker" <<'STUB'
+#!/usr/bin/env bash
+# The worker of this computer: it waits for $FAKE/go, writes a file, and ends with what $FAKE/code says.
+jobs=$FCC_WORKER_DIR
+case $1 in
+  _room_gpt) [[ -e $FAKE/room ]] ;;
+  run) echo "$FCC_SESSION_ID $*" >> "$FAKE/runs"; [[ ! -e $FAKE/refuse ]] || exit 2
+    while (( $# )); do [[ $1 != -d ]] || dir=$2; shift; done
+    w=$jobs/0101-local-$RANDOM; mkdir "$w"
+    ( echo $BASHPID > "$w/pid"; until [[ -e $FAKE/go || -e $w/ctl.stop ]]; do sleep .1; done
+      [[ ! -e $w/ctl.stop ]] || { echo 130 > "$w/exit"; exit; }
+      echo made > "$dir/made"; cat "$FAKE/code" > "$w/exit" ) > /dev/null 2>&1 &
+    echo "${w##*/}" ;;
+  stop) touch "$jobs/$2/ctl.stop" ;;
+  result) echo "the local report" ;;
+esac
+STUB
+chmod +x "$tmp/claude" "$src/fcc-worker"; echo 0 > "$tmp/code"
+hub=$tmp/hub.git; git init -q --bare "$hub"; repo=$tmp/repo; git init -q "$repo"; cd "$repo"
+echo one > file; git add -A; git commit -qm first; git remote add origin "$hub"; git push -q origin main
+printf '{"hasCompletedOnboarding":true,"oauthAccount":{"accountUuid":"a"},"projects":{"%s":{"hasTrustDialogAccepted":true}}}' "$repo" > "$tmp/.claude.json"
+last() { sed -n "s/^$2=//p" "$cloud/$1/job" | tail -n 1; }
+state() { cat "$cloud/$1/state" 2> /dev/null || echo open; }
+start() {  # NAME ACCESS [TASK] → id
+  printf '%s | %s,time=900 | @task.md\n' "$1" "$2" > "$tmp/row"; printf '%s\n' "${3:-look at it}" > "$tmp/task.md"
+  bash "$src/fcc-cloud" swarm -f "$tmp/row" 2> "$tmp/err" || fail "start: $(cat "$tmp/err")"
+}
+runs() { grep -c . "$tmp/runs" 2> /dev/null || true; }
+
+# The one place of the cloud is taken by the first.
+first=$(start first read); [[ -n $(last "$first" session) ]] || fail "the first has no session"
+
+# 1. No room here: it stays in the line.
+a=$(start alpha write); sleep 3
+[[ -e $cloud/$a/queued && $(runs) == 0 ]] || fail "it left the line without room here"
+echo "ok: without room on this computer it waits"
+
+# 2. With room it works here, once, without a session, and takes no place in the cloud.
+touch "$tmp/room"; soon '[[ -n $(last "$a" local) ]]' || fail "it does not start here"
+bash "$src/fcc-cloud" status > "$tmp/out" 2>&1; grep -q "^$a"$'\trunning\t' "$tmp/out" && grep -q '1 work\|1 are starting' "$tmp/out" || fail "status: $(cat "$tmp/out")"
+sleep 2; [[ $(runs) == 1 && -z $(last "$a" session) && ! -e $cloud/$a/queued ]] || fail "in both places: $(cat "$cloud/$a/job")"
+grep -q '^test run -n alpha .*-a write -t 3600 -m codex:auto' "$tmp/runs" || fail "its start: $(cat "$tmp/runs")"
+"$src/real-worker" _server_refresh; "$src/real-worker" status > "$tmp/out"; grep -q "^$a .*running .*it runs on this computer.*$(last "$a" local)" "$tmp/out" || fail "worker status: $(cat "$tmp/out")"
+! bash "$src/fcc-cloud" clean "$a" 2> /dev/null || fail "cleaned while it works"
+rm "$tmp/room"; touch "$tmp/go"; soon '[[ $(state "$a") == done && -z $(last "$a" here) ]]' || fail "no end: $(state "$a")"
+bash "$src/fcc-cloud" fetch "$a" > "$tmp/out"; grep -q '^+made' "$cloud/$a/patch" && grep -q "the local report" "$cloud/$a/answer.md" || fail "fetch: $(cat "$tmp/out")"
+[[ $(git -C "$hub" log -1 --format=%s "fcc-cloud/$a") == "FCC-CLOUD $a done" && ! -e $cloud/$a/tree ]] || fail "its branch or folder"
+git -C "$repo" worktree list | grep -q "$a" && fail "its worktree is left"
+echo "ok: it is done here once, and its answer is read like any other"
+
+# 3. A failed one says so, and a reading one changes nothing.
+echo 1 > "$tmp/code"; touch "$tmp/room"; b=$(start beta read); soon '[[ $(state "$b") == failed && -z $(last "$b" here) ]]' || fail "failed: $(state "$b")"
+grep -q "on this computer ended with 1" "$cloud/$b/why" && bash "$src/fcc-cloud" fetch "$b" > /dev/null && [[ ! -e $cloud/$b/patch ]] || fail "why: $(cat "$cloud/$b/why")"
+echo "ok: a failure is a failure, and a reading job changes nothing"
+
+# 4. A stop ends the worker, and nothing is pushed.
+rm "$tmp/go"; c=$(start gamma write); soon '[[ -n $(last "$c" local) ]]' || fail "gamma"
+bash "$src/fcc-cloud" stop "$c"; soon '[[ -z $(last "$c" here) ]]' || fail "it goes on after the stop"
+[[ $(state "$c") == stopped && $(cat "$tmp/jobs/$(last "$c" local)/exit") == 130 ]] && ! git -C "$hub" rev-parse -q --verify "refs/heads/fcc-cloud/$c" || fail "stop"
+echo "ok: a stop ends it"
+
+# 5. What needs the cloud stays there.
+n=$(runs); d=$(start delta read $'look\nPLACE: cloud'); e=$(start epsilon read $'look\nSITES: a.com'); f=$(FCC_CLOUD_HERE=0 start zeta read)
+sleep 3; [[ $(runs) == "$n" && -e $cloud/$d/queued && -e $cloud/$e/queued && -e $cloud/$f/queued ]] || fail "one that needs the cloud was done here"
+echo off > "$cloud/.here"; g=$(start eta read); sleep 3; [[ $(runs) == "$n" && -e $cloud/$g/queued ]] || fail "the switch"
+echo "ok: what needs the cloud waits for it, and the switch holds for all"
+
+# 6. A start that is refused here goes back into the line and is not tried again. Its program gone: lost, not for ever at work.
+touch "$tmp/refuse"; rm "$cloud/.here"; soon '[[ $(last "$g" stay) == 1 && -e $cloud/$g/queued ]]' || fail "back into the line"
+sleep 2; [[ $(runs) == $((n + 1)) && -z $(last "$g" here) ]] || fail "tried again"
+rm "$tmp/refuse"; h=$(start theta write); soon '[[ -n $(last "$h" local) ]]' || fail "theta"
+kill -9 "$(last "$h" here)"; soon 'bash "$src/fcc-cloud" status > /dev/null 2>&1; [[ $(state "$h") == lost ]]' || fail "not lost: $(state "$h")"
+grep -q "on this computer is gone" "$cloud/$h/why" || fail "why: $(cat "$cloud/$h/why")"
+echo "ok: a refused start and a lost program are told"
+
+# 7. Room: the real question, with a fake of the logins.
+printf '%s\n' 'import os; print(open(os.environ["FAKE"] + "/login").read())' > "$src/fcc-accounts"
+room() { FCC_MAX_LOAD_PER_CPU=0 FCC_MIN_FREE_MB=${1:-0} "$src/real-worker" _room_gpt "$repo" > /dev/null 2>&1; }
+touch "$tmp/go"; sleep 1; echo "ok codex:x 3" > "$tmp/login"; room || fail "there is room"
+! room 999999999 || fail "no memory is no room"
+echo "full codex:x 3" > "$tmp/login"; ! room || fail "no login is no room"
+echo "ok codex:x 3" > "$tmp/login"; sleep 60 & p=$!
+for i in 1 2 3; do mkdir "$tmp/jobs/0102-gpt-$i"; echo "$p" > "$tmp/jobs/0102-gpt-$i/pid"; echo account=codex:x > "$tmp/jobs/0102-gpt-$i/meta"; done
+! room || fail "a fourth gpt worker"
+kill "$p"; echo "ok: memory, login and the number of gpt workers decide"

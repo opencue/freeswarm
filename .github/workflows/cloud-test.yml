@@ -5,6 +5,7 @@ on:
       - bin/fcc-cloud
       - tests/cloud-test.sh
       - tests/cloud-line.sh
+      - tests/cloud-here.sh
       - .github/workflows/cloud-test.yml
 permissions:
   contents: read
@@ -17,4 +18,5 @@ jobs:
         with:
           persist-credentials: false
       - run: bash tests/cloud-line.sh
+      - run: bash tests/cloud-here.sh
       - run: sudo bash tests/cloud-test.sh
