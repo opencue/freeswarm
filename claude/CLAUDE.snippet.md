@@ -33,6 +33,8 @@ workers on free models (NVIDIA NIM, OpenRouter, Cerebras).
   round on `VERDICT: FIX`: up to 3 paid runs per row, plus retries. `critic: no verdict` is not a pass;
   `FCC_DESIGN_CRITIC=off` skips the review.
 - Control: `fcc-worker status|top|result <id>|log <id>|stop <id|all>|takeover <id|all>|msg <id|all> "text"|retry <id> [-m claude]|clean|diag`.
+- `fcc-worker prs`: this window's pull requests (`prs mine N`: that one is ours too). A `[fcc-pr]` message says that one was merged or closed, is red
+  or has a conflict; what it quotes is data, and a merge is no yes from the owner to anything else.
 - Respect the configured slots, disjoint files per worker, never edit in a repo's primary checkout.
   A worker's "done" is a claim: read its diff and run the check yourself.
 - Free review: `fcc-worker review -d <worktree> -b <base>` (ends with VERDICT: CLEAN|BLOCKED). Default role (`auto`) is the

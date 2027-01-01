@@ -604,6 +604,38 @@ flowchart LR
 4. **Recover:** try another healthy free model with a handoff. In lean mode, stop there.
    Mixed mode may escalate to paid Claude.
 
+## Pull requests
+
+Every Claude window knows which pull requests are its own and hears at once when one is merged; `fcc-worker status` has a line on how they stand.
+
+```bash
+fcc-worker prs                     # those of this window: open, or merged or closed in the last 3 days (--all, --json)
+fcc-worker prs mine 12             # this one is ours, whatever was found: NUMBER, BRANCH or URL, --repo OWNER/NAME (`not-mine`: it is not)
+fcc-worker prs off|on              # nothing looks and nobody is told (FCC_PRS=0: for one call)
+```
+
+- **Whose it is:** of the window that said `mine`; else of the one whose job it was made of (`ship`, `gather`, a cloud job); else of the last
+  one in which git printed a push of its branch, `gh pr create` its address, or `gx land` what it lands. What its own command did goes before what it only read, in the log of a background run say (there the first that saw it);
+  reading counts only for a window that pushes itself. All windows are those of one person: a wrong guess tells you something of your own work in another window. A command that names two branches or two pull
+  requests counts for nobody. A quiet `git push -q`, or one cut by `| tail -1`, shows nothing: then say `mine`.
+- **News:** merged, closed without a merge, checks red, conflict. Each is told once, red and conflict once for each head commit, also when the
+  window did it itself. Green checks, comments and reviews are no news.
+- **Messages:** each news is one message (`[fcc-pr] …`), made from what GitHub said at that look. What could not be delivered is made anew at the next
+  one, or dropped when it is no longer so, older than 3 days or of another window. What was so at the first look at a repository
+  is not told, but for an end in the 10 minutes before it.
+- **After a merge** it says the number, the title, the commit, to start the next work from a fresh base, and which commits and files of the branch
+  are not in it, when the folder of the push shows that.
+- **What is asked:** each repository where a window has a pull request, or pushed, had a job or said `mine` in the last 7 days, every 30 seconds
+  (`FCC_PRS_POLL`) in one call. When GitHub answers nothing at all the pause doubles, up to 10 minutes; near the end of its rate limit nothing is asked.
+- **Old answers:** a repository is fresh only when its whole answer was read without an error. Else the list and `--json` (`stale`, `as_of`,
+  `error`) name it, also when none of its pull requests can be shown: in `--json` as a row whose `number` is `null`.
+- **Who tells:** one listener per computer, only for `~/.fcc/workers`. It starts by itself at `status` and `swarm` and after `ship` and `gather`, and
+  ends when no pull request of a window is open or younger than 3 days. The list never tells a window anything.
+
+What nobody was found for stands in `prs --all` as "no window". One that is not among the 40 open or 20 ended ones that changed last is found
+with `mine NUMBER`; one that a window has is always asked for. Messages need cue and `gh`.
+This only reads: it never merges, closes, comments, pushes, fetches or deletes. Of transcripts it keeps branch or number, folder, session and time, in `~/.fcc/workers/.prs`.
+
 ## Pictures
 
 Pictures that cloud jobs commit, and browser screenshots, collect in `~/.fcc/gallery` (`FCC_GALLERY_DIR`), each task with
@@ -813,6 +845,7 @@ fcc-worker loop ID [-c "TEST"]... [--rounds N]   # test, review, fix, until it i
 fcc-worker ship WORD-or-ID ... [-c "TEST"]... [-t TITLE] [-b BRANCH] [--rounds N] [--merge]  # a swarm: one tested, reviewed PR
 fcc-worker questions [--all]       # what workers ask
 fcc-worker answer ID|NAME "text"
+fcc-worker prs [--all]             # pull requests of this window, and what became of them
 fcc-worker windows                 # open Claude windows that take messages (needs cue)
 fcc-worker tell WINDOW "text"
 fcc-worker stop ID|all             # stop, no takeover
