@@ -1363,7 +1363,7 @@ JSON
 steps_script() {  # ID
   local max=0 from; last_round "$1" || max=$(get "$1" steps)   # nobody goes on after the last session: it has no limit
   from=$(get "$1" from); from=${from:-$(get "$1" base)}
-  printf '#!/usr/bin/env bash\nid=%q from=%q max=%q crew=%q\n' "$1" "$from" "$max" "$(get "$1" crew)"
+  printf '#!/usr/bin/env bash\nid=%q from=%q crew=%q max=%q\n' "$1" "$from" "$(get "$1" crew)" "$max"
   cat <<'SCRIPT'
 # A hook after each tool call: at the limit it asks the worker to hand over, and every 5 calls again. It never fails a call.
 # With `asked` it answers a request for permission: always no, never yes. Nobody clicks there, and the session would stand until its end.

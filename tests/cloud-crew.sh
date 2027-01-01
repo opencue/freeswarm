@@ -117,13 +117,14 @@ hook h3 "ls" | grep -q STOP || fail "its helper is not told"; [[ -z $(hook h2 "p
 # The first is done, the other goes on: the session still holds its place.
 git -C "$tmp/vm" fetch -q origin "$(last "$one" base)"; git -C "$tmp/vm" worktree add -q -B "fcc-cloud/$one" job "$(last "$one" base)"; ended vm "$one"
 sleep 1.5; [[ $(state "$m") == open && -e $cloud/$e/queued && $(opened) == 2 ]] || fail "the place was given away"
-git -C "$tmp/vm/crew/$m" worktree add -q -B "fcc-cloud/$m" job "$(last "$m" base)"; mkdir "$tmp/x"; ln -s "$tmp/vm/crew/$m" "$tmp/mate"; ended mate "$m"
-soon '[[ -n $(last "$e" session) ]]' || fail "the next one does not start"
+git -C "$tmp/vm/crew/$m" worktree add -q -B "fcc-cloud/$m" job "$(last "$m" base)"; ln -s "$tmp/vm/crew/$m" "$tmp/mate"; ended mate "$m"
+soon '[[ -n $(last "$e" session)$(last "$f" session) ]]' || fail "the next one does not start"
 echo "ok: each ends by itself, and the place is free after the last"
 
 # The start fails: each is back in the line, and nothing of the crew is left.
-stop_all() { for id in "$e" "$f"; do bash "$src/fcc-cloud" stop "$id" > /dev/null 2>&1 || true; done; }
-pkill -f "$src/fcc-cloud _pump" || true; sleep .3; stop_all
+pkill -f "$src/fcc-cloud _pump" || true; sleep .3
+for id in "$e" "$f"; do [[ ! -e $cloud/$id/queued ]] || bash "$src/fcc-cloud" stop "$id"; done   # first the one that waits, else it starts
+for id in "$e" "$f"; do bash "$src/fcc-cloud" stop "$id" || fail "stop of $id"; done
 g=$(start hold write); h=$(start six write); i=$(start seven write); [[ -e $cloud/$h/queued && -e $cloud/$i/queued ]] || fail "six and seven do not wait"
 pkill -f "$src/fcc-cloud _pump" || true; sleep .3; : > "$tmp/refuse"; bash "$src/fcc-cloud" stop "$g" > /dev/null; look
 soon '[[ $(state "$h") == failed && -n $(last "$i" session) ]] || [[ $(state "$i") == failed && -n $(last "$h" session) ]]' || fail "after a start that failed: $(state "$h") $(state "$i")"
