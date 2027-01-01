@@ -3,6 +3,7 @@
 # one is started again once from the work it has pushed, each `lost` says why, and a late end still counts. Claude is a fake and GitHub a
 # local repository: no network, no model.
 set -euo pipefail
+export FCC_CLOUD_CREW=1   # a session for each job; those that share a machine: cloud-crew.sh
 src=$(realpath "$(dirname "$0")/../bin")
 tmp=$(mktemp -d)
 cp -r "$src" "$tmp/bin"; src=$tmp/bin   # so that only the loops of this test are found and ended
@@ -84,6 +85,11 @@ soon '[[ $(on_hub "$b-beat") != "$one" ]]' || fail "no second sign while the com
 one=$(on_hub "$b-beat"); sleep .5; touch -d '-26 minutes' "$tmp"/long-tmp/*.open-*; over long; sleep .8
 [[ $(on_hub "$b-beat") == "$one" ]] || fail "a command that hangs is taken for work"
 call long begins; call long; [[ -z $(compgen -G "$tmp/long-tmp/*.open-*") ]] || fail "the end of a command is not noted"
+# A command that is refused never ends. Another tool's refusal does not touch a command that runs.
+call long begins; echo '{"tool_name":"Write"}' | TMPDIR=$tmp/long-tmp CLAUDE_PROJECT_DIR=$tmp/long bash "$tmp/long/.claude/steps.sh" asked > /dev/null
+[[ -n $(compgen -G "$tmp/long-tmp/*.open-*") ]] || fail "a command that runs lost its mark"
+echo '{"tool_name":"Bash"}' | TMPDIR=$tmp/long-tmp CLAUDE_PROJECT_DIR=$tmp/long bash "$tmp/long/.claude/steps.sh" asked | grep -q '"behavior":"deny"' || fail "a command is not refused"
+[[ -z $(compgen -G "$tmp/long-tmp/*.open-*") ]] || fail "a refused command seems to run"
 echo "ok: signs of life during a long command"
 
 # 2 and 3. A dead writer is started again once, from what it had pushed, and is told of it.

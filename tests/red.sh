@@ -2,6 +2,7 @@
 # fcc-worker red: a test that is red again at a later commit gets one cloud worker, and only then.
 # Claude is a fake and GitHub a local repository: no network, no model.
 set -euo pipefail
+export FCC_CLOUD_CREW=1   # a session for each job; those that share a machine: cloud-crew.sh
 bin=$(realpath "$(dirname "$0")/../bin")
 tmp=$(mktemp -d) worker=$tmp/bin/fcc-worker
 trap 'rm -rf -- "$tmp" 2> /dev/null || { sleep 1; rm -rf -- "$tmp"; }' EXIT   # a start in the background may still write

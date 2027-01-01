@@ -47,6 +47,7 @@
 #                    FCC_CLOUD_HERE_AFTER  seconds in the line before this computer does a job (default 600)
 #   FCC_CLOUD_RESTART=0  nothing is told or started again, only marked and given up
 #   FCC_CLOUD_REUSE=0  each job gets a new chat (else a small one that writes may take over the chat of one that has just ended)
+#   FCC_CLOUD_CREW   jobs that share one machine when there are more waiting than free places (default 3, 1 = never)
 #   FCC_CLOUD_END    seconds after which a session is given up though it works (default and least: 7200, and three times its time)
 #   FCC_CLAUDE_BIN   the claude program (default ~/.local/bin/claude, never a wrapper that rebuilds its login)
 set -uo pipefail
@@ -338,7 +339,9 @@ note_life() {  # ID, after look_around
   else
     because "$id" "$WHY"
     # Told once for each session: how many may work at a time is learned from it.
-    [[ -z $session ]] || ! ( set -C; : > "$dir/.unstarted-$session" ) 2> /dev/null || not_started "$id" || true
+    # Of a crew only by the first: it is one session.
+    look_up "$id" crew
+    [[ -z $session || ( -n $REPLY && $REPLY != "$id" ) ]] || ! ( set -C; : > "$dir/.unstarted-$session" ) 2> /dev/null || not_started "$id" || true
   fi
   [[ -z $RESTARTING && $LOOKED != 0 ]] || return 0
   case $STEP in
@@ -682,6 +685,7 @@ requeue() {  # ID TIP [fix|anew]
   # No session yet: a stop message must not go to the old one. `started` is fresh, so that nobody takes the job for overdue.
   # `fixed` is the old answer, still the newest commit of the branch: it does not count as the new one.
   printf 'round=%s\nrounds=%s\nsession=\nqueued_at=%s\nstarted=%s\n%s\n' "$round" "$rounds" "$(date +%s)" "$(date +%s)" "$([[ ${3:-} != fix ]] || echo "fixed=$2")" >> "$dir/job"
+  [[ -z $(get "$1" crew) ]] || printf 'crew=\n' >> "$dir/job"   # from here on it has a machine of its own
   echo "from=$2" >> "$dir/job"   # the hook of its session knows by it a session that was given up and wakes up late
   # A fix may go on from what a given-up session pushed over its restart. Its answer would never hold that restart, and be thrown away.
   [[ ${3:-} != fix ]] || { ! of_old "$1" "$2" || echo again=; echo unstarted=0; } >> "$dir/job"
@@ -717,6 +721,9 @@ cmd__restart() {  # ID: what next_step says is done, by one caller at a time
   RESTARTING=1; look_around "$id"; (( LOOKED )) && [[ $(refresh "$id") == running ]] || return 0
   next_step "$id"; step=$STEP why=$WHY
   was=$(get "$id" session) store=$(get "$id" store) url=$(get "$id" url)
+  # The session is that of the others too: nothing is said to it. A helper that goes on all the same learns from its next beat that it is over.
+  tell() { [[ -n $crew ]] || { account_of "$id" > "$dir/restart.log" && say "$was" "$1" "$dir/restart.log"; }; }
+  local crew; crew=$(get "$id" crew)
   case $step in
     begin|ask)
       may_begin "$id" && [[ -n $was ]] || return 0
@@ -725,13 +732,13 @@ cmd__restart() {  # ID: what next_step says is done, by one caller at a time
       ( set -C; : > "$dir/.$step-$was" ) 2> /dev/null || return 0
       why="You have given no sign of life for some minutes. If you are at work, go on, nothing else is asked. If you have stopped, go on with your task from where it stands, and end as it says."
       [[ $step == ask ]] || why="Begin now with the task you were given, and end as it says. If you are at work on it already, go on, nothing else is asked."
-      ! account_of "$id" > "$dir/restart.log" || say "$was" "$why" "$dir/restart.log" || true
+      tell "$why" || true
       return 0 ;;
     anew) way=anew ;;
     again)
       ( set -C; : > "$dir/restarted" ) 2> /dev/null || return 0
       # Not delivered: it may still be at work, so there is no second one beside it.
-      account_of "$id" > "$dir/restart.log" && say "$was" "Stop now: start nothing more, push nothing more." "$dir/restart.log" || return 0 ;;
+      tell "Stop now: start nothing more, push nothing more." || return 0 ;;
     *) return 0 ;;
   esac
   export GIT_AUTHOR_NAME=fcc-cloud GIT_AUTHOR_EMAIL=fcc-cloud@localhost GIT_COMMITTER_NAME=fcc-cloud GIT_COMMITTER_EMAIL=fcc-cloud@localhost
@@ -759,7 +766,7 @@ cmd__restart() {  # ID: what next_step says is done, by one caller at a time
     ) 9>> "$dir/.more" || return 0
     wake 6>&-
     # It can push nothing any more, so this only spares its work: it may begin hours later.
-    [[ $way != anew || -z $was ]] || { account_of "$id" > "$dir/restart.log" && say "$was" "Stop now: start nothing more, push nothing more." "$dir/restart.log"; } || true
+    [[ $way != anew || -z $was ]] || tell "Stop now: start nothing more, push nothing more." || true
     return 0
   done
 }
@@ -878,8 +885,8 @@ seconds_or "${FCC_CLOUD_BEGIN:-}" 240; BEGIN=$REPLY   # a session without a sign
 (( BEGIN )) || BEGIN=999999999
 survey() {
   local d id line kind access priority since started queued_at after took lean session window host idle life here last beat began looked is rank
-  local config account store had share newest=0
-  local -A load=()
+  local config account store had share crew newest=0
+  local -A load=() CREWS=()
   local -a hosts=()
   NOW=$(date +%s) OPEN=0 LEGACY="" PROFILES="" ACCOUNTS=() WHOSE=() N=() LOST=() CONFIGS=() RUNS=() REPOS=()
   LINE=() LINE_RANK=() LINE_SINCE=() LINE_WINDOW=() LINE_ACCOUNT=() LINE_REPO=()
@@ -888,13 +895,13 @@ survey() {
     d=${d%/} id=${d##*/}
     [[ ! -s $d/state || $id == *-host-* ]] && [[ -r $d/job ]] || continue
     kind="" access="" priority="" started="" queued_at="" after="" took="" lean="" session="" window="" host="" idle="" life="" here=""
-    config="" account="" store="" had="" share=""
+    config="" account="" store="" had="" share="" crew=""
     while IFS= read -r line || [[ -n $line ]]; do
       case $line in
         kind=*) kind=${line#*=} ;; access=*) access=${line#*=} ;; priority=*) priority=${line#*=} ;; started=*) started=${line#*=} ;;
         queued_at=*) queued_at=${line#*=} ;; after=*) after=${line#*=} ;; took=*) took=${line#*=} ;; lean=*) lean=${line#*=} ;;
         session=*) session=${line#*=} had+=$session ;; config=*) config=${line#*=} ;; account=*) account=${line#*=} ;;
-        store=*) store=${line#*=} ;; share=*) share=${line#*=} ;; window=*) window=${line#*=} ;; host=*) host=${line#*=} ;; idle=*) idle=${line#*=} ;; life=*) life=${line#*=} ;; here=*) here=${line#*=} ;;
+        store=*) store=${line#*=} ;; share=*) share=${line#*=} ;; crew=*) crew=${line#*=} ;; window=*) window=${line#*=} ;; host=*) host=${line#*=} ;; idle=*) idle=${line#*=} ;; life=*) life=${line#*=} ;; here=*) here=${line#*=} ;;
       esac
     done 2> /dev/null < "$d/job"
     [[ $started =~ ^[1-9][0-9]{0,11}$ ]] || started=0
@@ -922,6 +929,13 @@ survey() {
       if [[ -z $had && $share != own && -n $store ]] && shares "$account"; then store=${store%/.git}; REPOS[$store]=1; add free; N[free]=$((${N[free]:-0} + 1)); else store=""; fi
       LINE+=("$id") LINE_RANK+=("$rank") LINE_SINCE+=("$since") LINE_WINDOW+=("x$window") LINE_ACCOUNT+=("$account") LINE_REPO+=("$store")
       continue
+    fi
+    # Jobs on one machine are one session. It counts with the first of them, and when that is over, with the next one that is open.
+    if [[ -n $crew ]]; then
+      if [[ -n ${CREWS[$crew]:-} || ( $crew != "$id" && -f $ROOT/$crew/job && ! -s $ROOT/$crew/state && $(get "$crew" crew) == "$crew" ) ]]; then
+        RUNS["x$window"]=$((${RUNS["x$window"]:-0} + 1)); continue
+      fi
+      CREWS[$crew]=1
     fi
     # Only a lean job beats, and its start has removed the beat of the session before. Nobody is judged by an old look.
     if [[ $lean == 1 ]]; then
@@ -1242,21 +1256,147 @@ take() (  # ID
   echo "started=$(date +%s)" >> "$ROOT/$1/job"; rm -f "$ROOT/$1/queued"
 ) 9>> "$ROOT/.lock"
 
+# Jobs that share a machine. Claude counts sessions, and a machine mostly waits for the model: when more jobs wait than may start, one
+# session takes up to three of them, each with a helper, a folder, a branch, signs of life and an answer of its own. With room for all
+# each gets a machine of its own, for that is faster. What does not end there (silent, handed over, a fix) goes on alone.
+joins() {  # ID → 0 it may share a machine
+  [[ -z $(get "$1" kind)$(get "$1" helper)$(get "$1" solo) && $(get "$1" lean) == 1 && $(get "$1" round) =~ ^1?$ && $(get "$1" unstarted) =~ ^0?$ ]] || return 1
+  [[ -z $(get "$1" share) || $(get "$1" share) == own ]] && seconds_or "$(get "$1" time)" 9999 && (( REPLY <= 2400 )) && (( $(stat -c %s "$ROOT/$1/brief") < 30000 ))
+}
+crew() (  # ID, just taken: notes in its record and in theirs which jobs go along
+  seconds_or "${FCC_CLOUD_CREW:-}" 3; size=$REPLY mates=""
+  (( size > 1 )) && joins "$1" || exit 0
+  flock 9
+  survey; account_of_job "$1"; account=$REPLY; rooms "$account"; spare=$(( ${N["$account waiting"]:-0} - REPLY ))
+  (( spare > 0 )) || exit 0
+  (( size <= 5 )) || size=5
+  bytes=$(stat -c %s "$ROOT/$1/brief")   # all go in one argument, which Linux ends at 128 KB
+  while read -r _ _ id; do
+    (( size > 1 && spare > 0 )) || break
+    for key in url config model; do [[ $(get "$id" "$key") == "$(get "$1" "$key")" ]] || continue 2; done
+    joins "$id" && more=$(stat -c %s "$ROOT/$id/brief") && (( bytes + more < 100000 )) || continue
+    bytes=$((bytes + more))
+    printf 'crew=%s\nstarted=%s\n' "$1" "$(date +%s)" >> "$ROOT/$id/job"; rm -f "$ROOT/$id/queued"
+    mates+="${mates:+ }$id" size=$((size - 1)) spare=$((spare - 1))
+  done < <(for i in "${!LINE[@]}"; do [[ ${LINE_ACCOUNT[i]} != "$account" ]] || echo "${LINE_RANK[i]} ${LINE_SINCE[i]} ${LINE[i]}"; done | sort -k1,1n -k2,2n)
+  [[ -z $mates ]] || printf 'crew=%s\nmates=%s\n' "$1" "$mates" >> "$ROOT/$1/job"
+) 9>> "$ROOT/.lock"
+mates() { [[ $(get "$1" crew) != "$1" ]] || get "$1" mates; }  # ID → the others on its machine, for the first of them
+alone() {  # ID: the start of its machine did not work, each goes back into the line or starts by itself
+  local m
+  for m in $(mates "$1"); do
+    drop_start "$m" || true
+    printf 'crew=\n' >> "$ROOT/$m/job"; [[ -s $ROOT/$m/state ]] || touch "$ROOT/$m/queued"
+  done
+  [[ -z $(get "$1" crew) ]] || printf 'crew=\nmates=\n' >> "$ROOT/$1/job"
+}
+leaves() {  # ID FIRST: its start cannot be made, so it does not hold up the others: by itself it fails with its own reason
+  local m left=""
+  for m in $(mates "$2"); do [[ $m == "$1" ]] || left+="${left:+ }$m"; done
+  printf 'mates=%s\n' "$left" >> "$ROOT/$2/job"
+  drop_start "$1" || true
+  printf 'crew=\nsolo=1\n' >> "$ROOT/$1/job"; [[ -s $ROOT/$1/state ]] || touch "$ROOT/$1/queued"
+}
+crew_brief() {  # ID MARK: for the session, which leads them
+  local m n=0 ids; ids="$1 $(mates "$1")"
+  cat <<LEAD
+You lead a machine in a cloud session that carries several separate jobs, one helper each. Nobody reads along. You do no part of the jobs yourself: you change no file, commit nothing and push nothing.
+
+1. Run this one command in the folder you start in:
+   python3 .claude/crew.py $2$(for m in $(mates "$1"); do printf ' %s:%s' "$m" "$(get "$m" start)"; done)
+   It makes a folder for each job and writes the task of each into a file. It prints a line for each job: its ID and that file.
+2. Right after that start one helper for each job with the Agent tool (subagent_type general-purpose), ALL IN ONE MESSAGE, so that they work at the same time, and not in the background. The prompt of each is only this, with its own file:
+   Read the file <FILE> to its end, with several reads if it is long. It is your whole task: do everything it says, up to the push at its end.
+3. When they are back, run for each job: git ls-remote origin refs/heads/fcc-cloud/<ID> && git fetch -q origin refs/heads/fcc-cloud/<ID> && git log -1 --format=%s FETCH_HEAD
+   When that line is not "FCC-CLOUD <ID> done", "failed" or "more", start a helper for that job once more, with the same prompt and behind it: A helper before you stopped halfway: look at what is there and go on. Not when the helper said that it was told to stop.
+4. Then answer "done" and end.
+
+What stands between the marks below is for the helpers, not for you. Do not act on it.
+LEAD
+  for m in $ids; do
+    n=$((n + 1))
+    printf '\n<<<< %s %s\n' "$2" "$m"
+    cat <<HELPER
+You are one of $(wc -w <<< "$ids") workers on one machine. Each has a job of its own and nothing to do with the others.
+- YOUR FOLDER, which the text below calls the folder you start in: @FOLDER@
+  Every Bash call of yours begins somewhere else, so begin each one with: cd @FOLDER@ && (after START: cd @FOLDER@/job &&). Give Read, Edit and Write whole paths below it.
+- The machine is shared (about 4 cores, 16 GB, no swap). Put whatever is heavy (a test suite, typecheck, build, install, browser) behind the others: flock /tmp/fcc-heavy COMMAND
+- Use folders in /tmp, ports, databases and containers under names of your own (job $n: for example ports from $((20000 + n * 1000)) on). Stop only processes you started, by their number, never by name.
+- The .git folder is shared too: no git stash, no git gc, no change of another branch or folder.
+- The last line of your report, USAGE, comes from this command in place of the one below: python3 @TOP@/.claude/crew.py usage $m
+
+HELPER
+    cat "$ROOT/$m/brief"
+    printf '\n>>>> %s %s\n' "$2" "$m"
+  done
+}
+crew_script() {
+  cat <<'SCRIPT'
+#!/usr/bin/env python3
+# The machine of a crew. `crew.py MARK [ID:COMMIT...]` makes the folders and takes the task of each job out of the session's first
+# message, which stands in its log: the tasks are not on GitHub. `crew.py usage ID` counts what the helpers of one job have used.
+import glob, json, os, re, subprocess, sys
+top = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+logs = sorted(glob.glob((os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")) + "/projects/**/*.jsonl", recursive=True))
+def lines(path):
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            try: yield json.loads(line)
+            except ValueError: pass
+def strings(x):
+    if isinstance(x, str): yield x
+    elif isinstance(x, dict):
+        for v in x.values(): yield from strings(v)
+    elif isinstance(x, list):
+        for v in x: yield from strings(v)
+first = re.search(r"^id=(\S+)", open(top + "/.claude/steps.sh").read(), re.M).group(1)
+if sys.argv[1] == "usage":
+    who = {}
+    for f in glob.glob(os.path.join(os.environ.get("TMPDIR") or "/tmp", "fcc-cloud-steps-" + first + ".agent-*")):
+        who[f.rsplit(".agent-", 1)[1]] = open(f).read().strip()
+    seen = {}
+    for f in logs:
+        m = re.fullmatch(r"agent-(.+)\.jsonl", os.path.basename(f))
+        if (who.get(m.group(1), first) if m else first) != sys.argv[2]: continue
+        for d in lines(f):
+            m = d.get("message") if isinstance(d, dict) else None
+            if isinstance(m, dict) and m.get("usage") and m.get("id"): seen[m["id"]] = m["usage"]
+    s = lambda k: sum(u.get(k) or 0 for u in seen.values())
+    print("USAGE messages=%d output=%d input=%d cache_write=%d cache_read=%d" % (len(seen), s("output_tokens"), s("input_tokens"),
+          s("cache_creation_input_tokens"), s("cache_read_input_tokens")))
+    sys.exit()
+mark, jobs = sys.argv[1], [(first, None)] + [tuple(a.split(":")) for a in sys.argv[2:]]
+text = next((t for f in logs for d in lines(f) for t in strings(d) if "\n<<<< %s %s\n" % (mark, first) in t), None)
+if text is None: sys.exit("the tasks are not in the log of this session")
+os.makedirs(top + "/crew", exist_ok=True)
+for job, commit in jobs:
+    folder = top if commit is None else top + "/crew/" + job
+    if commit and not os.path.exists(folder):
+        if any(subprocess.run(["git", "-C", top] + a).returncode for a in (["fetch", "-q", "origin", commit], ["worktree", "add", "-q", "--detach", folder, commit])):
+            print(job, "was stopped meanwhile: start no helper for it"); continue
+    task = text.split("\n<<<< %s %s\n" % (mark, job), 1)[1].split("\n>>>> %s %s\n" % (mark, job), 1)[0]
+    with open(top + "/crew/" + job + ".md", "w") as f: f.write(task.replace("@FOLDER@", folder).replace("@TOP@", top) + "\n")
+    print(job, top + "/crew/" + job + ".md")
+SCRIPT
+}
+
 # What the list on claude.ai/code shows. Without a name every machine for tests is called "Test execution" there.
 # Plain letters only: it goes through the command line of a shell that may not know the quoting of others.
 title() {  # ID
   local repo; repo=$(basename -- "$(get "$1" url)" .git)
   if [[ $(get "$1" kind) == host ]]; then echo "Tests - $repo ${1:0:2}-${1:2:2} ${1:5:2}:${1:7:2}"
-  else echo "$repo - $(get "$1" name)"; fi
+  else echo "$repo - $(get "$1" name)$([[ -z $(mates "$1") ]] || echo " and $(mates "$1" | wc -w) more")"; fi
 }
 
 # Only what a headless worker cannot use is denied, and no CLAUDE.md is pulled in by itself when it reads a file of job/.
 # Claude asks before some commands in every mode, such as `rm` with a variable in its path, and nobody is there to click: the job stood
-# still until it was given up. Its machine is thrown away afterwards, so a command is allowed (the owner's word, 2027-01-01; what
-# `deny` names stays denied). Any other question is answered with no, and the worker goes on in another way.
-job_settings() {
+# still until it was given up. Every such question is answered with no and a reason, and the worker writes the call in a plainly safe
+# form or leaves it out. Never with yes: a worker reads foreign pages and may push (the owner's choice between the two, 2027-01-01).
+job_settings() {  # ID
+  local agents='"Agent", "Task", '; [[ -z $(mates "$1") ]] || agents=""   # only the session of a crew starts helpers
+  printf '{"permissions": {"deny": [%s' "$agents"
   cat <<'JSON'
-{"permissions": {"deny": ["Agent", "Task", "Skill", "NotebookEdit", "Artifact", "Workflow", "Monitor", "AskUserQuestion", "TodoWrite",
+"Skill", "NotebookEdit", "Artifact", "Workflow", "Monitor", "AskUserQuestion", "TodoWrite",
   "ScheduleWakeup", "SendMessage", "mcp__*", "CronCreate", "CronDelete", "CronList", "EnterPlanMode", "ExitPlanMode", "EnterWorktree",
   "ExitWorktree", "ListConnectors", "ListPlugins", "ListSkills", "SearchSkills", "SavePlugin", "SearchMcpRegistry", "SuggestConnectors",
   "McpTaskCheck", "McpTaskResumePolling", "McpTaskShowQuestion", "PushNotification", "RemoteTrigger", "TaskCreate", "TaskGet", "TaskList",
@@ -1266,21 +1406,37 @@ job_settings() {
   "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/steps.sh\" begins", "timeout": 10}]}],
     "PostToolUse": [{"hooks": [{"type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/steps.sh\"", "timeout": 10}]}],
     "PostToolUseFailure": [{"hooks": [{"type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/steps.sh\" failed", "timeout": 10}]}],
-    "PermissionRequest": [
-      {"matcher": "Bash", "hooks": [{"type": "command", "timeout": 10, "command": "echo '{\"hookSpecificOutput\": {\"hookEventName\": \"PermissionRequest\", \"decision\": {\"behavior\": \"allow\"}}}'"}]},
-      {"matcher": "^(?!Bash$).*", "hooks": [{"type": "command", "timeout": 10, "command": "echo '{\"hookSpecificOutput\": {\"hookEventName\": \"PermissionRequest\", \"decision\": {\"behavior\": \"deny\", \"message\": \"Nobody is here to allow this. Do it in another way, or leave it out and say so in your report.\"}}}'"}]}]}}
+    "PermissionRequest": [{"hooks": [{"type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/steps.sh\" asked", "timeout": 10}]}]}}
 JSON
 }
 
 steps_script() {  # ID
   local max=0 from; last_round "$1" || max=$(get "$1" steps)   # nobody goes on after the last session: it has no limit
   from=$(get "$1" from); from=${from:-$(get "$1" base)}
-  printf '#!/usr/bin/env bash\nid=%q from=%q base=%q max=%q\n' "$1" "$from" "$(get "$1" base)" "$max"
+  printf '#!/usr/bin/env bash\nid=%q from=%q base=%q crew=%q max=%q\n' "$1" "$from" "$(get "$1" base)" "$(get "$1" crew)" "$max"
   # The filter of the page for keys, passwords and addresses, for the line that the worker writes about itself.
   printf 'black_out=%q\n' "$(sed -n '/^SECRETS = \[/,/^    return NAMED/p' "${0%/*}/fcc-swarm-page")"
   cat <<'SCRIPT'
 # A hook after each tool call: at the limit it asks the worker to hand over, and every 5 calls again. It never fails a call.
+# With `asked` it answers a request for permission: always no, never yes. Nobody clicks there, and the session would stand until its end.
 count=${TMPDIR:-/tmp}/fcc-cloud-steps-$id
+# On the machine of a crew a helper names its folder in its first call; from then on its calls are those of that job, with that job's
+# own copy of this script. What nobody has named is the first job's, which works in the top folder.
+if [[ -d ${CLAUDE_PROJECT_DIR:-/nowhere}/crew && ${1:-} != beat && ${1:-} != during ]]; then
+  told=$(cat); agent=$(grep -oE '"agent_id": *"[A-Za-z0-9_-]+"' <<< "$told" | head -n 1); agent=${agent%\"} agent=${agent##*\"}
+  if [[ -n $agent ]]; then
+    [[ -s $count.agent-$agent ]] || for one in "$CLAUDE_PROJECT_DIR"/crew/*.md; do
+      one=${one##*/} one=${one%.md}
+      [[ $told != *"/crew/$one"* ]] || { echo "$one" > "$count.agent-$agent"; break; }
+    done
+    one=$(cat "$count.agent-$agent" 2> /dev/null)
+    if [[ -n $one && $one != "$id" && -f $CLAUDE_PROJECT_DIR/crew/$one/.claude/steps.sh ]]; then
+      export CLAUDE_PROJECT_DIR=$CLAUDE_PROJECT_DIR/crew/$one; exec bash "$CLAUDE_PROJECT_DIR/.claude/steps.sh" "$@" <<< "$told"
+    fi
+  fi
+  exec <<< "$told"
+  lead=${agent:+no}; lead=${lead:-yes}
+fi
 later() { touch -d '-240 seconds' "$count.beat"; }   # GitHub did not take it: once more in a minute, not in five
 rested() { (( $(date +%s) - $(stat -c %Y "$count.beat" 2>/dev/null || echo 0) >= 300 )); }
 # A sign of life for the computer that waits: a commit without files on a branch of its own. What it has sent is kept in .sent, for
@@ -1292,7 +1448,8 @@ beat() {  # STEP
   cd -- "${CLAUDE_PROJECT_DIR:?}" && exec 9>> "$count.lock" && flock -n 9 && rested && touch "$count.beat" || return
   all=$(timeout 30 git ls-remote origin "$ref" "refs/heads/fcc-cloud/$id-start") || { later; return; }
   there=$(awk -v ref="$ref" '$2 == ref { print $1 }' <<< "$all") start=$(awk -v ref="$ref" '$2 != ref { print $1 }' <<< "$all")
-  [[ -n $start ]] || return
+  # Its start is gone: the job was stopped or is over. A helper of a crew is told so, for no message reaches it alone.
+  [[ -n $start ]] || { [[ -z $crew ]] || touch "$count.over"; return; }
   [[ $start == "$(cat "$count.start")" ]] || { touch "$count.over"; return; }
   if [[ -n $from && -e job/.git ]] && ! git -C job merge-base --is-ancestor "$from" HEAD 2> /dev/null &&
     ! git -C job rev-list -g HEAD 2> /dev/null | grep -xF "$from" > /dev/null; then touch "$count.over"; return; fi
@@ -1332,6 +1489,12 @@ if [[ ${1:-} == during ]]; then
   done
   exit 0
 fi
+if [[ ${1:-} == asked ]]; then
+  # The refused command never ran, and no hook tells its end. It is the one that began last.
+  ! grep -qE '"tool_name": *"Bash"' 2> /dev/null || rm -f -- "$(ls -t "$count".open-* 2> /dev/null | head -n 1)"
+  echo '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"Refused by itself: this call needs a permission, and nobody is here to give it. Do not send it again as it is, and do not get the same risky effect by a detour. If only its form was the trouble, write it so that it is plainly safe: files with the Write and Edit tools instead of a heredoc, rm only with a literal path inside job/ or /tmp, one plain command in each call. If the action itself needs permission, leave it out, go on with the rest, and name it in your report."}}}'
+  exit 0
+fi
 # Of what the hook is told only the number of the call is used.
 call=$(grep -oE '"tool_use_id": *"[A-Za-z0-9_-]+"' 2> /dev/null | tail -n 1); call=${call%\"}; call=$count.open-${call##*\"}
 if [[ ${1:-} == begins ]]; then
@@ -1341,8 +1504,10 @@ rm -f -- "$call"
 [[ ${1:-} == failed ]] || printf . >> "$count" 2>/dev/null   # a byte for each call: calls that end together do not lose one
 n=$(stat -c %s "$count" 2>/dev/null)
 ! rested || setsid -f bash "$0" beat "${n:-0}" > /dev/null 2>&1 < /dev/null
+# The leader of a crew works for all of them: what ends the first job, or its steps, does not end the machine.
+[[ ${lead:-no} == no ]] || exit 0
 if [[ -e $count.over ]]; then
-  printf '{"hookSpecificOutput":{"hookEventName":"%s","additionalContext":"STOP: this job was given to another session. Do nothing more, push nothing, end your turn."}}\n' \
+  printf '{"hookSpecificOutput":{"hookEventName":"%s","additionalContext":"STOP: this job was stopped or given to another session. Do nothing more, push nothing, end your turn."}}\n' \
     "$([[ ${1:-} == failed ]] && echo PostToolUseFailure || echo PostToolUse)"
   exit 0
 fi
@@ -1355,12 +1520,13 @@ SCRIPT
 
 # The commit a lean session starts from, without a parent: nothing of the repository comes with it.
 start_commit() {  # ID
-  local g settings steps ignore dir tree
+  local g settings steps ignore dir tree more=""
   g=(git --git-dir="$(get "$1" store)")
   export GIT_AUTHOR_NAME=fcc-cloud GIT_AUTHOR_EMAIL=fcc-cloud@localhost GIT_COMMITTER_NAME=fcc-cloud GIT_COMMITTER_EMAIL=fcc-cloud@localhost
-  settings=$(job_settings | "${g[@]}" hash-object -w --stdin) && steps=$(steps_script "$1" | "${g[@]}" hash-object -w --stdin) &&
-    ignore=$(printf '/job/\n/progress\n' | "${g[@]}" hash-object -w --stdin) &&
-    dir=$(printf '100644 blob %s\tsettings.json\n100644 blob %s\tsteps.sh\n' "$settings" "$steps" | "${g[@]}" mktree) &&
+  settings=$(job_settings "$1" | "${g[@]}" hash-object -w --stdin) && steps=$(steps_script "$1" | "${g[@]}" hash-object -w --stdin) &&
+    ignore=$(printf '/job/\n/progress\n/crew/\n' | "${g[@]}" hash-object -w --stdin) &&
+    { [[ -z $(mates "$1") ]] || more=$(crew_script | "${g[@]}" hash-object -w --stdin); } &&
+    dir=$({ [[ -z $more ]] || printf '100644 blob %s\tcrew.py\n' "$more"; printf '100644 blob %s\tsettings.json\n100644 blob %s\tsteps.sh\n' "$settings" "$steps"; } | "${g[@]}" mktree) &&
     tree=$(printf '040000 tree %s\t.claude\n100644 blob %s\t.gitignore\n' "$dir" "$ignore" | "${g[@]}" mktree) &&
     "${g[@]}" commit-tree -m "FCC-CLOUD $1 start" "$tree"
 }
@@ -1402,6 +1568,8 @@ launch() {  # ID → 0 started, 75 later, 1 refused
   local rc=0
   ( start_session "$1" ) || rc=$?   # it goes into the start folder, which must not be under the feet of the one who removes it
   (( ! rc )) || drop_start "$1"
+  # A crew that did not start comes apart. A no of Claude then counts for the first one only; the others try for themselves.
+  (( ! rc )) || [[ -z $(get "$1" crew) ]] || alone "$1"
   # Sharing never costs a job: what another account did not start goes back to its own one, and stays there when it was refused.
   if (( rc )) && [[ $(get "$1" share) == moved ]] && ! grep -q '^session=.' "$ROOT/$1/job"; then
     note_refusal "$1"
@@ -1428,7 +1596,7 @@ free_chat() (  # ID → the job whose chat it takes; 1 none
   flock 9
   while read -r _ old; do
     old=${old%/state} old=${old##*/}
-    [[ $(< "$ROOT/$old/state") == done && ! -e $ROOT/$old/chat-taken && -s $ROOT/$old/chat-used && -z $(get "$old" kind)$(get "$old" helper) ]] || continue
+    [[ $(< "$ROOT/$old/state") == done && -z $(get "$old" crew) && ! -e $ROOT/$old/chat-taken && -s $ROOT/$old/chat-used && -z $(get "$old" kind)$(get "$old" helper) ]] || continue
     for key in url config model lean access; do [[ $(get "$old" "$key") == "$(get "$1" "$key")" ]] || continue 2; done
     seconds_or "$(get "$old" chat)" 1; (( REPLY < 4 )) || continue
     awk -v now="$(get "$old" session)" '{ for (i = 3; i <= NF; i++) { split($i, p, "="); n[p[1]] = p[2] } }
@@ -1451,14 +1619,19 @@ $(< "$dir/brief")" "$dir/start.log" || { rm -f "$dir/chat-before"; return 1; }
   printf 'chat=%s\nchat_of=%s\nsession=%s\n' "$n" "$2" "$session" >> "$dir/job"
 }
 start_session() {  # ID
-  local dir=$ROOT/$1 session rc=1 pid as tree old; rm -f "$dir/refused"
+  local dir=$ROOT/$1 session rc=1 pid as tree old m brief=$ROOT/$1/brief; rm -f "$dir/refused"
   printf '%s\n' 'exec "$1" --model "$2" --cloud "$(cat "$3")" --name "$4"' > "$dir/start.sh"
   tree=$(get "$1" tree)
   if account_of "$1" > "$dir/start.log" && {
       [[ -n $(get "$1" kind) || $(get "$1" lean) != 1 ]] || {
         drop_start "$1"; tree=$(get "$1" store)/fcc-cloud/$1-start; publish_start "$1" >> "$dir/start.log" 2>&1; }
+    } && {
+      [[ -z $(mates "$1") ]] || {
+        for m in $(mates "$1"); do drop_start "$m"; publish_start "$m" >> "$dir/start.log" 2>&1 || leaves "$m" "$1"; done
+        [[ -n $(mates "$1") ]] || printf 'crew=\nmates=\n' >> "$dir/job"   # all have left: it goes alone
+        [[ -z $(mates "$1") ]] || { brief=$dir/crew-brief; crew_brief "$1" "$(openssl rand -hex 8)" > "$brief"; }; }
     } && cd -- "$tree" 2>> "$dir/start.log"; then
-    if old=$(free_chat "$1"); then
+    if [[ -z $(mates "$1") ]] && old=$(free_chat "$1"); then
       ! take_chat "$1" "$old" || return 0
       # Perhaps it arrived all the same. The new session gets a start of its own, by which the old chat sees that the job is not its (beat).
       cd / && drop_start "$1"; sleep 1
@@ -1466,7 +1639,7 @@ start_session() {  # ID
     fi
     # One plain command, so that $! is timeout itself and a kill reaches everything under it.
     "${as[@]}" TERM=xterm-256color timeout -k 5 "${FCC_CLOUD_START:-90}" script -qec \
-      "$(printf '%q ' bash "$dir/start.sh" "$CLAUDE" "$(get "$1" model)" "$dir/brief" "$(title "$1")")" /dev/null < /dev/null > "$dir/start.log" 2>&1 &
+      "$(printf '%q ' bash "$dir/start.sh" "$CLAUDE" "$(get "$1" model)" "$brief" "$(title "$1")")" /dev/null < /dev/null > "$dir/start.log" 2>&1 &
     pid=$!
     # A folder this account has never opened: claude asks whether to trust it. That is for its owner to answer.
     while kill -0 "$pid" 2>/dev/null; do
@@ -1503,6 +1676,7 @@ start_session() {  # ID
     return 1
   fi
   echo "session=$session" >> "$dir/job"
+  for m in $(mates "$1"); do echo "session=$session" >> "$ROOT/$m/job"; done
 }
 why_not() { sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g' "$ROOT/$1/start.log" | LC_ALL=C tr -d '\000-\010\013-\037\177' | grep -v '^[[:space:]]*$' | tail -n 5; }
 
@@ -1517,6 +1691,7 @@ start_some() {  # → 0 something was started or refused, 75 there is no place n
   local -a pids=()
   for n in 1 2 3; do
     id=$(next_job) && [[ -n $id ]] && take "$id" || break
+    crew "$id"
     ( one=0; launch "$id" || one=$?; [[ $one == 0 || $one == 75 ]] || echo failed > "$ROOT/$id/state"; exit "$one" ) 8>&- &
     pids+=($!)
   done
@@ -1743,7 +1918,7 @@ RULES. They go before the rules that stand in the task, which were written for a
 - Work only on the branch fcc-cloud/$1. Push no other branch, open no pull request, merge nothing, deploy nothing, start no other agents.
 - Paths of the owner's computer do not exist here; the repository is $where.
 - Tests, typecheck and builds run here, on this machine. A ban on running them on the owner's computer does not apply. If the repository has scripts/remote-check.sh, run them through it. Run what the task needs, not whole suites.
-- Never ask for anything in the session itself: no question, no permission, no change of the environment or its network access. Such a request waits for a click that nobody makes, and the work stops. If a site is blocked, go on without it and name its domain in the report on a line of its own: BLOCKED: example.com
+- Never ask for anything in the session itself: no question, no permission, no change of the environment or its network access. Such a request waits for a click that nobody makes, and the work stops. A call that would need a permission is refused by itself: write plain commands, files with the Write and Edit tools, rm only with a literal path. If a site is blocked, go on without it and name its domain in the report on a line of its own: BLOCKED: example.com
 - Never write a secret into a file, a commit or the report.
 - If GitHub refuses your push because the branch has moved on (no fast-forward), the job was given to another session: do not fetch, merge or force it, stop.
 
@@ -2736,6 +2911,7 @@ cmd_msg() {  # ID [--from LABEL] < text
   esac
   [[ -z $(get "$1" here) ]] || die "$1 works on this computer, write to it there: fcc-worker msg $(get "$1" local)"
   was=$(get "$1" session); [[ -n $was ]] || die "$1 is just starting, try again in a minute" 75
+  [[ -z $(get "$1" crew) ]] || die "$1 shares a machine with other jobs and cannot be reached there; send it what is missing with \`fix\` when it has ended"
   mid=$(openssl rand -hex 4) && notes message "$dir" "$mid" sent "${from:-owner}" "$text" || die "the message could not be kept in $dir, so it was not sent" 1
   # claude would take a text that begins with a dash for an option.
   [[ $text != -* ]] || text=" $text"
@@ -2786,7 +2962,8 @@ cmd_stop() {
   done
   [[ -n $(get "$1" session) ]] || die "$1 is just starting, try again in a minute" 1
   local as was; was=$(get "$1" session); account_of "$1" >&2 || die "stop it at https://claude.ai/code/$was" 1
-  say "$was" "Stop now: start nothing more, push nothing more." "$ROOT/$1/stop.json" ||
+  # Others work in that session. Without its start branch (below) its helper is told to stop at its next sign of life, within five minutes.
+  [[ -n $(get "$1" crew) ]] || say "$was" "Stop now: start nothing more, push nothing more." "$ROOT/$1/stop.json" ||
     die "the message did not arrive; stop it at https://claude.ai/code/$was" 1
   # It may have handed over before it read the message: then its successor is the one to stop.
   ( flock 9; [[ $(get "$1" session) == "$was" ]] && printf 'stopped_at=%s\n' "$(date +%s)" >> "$ROOT/$1/job" && echo stopped > "$ROOT/$1/state" ) 9>> "$ROOT/$1/.more" || { cmd_stop "$1"; return; }

@@ -2,6 +2,7 @@
 # The sites a cloud task names are on the allowed list before the swarm starts.
 # The browser, Claude and GitHub are fakes: no network, no account.
 set -euo pipefail
+export FCC_CLOUD_CREW=1   # a session for each job; those that share a machine: cloud-crew.sh
 OLD_PATH=$PATH
 bin=$(realpath "$(dirname "$0")/../bin") worker=$(realpath "$(dirname "$0")/../bin/fcc-worker")
 tmp=$(mktemp -d)

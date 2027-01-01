@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Exercise the real attempt monitor without accounts, network or model calls.
 set -euo pipefail
+export FCC_CLOUD_CREW=1   # a session for each job; those that share a machine: cloud-crew.sh
 worker=$(realpath "$(dirname "$0")/../bin/fcc-worker")
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT

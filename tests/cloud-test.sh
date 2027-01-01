@@ -2,6 +2,7 @@
 # fcc-worker test: one command in a cloud session, its output and exit code back. Claude is a fake that does what the brief
 # says in a clone of its own, GitHub a local repository: no network, no model.
 set -euo pipefail
+export FCC_CLOUD_CREW=1   # a session for each job; those that share a machine: cloud-crew.sh
 # The machines set up networks: in one that goes with this test.
 [[ -n ${CLOUD_TEST_NET:-} ]] || ! unshare --net true 2> /dev/null || CLOUD_TEST_NET=1 exec unshare --net bash "$0"
 bin=$(realpath "$(dirname "$0")/../bin") worker=$(realpath "$(dirname "$0")/../bin/fcc-worker")

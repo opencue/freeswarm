@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # fcc-worker fix and loop. Claude and the test machine are fakes and GitHub a local repository: no network, no model.
 set -euo pipefail
+export FCC_CLOUD_CREW=1   # a session for each job; those that share a machine: cloud-crew.sh
 src=$(realpath "$(dirname "$0")/../bin")
 tmp=$(mktemp -d)
 trap 'touch "$tmp/over"; sleep .3; rm -rf -- "$tmp"' EXIT

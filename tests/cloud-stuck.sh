@@ -2,6 +2,7 @@
 # A cloud job that makes no progress: its session gives signs of life (beats), one without them for 10 minutes is marked and asked, and
 # one that stays silent is started again once. What is given up, and why: cloud-lost.sh. Claude is a fake and GitHub a local repository: no network, no model.
 set -euo pipefail
+export FCC_CLOUD_CREW=1   # a session for each job; those that share a machine: cloud-crew.sh
 src=$(realpath "$(dirname "$0")/../bin")
 tmp=$(mktemp -d)
 cp -r "$src" "$tmp/bin"; src=$tmp/bin   # so that only the loops of this test are found and ended
@@ -43,6 +44,9 @@ stuck() { sed -n 's/^stuck=//p' "$cloud/$1/beat"; }
 # The hook, for real, in a clone.
 w=$(start writer write); session vm "$w"
 git -C "$tmp/vm" show HEAD:.claude/settings.json | python3 -I -c 'import json, sys; h = json.load(sys.stdin)["hooks"]; assert h["PostToolUseFailure"][0]["hooks"][0]["command"].endswith(" failed")'
+# A request for permission is refused, whatever it is, and is no step: nobody clicks in the cloud.
+git -C "$tmp/vm" show HEAD:.claude/settings.json | python3 -I -c 'import json, sys; g = json.load(sys.stdin)["hooks"]["PermissionRequest"][0]; assert "matcher" not in g and g["hooks"][0]["command"].endswith(" asked")'
+
 echo mine > "$tmp/vm/staged"; git -C "$tmp/vm" add staged; before=$(git -C "$tmp/vm" status --porcelain; git -C "$tmp/vm" rev-parse HEAD)
 look; quiet_for "$w" 200; look; [[ $(stuck "$w") == 0 ]] || fail "marked before its first beat is due: $(cat "$cloud/$w/beat")"
 [[ -z $(call vm) ]] || fail "the hook says something"
