@@ -3411,7 +3411,7 @@ cmd_status() {
   # A line for people: whatever it waits for, the rows come without it.
   line=$(timeout -k 1 4 bash "$HELPERS/fcc-cloud" _places 2>/dev/null 9>&-) || line=""
   [[ -z $line ]] || while IFS= read -r line; do STATUS_OUT+=("-$line"); done <<< "$line"   # one for each account
-  if [[ -s $ROOT/.prs/state.json ]]; then
+  if [[ -s $ROOT/.prs/look.json ]]; then
     line=$(timeout -k 1 4 "$HELPERS/fcc-prs" line 2>/dev/null 9>&-) || line=""
     [[ -z $line ]] || while IFS= read -r line; do STATUS_OUT+=("-$line"); done <<< "$line"
   fi
