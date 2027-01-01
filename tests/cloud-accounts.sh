@@ -94,6 +94,7 @@ echo "5 $((now + 3600)) 20 $((now + 475200))" > "$cloud/.plan/$A"; waits soon "$
 # Another account that shares and is not in haste takes it; one that is in haste does not.
 rm "$cloud/$id/queued"; share "$A" "$B"; echo "5 $((now + 3600)) 50 $((now + 475200))" > "$cloud/.plan/$A"; echo "5 $((now + 3600)) 5 $((now + 475200))" > "$cloud/.plan/$B"
 goes "$x" "$B" "$two" "the calm account"
+echo share=own >> "$cloud/$x/job"; ! lib next_job > /dev/null && [[ $(lib held_jobs) == "$x" ]] || fail "one that may not move is not held"
 fresh; share "$A" "$B"; number "$A" 10; works 10 "$one"; echo "5 $((now + 3600)) 20 $((now + 475200))" > "$cloud/.plan/$A"; echo "5 $((now + 3600)) 60 $((now + 475200))" > "$cloud/.plan/$B"
 waits idle "$one" priority=low; stays "$id" "the other account is in haste"; waits plain "$one"; goes "$id" "$B" "$two" "what may not wait"
 echo "ok: the week's plan is shared out"

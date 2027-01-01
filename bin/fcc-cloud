@@ -940,7 +940,7 @@ survey() {
       [[ -z $after || -n $took ]] || continue   # one that waits for others (AFTER:) is passed over
       ! cleaning "$id" || continue
       # What may wait waits for the next week of the plan while this one is used up too fast.
-      if [[ $priority == low ]] && in_haste "$account"; then add held; touch "$d/held"; continue; fi
+      if [[ $priority == low ]] && in_haste "$account" "$([[ -n $had || $share == own || -z $store ]] && echo stays)"; then add held; touch "$d/held"; continue; fi
       since=$queued_at; [[ $since =~ ^[1-9][0-9]{0,11}$ ]] || since=$started
       # Its days of waiting for the plan do not put it before the urgent ones.
       if [[ $priority == low && -e $d/held ]]; then since=$(stat -c %Y "$d/held" 2> /dev/null) || since=$NOW; fi
@@ -1089,10 +1089,10 @@ plan_pace() {  # ACCOUNT, after survey has set NOW
   OUT=$((NOW - gone + gone * 100 / WEEK)); (( OUT < UNTIL )) || OUT=""
   (( WEEK <= gone * 100 / 604800 + 10 )) || FAST=1
 }
-in_haste() {  # ACCOUNT → 0 its plan is used too fast, and so is that of each account it shares with
+in_haste() {  # ACCOUNT [stays] → 0 its plan is used too fast, and so is that of each account the job could move to
   local id
   plan_pace "$1"; (( FAST )) || return 1
-  shares "$1" || return 0
+  [[ -z ${2:-} ]] && shares "$1" || return 0
   for id in $SHARING; do plan_pace "$id"; (( FAST )) || ! plan_bears "$id" || refused "$id" || return 1; done
 }
 held_jobs() { ls "$ROOT"/*/held > /dev/null 2>&1 && grep -lx 'priority=low' "$ROOT"/*/job 2> /dev/null | while read -r d; do d=${d%/job}; [[ ! -e $d/queued || ! -e $d/held ]] || echo "${d##*/}"; done; }
@@ -1374,6 +1374,7 @@ crew() (  # ID, just taken: notes in its record and in theirs which jobs go alon
     (( away <= ${N["$account free"]:-0} )) || away=${N["$account free"]:-0}
   fi
   crew_most "$account" "$free" "$((waiting - away))"; size=$REPLY
+  plan_pace "$account"; haste=$FAST   # what may wait does not ride along while this plan is used too fast
   (( size > 1 )) || exit 0
   weight "$1"; room=$((8 - REPLY))
   bytes=$(stat -c %s "$ROOT/$1/brief")   # all go in one argument, which Linux ends at 128 KB
@@ -1385,7 +1386,7 @@ crew() (  # ID, just taken: notes in its record and in theirs which jobs go alon
     bytes=$((bytes + more))
     printf 'crew=%s\nhere=\nstarted=%s\n' "$1" "$(date +%s)" >> "$ROOT/$id/job" && rm -f "$ROOT/$id/queued" || continue
     mates+="${mates:+ }$id" size=$((size - 1)) room=$((room - load))
-  done < <(for i in "${!LINE[@]}"; do [[ ${LINE_ACCOUNT[i]} != "$account" ]] || echo "${LINE_RANK[i]} ${LINE_SINCE[i]} ${LINE[i]}"; done | sort -k1,1n -k2,2n)
+  done < <(for i in "${!LINE[@]}"; do [[ ${LINE_ACCOUNT[i]} != "$account" || ( -n ${LINE_LOW[i]} && $haste == 1 ) ]] || echo "${LINE_RANK[i]} ${LINE_SINCE[i]} ${LINE[i]}"; done | sort -k1,1n -k2,2n)
   [[ -z $mates ]] || printf 'crew=%s\nmates=%s\n' "$1" "$mates" >> "$ROOT/$1/job"
 ) 9>> "$ROOT/.lock"
 mates() { [[ $(get "$1" crew) != "$1" ]] || get "$1" mates; }  # ID → the others on its machine, for the first of them
@@ -1797,7 +1798,9 @@ wake() {
 # A test machine without a test gives its place to the job that waits for one. Not at once: the next test often comes in a moment.
 idle_machine() (  # ID of the job → the machine, closed in the records; 1 none, or it would not help
   flock 9; survey; [[ $NEXT == "$1" && -z $PLACE ]] || exit 1
-  account_of_job "$1"; account=$REPLY now=$(date +%s) busy=" "; focus "$account"; limit=$(job_limit "$account")
+  account_of_job "$1"; account=$REPLY
+  [[ $(get "$1" priority) != low ]] || { plan_pace "$account"; (( ! FAST )) || exit 1; }   # it waits for the plan, not for a place
+  now=$(date +%s) busy=" "; focus "$account"; limit=$(job_limit "$account")
   kept=$((CEILING / 4)); (( kept <= 3 )) || kept=3
   (( NOW >= PAUSE && JOBS < ${limit%% *} && MACHINES > kept && JOBS + kept < CEILING )) || exit 1   # the last ones are kept for tests anyway
   for d in "$ROOT"/*-test-*/; do d=${d%/}; ! active "${d##*/}" || busy+="$(get "${d##*/}" host) "; done
