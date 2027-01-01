@@ -6,6 +6,7 @@ cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'kill "${alive:-}" 2>/dev/null || true; rm -rf -- "$tmp"' EXIT
 export FCC_HOME="$tmp/.fcc" FCC_WORKER_DIR="$tmp/.fcc/workers" FCC_SESSION_ID=test
+export FCC_STATUS_TTL=0   # the records are changed by hand here
 mkdir -p "$FCC_WORKER_DIR"
 fail() { echo "FAIL: $1"; exit 1; }
 status() { bin/fcc-worker status; }

@@ -6,7 +6,7 @@ tmp=$(mktemp -d); pids=()
 cleaning() { rm -f "$tmp/.fcc/workers/.asks/pages.json"; kill "${pids[@]}" 2>/dev/null || true; sleep 0.3; rm -rf -- "$tmp"; }
 trap cleaning EXIT
 export PATH="$tmp/fake:$(getconf PATH)" HOME=$tmp FCC_GALLERY_DIR="$tmp/store" FCC_WORKER_DIR="$tmp/.fcc/workers" FCC_LANG=en FAKE=$tmp TMPDIR=$tmp
-export LC_ALL=C.UTF-8 FCC_ASKS_POLL=0.2 FCC_CUE_BIN="$tmp/fake/cue" XDG_RUNTIME_DIR="$tmp/run" FCC_CLAUDE_BIN=/bin/false
+export LC_ALL=C.UTF-8 FCC_ASKS_POLL=0.2 FCC_STATUS_TTL=0 FCC_CUE_BIN="$tmp/fake/cue" XDG_RUNTIME_DIR="$tmp/run" FCC_CLAUDE_BIN=/bin/false
 unset XDG_STATE_HOME FCC_HOME FCC_BIN_DIR FREESWARM_BIN FCC_ASKS FCC_SESSION_ID CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID TMUX TMUX_PANE
 W=aaaaaaaa-1111-4111-8111-111111111111 KEY=workspace/raj-0123456789abcdef OTHER=workspace/raj-fedcba9876543210
 asks=$tmp/.fcc/workers/.asks
