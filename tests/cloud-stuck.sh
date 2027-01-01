@@ -80,8 +80,11 @@ look; [[ $(cat "$cloud/$p/progress") == "$was" && $(shows) == *'2/5 writes'* ]] 
 echo secret-thing > "$tmp/secret"; ln -sf "$tmp/secret" "$tmp/at/progress"; over at; call at
 soon '[[ $(git -C "$hub" log -1 --format=%s "fcc-cloud/$p-beat") == "beat 2" ]]' || fail "no beat beside a link"
 [[ $(git -C "$hub" log --format=%B "fcc-cloud/$p-beat") != *secret-thing* ]] || fail "what a link points to was published"
+sleep .5; rm "$tmp/at/progress"; ln "$tmp/secret" "$tmp/at/progress"; soon '[[ -e $(echo "$tmp"/at-tmp/*.arrived) ]]'; over at; call at
+soon '[[ $(git -C "$hub" log -1 --format=%s "fcc-cloud/$p-beat") == "beat 3" ]]' || fail "no beat beside a second name"
+[[ $(git -C "$hub" log --format=%B "fcc-cloud/$p-beat") != *secret-thing* ]] || fail "a file with a second name was published"
 sleep .5; rm "$tmp/at/progress"; mkfifo "$tmp/at/progress"; soon '[[ -e $(echo "$tmp"/at-tmp/*.arrived) ]]'; over at; call at
-soon '[[ $(git -C "$hub" log -1 --format=%s "fcc-cloud/$p-beat") == "beat 3" ]]' || fail "a pipe holds the beat up"
+soon '[[ $(git -C "$hub" log -1 --format=%s "fcc-cloud/$p-beat") == "beat 4" ]]' || fail "a pipe holds the beat up"
 git -C "$hub" update-ref "refs/heads/fcc-cloud/$p-beat" "$(sed -n 's/^at=//p' <<< "$was")"; look
 [[ $(shows) == *'2/5 writes'* ]] || fail "the first beat is not shown again: $(shows)"
 # A new session: the sign of the one before is taken off GitHub, its line is still noted here.

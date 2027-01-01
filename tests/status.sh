@@ -6,6 +6,7 @@ cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'kill "${alive:-}" 2>/dev/null || true; rm -rf -- "$tmp"' EXIT
 export FCC_HOME="$tmp/.fcc" FCC_WORKER_DIR="$tmp/.fcc/workers" FCC_SESSION_ID=test
+export FCC_STATUS_TTL=0   # the records are changed by hand here
 mkdir -p "$FCC_WORKER_DIR"
 fail() { echo "FAIL: $1"; exit 1; }
 status() { bin/fcc-worker status; }
@@ -66,9 +67,12 @@ server "$today-101010-mine-ab12" mine test done; server "$today-101011-theirs-ab
 worker "$old-101015-api-dead beef-ab16"; echo "$alive" >"$FCC_WORKER_DIR/$old-101015-api-dead beef-ab16/pid"
 server "$old-101012-mine-ab14" mine test done; server "$old-101013-open-ab15" open other queued
 worker "$today-101014-CV editor-123" 0; echo session=test >>"$FCC_WORKER_DIR/$today-101014-CV editor-123/meta"
+# Over, whatever their names and reasons say.
+worker "$old-101016-api-dead running checks" 0; server "$old-101017-asks-ab17" 'does it work ❓' test done
 short=$(FCC_LANG=en status 2>/dev/null)
 [[ $short == *"-mine-ab12 "* && $short == *"-open-ab15 "* && $short == *"CV editor-123 "* && $short == *"dead beef-ab16 "* ]] || fail "short list: $short"
-[[ $short != *ab13* && $short != *ab14* && $short == *"(+ 2 finished ones of other windows or older: fcc-worker status --all)"* ]] || fail "not short: $short"
+[[ $short == "$(FCC_LANG=en FCC_STATUS_TTL=60 status 2>/dev/null)" ]] || fail "the kept answer is another one"
+[[ $short != *ab13* && $short != *ab14* && $short != *"running checks"* && $short != *ab17* && $short == *"(+ 4 finished ones of other windows or older: fcc-worker status --all)"* ]] || fail "not short: $short"
 all=$(bin/fcc-worker status --all); [[ $all == *ab13* && $all == *ab14* && $all != *"--all)"* ]] || fail "--all: $all"
 none=$(env -u FCC_SESSION_ID -u CLAUDE_CODE_SESSION_ID -u CODEX_THREAD_ID bin/fcc-worker status); [[ $none == *ab13* && $none != *ab14* ]] || fail "without a window: $none"
 echo "ok: the short list"

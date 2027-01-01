@@ -19,6 +19,7 @@ Reads the status-line JSON on stdin (session_id) and ~/.fcc/workers/<id>/
 messages and question are in ~/.fcc/workers/.cloud/<id>/.
 """
 import contextlib
+import fcntl
 import hashlib
 import math
 import json
@@ -2075,17 +2076,38 @@ def server_rows(batches=None):
                {**pane, **note, "id": record.name, "done": None if is_open else "0" if state == "done" else clean(state, 12), "claude": "", "short": "", "stuck": False,
                 "server": True, "whose": whose, "waits": state == "queued", "cloud": cloud, "ago": 0 if is_open else now - since,
                 "tokens": cloud_tokens(record.name) if cloud and not is_open else ""})
-    # The question takes seconds: asked in the background, at most once a minute for all sessions together.
+    if stale:
+        server_ask(folder)
+
+
+def server_ask(folder):
+    """Ask for the state of the open jobs in the background, at most once a minute for all windows together: the same rule as server_ask in fcc-worker."""
+    def due():
+        last = 0
+        for name in (".asked", ".begun"):  # .begun: somebody has started one that has not asked yet
+            try:
+                last = max(last, (folder / name).stat().st_mtime)
+            except OSError:
+                pass
+        return time.time() - last >= 60
+    if not due():
+        return
     try:
-        due = now - (folder / ".asked").stat().st_mtime >= 60
+        # Whoever asks holds this lock. Here it is held only to see that, and that no other window takes its turn at this moment.
+        with open(folder / ".asking", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if not due():
+                return
+            (folder / ".begun").touch()
+    except BlockingIOError:
+        return
     except OSError:
-        due = True
-    if stale and due:
-        try:
-            subprocess.Popen([str(Path(__file__).resolve().parent / "fcc-worker"), "_server_refresh"], start_new_session=True,
-                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except OSError:
-            pass
+        pass
+    try:
+        subprocess.Popen([str(Path(__file__).resolve().parent / "fcc-worker"), "_server_refresh"], start_new_session=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        pass
 
 
 def test_rows():
