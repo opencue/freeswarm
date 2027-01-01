@@ -1417,6 +1417,8 @@ PY
 # Take a free place for a job, one caller at a time. Only the first of those that there is room for gets one.
 take() (  # ID
   flock 9
+  # Nothing that stands in the line has moved yet: the program was killed in the middle of a move, or of the start after it.
+  [[ ! -e $ROOT/$1/queued ]] || goes_home "$1" || exit 1
   survey; learn
   [[ $NEXT == "$1" && -n $PLACE ]] || exit 1
   account_of_job "$1"; account=$REPLY config=$(get "$1" config)
@@ -1425,14 +1427,21 @@ take() (  # ID
   [[ $now == unknown || $now == "$(get "$1" account)" ]] || echo "account=$now" >> "$ROOT/$1/job"
   [[ $now == unknown || $now == "$account" ]] || exit 1
   if [[ $PLACE != "$account" ]]; then
-    # It keeps its age in the line, should it have to come back (launch).
-    at=$(get "$1" queued_at)
-    printf 'queued_at=%s\nshare=moved\nasked_config=%s\nasked_account=%s\nconfig=%s\naccount=%s\n' \
-      "${at:-$(get "$1" started)}" "$config" "$account" "$PLACE_CONFIG" "$PLACE" >> "$ROOT/$1/job" || exit 1
+    moves "$1" "$account" "$PLACE" "$PLACE_CONFIG"
+    printf '%s\n' "$REPLY" >> "$ROOT/$1/job" || exit 1
   fi
   ! cleaning "$1" || exit 1
-  printf 'here=\nstarted=%s\n' "$(date +%s)" >> "$ROOT/$1/job" && rm -f "$ROOT/$1/queued"
+  printf 'crew=\nhere=\nstarted=%s\n' "$(date +%s)" >> "$ROOT/$1/job" && rm -f "$ROOT/$1/queued"
 ) 9>> "$ROOT/.lock"
+moves() {  # ID FROM TO CONFIG → REPLY: what its record gets. It keeps its age in the line, should it have to come back (goes_home)
+  local at; at=$(get "$1" queued_at)
+  printf -v REPLY 'queued_at=%s\nshare=moved\nasked_config=%s\nasked_account=%s\nconfig=%s\naccount=%s' \
+    "${at:-$(get "$1" started)}" "$(get "$1" config)" "$2" "$4" "$3"
+}
+goes_home() {  # ID [own]: one that another account did not start is again a job of its own one; with `own` it stays there
+  [[ $(get "$1" share) == moved ]] && ! grep -q '^session=.' "$ROOT/$1/job" || return 0
+  printf 'config=%s\naccount=%s\nshare=%s\n' "$(get "$1" asked_config)" "$(get "$1" asked_account)" "${2:-}" >> "$ROOT/$1/job"
+}
 
 # Jobs that share a machine. Claude counts sessions, and a machine mostly waits for the model: when more jobs wait than may start, one
 # session takes several of them, eight at most, each with a helper, a folder, a branch, signs of life and an answer of its own. With room for all
@@ -1486,37 +1495,77 @@ cmd_crew() {  # [N|auto]
 }
 joins() {  # ID → 0 it may share a machine
   [[ -z $(get "$1" kind)$(get "$1" helper)$(get "$1" solo) && $(get "$1" lean) == 1 && $(get "$1" round) =~ ^1?$ && $(get "$1" unstarted) =~ ^0?$ ]] || return 1
-  [[ -z $(get "$1" share) || $(get "$1" share) == own ]] && (( $(stat -c %s "$ROOT/$1/brief") < 30000 ))
+  [[ $(get "$1" share) =~ ^(own|moved)?$ ]] && (( $(stat -c %s "$ROOT/$1/brief") < 30000 ))
+}
+trusts() {  # ACCOUNT REPO → 0 PROFILES holds a profile of it whose owner trusts the repository
+  local one config repo
+  while IFS=$'\x1f' read -r one config repo; do [[ $one != "$1" || $repo != "$2" ]] || return 0; done <<< "$PROFILES"
+  return 1
+}
+# Would place_for send this one there, if there were a place? One that rides along needs none.
+comes() {  # INDEX in the line, ACCOUNT: not its own, and fit to take jobs of others → 0
+  local own=${LINE_ACCOUNT[$1]} due
+  [[ $own != "$2" && -n ${LINE_REPO[$1]} ]] && trusts "$2" "${LINE_REPO[$1]}" || return 1
+  if [[ -n ${LINE_LOW[$1]} ]]; then
+    plan_pace "$2"; (( ! FAST )) || return 1
+    plan_pace "$own"; (( ! FAST )) || return 0
+  fi
+  urgent "$2"; due=$REPLY; urgent "$own"; (( due <= REPLY )) || return 0
+  rooms "$own"; (( REPLY <= 0 ))
 }
 crew() (  # ID, just taken: notes in its record and in theirs which jobs go along
   crew_size; [[ $REPLY != 1 ]] && joins "$1" || exit 0
   mates=""
   flock 9
   survey; account_of_job "$1"; account=$REPLY; rooms "$account"; (( REPLY > 0 )) || REPLY=0
-  free=$REPLY waiting=${N["$account waiting"]:-0} away=0
+  free=$REPLY waiting=${N["$account waiting"]:-0} away=0 may=${N["$account free"]:-0}
+  repo=$(get "$1" store); repo=${repo%/.git} moved="" due=0 coming=()
+  # One that has moved leads those of the line that would move there too, from whichever account, beside the jobs of that account itself.
+  if [[ $(get "$1" share) == moved ]]; then
+    shares "$account" && plan_bears "$account" && ! refused "$account" || exit 0
+    moved=1 PROFILES=$(profiles "${!REPOS[@]}" "$repo")
+    for i in "${!LINE[@]}"; do ! comes "$i" "$account" || coming[i]=1 waiting=$((waiting + 1)) may=$((may + 1)); done
+    urgent "$account"; due=$REPLY
+  fi
   # A place on another account that shares takes one of those that may go there, so they need no room here.
   if shares "$account"; then
-    repo=$(get "$1" store); repo=${repo%/.git}; PROFILES=$(profiles "$repo")
+    [[ -n $moved ]] || PROFILES=$(profiles "$repo")
     for id in $SHARING; do
-      [[ $id != "$account" ]] && plan_bears "$id" && ! refused "$id" && grep -q "^$id"$'\x1f'".*"$'\x1f'"." <<< "$PROFILES" || continue
+      [[ $id != "$account" ]] && plan_bears "$id" && ! refused "$id" && trusts "$id" "$repo" || continue
+      # The week that ends here is used first: a place where there is more time takes none of them. Nor one that may not have what can wait.
+      if [[ -n $moved ]]; then
+        urgent "$id"; (( REPLY >= due )) || continue
+        [[ $(get "$1" priority) != low ]] || { plan_pace "$id"; (( ! FAST )) || continue; }
+      fi
       rooms "$id"; (( REPLY <= 0 )) || away=$((away + REPLY))
     done
-    (( away <= ${N["$account free"]:-0} )) || away=${N["$account free"]:-0}
+    (( away <= may )) || away=$may
   fi
   crew_most "$account" "$free" "$((waiting - away))"; size=$REPLY
   plan_pace "$account"; haste=$FAST   # what may wait does not ride along while this plan is used too fast
   (( size > 1 )) || exit 0
   weight "$1"; room=$((8 - REPLY))
   bytes=$(stat -c %s "$ROOT/$1/brief")   # all go in one argument, which Linux ends at 128 KB
-  while read -r _ _ id; do
+  config=$(get "$1" config) known=$(get "$1" asked_config)
+  while read -r _ _ id from; do
     (( size > 1 && room > 0 )) || break
-    for key in url config model access; do [[ $(get "$id" "$key") == "$(get "$1" "$key")" ]] || continue 2; done
+    for key in url model access; do [[ $(get "$id" "$key") == "$(get "$1" "$key")" ]] || continue 2; done
+    own=$(get "$id" config)
+    if [[ $from == "$account" ]]; then [[ $own == "$config" ]] || continue
+    else store=$(get "$id" store); [[ ${store%/.git} == "$repo" ]] || continue; fi
+    [[ $(get "$id" share) != moved ]] || continue   # a move that was cut off: take brings it home first
     weight "$id"; load=$REPLY; (( load <= room )) || continue
     joins "$id" && more=$(stat -c %s "$ROOT/$id/brief") && (( bytes + more < 100000 )) || continue
+    lines=""
+    if [[ $from != "$account" ]]; then
+      # As in take: another account may have signed in to its profile. That of the first was looked at there.
+      if [[ $own != "$known" ]]; then counted "$(whose "$own")"; [[ $REPLY == unknown || $REPLY == "$from" ]] || continue; fi
+      moves "$id" "$from" "$account" "$config"; lines=$REPLY$'\n'
+    fi
     bytes=$((bytes + more))
-    printf 'crew=%s\nhere=\nstarted=%s\n' "$1" "$(date +%s)" >> "$ROOT/$id/job" && rm -f "$ROOT/$id/queued" || continue
+    printf '%screw=%s\nhere=\nstarted=%s\n' "$lines" "$1" "$(date +%s)" >> "$ROOT/$id/job" && rm -f "$ROOT/$id/queued" || continue
     mates+="${mates:+ }$id" size=$((size - 1)) room=$((room - load))
-  done < <(for i in "${!LINE[@]}"; do [[ ${LINE_ACCOUNT[i]} != "$account" || ( -n ${LINE_LOW[i]} && $haste == 1 ) ]] || echo "${LINE_RANK[i]} ${LINE_SINCE[i]} ${LINE[i]}"; done | sort -k1,1n -k2,2n)
+  done < <(for i in "${!LINE[@]}"; do [[ ( ${LINE_ACCOUNT[i]} != "$account" && -z ${coming[i]:-} ) || ( -n ${LINE_LOW[i]} && $haste == 1 ) ]] || echo "${LINE_RANK[i]} ${LINE_SINCE[i]} ${LINE[i]} ${LINE_ACCOUNT[i]}"; done | sort -k1,1n -k2,2n)
   [[ -z $mates ]] || printf 'crew=%s\nmates=%s\n' "$1" "$mates" >> "$ROOT/$1/job"
 ) 9>> "$ROOT/.lock"
 mates() { [[ $(get "$1" crew) != "$1" ]] || get "$1" mates; }  # ID → the others on its machine, for the first of them
@@ -1524,6 +1573,7 @@ alone() {  # ID: the start of its machine did not work, each goes back into the 
   local m
   for m in $(mates "$1"); do
     drop_start "$m" || true
+    goes_home "$m"   # before it stands in the line, where it may be taken at once
     printf 'crew=\n' >> "$ROOT/$m/job"; [[ -s $ROOT/$m/state ]] || touch "$ROOT/$m/queued"
   done
   [[ -z $(get "$1" crew) ]] || printf 'crew=\nmates=\n' >> "$ROOT/$1/job"
@@ -1533,6 +1583,7 @@ leaves() {  # ID FIRST: its start cannot be made, so it does not hold up the oth
   for m in $(mates "$2"); do [[ $m == "$1" ]] || left+="${left:+ }$m"; done
   printf 'mates=%s\n' "$left" >> "$ROOT/$2/job"
   drop_start "$1" || true
+  goes_home "$1"
   printf 'crew=\nsolo=1\n' >> "$ROOT/$1/job"; [[ -s $ROOT/$1/state ]] || touch "$ROOT/$1/queued"
 }
 crew_brief() {  # ID MARK: for the session, which leads them
@@ -1804,16 +1855,15 @@ cmd__drop_start() { known "$1"; drop_start "$1"; }   # for fcc-tidy: a job that 
 # through a file, not through the command line of a shell.
 # 75 from the claude program: this computer has no memory for one more just now. The job goes back into the line.
 launch() {  # ID → 0 started, 75 later, 1 refused
-  local rc=0
+  local rc=0 moved=""
   ( start_session "$1" ) || rc=$?   # it goes into the start folder, which must not be under the feet of the one who removes it
   (( ! rc )) || drop_start "$1"
+  # The no of another account is noted before the others stand in the line again: else they would be sent there once more.
+  if (( rc )) && [[ $(get "$1" share) == moved ]] && ! grep -q '^session=.' "$ROOT/$1/job"; then moved=1; note_refusal "$1"; fi
   # A crew that did not start comes apart. A no of Claude then counts for the first one only; the others try for themselves.
   (( ! rc )) || [[ -z $(get "$1" crew) ]] || alone "$1"
   # Sharing never costs a job: what another account did not start goes back to its own one, and stays there when it was refused.
-  if (( rc )) && [[ $(get "$1" share) == moved ]] && ! grep -q '^session=.' "$ROOT/$1/job"; then
-    note_refusal "$1"
-    printf 'config=%s\naccount=%s\nshare=%s\n' "$(get "$1" asked_config)" "$(get "$1" asked_account)" "$( (( rc == 75 )) || echo own)" >> "$ROOT/$1/job"; rc=75
-  fi
+  if [[ -n $moved ]]; then goes_home "$1" "$( (( rc == 75 )) || echo own)"; rc=75; fi
   # Back into the line only now: whoever takes it next makes the start branch anew.
   [[ $rc != 75 || $(get "$1" kind) == host ]] || touch "$ROOT/$1/queued"
   return "$rc"
