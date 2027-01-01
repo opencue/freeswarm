@@ -176,13 +176,21 @@ counted() { REPLY=$1; [[ $REPLY =~ ^[0-9a-f]{16}$ ]] || REPLY=unknown; }   # ACC
 # repository for each REPO that its owner trusts there. One program for all. \x1f stands between, for CONFIG may be empty.
 profiles() {  # [REPO...]
   python3 -I - "${FCC_CLAUDE_PROFILES:-$HOME/.config/cue/runtime/*/claude}" "${CLAUDE_CONFIG_DIR:-}" "$@" 2> /dev/null <<'PY'
-import glob, hashlib, json, os, sys
+import glob, hashlib, json, os, sys, time
+def ended(path):
+    """A login that is over and cannot be renewed: Claude then answers that the organization forbids cloud sessions, whoever it is."""
+    try:
+        with open(path) as f:
+            login = json.load(f)["claudeAiOauth"]
+        return not login.get("refreshToken") and login["expiresAt"] / 1000 < time.time()
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
 others, now, repos = sys.argv[1], sys.argv[2], sys.argv[3:]
 home = os.path.expanduser("~")
 folders = [""] + sorted(glob.glob(glob.escape(home) + "/.claude-accounts/*")) + sorted(glob.glob(others)) + ([now] if now else [])
 for folder in dict.fromkeys(f and os.path.abspath(f) for f in folders):
     try:
-        if "\n" in folder or "\x1f" in folder or not os.path.getsize(os.path.join(folder or home + "/.claude", ".credentials.json")):
+        if "\n" in folder or "\x1f" in folder or not os.path.getsize(os.path.join(folder or home + "/.claude", ".credentials.json")) or ended(os.path.join(folder or home + "/.claude", ".credentials.json")):
             continue
         with open(os.path.join(folder or home, ".claude.json")) as f:
             d = json.load(f)

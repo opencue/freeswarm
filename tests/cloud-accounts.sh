@@ -102,6 +102,10 @@ echo "ok: the week's plan is shared out"
 # A week that is nearly over is used first, for what is left of it is lost: B has 18 % left and a day, A has room too.
 ends() { fresh; share "$A" "$B"; plan "$A" 5 50 3600 475200; plan "$B" 5 "$1" 3600 "$2"; waits soon "${3:-$one}"; }   # WEEK SECONDS [CONFIG]
 ends 82 80000; goes "$id" "$B" "$two" "the week that ends first"
+# A login of the same account that is over stands before it in the list, and is not taken.
+over=$tmp/.claude-accounts/a-over; signed "$over" private-b; echo '{"claudeAiOauth":{"accessToken":"x","refreshToken":"","expiresAt":1000}}' > "$over/.credentials.json"
+ends 82 80000; goes "$id" "$B" "$two" "not with a login that is over"
+echo '{"claudeAiOauth":{"accessToken":"x","refreshToken":"y","expiresAt":1000}}' > "$over/.credentials.json"; ends 82 80000; goes "$id" "$B" "$over" "one that can be renewed"; rm -r "$over"
 ends 92 80000; goes "$id" "$B" "$two" "on the last day a little more"
 ends 95 80000; goes "$id" "$A" "$one" "the last twentieth stays for its windows"
 ends 92 100000; goes "$id" "$A" "$one" "not yet the last day"
