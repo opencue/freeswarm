@@ -32,6 +32,8 @@ workers on free models (NVIDIA NIM, OpenRouter, Cerebras).
   design row needs Bash and must save full-page 375px and 1280px screenshots with `fcc-worker shots` (else `no-shots`), then a second Claude reviews them, with one repair
   round on `VERDICT: FIX`: up to 3 paid runs per row, plus retries. `critic: no verdict` is not a pass;
   `FCC_DESIGN_CRITIC=off` skips the review.
+- Waiting for jobs: `fcc-worker wait ID|NAME... [-t SEC] [--any]` (exit 0 all done, 1 not, 124 time-out, 2 unknown).
+  Never a loop around `fcc-worker status`.
 - Control: `fcc-worker status|top|result <id>|log <id>|stop <id|all>|takeover <id|all>|msg <id|all> "text"|retry <id> [-m claude]|clean|diag`.
 - Respect the configured slots, disjoint files per worker, never edit in a repo's primary checkout.
   A worker's "done" is a claim: read its diff and run the check yourself.

@@ -795,6 +795,7 @@ fcc-worker swarm -f tasks.txt [-t SEC] [-w]   # mixed swarm; -w waits, exit 0 on
 fcc-worker swarm -f tasks.txt --plan  # with a cloud, server, any or claude row in the file: check all, show the plan, start nothing
 fcc-worker top                     # live view, all sessions (tmux: prefix + F)
 fcc-worker status | result ID | log ID
+fcc-worker wait ID|NAME... [-t SEC] [--any]  # blocks until they are over; agents: use this, never a loop around status
 fcc-worker msg ID|NAME|all "text"  # steer a running worker (all: those on this computer)
 fcc-worker msg --swarm WORD "text" # every running worker called WORD or WORD-..., in the cloud too
 fcc-worker gather ID|NAME|WORD ... [-b BRANCH] [-t TITLE] [--no-pr]  # finished cloud jobs: one branch, one PR
