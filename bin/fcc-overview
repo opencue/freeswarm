@@ -1,5 +1,187 @@
 #!/usr/bin/env python3
-"""fcc-worker overview: one page with all work and all questions."""
-import sys
+"""fcc-worker overview: one page with all work and all questions.
 
-sys.exit("fcc-worker overview: not built yet")
+  fcc-worker overview [--open]   renews the private page in Haszno Artifacts (always the same address), prints its link;
+                                 --open also shows it in ego-browser. From then on --refresh keeps it up to date.
+  fcc-worker overview --refresh  for the places that see a job end or a question come: renews the page at most every 2 minutes
+                                 and waits for its turn itself, so call it in the background. Does nothing until the page
+                                 was made once by hand, and with FCC_OVERVIEW=0.
+  fcc-worker overview -o FILE    writes the page to FILE and uploads nothing.
+
+The page shows the open questions, what runs, what is ready today and the summary of `fcc-worker day`. It cannot be answered:
+a note written on a Haszno page does not say which question it means. Only the owner of the account can open it.
+"""
+import argparse, contextlib, fcntl, hashlib, html, importlib.machinery, importlib.util, os, subprocess, sys, time
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.dont_write_bytecode = True
+_loader = importlib.machinery.SourceFileLoader("fcc_day", os.path.join(HERE, "fcc-day"))
+D = importlib.util.module_from_spec(importlib.util.spec_from_loader("fcc_day", _loader))
+_loader.exec_module(D)
+P, G, L = D.P, D.G, D.L
+
+KEY = "workspace/raj-" + hashlib.sha256(b"fcc-overview").hexdigest()[:16]   # the shape Haszno Artifacts and ego-browser know
+PAUSE = 120
+SHOWN = 40   # rows of one list; Haszno takes 900 KB a page
+
+STYLE = G.PAGE_STYLE + """
+body{padding:20px clamp(12px,4vw,48px) 60px}main{max-width:900px}section{margin-top:28px}section+section{margin-top:28px;padding-top:0;border:0}
+h2{font-size:20px}h3{margin-top:18px}ul{list-style:none;margin:8px 0 0;padding:0}
+li,.card{margin-top:8px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--card)}
+li b{display:block}small{display:block;color:var(--soft);font-size:14px}.q{border:2px solid #d97706}
+.q p{margin:8px 0 0;white-space:pre-wrap}p{margin:8px 0 0}
+summary{min-height:44px;display:flex;align-items:center;cursor:pointer;font-weight:600}
+:focus-visible{outline:3px solid #2563eb;outline-offset:2px}"""
+
+
+def esc(value):
+    return html.escape(str(value), quote=True)
+
+
+def rows(items):
+    """[(title, line)] as a list; what does not fit is counted, not lost silently."""
+    out = "".join(f"<li><b>{esc(t)}</b><small>{esc(s)}</small></li>" for t, s in items[:SHOWN])
+    if len(items) > SHOWN:
+        out += f"<li><small>{esc(L(f'…és még {len(items) - SHOWN}', f'…and {len(items) - SHOWN} more'))}</small></li>"
+    return f"<ul>{out}</ul>"
+
+
+def section(title, body):
+    return f"<section><h2>{esc(title)}</h2>{body}</section>"
+
+
+def nothing(text):
+    return f'<p class="card">{esc(text)}</p>'
+
+
+def page(data, now):
+    """Names, projects, reasons and questions were written by somebody else: every one of them goes through esc()."""
+    jobs = data["jobs"]
+    asked = sorted((j for j in jobs if j.get("question")), key=lambda j: j["question"]["at"])
+    questions = "".join(
+        f'<div class="card q"><b>{esc(j["name"])}</b><small>{esc(j["project"])} · {esc(L("kérdezett", "asked"))} '
+        f'{esc(time.strftime("%H:%M", time.localtime(j["question"]["at"])))} · {esc(L("válaszra vár eddig:", "waits for an answer until"))} '
+        f'{esc(time.strftime("%H:%M", time.localtime(j["question"]["until"])))}</small><p>{esc(j["question"]["text"])}</p>'
+        f'<small>{esc(L("Válaszolni a Claude-ablakban lehet:", "Answer in the Claude window:"))} fcc-worker answer {esc(j["id"])} "…"</small></div>'
+        for j in asked)
+    running = sorted((j for j in jobs if j["state"] in ("running", "queued")), key=lambda j: (j["state"], j["id"]))
+    ready = sorted((j for j in jobs if j["state"] == "done"), key=lambda j: -j["ended"])
+    place = {"local": L("ezen a gépen", "on this computer"), "cloud": L("felhőben", "in the cloud"), "server": L("szerveren", "on the server")}
+    word = D.words()
+    summary = f'<p class="card">{esc(D.counted(data["counts"]))}</p><p>{esc(D.token_text(data["tokens"]))}</p><p>{esc(D.quota_text())}</p>'
+    if data["projects"]:
+        summary += f"<h3>{esc(L('Projektek', 'Projects'))}</h3>" + rows([(n, D.counted(c)) for n, c in data["projects"].items()])
+    if data["failures"]:
+        summary += f"<h3>{esc(L('Legfontosabb hibák', 'Failures worth a look'))}</h3>" + rows(
+            [(f["name"], f"{f['project']} · {f['reason']}") for f in data["failures"]])
+    if data["waits"]:
+        summary += f"<h3>{esc(L('Leghosszabb várakozások', 'Longest waits'))}</h3>" + rows(
+            [(w["name"], D.span(w["seconds"]) + (L(" (még vár)", " (still waiting)") if w["still_waiting"] else "")) for w in data["waits"]])
+    title = L("FreeSwarm: áttekintés", "FreeSwarm: overview")
+    body = (f'<h1>{esc(title)}</h1><p class="got">{esc(L("Frissítve:", "Updated:"))} {esc(time.strftime("%Y-%m-%d %H:%M", time.localtime(now)))}</p>'
+            + section(f"{L('Rád vár', 'Waiting for you')} ({len(asked)})", questions or nothing(L("Nincs nyitott kérdés.", "No open question.")))
+            + section(f"{L('Most fut', 'Running now')} ({len(running)})", rows(
+                [(j["name"], f"{j['project']} · {word[j['state']]} · {place[j['where']]}") for j in running])
+                if running else nothing(L("Most semmi nem fut.", "Nothing is running.")))
+            + section(f"{L('Ma elkészült', 'Ready today')} ({len(ready)})", rows(
+                [(j["name"], f"{j['project']} · {time.strftime('%H:%M', time.localtime(j['ended']))}") for j in ready])
+                if ready else nothing(L("Ma még semmi nem készült el.", "Nothing is ready yet today.")))
+            + section(L("A mai nap röviden", "Today in short"), summary))
+    return title, (f'<!doctype html><html lang="{G.LANG}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+                   "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\">"
+                   f"<title>{esc(title)}</title><style>{STYLE}</style></head><body><main>{body}</main></body></html>")
+
+
+def note():
+    """Its time is the last upload; there at all: the owner has made the page once."""
+    return os.path.join(G.workers_root(), ".overview")
+
+
+def publish():
+    """The link of the page. The same key every time, so the address stays."""
+    now = time.time()
+    title, text = page(D.collect(now=now), now)
+    os.environ["FCC_ASKS"] = "0"   # the page takes no notes: nothing could tell which question one means
+    url, _ = P.upload(KEY, title, text)
+    return url
+
+
+def upload():
+    os.makedirs(G.workers_root(), exist_ok=True)
+    try:
+        return publish()
+    finally:   # a refused upload counts too: Haszno is not asked again at once
+        G.write_file(note(), f"{time.time()}\n".encode())
+
+
+@contextlib.contextmanager
+def turn(end, wait=True):
+    """Yields whether the lock is ours. ".lock": one uploads at a time. ".waiting": one refresh waits for the next turn."""
+    os.makedirs(G.workers_root(), exist_ok=True)
+    fd = os.open(note() + end, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+            ours = True
+        except BlockingIOError:
+            ours = False
+        yield ours
+    finally:
+        os.close(fd)
+
+
+def refresh():
+    if os.environ.get("FCC_OVERVIEW") == "0" or not os.path.exists(note()):
+        return 0
+    again = note() + ".again"
+    G.write_file(again, b"\n")
+    pause, code = float(os.environ.get("FCC_OVERVIEW_PAUSE") or PAUSE), 0
+    # Looked at once more after the lock is free: something may have happened while the one before was about to end.
+    while os.path.exists(again):
+        with turn(".waiting", wait=False) as ours:
+            if not ours:
+                return code   # the one that waits sees the mark
+            while os.path.exists(again):
+                # Again after each sleep: an upload by hand in between starts the pause anew.
+                while (left := min(pause, (D.modified(note()) or 0) + pause - time.time())) > 0:
+                    time.sleep(left)
+                with turn(".lock"):
+                    with contextlib.suppress(FileNotFoundError):
+                        os.unlink(again)   # before the records are read: what comes later marks again
+                    try:
+                        upload()
+                        code = 0
+                    except (ValueError, OSError, subprocess.SubprocessError) as error:
+                        G.say(G.clean(error, 300))
+                        code = 1
+    return code
+
+
+def main(argv):
+    ask = argparse.ArgumentParser(prog="fcc-worker overview", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    how = ask.add_mutually_exclusive_group()
+    how.add_argument("--open", action="store_true")
+    how.add_argument("--refresh", action="store_true")
+    how.add_argument("-o", dest="file")
+    args = ask.parse_args(argv)
+    if args.refresh:
+        return refresh()
+    try:
+        if args.file:
+            now = time.time()
+            with open(args.file, "w", encoding="utf-8") as f:
+                f.write(page(D.collect(now=now), now)[1])
+            return 0
+        with turn(".lock"):
+            url = upload()
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
+        G.say(G.clean(error, 300))
+        return 1
+    print(url, flush=True)
+    if args.open and not P.show(url):
+        G.say(L("a lapot nem sikerült megnyitni, nyisd meg a linket", "the page could not be opened, open the link"))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
