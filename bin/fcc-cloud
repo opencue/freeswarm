@@ -988,8 +988,9 @@ refused() {  # ACCOUNT → 0, AGE in minutes, WHY
   [[ $at =~ ^[1-9][0-9]{0,11}$ ]] && (( at <= NOW && NOW - at < 3600 )) || return 1
   AGE=$(( (NOW - at) / 60 ))
 }
-note_refusal() {  # ID: the last line of its start, without an address, token or anything a terminal would act on
-  printf '%s %s\n' "$(date +%s)" "$(tr -d '\r' < "$ROOT/$1/start.log" 2> /dev/null | LC_ALL=C sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g; s/[^ -~]//g; s/[^ ]*@[^ ]*/redacted/g' |
+note_refusal() {  # ID, of which claude itself said no: the last line of its start, without an address, token or anything a terminal would act on
+  [[ -e $ROOT/$1/refused ]] || return 0
+  printf '%s %s\n' "$(date +%s)" "$(tr -d '\r' < "$ROOT/$1/start.log" 2> /dev/null | LC_ALL=C sed -E 's/\x1b\[[0-9;?]*[a-zA-Z]//g; s/[^ -~]//g; s/[^ ]*@[^ ]*/redacted/g; s/(bearer |token[=:] *)[^ ]+/\1redacted/Ig; s/[A-Za-z0-9_+=-]{24,}/redacted/g' |
     grep -v '^ *$' | tail -n 1 | cut -c1-240)" > "$ROOT/.refused-$(get "$1" account)"
 }
 plan_bears() { plan_use "$1"; (( ${HOURS:-0} < 90 && ${WEEK:-0} < 90 )); }  # ACCOUNT
@@ -1339,7 +1340,7 @@ launch() {  # ID → 0 started, 75 later, 1 refused
   (( ! rc )) || drop_start "$1"
   # Sharing never costs a job: what another account did not start goes back to its own one, and stays there when it was refused.
   if (( rc )) && [[ $(get "$1" share) == moved ]] && ! grep -q '^session=.' "$ROOT/$1/job"; then
-    (( rc == 75 )) || note_refusal "$1"
+    note_refusal "$1"
     printf 'config=%s\naccount=%s\nshare=%s\n' "$(get "$1" asked_config)" "$(get "$1" asked_account)" "$( (( rc == 75 )) || echo own)" >> "$ROOT/$1/job"; rc=75
   fi
   # Back into the line only now: whoever takes it next makes the start branch anew.
@@ -1386,7 +1387,7 @@ $(< "$dir/brief")" "$dir/start.log" || { rm -f "$dir/chat-before"; return 1; }
   printf 'chat=%s\nchat_of=%s\nsession=%s\n' "$n" "$2" "$session" >> "$dir/job"
 }
 start_session() {  # ID
-  local dir=$ROOT/$1 session rc=1 pid as tree old
+  local dir=$ROOT/$1 session rc=1 pid as tree old; rm -f "$dir/refused"
   printf '%s\n' 'exec "$1" --model "$2" --cloud "$(cat "$3")" --name "$4"' > "$dir/start.sh"
   tree=$(get "$1" tree)
   if account_of "$1" > "$dir/start.log" && {
@@ -1408,7 +1409,7 @@ start_session() {  # ID
       if grep -aiqE 'choose.{0,50}(theme|text style)|ctrl\+t to disable highlighting' "$dir/start.log"; then
         kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
         echo "Claude onboarding required: open Claude interactively and finish theme setup, then retry" > "$dir/start.log"
-        return 1
+        : > "$dir/refused"; return 1
       fi
       if grep -aqE 'trust.{1,12}this.{1,12}(folder|repository)' "$dir/start.log"; then
         kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
@@ -1417,22 +1418,24 @@ start_session() {  # ID
         else
           echo "claude does not trust this folder yet: open claude once in $(get "$1" tree) and inspect the folder before deciding" > "$dir/start.log"
         fi
-        return 1
+        : > "$dir/refused"; return 1
       fi
       if grep -aiqE 'upload.{1,12}this.{1,12}repository.{1,12}to.{1,12}anthropic' "$dir/start.log"; then
         kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
         no_github "$1"
-        return 1
+        : > "$dir/refused"; return 1
       fi
       sleep .5
     done
     wait "$pid"; rc=$?
     # The start folder lies inside .git, and from there claude (2.1.358) refuses the upload by itself, without the question.
-    ! grep -aiqE 'upload.{1,12}does.{1,12}not.{1,12}take.{1,12}a.{1,12}repository' "$dir/start.log" || { no_github "$1"; return 1; }
+    ! grep -aiqE 'upload.{1,12}does.{1,12}not.{1,12}take.{1,12}a.{1,12}repository' "$dir/start.log" || { no_github "$1"; : > "$dir/refused"; return 1; }
   fi
   session=$(grep -aoE 'claude\.ai/code/session_[A-Za-z0-9]+' "$dir/start.log" | head -n 1); session=${session##*/}
   if [[ -z $session ]]; then
     [[ $rc == 75 ]] && return 75
+    # A no of the account, not a start that took too long or a line that was down.
+    [[ -z ${pid:-} ]] || (( rc >= 124 )) || grep -aiqE 'time(d )?.?out|network|overloaded|ECONN|ENOTFOUND|EAI_AGAIN|fetch failed|\b(429|50[0-9])\b' "$dir/start.log" || : > "$dir/refused"
     return 1
   fi
   echo "session=$session" >> "$dir/job"
@@ -2172,6 +2175,7 @@ start_host() (
     ( flock 7; echo "started=$(date +%s)" >> "$dir/job"; launch "$host" 7>&- ) 7>> "$ROOT/.start$((RANDOM % 3))" || rc=$?
   (( rc )) || exit 0
   why_not "$host" >&2
+  [[ $(get "$host" account) == "$account" ]] || note_refusal "$host"
   echo lost > "$dir/state"
   ( cmd_clean "$host" ) > /dev/null 2>&1
   (( rc == 75 )) && exit 75

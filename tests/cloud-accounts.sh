@@ -163,7 +163,7 @@ cat > "$tmp/claude" <<'STUB'
 #!/usr/bin/env bash
 [[ $1 != -p ]] || { echo '{"ok": true}'; exit; }
 echo "${CLAUDE_CONFIG_DIR:-none}" >> "$FAKE/profiles"
-[[ ! -e $FAKE/refuse || $(< "$FAKE/refuse") != "${CLAUDE_CONFIG_DIR:-}" ]] || { echo "Error: not connected"; exit 1; }
+[[ ! -e $FAKE/refuse || $(< "$FAKE/refuse") != "${CLAUDE_CONFIG_DIR:-}" ]] || { echo "Error: $(cat "$FAKE/why")"; exit 1; }
 echo "View: https://claude.ai/code/session_01Fake$RANDOM$RANDOM?from=cli"
 STUB
 chmod +x "$tmp/claude"
@@ -174,10 +174,12 @@ a=$(start other); [[ $(cat "$tmp/profiles") == "$two" && -n $(last "$a" session)
 a=$(FCC_CLOUD_ACCOUNT=own start mine); [[ -e $cloud/$a/queued && $(wc -l < "$tmp/profiles") == 1 && $(last "$a" account) == "$A" ]] || fail "it does not keep its account: $(cat "$cloud/$a/job")"
 bash "$src/fcc-cloud" stop "$a" > /dev/null 2>&1 || true; [[ -s $cloud/$a/state ]] || fail "stop"
 # What the other account does not start comes back, with its age in the line, and is not lost.
-echo "$two" > "$tmp/refuse"; a=$(start back); [[ -e $cloud/$a/queued && ! -s $cloud/$a/state && $(last "$a" config) == "$one" && $(last "$a" account) == "$A" && $(last "$a" share) == own && -n $(last "$a" queued_at) ]] || fail "a refused one: $(cat "$cloud/$a/job")"
+echo "network timeout" > "$tmp/why"; echo "$two" > "$tmp/refuse"; a=$(start down); [[ -e $cloud/$a/queued && $(last "$a" share) == own && ! -e $cloud/.refused-$B ]] || fail "a line that was down counts as a no"
+bash "$src/fcc-cloud" stop "$a" > /dev/null 2>&1 || true
+echo "not connected sk-ant-0123456789abcdefghijklmnop" > "$tmp/why"; a=$(start back); [[ -e $cloud/$a/queued && ! -s $cloud/$a/state && $(last "$a" config) == "$one" && $(last "$a" account) == "$A" && $(last "$a" share) == own && -n $(last "$a" queued_at) ]] || fail "a refused one: $(cat "$cloud/$a/job")"
 grep -q 'waits for its own account' "$tmp/err" || fail "it does not say so: $(cat "$tmp/err")"
-bash "$src/fcc-cloud" accounts > "$tmp/out"; grep -q '^  it refused a job 0 min ago .*: Error: not connected$' "$tmp/out" || fail "the reason is not shown: $(cat "$tmp/out")"
-b=$(start again); [[ -e $cloud/$b/queued && $(grep -cFx "$two" "$tmp/profiles") == 2 ]] || fail "asked again at once: $(cat "$tmp/profiles")"
+bash "$src/fcc-cloud" accounts > "$tmp/out"; grep -q '^  it refused a job 0 min ago .*: Error: not connected redacted$' "$tmp/out" || fail "the reason is not shown: $(cat "$tmp/out")"
+b=$(start again); [[ -e $cloud/$b/queued && $(grep -cFx "$two" "$tmp/profiles") == 3 ]] || fail "asked again at once: $(cat "$tmp/profiles")"
 bash "$src/fcc-cloud" stop "$b" > /dev/null 2>&1 || true
 number "$A" 20; soon '[[ -n $(last "$a" session) ]]' || fail "it never started: $(cat "$cloud/$a/job")"; [[ $(tail -n 1 "$tmp/profiles") == "$one" ]] || fail "not with its own account"
 echo "ok: a job starts with the other account, and comes back when that refuses it"
@@ -185,4 +187,5 @@ echo "ok: a job starts with the other account, and comes back when that refuses 
 bash "$src/fcc-cloud" accounts on "$B" > "$tmp/out"; ! grep -q refused "$tmp/out" || fail "on does not end the hour"
 number "$A" 10; : > "$tmp/profiles"; rc=0; CLAUDE_CONFIG_DIR=$one bash "$src/fcc-cloud" test true > "$tmp/out" 2> "$tmp/err" || rc=$?
 [[ $rc == 75 && $(cat "$tmp/profiles") == "$two" ]] && grep -q 'no place now' "$tmp/err" && ! compgen -G "$cloud/*-host-*" > /dev/null || fail "a refused machine: $rc $(cat "$tmp/err" "$tmp/profiles")"
+[[ -s $cloud/.refused-$B ]] || fail "the no to a test machine is not noted"
 echo "ok: a test machine that the other account refuses"
