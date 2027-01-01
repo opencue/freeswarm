@@ -71,7 +71,9 @@ was=$(cat "$cloud/$p/progress"); grep -qF '1 saved, sign 0 min ago' "$tmp/seen" 
 mv "$hub" "$hub.away"; look || true; mv "$hub.away" "$hub"; [[ $(cat "$cloud/$p/progress") == "$was" ]] || fail "without GitHub the last line is gone"
 [[ $(shows) == *'2/5 writes the [31mtest · step 1 · 1 saved'* && $(shows) != *'sign '* ]] || fail "HUD without an answer of GitHub: $(shows)"; look
 echo "started=$(($(date +%s) - 26000))" >> "$cloud/$p/job"; [[ $(shows) == *'min left at most · 2/5 writes'* ]] || fail "HUD near its end: $(shows)"
-sed -i 's/^at=.*/at=0123/' "$cloud/$p/progress"; "$src/fcc-worker" status > "$tmp/seen"
+# `status` looks itself and would read the line again: GitHub is away for it.
+sed -i 's/^at=.*/at=0123/' "$cloud/$p/progress"; mv "$hub" "$hub.away"; "$src/fcc-worker" status > "$tmp/seen"; mv "$hub.away" "$hub"
+grep -q "^$p " "$tmp/seen" || fail "status does not show the job: $(cat "$tmp/seen")"
 [[ $(shows) != *'2/5 writes'* ]] && ! grep -q '2/5 writes' "$tmp/seen" || fail "the line of another beat is shown"
 look; [[ $(cat "$cloud/$p/progress") == "$was" && $(shows) == *'2/5 writes'* ]] || fail "the line is not read again"
 echo secret-thing > "$tmp/secret"; ln -sf "$tmp/secret" "$tmp/at/progress"; over at; call at
@@ -80,7 +82,9 @@ soon '[[ $(git -C "$hub" log -1 --format=%s "fcc-cloud/$p-beat") == "beat 2" ]]'
 sleep .5; rm "$tmp/at/progress"; mkfifo "$tmp/at/progress"; soon '[[ -e $(echo "$tmp"/at-tmp/*.arrived) ]]'; over at; call at
 soon '[[ $(git -C "$hub" log -1 --format=%s "fcc-cloud/$p-beat") == "beat 3" ]]' || fail "a pipe holds the beat up"
 git -C "$hub" update-ref "refs/heads/fcc-cloud/$p-beat" "$(sed -n 's/^at=//p' <<< "$was")"; look
-echo "session=another" >> "$cloud/$p/job"; "$src/fcc-worker" status > "$tmp/seen"
+[[ $(shows) == *'2/5 writes'* ]] || fail "the first beat is not shown again: $(shows)"
+# A new session: the sign of the one before is taken off GitHub, its line is still noted here.
+git -C "$hub" update-ref -d "refs/heads/fcc-cloud/$p-beat"; echo "session=another" >> "$cloud/$p/job"; "$src/fcc-worker" status > "$tmp/seen"
 [[ $(shows) != *'2/5 writes'* ]] && ! grep -q '2/5 writes' "$tmp/seen" || fail "the line of the session before is shown for the new one"
 printf 'round=2\nrounds=3\n' >> "$cloud/$p/job"; sed -i 's/^state=.*/state=queued/' "$tmp/jobs/.server/$p"
 [[ $(shows) == *'round 2 of 3 is next'* ]] || fail "HUD between two rounds: $(shows)"
