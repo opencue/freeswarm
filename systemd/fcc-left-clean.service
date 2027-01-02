@@ -1,12 +1,13 @@
 [Unit]
 Description=fcc: delete the branches whose work is in already or outdated (kept for 30 days in the clone)
-After=network-online.target
 
 [Service]
 Type=oneshot
 # The clones, separated by spaces: FCC_LEFT_REPOS=/home/me/project
 EnvironmentFile=%h/.config/freeswarm/left.env
 Environment=PATH=%h/.local/bin:%h/.nix-profile/bin:/usr/local/bin:/usr/bin:/bin
+# At the start of the computer the network may come later.
+ExecStartPre=/bin/sh -c 'for i in $(seq 30); do getent hosts github.com > /dev/null && exit 0; sleep 10; done; exit 1'
 ExecStart=/bin/sh -c 'bad=0; for d in $FCC_LEFT_REPOS; do cd "$d" && fcc-worker left clean --sorted --yes || bad=1; done; exit $bad'
 Nice=19
 IOSchedulingClass=idle

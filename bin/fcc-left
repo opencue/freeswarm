@@ -1128,15 +1128,19 @@ def same_target(repo):
     return len(places[0]) == 1 and places[0] == places[1]
 
 
-def write_down(repo, go):
+def write_down(repo, go, local=False):
     names = sorted(go)
     os.makedirs(LEFT, mode=0o700, exist_ok=True)
     record = os.path.join(LEFT, "deleted-%s-%s.tsv" % (repo.slug, time.strftime("%Y-%m-%d")))
     with open(record, "a", encoding="utf-8", errors="surrogateescape") as f:
-        f.writelines("%s\t%s\n" % (name, go[name]) for name in names)
+        f.writelines("%s\t%s%s\n" % (name, go[name], "\there" if local else "") for name in names)   # "here": the branch of this clone
         f.flush()
         os.fsync(f.fileno())
     print(t("név és commit: ", "name and commit: ") + record)
+    if local:
+        print(t("egy ág vissza: ", "one comes back with: ") + "git branch " + shlex.quote(clean(names[0], 250)) + " " + go[names[0]])
+        sys.stdout.flush()
+        return
     print(t("egy ág vissza: ", "one comes back with: ") + "git push origin <commit>:refs/heads/<%s>   (%s: git fetch origin <commit>)" % (
         t("név", "name"), t("ha a commit már nincs itt, előbb", "when the commit is no longer here, first")))
     print("  " + t("például: ", "for example: ") + "git push origin " + shlex.quote("%s:refs/heads/%s" % (go[names[0]], clean(names[0], 250))))
@@ -1197,7 +1201,9 @@ def sorted_out(scan, rows, days, protected, open_prs, trees):
 
     return [r for r in rows if r["group"] in ("in", "outdated") and time.time() - r["committed"] >= days * DAY and r["state"] != "pr-open"
             and r["name"] != scan.default and not KEEP.fullmatch(r["name"]) and r["name"] not in busy and r["name"] not in protected
-            and r["name"] not in used and r["tip"] not in heads and ("by" not in r or held(r))]
+            and r["name"] not in used and r["tip"] not in heads and ("by" not in r or held(r))
+            # A job of this computer may still be built on or gathered: those are for `tidy`, as with `clean`.
+            and not (r["name"].startswith("fcc-cloud/") and os.path.isdir(os.path.join(JOBS, r["name"][len("fcc-cloud/"):])))]
 
 
 def clean_sorted(days, yes):
@@ -1228,13 +1234,13 @@ def clean_sorted(days, yes):
                 return 0
             failed = delete_on_origin(repo, there) if there else False
             if here:
-                write_down(repo, here)
+                write_down(repo, here, local=True)
             gone, names = 0, sorted(here)
             for i in range(0, len(names), GROUP):
-                now = dict(line.split(" ", 1)[::-1] for line in repo.git("for-each-ref", "--format=%(objectname) %(refname)", *("refs/heads/" + n for n in names[i:i + GROUP])).splitlines())
+                now = dict(line.split(" ", 1)[::-1] for line in repo.git("for-each-ref", "--format=%(objectname) %(refname)", *("refs/heads/" + n for n in names[i:i + GROUP])).split("\n") if line)
                 same = [n for n in names[i:i + GROUP] if now.get("refs/heads/" + n) == here[n]]
                 run(["git", "branch", "-q", "-D", "--", *same]) if same else None   # git itself refuses one that is checked out or being rebased
-                left = set(repo.git("for-each-ref", "--format=%(refname)", *("refs/heads/" + n for n in names[i:i + GROUP])).splitlines())
+                left = set(repo.git("for-each-ref", "--format=%(refname)", *("refs/heads/" + n for n in names[i:i + GROUP])).split("\n"))
                 gone += sum("refs/heads/" + n not in left for n in names[i:i + GROUP])
             print(t("törölve ezen a gépen: %d", "deleted on this computer: %d") % gone)
             print(t("%d napig visszahozható; a commitok itt maradnak: ", "can be brought back for %d days; the commits stay here: ") % KEPT_DAYS + KEPT_REFS)
