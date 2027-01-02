@@ -228,7 +228,7 @@ def receipt(cloud_id):
     fields = {}
     for line in text[:text.rfind("\n") + 1].splitlines():
         key, _, value = line.partition("=")
-        if fields.setdefault(key, value) != value and key in ("name", "tree", "access", "after"):
+        if fields.setdefault(key, value) != value and key in ("name", "tree", "access", "after", "model"):
             fields[key] += " / " + value  # these never change: two values agree with no manifest
     return fields if {"name", "tree", "base", "access", "model"} <= set(fields) else None
 
@@ -345,7 +345,7 @@ def refresh(name):
         for job in state["jobs"]:
             if not job["id"]:
                 continue
-            told = None
+            told, before = None, job["state"]
             with contextlib.suppress(OSError):
                 told = (ROOT / ".cloud" / job["id"] / "state").read_text().strip()
             if told in OVER:
@@ -357,6 +357,9 @@ def refresh(name):
                 job["unlisted"] = job.get("unlisted", 0) + 1
                 if job["unlisted"] >= UNLISTED or not (ROOT / ".cloud" / job["id"] / "job").exists():
                     job["state"] = "missing"
+            # Cleaned later is fine. Gone before its end was seen here means: nobody compared what was done.
+            if before not in OVER and job["state"] in OVER and not (ROOT / ".cloud" / job["id"] / "job").exists():
+                job["problem"] = "its receipt was gone before it ended"
         save(folder, state)
     return state, answered
 

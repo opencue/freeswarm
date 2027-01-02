@@ -130,12 +130,15 @@ def collect(root):
     booked, models = {}, {}
     for book in sorted(root.glob(".usage-*")):
         text = read(book)
-        unread = unread or text is None
+        unread = unread or text is None or bool(text) and not text.endswith("\n")
         for line in (text or "").splitlines():
             model, _, rest = line.partition(" ")
             job_id, _, numbers = rest.partition(" ")
             used = usage(numbers)
-            if used is None or not JOB_ID.fullmatch(job_id) or job_id in skipped:
+            if used is None or not JOB_ID.fullmatch(job_id):
+                unread = unread or bool(line.strip())  # somebody used something, nobody knows how much
+                continue
+            if job_id in skipped:
                 continue
             if job_id not in jobs and TEST_ID.fullmatch(job_id):
                 continue

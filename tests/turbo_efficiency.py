@@ -130,6 +130,9 @@ with tempfile.TemporaryDirectory() as temp:
     (root / ".usage-2026-12-31").unlink()
     (root / ".usage-2026-12-31").write_bytes(b"\n" * (MAX_RECORD + 1))
     assert budget_of(root)["exceeded"] is None
+    for text in ("opus 1231-000000-gone-0005 input=\n", "broken\n", f"sonnet 1231-000000-a-0001 {FIRST[6:]}"):
+        (root / ".usage-2026-12-31").write_text(text)
+        assert budget_of(root)["exceeded"] is None, text
     (root / ".usage-2026-12-31").unlink()
     other.symlink_to(root / "1231-000000-a-0001")
     assert budget_of(root)["exceeded"] is None

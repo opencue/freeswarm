@@ -96,7 +96,8 @@ def rivals(states, root, chain, current):
     """Unfinished missions that would move the same draft."""
     found = []
     for name, state in states.items():
-        if (any(state.get(k) != current[k] for k in IDENTITY)
+        # Not the checkout: another worktree of the repository can move the draft as well.
+        if (any(state.get(k) != current[k] for k in IDENTITY if k != "checkout")
                 or not {state.get("follow"), state.get("onto")} & set(chain)):
             continue
         status = state.get("status")

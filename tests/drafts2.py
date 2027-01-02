@@ -187,6 +187,8 @@ class Drafts(unittest.TestCase):
             self.refused("continued by: next")
         self.state("next", session="other")
         self.refused("continued by: next")
+        self.state("next", checkout="/another/worktree")
+        self.refused("continued by: next")
         for status in ("blocked", "running"):
             folder = self.state("next", status=status)
             self.assertTrue(self.run_tool("plan")["ok"])

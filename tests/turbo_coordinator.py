@@ -342,9 +342,21 @@ class Coordinator(unittest.TestCase):
     def test_receipt_with_two_answers_is_reported(self):
         out = self.manifest("--submit")
         with (self.root / ".cloud" / out["jobs"][0]["id"] / "job").open("a") as job:
-            job.write("tree=/elsewhere\n")
+            job.write("tree=/elsewhere\nmodel=another\n")
         self.finish()
-        self.assertIn("tree", self.run_cli("--monitor", "night", code=1)["jobs"][0]["problem"])
+        problem = self.run_cli("--monitor", "night", code=1)["jobs"][0]["problem"]
+        self.assertIn("tree", problem)
+        self.assertIn("model", problem)
+
+    def test_receipt_that_is_gone_before_the_end_is_no_success(self):
+        out = self.manifest("--submit")
+        folder = self.root / ".cloud" / out["jobs"][0]["id"]
+        self.finish()
+        for name in ("job", "task"):
+            (folder / name).unlink()
+        out = self.run_cli("--monitor", "night", code=1)
+        self.assertIn("gone", out["jobs"][0]["problem"])
+        self.assertNotIn("handoff", out)
 
     def test_second_receipt_after_adoption_needs_a_person(self):
         self.manifest("--submit")
