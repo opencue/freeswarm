@@ -172,3 +172,37 @@ bash "$src/fcc-cloud" _state "$s" > "$tmp/out"; [[ $(cat "$tmp/out") == lost ]] 
 t=$(start timeless read); beaten timeless "$t"; sed -i '/^time=/d' "$cloud/$t/job"
 [[ $(bash "$src/fcc-cloud" _state "$t" 2>&1) == running ]] || fail "no time: $(bash "$src/fcc-cloud" _state "$t" 2>&1)"
 echo "ok: each end has its reason"
+
+# A write job that is lost with saved work is started again from it, once: here the computer slept over its hard end.
+rm -f "$tmp/deaf"; echo 30 > "$cloud/.max"
+dozed() {  # NAME VM [FILE] → id: with FILE it has pushed half of its work; it has been silent since
+  local id; id=$(start "$1" write); beaten "$2" "$id" >&2; work "$2" "$(last "$id" base)" "$id" >&2
+  [[ -z ${3:-} ]] || push "$2" "$id" "half of it, tests are missing" "$3" >&2
+  look; echo "$id"
+}
+slept() { aged "$1" 9000; quiet_for "$1" 1600; }
+r=$(dozed revived vm-r part); was=$(last "$r" session); saved=$(on_hub "$r"); slept "$r"; look
+renewed "$r" "$was" "a lost writer with saved work is not started again"
+again=$(last "$r" again); [[ $(git -C "$hub" rev-parse "$again^") == "$saved" && $(state "$r") == open && -e $cloud/$r/restarted && ! -e $cloud/$r/revive ]] || fail "not from the saved work: $(state "$r")"
+grep -q 'given up as lost.*saved work: .* half of it, tests are missing' "$cloud/$r/brief" && grep -q '^- half of it, tests are missing' "$cloud/$r/brief" || fail "it is not told what was done"
+[[ $(told "$was" "Stop now") == 1 ]] || fail "the old session is not told to stop: $(cat "$tmp/messages")"
+! grep -qx state=lost "$tmp/jobs/.server/$r" || fail "the record still says lost"
+echo "ok: a lost writer goes on from its saved work"
+# Only once: lost again, it stays so.
+was=$(last "$r" session); beaten vm-r2 "$r"; work vm-r2 "$again" "$r"; push vm-r2 "$r" "more of it" more; look; slept "$r"; look
+for _ in 1 2 3 4; do sleep 1; look; done
+[[ $(state "$r") == lost && $(last "$r" session) == "$was" && ! -e $cloud/$r/revive ]] || fail "started again twice: $(state "$r")"
+echo "ok: never twice"
+# Not one that may be at work (the word does not reach it), not one without saved work, not one that was stopped.
+touch "$tmp/deaf"; m=$(dozed deafone vm-m part); mw=$(last "$m" session); slept "$m"; look
+soon '[[ -e $cloud/$m/restarted ]]' || fail "never tried: $(cat "$cloud/$m/job")"; sleep 2; rm "$tmp/deaf"
+[[ $(state "$m") == lost && $(last "$m" session) == "$mw" && -z $(last "$m" again) ]] || fail "started beside one that may work"
+e=$(dozed empty vm-e); ew=$(last "$e" session); slept "$e"; look
+soon '[[ $(state "$e") == lost && ! -e $cloud/$e/revive ]]' || fail "the mark stays on one without saved work"
+[[ $(last "$e" session) == "$ew" && ! -e $cloud/$e/restarted ]] || fail "started again without saved work"
+t=$(dozed ended vm-t part); tw=$(last "$t" session); aged "$t" 9000; look
+[[ $(state "$t") == lost && -e $cloud/$t/revive ]] || fail "one that still works is not lost and marked: $(state "$t")"
+bash "$src/fcc-cloud" stop "$t" > "$tmp/out" 2>&1 || fail "stop: $(cat "$tmp/out")"
+quiet_for "$t" 1600; look; sleep 2
+[[ $(state "$t") == stopped && $(last "$t" session) == "$tw" && ! -e $cloud/$t/restarted ]] || fail "a stopped one is started again"
+echo "ok: not one that may work, that has saved nothing, or that was stopped"
