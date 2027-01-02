@@ -164,6 +164,20 @@ h = json.load(open(sys.argv[1]))["html"]; tiles = h.split('<li class="tile"')[1:
 assert [re.search(r"<h3>(.*?)</h3>", t)[1] for t in tiles] == ["Parcels in order", "The &lt;b&gt;gate&lt;/b&gt;"], tiles
 assert p.SIGNS["orders"] in tiles[0] and p.SIGNS["gear"] in tiles[1] and '<p class="more">The parcels are sorted' in tiles[0] and "QQhunter2" not in h
 assert all(t.count('class="open"') == 1 and t.count('class="dot"') == 1 for t in tiles)
+import time
+for line in ("gear | token | QQhunter2hunter2", "gear | token=QQhunter2hunter2 | The gate works again.", "gear | The gate | It works, password: QQhunter2hunter2"):
+    assert "QQ" not in str(p.tile_words(line)), (line, p.tile_words(line))
+assert p.tile_words("rocket | The gate | The gate works again.")[0] == "gear" and p.tile_words("gear | The gate |") is None and p.tile_words("gear") is None and p.tile_words("") is None
+start = time.monotonic(); p.tile_words("gear | " + " " * 200_000 + "x"); assert time.monotonic() - start < 1, "slow"
+# A report without its sentences does not take those of the next one; what is kept may be damaged, or of several lines.
+p.haiku = lambda ask: "1 | gear | Gate repair |\n2 | orders | Parcel sorting | Parcels were sorted by date."
+a, b = {"answer": "first answer"}, {"answer": "second answer"}; p.in_plain([a, b])
+assert "plain" not in a and b["short"] == "Parcel sorting", (a, b)
+import glob, os
+kept = max(glob.glob(os.path.join(p.G.workers_root(), ".swarm-titles", "card-*")), key=os.path.getmtime)
+open(kept, "w").write("rocket | Gate repair | The gate works.\nExcept on phones."); p.haiku = lambda ask: ""
+b = {"answer": "second answer"}; p.in_plain([b]); assert b["sign"] == "gear" and b["plain"].endswith("Except on phones."), b
+open(kept, "w").write("gear\nGate repair"); b = {"answer": "second answer"}; p.in_plain([b]); assert "plain" not in b, b
 PY
 rm "$tmp/says"
 echo "ok: a short name and a sign on every tile"
