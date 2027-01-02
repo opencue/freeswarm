@@ -238,10 +238,16 @@ def reconcile(state):
         match = CLOUD_ID.fullmatch(folder.name)
         if not match or match[1] not in found:
             continue
-        with contextlib.suppress(OSError, UnicodeError):  # gone, or not whole yet
+        known = named[match[1]]["id"] == folder.name  # ours for good, also when its task was changed since
+        try:
             raw = (folder / "task").read_bytes()
             lines = raw.decode().splitlines()
-            if mark(state, match[1]) in lines:
+        except (OSError, UnicodeError):  # gone, or not whole yet
+            if known and (folder / "job").exists():
+                named[match[1]]["problem"] = "its task cannot be read any more"
+            continue
+        with contextlib.suppress(OSError, UnicodeError):
+            if known or mark(state, match[1]) in lines:
                 told, job = receipt(folder.name), named[match[1]]
                 # `after` is written behind the other fields: a job that should have it is not taken over without it.
                 if told is not None and ("after" in told or not job["after"] or job["id"]):
@@ -286,6 +292,8 @@ def submit(data, digest):
                  "phase": "dispatching", "jobs": [{**{key: job[key] for key in ("name", "files", "after", "model")}, "id": None, "state": None}
                                                     for job in data["jobs"]]}
         rows = write_rows(folder, state, data["jobs"])
+        sent = [Path(rows), *(folder / f"{job['name']}.md" for job in data["jobs"])]
+        written = [path.read_bytes() for path in sent]
         env = environment()
         env["FCC_CLOUD_APPROVED_SHA"] = data["commit"]
         # Its dry run finds what would refuse the batch (not pushed, not signed in, OWNS of other sessions) while that costs no id.
@@ -295,6 +303,7 @@ def submit(data, digest):
         at_commit(data)
         for parent in (folder.parent, ROOT):
             sync(parent)
+        need([path.read_bytes() for path in sent] == written, "a brief was changed after the check, nothing was started")
         save(folder, state)
         # From here on the jobs may exist, whatever happens to this process or that one.
         try:

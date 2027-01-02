@@ -145,18 +145,27 @@ def yarn_records(text):
 def pnpm_records(text):
     if not re.search(r"^lockfileVersion: '?[69]\.0'?$", text, re.M):
         raise ValueError("only pnpm lockfile 6 and 9")
-    inside, package, seen = False, None, set()
+    inside, package, resolved, seen = False, None, False, set()
     for line in text.split("\n"):
+        key = re.sub(r"['\"\s]", "", line)  # one key can be written in several ways
         if re.match(r"\S", line):
             inside, package = line == "packages:", None
+            if key.startswith("packages:"):
+                if not inside or "packages" in seen:
+                    raise ValueError("the packages stand twice or in an unknown form")
+                seen.add("packages")
         elif inside and re.match(r"  \S", line):
-            if line in seen:
+            if key in seen:
                 raise ValueError("a package stands twice")
-            seen.add(line)
+            seen.add(key)
+            resolved = False
             package = re.fullmatch(r"  '?/?((?:@[a-z0-9._~-]+/)?[A-Za-z0-9._~-]+)@"
                                    r"([0-9]+\.[0-9]+\.[0-9]+[A-Za-z0-9.+-]*)(?:\(.*\))?'?:", line)
-        elif package:
-            found = re.fullmatch(r"    resolution: \{integrity: ([^\s,}]+)(?:, tarball: ([^\s,}]+))?\}", line)
+        elif inside and re.match(r"    \S", line) and key.startswith(("resolution:", "?", "<<:")):
+            if resolved:
+                raise ValueError("a resolution stands twice")
+            resolved = True
+            found = package and re.fullmatch(r"    resolution: \{integrity: ([^\s,}]+)(?:, tarball: ([^\s,}]+))?\}", line)
             if found:
                 yield found[1], ("url", found[2]) if found[2] else ("npm", package[1], package[2])
 
@@ -466,7 +475,8 @@ def published(out, target, algo, digest):
         with os.fdopen(os.open(out, READ), "rb") as shown, open(os.devnull, "wb") as sink:
             info = os.fstat(shown.fileno())
             return (os.path.samestat(info, os.fstat(target.fileno()))
-                    and copy(shown, sink, algo, info.st_size)[1] == digest)
+                    and copy(shown, sink, algo, info.st_size)[1] == digest
+                    and os.path.samestat(info, os.stat(out)))  # still, after the reading
     except OSError:
         return False
 
@@ -493,10 +503,11 @@ def get(space, algo, digest, out):
                             discard(root, fd, name, source)
                         raise FileNotFoundError
                     os.utime(source.fileno())  # the least recently used goes first
-                    os.replace(draft, os.path.basename(out), src_dir_fd=folder, dst_dir_fd=folder)
-                    if not published(out, target, algo, digest):
-                        os.unlink(os.path.basename(out), dir_fd=folder)
-                        raise FileNotFoundError
+                    with locked(root):  # two lookups for one OUT: the second publishes after the first has checked
+                        os.replace(draft, os.path.basename(out), src_dir_fd=folder, dst_dir_fd=folder)
+                        if not published(out, target, algo, digest):
+                            os.unlink(os.path.basename(out), dir_fd=folder)
+                            raise FileNotFoundError
         except FileNotFoundError:
             count(root, "misses")
             return False

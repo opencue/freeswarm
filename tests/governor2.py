@@ -189,6 +189,17 @@ class Governor(unittest.TestCase):
                 self.disk = 50000
                 self.assertEqual(self.run_()["reasons"], ["recovering"])
 
+    def test_failed_checkpoint_write_leaves_a_linked_file_alone(self):
+        other = self.home / "other"
+        other.write_text(json.dumps(dict(held=False, since=None)))
+        self.state.hardlink_to(other)
+        self.disk = 100
+        with patch("tempfile.NamedTemporaryFile", side_effect=OSError("disk full")):
+            self.run_()
+        self.assertEqual(json.loads(other.read_text()), dict(held=False, since=None))
+        self.disk = 50000
+        self.assertEqual(self.run_()["reasons"], ["recovering"])
+
     def test_unwritable_state_holds(self):
         self.assertEqual(self.run_(state=self.home / "none/state")["reasons"], ["state unavailable"])
         with patch("os.replace", side_effect=OSError("disk full")):

@@ -16,6 +16,7 @@ import math
 import os
 import re
 import runpy
+import stat
 import sys
 import tempfile
 import time
@@ -134,7 +135,16 @@ def distrust(path):
     Emptying needs no free blocks, so it usually works where the write did not.
     """
     with contextlib.suppress(OSError):
-        os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600))
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        try:
+            info = os.fstat(fd)
+            if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                os.ftruncate(fd, 0)
+            elif stat.S_ISREG(info.st_mode):  # the file has another name too: only ours goes, its content stays
+                os.unlink(path)
+                os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        finally:
+            os.close(fd)
 
 
 @contextmanager

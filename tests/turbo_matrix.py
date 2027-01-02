@@ -308,7 +308,7 @@ class Cli(unittest.TestCase):
         self.manifest.chmod(0o644)
         self.assertEqual(list(matrix.load(str(self.manifest))), ["a"])
         with mock.patch.object(matrix.os, "geteuid", return_value=os.geteuid() + 1), \
-                self.assertRaisesRegex(ValueError, "of yours"):
+                self.assertRaisesRegex(ValueError, "of yours|exchange a folder"):
             matrix.load(str(self.manifest))
         above = self.tmp / "above"
         (above / "mine").mkdir(parents=True)

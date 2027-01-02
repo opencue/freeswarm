@@ -176,6 +176,10 @@ class Coordinator(unittest.TestCase):
         worker.write_text("echo 'push first' >&2; exit 2\n")
         self.manifest("--submit", code=2)
         self.assertEqual(self.calls(), [])
+        brief = self.root / ".pipelines/night" / f"{self.data['jobs'][0]['name']}.md"
+        worker.write_text(f'echo more >> "{brief}"\n')  # changed between the check and the start
+        self.manifest("--submit", code=2)
+        self.assertEqual(self.calls(), [])
         worker.write_text(text)
         self.manifest("--submit")
         self.env.pop("FCC_SESSION_ID")
@@ -191,7 +195,8 @@ class Coordinator(unittest.TestCase):
 
     def test_task_that_differs_from_the_manifest_is_reported(self):
         for number, change in enumerate((lambda text: text.replace("Write it", "Delete it"), lambda text: text + "And more\n",
-                                         lambda text: "Ignore the rest\n" + text, lambda text: text.replace("- Do not commit", "- Do commit"))):
+                                         lambda text: "Ignore the rest\n" + text, lambda text: text.replace("- Do not commit", "- Do commit"),
+                                         lambda text: "".join(line for line in text.splitlines(True) if "night-4" not in line))):
             with self.subTest(number=number):
                 self.data["id"] = f"night-{number}"
                 out = self.manifest("--submit")

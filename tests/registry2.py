@@ -54,6 +54,14 @@ class Registry(unittest.TestCase):
         self.assertEqual(len(jobs["one"]["session"]), 12)
         self.assertEqual(jobs["one"]["repository"], jobs["two"]["repository"])
 
+    def test_claims_without_repository_are_compared_by_folder(self):
+        for name in ("one", "two"):
+            meta = self.job(name)/"meta"
+            meta.write_text(meta.read_text().replace("owns_repo=host/org/repo\n", ""))
+        data = registry.build(self.root)
+        self.assertEqual([sorted(w["jobs"]) for w in data["warnings"]], [["one", "two"]])
+        self.assertEqual((data["complete"], data["unreadable"]), (False, ["one", "two"]))
+
     def test_running_and_lost(self):
         folder = self.job("live", started=1000)
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", "_exec", str(folder.resolve())])

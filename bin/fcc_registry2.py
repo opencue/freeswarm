@@ -102,7 +102,7 @@ def record(kind, ident, meta, owns, status, finished):
                 session=digest(last(meta, "session")), status=status, active=status in ACTIVE,
                 started=when(last(meta, "started") or last(meta, "since")), finished=when(finished),
                 # Raw values, only for comparing; publish() removes them.
-                _repo=last(owns, "owns_repo"), _claims=owns.get("owns", []))
+                _repo=repo, _claims=owns.get("owns", []), _sure=scope == "origin")
 
 
 def local_jobs(root, limit, now, unreadable):
@@ -230,6 +230,8 @@ def build(root, limit=256, now=None):
     unreadable = []
     jobs = list(local_jobs(root, limit, now, unreadable)) + list(server_jobs(root, limit, unreadable))
     jobs.sort(key=lambda j: (not j["active"], -(j["started"] or 0), str(j["id"])))
+    # Claims without their repository are compared by folder only: another checkout of it would be missed.
+    unreadable += [str(j["id"]) for j in jobs if j["active"] and j["_claims"] and not j["_sure"]]
     warnings, truncated = collisions(jobs)
     return dict(version=1, generated=int(now), jobs=[publish(j) for j in jobs],
                 missions=list(missions(root, limit)), warnings=warnings, warnings_truncated=truncated,
