@@ -184,7 +184,7 @@ slept() { aged "$1" 9000; quiet_for "$1" 1600; }
 r=$(dozed revived vm-r part); was=$(last "$r" session); saved=$(on_hub "$r"); slept "$r"; look
 renewed "$r" "$was" "a lost writer with saved work is not started again"
 again=$(last "$r" again); [[ $(git -C "$hub" rev-parse "$again^") == "$saved" && $(state "$r") == open && -e $cloud/$r/restarted && ! -e $cloud/$r/revive ]] || fail "not from the saved work: $(state "$r")"
-grep -q 'given up as lost.*saved work: .* half of it, tests are missing' "$cloud/$r/brief" && grep -q '^- half of it, tests are missing' "$cloud/$r/brief" || fail "it is not told what was done"
+grep -q 'given up as lost: [^[]*\. It is started once more' "$cloud/$r/brief" && grep -q '^- half of it, tests are missing' "$cloud/$r/brief" || fail "it is not told what was done"
 [[ $(told "$was" "Stop now") == 1 ]] || fail "the old session is not told to stop: $(cat "$tmp/messages")"
 ! grep -qx state=lost "$tmp/jobs/.server/$r" || fail "the record still says lost"
 echo "ok: a lost writer goes on from its saved work"
