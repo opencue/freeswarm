@@ -206,3 +206,55 @@ bash "$src/fcc-cloud" stop "$t" > "$tmp/out" 2>&1 || fail "stop: $(cat "$tmp/out
 quiet_for "$t" 1600; look; sleep 2
 [[ $(state "$t") == stopped && $(last "$t" session) == "$tw" && ! -e $cloud/$t/restarted ]] || fail "a stopped one is started again"
 echo "ok: not one that may work, that has saved nothing, or that was stopped"
+
+# GitHub fails after the one revival is claimed. Only the program that starts a lost job again names itself the author of git: its fetch
+# of the job in `no-fetch` fails once, its push of the job in `no-push` every time.
+export REAL_GIT; REAL_GIT=$(command -v git)
+cat > "$tmp/git" <<'STUB'
+#!/usr/bin/env bash
+if [[ ${GIT_AUTHOR_NAME:-} == fcc-cloud ]]; then
+  for op in fetch push; do
+    [[ -s $FAKE/no-$op && " $* " == *" $op "*"fcc-cloud/$(cat "$FAKE/no-$op")"* ]] || continue
+    echo "$op" >> "$FAKE/refused-$op"; [[ $op == push ]] || rm "$FAKE/no-$op"
+    echo "error: failed to $op some refs" >&2; exit 1
+  done
+fi
+exec "$REAL_GIT" "$@"
+STUB
+chmod +x "$tmp/git"
+u=$(dozed unanswered vm-u part); uw=$(last "$u" session); saved=$(on_hub "$u"); echo "$u" > "$tmp/no-fetch"; slept "$u"; look
+renewed "$u" "$uw" "one fetch that failed used up the only revival"
+[[ -e $tmp/refused-fetch && $(git -C "$hub" rev-parse "$(last "$u" again)^") == "$saved" && $(grep -c '^again=.' "$cloud/$u/job") == 1 ]] || fail "not once from the saved work: $(cat "$cloud/$u/job")"
+echo "ok: one fetch that fails does not use up the revival"
+v=$(dozed unpushed vm-v part); vw=$(last "$v" session); saved=$(on_hub "$v"); echo "$v" > "$tmp/no-push"; slept "$v"; look
+for _ in $(seq 300); do [[ $(cat "$tmp/refused-push" 2> /dev/null | wc -l) -lt 5 ]] || break; sleep .1; done
+soon 'flock -n "$cloud/$v/.restarting" true' || fail "the restart does not end"
+rm "$tmp/no-push"; for _ in 1 2 3; do sleep 1; look; done
+[[ $(wc -l < "$tmp/refused-push") == 5 && $(state "$v") == lost && $(last "$v" session) == "$vw" && -z $(last "$v" again) && -e $cloud/$v/restarted && ! -e $cloud/$v/revive && ! -e $cloud/$v/queued && $(on_hub "$v") == "$saved" ]] || fail "after five failed pushes: $(state "$v") $(cat "$cloud/$v/job")"
+rm "$cloud/$v/why"; bash "$src/fcc-cloud" result "$v" > "$tmp/out"
+grep -q 'the last message to it arrived' "$tmp/out" && ! grep -q 'failed to push' "$tmp/out" || fail "a push error is taken for the last message: $(cat "$tmp/out")"
+echo "ok: five failed pushes leave it lost, with nothing in the line, and are not told as its last message"
+
+# One that waited 12 hours in the line has no session: with saved work it is put into the line again, once, without it stays lost.
+holder=$(start holder write)   # it takes the one place there will be
+handed() {  # NAME VM [FILE] → id: it has handed over, and there is no place for its next session
+  local id; echo 30 > "$cloud/.max"; id=$(start "$1" write); beaten "$2" "$id" >&2; work "$2" "$(last "$id" base)" "$id" >&2
+  [[ -z ${3:-} ]] || push "$2" "$id" "half of it, tests are missing" "$3" >&2
+  echo 1 > "$cloud/.max"; push "$2" "$id" "FCC-CLOUD $id more" "" "left: the rest" >&2; look
+  [[ -e $cloud/$id/queued && -z $(last "$id" session) ]] || fail "not in the line: $(state "$id")" >&2
+  echo "$id"
+}
+waited() { echo "queued_at=$(($(date +%s) - 43300))" >> "$cloud/$1/job"; look; }  # ID
+x=$(handed longwait vm-x part); saved=$(on_hub "$x"); waited "$x"
+for _ in $(seq 100); do [[ -z $(last "$x" again) || ! -e $cloud/$x/queued ]] || break; sleep .1; look; done
+again=$(last "$x" again)
+[[ -n $again && $(git -C "$hub" rev-parse "$again^") == "$saved" && $(on_hub "$x") == "$again" && $(state "$x") == open && -e $cloud/$x/queued && -e $cloud/$x/restarted && ! -e $cloud/$x/revive ]] || fail "not queued again from the saved work: $(state "$x") $(why "$x")"
+grep -q 'given up as lost: waited 12 hours in the line' "$cloud/$x/brief" && grep -q '^- half of it, tests are missing' "$cloud/$x/brief" || fail "it is not told what was done"
+waited "$x"; for _ in 1 2 3; do sleep 1; look; done
+[[ $(state "$x") == lost && $(on_hub "$x") == "$again" && $(grep -c '^again=.' "$cloud/$x/job") == 1 && ! -e $cloud/$x/queued ]] || fail "queued again twice: $(state "$x")"
+y=$(handed nothing vm-y); saved=$(on_hub "$y"); waited "$y"
+soon '[[ ! -e $cloud/$y/revive ]]' || fail "the mark stays on one without saved work"
+for _ in 1 2 3; do sleep 1; look; done
+[[ $(state "$y") == lost && -z $(last "$y" again) && ! -e $cloud/$y/restarted && ! -e $cloud/$y/queued && $(on_hub "$y") == "$saved" ]] || fail "queued again without saved work: $(state "$y")"
+echo 30 > "$cloud/.max"
+echo "ok: 12 hours in the line: once from saved work, not without it"
