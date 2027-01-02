@@ -41,6 +41,7 @@ function fake({ fail, hang, type = 'text', label, leave, videos = 1, bytes = 'we
         const field = resolve(element(type, label))
         return { asElement: () => field && {
           evaluate: async check => check(field),
+          waitForElementState: async () => {},
           fill: value => act('fill', selector, value) } }
       } }),
       scrollIntoViewIfNeeded: () => act('scroll', selector),

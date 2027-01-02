@@ -207,12 +207,15 @@ def govern(action, *, requested=None, active=None, stats=None, ram_budget_mb=Non
             # Measure inside the lock, so a late caller cannot overwrite a newer hold.
             with locked(state):
                 free, swapping, held, following = measure()
-                save_state(state, following)
+                try:
+                    save_state(state, following)
+                except OSError:
+                    if following["held"]:
+                        distrust(state)  # still inside the lock: a newer checkpoint is never emptied
+                    raise
         except OSError:
             if following is None:
                 free, swapping, held, following = measure()
-            if following["held"]:
-                distrust(state)
             held.append("state unavailable")
     else:
         free, swapping, held, _ = measure()

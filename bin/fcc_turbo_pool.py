@@ -476,14 +476,15 @@ def published(out, target, algo, digest):
             info = os.fstat(shown.fileno())
             return (os.path.samestat(info, os.fstat(target.fileno()))
                     and copy(shown, sink, algo, info.st_size)[1] == digest
-                    and os.path.samestat(info, os.stat(out)))  # still, after the reading
+                    and os.path.samestat(info, after := os.stat(out))  # still, and not written to during the reading
+                    and (info.st_size, info.st_ctime_ns) == (after.st_size, after.st_ctime_ns))
     except OSError:
         return False
 
 
 def get(space, algo, digest, out):
     """True when `out` now holds the package with exactly this digest; otherwise `out` is as it was,
-    or gone when another test has put something else there meanwhile."""
+    gone, or what another program has put there meanwhile."""
     if os.path.isdir(out) or not os.path.isdir(os.path.dirname(out) or "."):
         raise Refused("OUT must be a file in a folder that exists")
     name, most_blob = f"{algo}-{digest}", limits()[1]
@@ -506,7 +507,10 @@ def get(space, algo, digest, out):
                     with locked(root):  # two lookups for one OUT: the second publishes after the first has checked
                         os.replace(draft, os.path.basename(out), src_dir_fd=folder, dst_dir_fd=folder)
                         if not published(out, target, algo, digest):
-                            os.unlink(os.path.basename(out), dir_fd=folder)
+                            # What another program has put there meanwhile is not ours to remove.
+                            if os.path.samestat(os.stat(os.path.basename(out), dir_fd=folder, follow_symlinks=False),
+                                                os.fstat(target.fileno())):
+                                os.unlink(os.path.basename(out), dir_fd=folder)
                             raise FileNotFoundError
         except FileNotFoundError:
             count(root, "misses")

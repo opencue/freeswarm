@@ -210,8 +210,10 @@ class Coordinator(unittest.TestCase):
                 self.assertNotIn("handoff", out)
 
     def test_own_swarm_rules_are_part_of_the_expected_task(self):
+        plain = self.manifest()["digest"]
         (self.tmp / "rules").write_text("[swarm rules]\n- my rule\n\n")
         self.env["FCC_SWARM_RULES_FILE"] = str(self.tmp / "rules")
+        self.assertNotEqual(self.manifest()["digest"], plain)  # other rules need another approval
         out = self.manifest("--submit")
         self.assertIn("- my rule\n", (self.root / ".cloud" / out["jobs"][0]["id"] / "task").read_text())
         del self.env["FCC_SWARM_RULES_FILE"]
@@ -325,6 +327,17 @@ class Coordinator(unittest.TestCase):
             out.write("after=unapproved\n")
         result = self.run_cli("--monitor", "night", code=1)
         self.assertIn("after", result["jobs"][1]["problem"])
+
+    def test_known_receipt_that_cannot_be_read_any_more_is_no_success(self):
+        for name in ("job", "task"):
+            with self.subTest(name):
+                self.data["id"] = f"night-{name}"
+                out = self.manifest("--submit")
+                (self.root / ".cloud" / out["jobs"][0]["id"] / name).write_bytes(b"\xff\n")
+                self.finish()
+                out = self.run_cli("--monitor", self.data["id"], code=1)
+                self.assertIn("cannot be read", out["jobs"][0]["problem"])
+                self.assertNotIn("handoff", out)
 
     def test_second_receipt_after_adoption_needs_a_person(self):
         self.manifest("--submit")

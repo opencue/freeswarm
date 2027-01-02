@@ -299,6 +299,13 @@ class Cli(unittest.TestCase):
         self.assertEqual(self.go([entry("a")], "--run", "--changed", "src/a")[1]["mode"], "run")
         self.assertEqual(len(self.calls()), 1)
 
+    def test_second_result_after_a_long_line_is_seen(self):
+        log, line = self.tmp / "long.log", "[fcc-cloud] 0123456789ab exit=0 ("
+        log.write_text(line + "x" * 5000 + ")\n")
+        self.assertEqual(matrix.judge(0, matrix.proof(log))[0], "passed")
+        log.write_text(line + "x" * 5000 + ")\n" + line + "1 s)\n")
+        self.assertEqual(matrix.judge(0, matrix.proof(log))[0], "unknown")
+
     def test_manifest_others_could_have_written_is_refused(self):
         self.write([entry("a")])
         for mode in (0o620, 0o602):

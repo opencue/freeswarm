@@ -130,6 +130,7 @@ def load(path):
                  f"{job['name']}: {name} overlaps another path")
             owned.append(path)
     at_commit(data)
+    data["rules"] = rules_of(data["repo"])  # part of every task, so of what is approved
     return data, hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
 
 
@@ -200,9 +201,9 @@ def rules_of(repo):
     return found[1]
 
 
-def write_rows(folder, state, jobs):
-    """The rows for the dispatcher. The digest of each whole task, as a receipt must have it, goes into the state."""
-    rows, rules = [], rules_of(state["repo"])
+def write_rows(folder, state, jobs, rules):
+    """The rows for the dispatcher, and each file that was written with its text. The digest of each whole task, as a receipt must have it, goes into the state."""
+    rows, files = [], {}
     for job, kept in zip(jobs, state["jobs"]):
         brief = folder / f"{job['name']}.md"
         head = [f"AFTER: {', '.join(job['after'])}"] if job["after"] else []
@@ -211,11 +212,13 @@ def write_rows(folder, state, jobs):
             head.append(f"MODEL: opus, because {job['reason']}")
         text = "\n".join([*head, mark(state, job["name"]), "", job["task"], ""])
         write(brief, text)
+        files[brief] = text
         whole = rules.rstrip("\n") + "\n\n" + text.rstrip("\n") + "\n"
         kept["task"] = hashlib.sha256(whole.encode()).hexdigest()
         rows.append(f"cloud:{job['model']} | {job['name']} | {state['repo']} | write | @{brief}\n")
     write(folder / "tasks", "".join(rows))
-    return str(folder / "tasks")
+    files[folder / "tasks"] = "".join(rows)
+    return str(folder / "tasks"), files
 
 
 def receipt(cloud_id):
@@ -248,7 +251,11 @@ def reconcile(state):
             continue
         with contextlib.suppress(OSError, UnicodeError):
             if known or mark(state, match[1]) in lines:
-                told, job = receipt(folder.name), named[match[1]]
+                told, job = None, named[match[1]]
+                with contextlib.suppress(OSError, UnicodeError):
+                    told = receipt(folder.name)
+                if told is None and known and (folder / "job").exists():
+                    job["problem"] = "its receipt cannot be read any more"
                 # `after` is written behind the other fields: a job that should have it is not taken over without it.
                 if told is not None and ("after" in told or not job["after"] or job["id"]):
                     told["task"] = hashlib.sha256(raw).hexdigest()
@@ -291,9 +298,7 @@ def submit(data, digest):
         state = {"id": data["id"], "digest": digest, "repo": data["repo"], "commit": data["commit"], "provider": data["provider"],
                  "phase": "dispatching", "jobs": [{**{key: job[key] for key in ("name", "files", "after", "model")}, "id": None, "state": None}
                                                     for job in data["jobs"]]}
-        rows = write_rows(folder, state, data["jobs"])
-        sent = [Path(rows), *(folder / f"{job['name']}.md" for job in data["jobs"])]
-        written = [path.read_bytes() for path in sent]
+        rows, files = write_rows(folder, state, data["jobs"], data["rules"])
         env = environment()
         env["FCC_CLOUD_APPROVED_SHA"] = data["commit"]
         # Its dry run finds what would refuse the batch (not pushed, not signed in, OWNS of other sessions) while that costs no id.
@@ -303,7 +308,8 @@ def submit(data, digest):
         at_commit(data)
         for parent in (folder.parent, ROOT):
             sync(parent)
-        need([path.read_bytes() for path in sent] == written, "a brief was changed after the check, nothing was started")
+        need(all(path.read_bytes() == text.encode() for path, text in files.items()) and rules_of(data["repo"]) == data["rules"],
+             "a brief or the swarm rules were changed after the check, nothing was started")
         save(folder, state)
         # From here on the jobs may exist, whatever happens to this process or that one.
         try:

@@ -265,7 +265,7 @@ def proof(log):
             if begins and RAN.match(part):
                 found.append(part)
             begins = part.endswith("\n")
-    return "".join(found)
+    return "\n".join(found)  # a long line was cut before its end
 
 
 def run(tests, chosen, root, jobs, logs, stopped=lambda: False, poll=.2, head=None, env=None):

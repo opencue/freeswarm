@@ -103,9 +103,12 @@ async function runStep(page, step, timeout) {
   const field = (await found.evaluateHandle(node =>
     node.matches('input, textarea') || node.isContentEditable ? node : node.closest('label')?.control ?? null)).asElement()
   if (!field) throw new Error('fill needs an input, textarea or editable element')
+  // All the waiting comes before the check: with force, fill() itself waits for nothing.
+  await field.waitForElementState('visible', { timeout })
+  await field.waitForElementState('editable', { timeout })
   if (await field.evaluate(el => el.type === 'password'))
     throw new Error('refusing to fill a password field')
-  return field.fill(step.value, { timeout })
+  return field.fill(step.value, { timeout, force: true })
 }
 
 // Explicit even when default: URL.host omits it, and a portless bypass rule matches every port.

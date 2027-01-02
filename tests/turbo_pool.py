@@ -391,8 +391,38 @@ for attack, out in ((draft_exchanged, swapped), (out_changed, swapped), (folder_
         assert turbo.get(space_name, *turbo.parse_digest(one), str(out)) is False, attack.__name__
     finally:
         turbo.os.replace = real_replace
+    if attack is draft_exchanged:  # the file of another program stays its own, and is no hit
+        assert swapped.read_bytes() == b"evil"
+        swapped.unlink()
     assert not swapped.exists() and not list(tmp.glob(".fcc-turbo-*")), attack.__name__
 assert not list((tmp / "moved").iterdir())
+
+# The same during the last reading: a new file under the name stays, a change of ours is found and taken away.
+real_copy = turbo.copy
+
+
+def copy_then(change):
+    def copied(source, sink, *rest):
+        result = real_copy(source, sink, *rest)
+        if sink.name == os.devnull:
+            change()
+        return result
+    return copied
+
+
+def replaced():
+    swapped.unlink()
+    swapped.write_bytes(b"theirs")
+
+
+for change, left in ((replaced, b"theirs"), (lambda: swapped.write_bytes(b"evil"), None)):
+    turbo.copy = copy_then(change)
+    try:
+        assert turbo.get(space_name, *turbo.parse_digest(one), str(swapped)) is False
+    finally:
+        turbo.copy = real_copy
+    assert (swapped.read_bytes() if swapped.exists() else None) == left
+    swapped.unlink(missing_ok=True)
 
 # OUT is published only where nobody else can swap it, and others can never write it.
 shared = tmp / "shared"
