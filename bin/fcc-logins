@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""fcc-logins — lends the Claude accounts of authmux to the workers on your own servers, without a login there.
+
+  fcc-logins push [--only NAME,NAME] HOST...   send every valid login to HOST (an ssh name)
+  fcc-logins list                              the accounts here and how long their tokens last; never a token
+
+Only the access token goes there (it ends after some hours). The refresh token stays on this computer: two machines that
+renew one login sign each other out. So push has to run again and again (systemd/fcc-logins.timer), and a server whose
+tokens have run out simply takes no new work. The server side is ~/workers/claude-home-NAME, where the project's
+scripts/server-worker-run.sh picks the next login when one is out of quota.
+"""
+import glob, json, os, re, subprocess, sys, time
+
+ACCOUNTS = os.environ.get("FCC_CLAUDE_ACCOUNTS") or os.path.expanduser("~/.claude-accounts")
+LEFT = 15 * 60  # a token that ends sooner helps no job
+# Runs there: one JSON object {name: credentials} on stdin. Names were checked here. Logins lent before and not sent now are taken away.
+THERE = r'''
+import json, os, sys
+root = os.path.expanduser("~/workers"); os.umask(0o077); os.makedirs(root, exist_ok=True)
+sent = json.load(sys.stdin)
+for name, login in sent.items():
+    d = f"{root}/claude-home-{name}"; os.makedirs(d, exist_ok=True)
+    f = d + "/.credentials.json"
+    if os.path.exists(f) and not os.path.exists(d + "/.lent"): print(f"{name}: has a login of its own there, left alone"); continue
+    open(d + "/.lent", "w").close()
+    with open(f + ".tmp", "w") as out: json.dump(login, out)
+    os.replace(f + ".tmp", f)
+for d in os.listdir(root):
+    name = d.removeprefix("claude-home-")
+    if name != d and name not in sent and os.path.exists(f"{root}/{d}/.lent") and os.path.exists(f"{root}/{d}/.credentials.json"):
+        os.remove(f"{root}/{d}/.credentials.json")
+print("lent:", " ".join(sorted(sent)) or "none")
+'''
+
+
+def accounts(now):
+    """{name: (credentials without the refresh token, seconds left)}"""
+    found = {}
+    for path in sorted(glob.glob(os.path.join(glob.escape(ACCOUNTS), "*", ".credentials.json"))):
+        name = os.path.basename(os.path.dirname(path)).lower()
+        try:
+            with open(path) as f: login = json.load(f)["claudeAiOauth"]
+            left = login["expiresAt"] / 1000 - now
+            short = {k: v for k, v in login.items() if k not in ("refreshToken", "refreshTokenExpiresAt")}
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if re.fullmatch(r"[a-z0-9][a-z0-9-]{0,30}", name) and short.get("accessToken"): found[name] = ({"claudeAiOauth": short}, left)
+    return found
+
+
+def main(args):
+    only = None
+    if "--only" in args:
+        i = args.index("--only"); only = set(args[i + 1].split(",")) if len(args) > i + 1 else set(); del args[i:i + 2]
+    here = {n: v for n, v in accounts(time.time()).items() if only is None or n in only}
+    if args == ["list"]:
+        for name, (_, left) in here.items(): print(f"{name}  {'over' if left <= 0 else f'{left / 3600:.1f} h left'}")
+        return 0
+    if len(args) < 2 or args[0] != "push" or any(h.startswith("-") for h in args[1:]): print(__doc__, file=sys.stderr); return 2
+    good = json.dumps({n: login for n, (login, left) in here.items() if left > LEFT})
+    bad = 0
+    for host in args[1:]:
+        try: done = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, "python3 -I -c " + "'" + THERE.replace("'", "'\\''") + "'"],
+                                   input=good, text=True, capture_output=True, timeout=40)
+        except subprocess.TimeoutExpired: print(f"{host}: no answer"); bad = 1; continue
+        print(f"{host}: " + (done.stdout.strip().replace("\n", "; ") if done.returncode == 0 else f"failed ({done.returncode})")); bad |= done.returncode != 0
+    return int(bad)
+
+
+if __name__ == "__main__": sys.exit(main(sys.argv[1:]))

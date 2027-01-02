@@ -1,0 +1,9 @@
+[Unit]
+Description=fcc: lend the Claude logins of this computer to your own servers (only short-lived tokens)
+
+[Service]
+Type=oneshot
+# The ssh names of the servers, separated by spaces: FCC_LOGIN_HOSTS=my-server
+EnvironmentFile=%h/.config/freeswarm/logins.env
+ExecStart=/bin/sh -c 'exec %h/.local/share/fcc-logins/fcc-logins push $FCC_LOGIN_HOSTS'
+TimeoutStartSec=120

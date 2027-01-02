@@ -1,0 +1,9 @@
+[Unit]
+Description=fcc: lend the Claude logins every 10 minutes
+
+[Timer]
+OnStartupSec=1min
+OnUnitActiveSec=10min
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# fcc-logins: what it lends to a server, with a stand-in for ssh that runs the far side in a folder of its own.
+set -euo pipefail
+here=$(cd "$(dirname "$0")/.." && pwd); tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+fail() { echo "FAIL $*"; exit 1; }
+mkdir -p "$tmp/bin" "$tmp/far/workers/claude-home-own"; echo own > "$tmp/far/workers/claude-home-own/.credentials.json"
+printf '#!/bin/bash\nexec env HOME=%q bash -c "${@: -1}"\n' "$tmp/far" > "$tmp/bin/ssh"; chmod +x "$tmp/bin/ssh"
+export PATH=$tmp/bin:$PATH FCC_CLAUDE_ACCOUNTS=$tmp/accounts
+login() { mkdir -p "$FCC_CLAUDE_ACCOUNTS/$1"; printf '{"claudeAiOauth":{"accessToken":"tok-%s","refreshToken":"REFRESH","expiresAt":%s000}}' "$1" "$(($(date +%s) + $2))" > "$FCC_CLAUDE_ACCOUNTS/$1/.credentials.json"; }
+login good 7200; login ends 60; login own 7200
+out=$("$here/bin/fcc-logins" push box); far=$tmp/far/workers
+[[ $(cat "$far/claude-home-good/.credentials.json") == *tok-good* ]] || fail "a valid login is lent: $out"
+! grep -rq REFRESH "$far" || fail "the refresh token stays here"
+[[ $(stat -c %a "$far/claude-home-good/.credentials.json") == 600 ]] || fail "only the owner reads it"
+[[ ! -e $far/claude-home-ends ]] || fail "a token that ends soon is not sent"
+[[ $(cat "$far/claude-home-own/.credentials.json") == own ]] || fail "a login of the server's own is left alone"
+[[ $out$("$here/bin/fcc-logins" list) != *tok-* ]] || fail "no token in the output"
+rm -r "$FCC_CLAUDE_ACCOUNTS/good"; "$here/bin/fcc-logins" push box > /dev/null
+[[ ! -e $far/claude-home-good/.credentials.json && -e $far/claude-home-own/.credentials.json ]] || fail "a login that is gone here is taken away there"
+echo ok
