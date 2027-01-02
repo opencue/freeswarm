@@ -39,7 +39,7 @@
 #                                #   tests run too; only code that is on GitHub. Started by fcc-cloud, 15 at a time in all windows together, the rest wait
 #                                #   Sonnet (the default) writes code; cloud:haiku for lookups, cloud:opus for security, money and hard bugs
 #   fcc-worker cloud-crew [N|auto]  # how many cloud rows may share one machine when places are short: at most N (1 to 8), or decided at each start
-#   fcc-worker cloud-here [on|off] # what the cloud has no place for is done on this computer by gpt when it has room (off until you say on)
+#   fcc-worker cloud-here [on|off] # what the cloud has no place for is done on this computer by gpt or Claude when it has room (off until you say on)
 #   fcc-worker cloud-max [N|auto] # how many cloud rows run at a time; with N this many from now on, `auto`: as many as the plan bears
 #   fcc-worker cloud-accounts [on ID...|off ID...] # the Claude accounts signed in here, and which of them share their cloud rows and test machines
 #   fcc-worker cloud-state       # how the Claude cloud stands, as one line of JSON for other programs: accounts, plan, places, line (read-only)
@@ -1092,6 +1092,8 @@ cmd_run() {
     allow=${allow-Read,Glob,Grep}
   fi
   local strict_account=0
+  [[ ${FCC_STRICT_ACCOUNT:-} != 1 ]] || strict_account=1   # fcc-cloud: the named account or none
+  unset FCC_STRICT_ACCOUNT
   if [[ $kind == planned-design ]]; then
     [[ $model_override == claude-auto || $model_override =~ ^claude[0-9]+$ ]] || die "planned design requires a Claude account"
     strict_account=1
@@ -3245,12 +3247,24 @@ room_here() {
 }
 
 # For fcc-cloud: may a job that waits for the cloud be done here by GPT? Room, a Codex login with usage left, and at most three at a time.
-cmd_room_gpt() {  # DIR
+# With `known` no login is asked, only what is kept is looked at.
+cmd_room_gpt() {  # DIR [known]
   local w n=0 state
   room_here 0 "$1" || return 1
   for w in "$ROOT"/*/; do w=${w%/}; ! is_running "$w" || [[ $(meta_get "$w" account) != codex:* ]] || n=$((n + 1)); done
   (( n < 3 )) || return 1
+  if [[ ${2:-} == known ]]; then accounts check codex:auto 2>/dev/null && [[ $(accounts quota) != *'"codex": 0,'* ]]; return; fi
   read -r state _ <<< "$(accounts pick codex:auto)"; [[ $state == ok ]]
+}
+
+# The same for a Claude worker: room, and fewer than FCC_CLOUD_HERE_CLAUDE (default 3, 0 = none) of them at work on such jobs.
+# Which account it takes is fcc-cloud's to choose.
+cmd_room_claude() {  # DIR
+  local w n=0 most=${FCC_CLOUD_HERE_CLAUDE:-3}
+  [[ $most =~ ^[0-9]{1,3}$ ]] || most=3
+  (( 10#$most )) && room_here 0 "$1" || return 1
+  for w in "$ROOT"/*/; do w=${w%/}; ! is_running "$w" || [[ $(meta_get "$w" account) == codex:* || $(meta_get "$w" dir) != */.cloud/*/tree ]] || n=$((n + 1)); done
+  (( n < 10#$most ))
 }
 
 # Why this computer is overloaded for one more Claude worker; fails when it is not.
@@ -3492,6 +3506,10 @@ cmd_status() {
   # A line for people: whatever it waits for, the rows come without it.
   line=$(timeout -k 1 4 bash "$HELPERS/fcc-cloud" _places 2>/dev/null 9>&-) || line=""
   [[ -z $line ]] || while IFS= read -r line; do STATUS_OUT+=("-$line"); done <<< "$line"   # one for each account
+  if compgen -G "$ROOT/.cloud/*/queued" > /dev/null; then   # while cloud jobs wait: what they can expect
+    line=$(FCC_LANG=$_UI_LANG timeout -k 1 4 bash "$HELPERS/fcc-cloud" _expect 2>/dev/null 9>&-) || line=""
+    [[ -z $line ]] || STATUS_OUT+=("-$line")
+  fi
   if [[ -s $ROOT/.prs/look.json ]]; then
     line=$(timeout -k 1 4 "$HELPERS/fcc-prs" line 2>/dev/null 9>&-) || line=""
     [[ -z $line ]] || while IFS= read -r line; do STATUS_OUT+=("-$line"); done <<< "$line"
@@ -5070,6 +5088,7 @@ ${tasks[$i]}"
 
   local id extra failed=0 ids=() labels=() after
   unset deps; local deps
+  local cloud_ids=()
   for i in "${order[@]}"; do
     [[ -z ${no_site[$i]:-} ]] || { failed=1; echo "${kinds[$i]} ${names[$i]} FAILED-TO-START (it cannot open a site of its SITES: line)" >&2; continue; }
     if [[ ${kinds[$i]} == server* || ${kinds[$i]} == cloud* ]]; then
@@ -5087,6 +5106,7 @@ ${tasks[$i]}"
       id=$(server_start "${names[$i]}" "${dirs[$i]}" "${access[$i]}" "${row_times[$i]:-$timeout}" "$model" "$launcher" "$after" <<< "${tasks[$i]}" 6>&-) ||
         { failed=1; echo "${kinds[$i]} ${names[$i]} FAILED-TO-START (if the connection broke, it may run there: $hint)" >&2; continue; }
       started_id[$i]=$id
+      [[ ${kinds[$i]} != cloud* ]] || cloud_ids+=("$id")
       [[ -z ${owns_record[$i]:-} ]] || printf '%s\n' "${owns_record[$i]}" > "$ROOT/.server/.$id.owns"
       [[ -z ${reasons[$i]} ]] || ( flock 8; printf 'reason=%s\n' "${reasons[$i]}" >> "$ROOT/.server/$id" ) 8>> "$ROOT/.server/.write"
       [[ -z ${spared[$i]:-} ]] || ( flock 8; printf 'spared=%s\n' "${spared[$i]}" >> "$ROOT/.server/$id" ) 8>> "$ROOT/.server/.write"
@@ -5116,6 +5136,8 @@ ${tasks[$i]}"
     ids+=("$id"); labels+=("${kinds[$i]} ${names[$i]}")
   done
   exec 6>&-
+  # What those in the line can expect: one line for the swarm.
+  (( ! ${#cloud_ids[@]} )) || FCC_LANG=$_UI_LANG bash "$HELPERS/fcc-cloud" _expect "${cloud_ids[@]}" >&2 || true
   after_swarm "${ids[@]}"
   swarm_page "${ids[@]}"
   [ "$wait_flag" = 1 ] || return "$failed"
@@ -5212,6 +5234,7 @@ case "${1:-}" in
   cloud-max) shift; exec bash "$HELPERS/fcc-cloud" max "$@" ;;
   cloud-here) shift; exec bash "$HELPERS/fcc-cloud" here "$@" ;;
   _room_gpt) shift; cmd_room_gpt "$@" ;;
+  _room_claude) shift; cmd_room_claude "$@" ;;
   use) shift; exec bash "$HELPERS/fcc-cloud" use "$@" ;;
   cloud-accounts) shift; exec bash "$HELPERS/fcc-cloud" accounts "$@" ;;
   cloud-state) shift; exec bash "$HELPERS/fcc-cloud" cloud-state "$@" ;;
