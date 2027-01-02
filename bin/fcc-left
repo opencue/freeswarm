@@ -716,6 +716,8 @@ def sort_rows(scan, rows, kept):
     if not rows:
         return
     main, (inside, undone, made_of) = Main(scan), merged_heads(scan, kept)
+    # "Reverts o/r#5" names the pull request only: its commit was taken back.
+    main.reverted.update(p["merge"] for p in kept.prs.values() if p.get("merge") and p["number"] in main.reverted_prs)
     told = scan.repo.own("log", "--no-walk=unsorted", "--no-show-signature", "--stdin", "--format=%H%x02%s%x02%b%x00",
                          text="".join(r["tip"] + "\n" for r in rows))
     told = {sha: (subject, body) for sha, subject, body in (part.strip("\n").split("\x02", 2) for part in told.split("\0") if "\x02" in part)}
