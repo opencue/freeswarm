@@ -2005,7 +2005,8 @@ $(shots_note "$shots")"
     rm -f "$w/began"
     local access=read
     can_edit "$allow" && access=write
-    PATH=$(codex_path) setsid "$HELPERS/fcc-codex-cloud" run -d . -a "$access" -t "$timeout" \
+    # No CLAUDE_CODE_SESSION_ID: claude-fcc-hud shows this worker, claude-codex-hud must not too.
+    PATH=$(codex_path) setsid env -u CLAUDE_CODE_SESSION_ID "$HELPERS/fcc-codex-cloud" run -d . -a "$access" -t "$timeout" \
       -n "$(meta_get "$w" name)" -o "$w" "$w/prompt.txt" 2>> "$w/stderr.log" &
     child=$!; fd7=none
   elif { [ "$lane" = fcc ] && [ "$(meta_get "$w" engine)" = codex ]; } || [[ $lane == claude && $account == codex:* ]]; then
