@@ -1868,7 +1868,7 @@ for worker, info, done, _ in found_workers:
     elif in_cloud:
         act, quiet = cloud_activity(worker)
         part, in_line = "", not act and not done
-        act = act or [L("sorban vár", "waiting in line")]
+        act = act or [L("befejeződött", "finished") if done else L("sorban vár", "waiting in line")]
     elif "kind" not in info:  # launched by an older fcc-worker: plain JSON, no live events
         act, part, quiet = ["régi formátum — csak a végén látszik"], "", 0.0
     else:
@@ -1899,7 +1899,8 @@ for worker, info, done, _ in found_workers:
                   "held": bool(done) and held_back(worker), **({"waits": True, "cloud": True} if in_line else {}),
                   "answer": answer_line(worker / "out.json") if done else "",
                   # A running command is quiet by nature; a silent model is not.
-                  "stuck": not done and not note.get("ask") and quiet >= (CLOUD_QUIET_WARN if in_cloud else QUIET_WARN) and not act[-1].startswith(("végrehajtja: ", "⏳", "befejezi"))}))
+                  "stuck": not done and not note.get("ask") and quiet >= (CLOUD_QUIET_WARN if in_cloud else QUIET_WARN)
+                           and (in_cloud or not act[-1].startswith(("végrehajtja: ", "⏳", "befejezi")))}))
 
 def cloud_total(job):
     """What a cloud job has used, all its reported sessions, from the lines fcc-cloud keeps in .cloud/ID/usage."""

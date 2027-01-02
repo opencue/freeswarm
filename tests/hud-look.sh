@@ -129,6 +129,7 @@ hasnt 'Then the tests'; hasnt 'stuck'; hasnt 'free'; hasnt 'silent'; hasnt '1/4'
 touch -d '-5 minutes' "$tmp/gpt-a/log" "$tmp/gpt-a/began"; out=$(hud); hasnt 'stuck'
 touch -d '-20 minutes' "$tmp/gpt-a/log" "$tmp/gpt-a/began"; out=$(hud); has '1 stuck'; has '▲ gpt-a'
 rm -r "$tmp/gpt-b" "$tmp/gpt-c"; out=$(hud); has '⚠ 20m'  # alone it has lines of its own
+said gpt-a 'befejezi a munkát.'; touch -d '-20 minutes' "$tmp/gpt-a/log" "$tmp/gpt-a/began"; out=$(hud); has '⚠ 20m'  # its words are no state of ours
 said gpt-a 'Reading stats.ts first.'; touch -d '-5 minutes' "$tmp/gpt-a/log" "$tmp/gpt-a/began"; out=$(hud); has '▸ Reading stats.ts first.'; hasnt '⚠'
 echo 'account=codex:work' >> "$tmp/gpt-a/meta"; echo 'planned_route=codex' >> "$tmp/gpt-a/meta"; echo 'phase=claude' >> "$tmp/gpt-a/meta"
 out=$(hud); hasnt 'GPT · cloud'; has '1 Codex'  # a login here took it over
