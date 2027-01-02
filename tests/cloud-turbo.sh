@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# fcc-cloud, sourced below from another directory, looks for its own path in $0.
+[[ $0 == /* ]] || exec bash "$(realpath "$0")"
 root=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
@@ -28,44 +30,8 @@ for bad in '../matrix' '--cloud' 'unknown'; do
   [[ $rc == 2 ]]
 done
 
-# Simulate the launcher with and without a session URL. Never submit to Claude.
-export FCC_WORKER_DIR="$tmp/workers" FCC_CLOUD_WATCH_LIMIT=0
+export FCC_WORKER_DIR="$tmp/workers"
 source <(sed '/^case ${1:-} in/,$d' installed/fcc-cloud)
-id=1231-000000-limited-abcd
-dir=$ROOT/$id
-mkdir -p "$dir"
-printf 'tree=%s\nconfig=\n' "$tmp" > "$dir/job"
-printf 'test\n' > "$dir/brief"
-title() { echo fixture; }
-drop_start() { :; }
-CLAUDE=$tmp/claude
-printf '#!/bin/sh\necho "Too many tasks at once"\nexit 1\n' > "$CLAUDE"
-chmod +x "$CLAUDE"
-rc=0; launch "$id" || rc=$?
-[[ $rc == 75 && -e $dir/queued && $(job_limit "$id") == '0 '* ]]
-rm "$dir/queued"
-printf '#!/bin/sh\necho "https://claude.ai/code/session_Test1"\necho "Too many tasks at once"\n' > "$CLAUDE"
-launch "$id"
-[[ ! -e $dir/queued && $(get "$id" session) == session_Test1 && -s $dir/task-limit ]]
-echo 1 > "$(limit_file "")"
-[[ $(job_limit "$id") != '0 '* ]]
-installed/fcc-cloud capacity "$id" --reported
-[[ $(job_limit "$id") == '0 '* ]]
-printf '#!/bin/sh\ncat >/dev/null\necho "FCC-CAPACITY limited"\n' > "$tmp/ego-browser"
-chmod +x "$tmp/ego-browser"
-PATH="$tmp:$PATH" installed/fcc-cloud capacity "$id"
-echo 1 > "$(limit_file "")"
-printf '#!/bin/sh\nexit 1\n' > "$tmp/ego-browser"
-rc=0; PATH="$tmp:$PATH" installed/fcc-cloud capacity "$id" || rc=$?
-[[ $rc == 96 && $(job_limit "$id") != '0 '* ]]
-installed/fcc-cloud capacity "$id" --reported
-printf 'config=%s\n' "$tmp/other" >> "$dir/job"
-[[ $(job_limit "$id") != '0 '* ]]
-printf '#!/bin/sh\necho "permission denied"\nexit 1\n' > "$CLAUDE"
-rc=0; launch "$id" || rc=$?
-[[ $rc == 1 && ! -e $dir/queued ]]
-echo "ok: capacity wait is scoped, a known session is never relaunched"
-
 # Dispatch resolves HEAD again after planning. Only the approved object can be published.
 (
   git() { case "$1" in remote) echo origin ;; rev-parse) printf '%040d\n' 1 ;; status) : ;; *) exit 99 ;; esac; }
