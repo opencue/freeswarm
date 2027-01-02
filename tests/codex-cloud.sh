@@ -132,7 +132,7 @@ mkdir -p home/sessions/day
 echo '{"payload":{"rate_limits":{"primary":{"used_percent":42,"resets_at":1700000000}}}}' > home/sessions/day/a.jsonl
 [[ $("$tool" quota) == '42 % used, until 2023-'* ]]
 # A worker that ran later in the home of its account knows the newer figure.
-account=${FCC_WORKER_DIR:-${FCC_HOME:-$HOME/.fcc}/workers}/.codex-accounts/one/sessions/day
+account=$FCC_WORKER_DIR/.codex-accounts/one/sessions/day   # in $tmp, set at the top
 mkdir -p "$account"
 echo '{"payload":{"rate_limits":{"primary":{"used_percent":57,"resets_at":1700000000}}}}' > "$account/b.jsonl"
 touch -d '1 hour ago' home/sessions/day/a.jsonl
