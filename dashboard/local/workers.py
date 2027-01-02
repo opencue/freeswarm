@@ -232,7 +232,8 @@ def server_rows(root: Path, previous: dict, config: dict, roots: list, in_checko
             id=key,
             run=run,
             agent=f"{place} · {key[-6:]}",
-            title=name if project and re.fullmatch(r"[\w .-]{1,60}", name) else ("Felhős" if cloud else "Szerveres") + " ügynökfeladat",
+            # The folder itself must be listed: a lane checkout gets the project, not the right to show a name.
+            title=name if config.get("projects", {}).get(folder) and re.fullmatch(r"[\w .-]{1,60}", name) else ("Felhős" if cloud else "Szerveres") + " ügynökfeladat",
             status=status,
             note=note,
             project=project or "FCC",
@@ -383,6 +384,8 @@ def execute(path: Path, op: str, message: str) -> bool:
         and metadata(path / "exit").strip() != b"0"
     ):
         # Noted before the start and never taken back: a start whose answer was lost may well run.
+        if restarted(path):
+            return False
         (CONFIG / "retried").mkdir(mode=0o700, exist_ok=True)
         try:
             os.close(os.open(CONFIG / "retried" / path.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))

@@ -1,6 +1,6 @@
 import {report} from './reports.js'
 import {summarizeRuns} from './insights.js'
-import {actions, split} from './now.js'
+import {actions, restartNote, split} from './now.js'
 
 const $ = id => document.getElementById(id);
 const states = {
@@ -104,9 +104,8 @@ function card(t, key) {
   const since = new Date(key === 'running' ? t.startedAt || t.updatedAt : t.updatedAt)
   const at = since.toDateString() === new Date().toDateString() ? currentTime.format(since).slice(0, 5) : shortDate.format(since)
   article.append(node('small', [key !== 'running' ? at : t.status === 'running' ? at + ' óta fut' : states[t.status][0] + ' · ' + at + ' óta', t.agent].join(' · ')))
-  if (key === 'stuck' && (t.pending || t.receipt)) {
-    article.append(node('small', t.pending ? 'Újraindítás folyamatban…' : t.receipt === 'done' ? 'Újraindítva.' : 'Az újraindítás nem igazolódott. Nézd meg a gépen.'))
-  }
+  const restart = key === 'stuck' && restartNote(t)
+  if (restart) article.append(node('small', restart))
   if (t.pr > 0 && /^[\w.-]+\/[\w.-]+$/.test(t.repo || '')) {
     const link = node('a', 'Megnyitás a GitHubon (#' + t.pr + ')', 'act')
     link.href = 'https://github.com/' + t.repo + '/pull/' + t.pr

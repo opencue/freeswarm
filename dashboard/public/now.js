@@ -15,9 +15,17 @@ export function split(tasks, now = Date.now()) {
   }
 }
 
-// The buttons of one card. A restart is offered once: after any answer of the computer it is gone.
+// The line under a stuck card. Only a restart is spoken of: an answered message restarted nothing.
+export function restartNote(t) {
+  if (t.op !== 'retry') return ''
+  if (t.pending) return 'Újraindítás folyamatban…'
+  if (!t.receipt) return ''
+  return t.receipt === 'done' ? 'Újraindítva.' : 'Az újraindítás nem igazolódott. Nézd meg a gépen.'
+}
+
+// The buttons of one card. A restart is offered once: after the computer has answered it, it is gone.
 export function actions(t, control) {
   if (!control || t.pending) return []
   if (t.approval && !t.decision) return ['approve', 'reject']
-  return t.status === 'blocked' && !t.receipt && t.controls?.includes('retry') ? ['retry'] : []
+  return t.status === 'blocked' && !restartNote(t) && t.controls?.includes('retry') ? ['retry'] : []
 }

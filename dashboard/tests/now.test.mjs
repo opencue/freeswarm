@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {actions, split} from '../public/now.js'
+import {actions, restartNote, split} from '../public/now.js'
+import {deliver, queue, shown} from '../lib/tasks.js'
 
 const now = Date.parse('2026-01-02T12:00:00Z')
 const task = (id, status, more = {}) => ({id, status, updatedAt: '2026-01-02T11:00:00Z', ...more})
@@ -30,7 +31,24 @@ test('a restart needs control and is offered only until the computer has answere
   const stuck = task('fcc-a', 'blocked', {controls: ['retry']})
   assert.deepEqual(actions(stuck, true), ['retry'])
   assert.deepEqual(actions(stuck, false), [])
-  for (const more of [{pending: true}, {receipt: 'done'}, {receipt: 'failed'}, {controls: []}]) {
+  for (const more of [{pending: true}, {op: 'retry', receipt: 'done'}, {op: 'retry', receipt: 'failed'}, {controls: []}]) {
     assert.deepEqual(actions({...stuck, ...more}, true), [])
   }
+})
+
+test('only the receipt of a restart counts as restarted', () => {
+  const worker = {id: 'fcc-a', owner: 'bridge', status: 'running', controls: ['message'], startedAt: '2026-01-02T10:00:00Z', updatedAt: '2026-01-02T11:00:00Z'}
+  const answer = (op, more) => {
+    assert.equal(queue([worker], {op, id: worker.id, updatedAt: worker.updatedAt, ...more}).result, 200)
+    const {nonce} = worker.command
+    assert.equal(deliver([worker], {action: 'consume', id: worker.id, nonce}).result.status, 200)
+    assert.equal(deliver([worker], {action: 'receipt', id: worker.id, nonce, ok: true}).result.status, 200)
+  }
+  answer('message', {message: 'How far are you?'})
+  Object.assign(worker, {status: 'blocked', controls: ['retry']})
+  assert.deepEqual(actions(shown(worker), true), ['retry'])
+  assert.equal(restartNote(shown(worker)), '')
+  answer('retry')
+  assert.deepEqual(actions(shown(worker), true), [])
+  assert.equal(restartNote(shown(worker)), 'Újraindítva.')
 })

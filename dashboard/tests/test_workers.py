@@ -28,6 +28,18 @@ def test_cloud_jobs_say_why_in_our_words_only(tmp_path: Path) -> None:
     assert "/home" not in str(row) and "secret" not in str(row)
 
 
+def test_a_lane_checkout_gives_no_right_to_show_a_name(tmp_path: Path) -> None:
+    lane = str(tmp_path / "lane")
+    record(tmp_path, "one", script="/x/fcc-cloud", name="private-job", state="running", dir=lane)
+    config = {"lanes": {"run": "Lanes"}, "repo": "me/shop", "projects": {}}
+    [row] = workers.server_rows(tmp_path, {}, config, [lane], in_checkout, NOW)
+    assert row["project"] == "me/shop" and row["title"] == "Felhős ügynökfeladat"
+    assert "private" not in str(row)
+    config["projects"][lane] = "Shop"
+    [row] = workers.server_rows(tmp_path, {}, config, [lane], in_checkout, NOW)
+    assert row["title"] == "private-job"
+
+
 def test_a_job_that_left_is_not_shown_running(tmp_path: Path) -> None:
     key = "fcc-cloud-" + hashlib.sha256(b"gone").hexdigest()[:20]
     [row] = workers.server_rows(tmp_path, {key: dict(id=key, status="running")}, {}, [], in_checkout, NOW)
@@ -52,3 +64,5 @@ def test_one_worker_is_restarted_once(tmp_path: Path, monkeypatch) -> None:
     (root / "job3").mkdir()
     (root / "job3/meta").write_text("name=job2-r\ndir=/x\nstarted=1999999500\n")
     assert workers.controls(root / "job2", "blocked", "") == []
+    # Restarted by hand after the board was last synced: the command itself looks again.
+    assert not workers.execute(root / "job2", "retry", "") and len(calls) == 1
