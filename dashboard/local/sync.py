@@ -12,7 +12,7 @@ import sys
 import time
 from pathlib import Path
 
-from workers import CONFIG, controls, details, dispatch, metadata, worker_status
+from workers import CONFIG, controls, details, dispatch, metadata, server_rows, worker_status
 from lanes import snapshot, lane_rows, in_checkout
 
 WORKERS = Path.home() / ".fcc/workers"
@@ -110,7 +110,7 @@ def worker_rows(previous: dict[str, Row], since: int, roots: list[str]) -> list[
     active = {
         k: v
         for k, v in previous.items()
-        if k.startswith("fcc-") and v["status"] in ("running", "queued", "paused")
+        if k.startswith("fcc-") and not k.startswith("fcc-cloud-") and v["status"] in ("running", "queued", "paused")
     }
     rows = []
     with os.scandir(WORKERS) as entries:
@@ -238,6 +238,16 @@ def main() -> None:
         rows.extend(
             worker_rows(
                 previous | state.get("pending", {}), since, state.get("roots", [])
+            )
+        )
+        rows.extend(
+            server_rows(
+                WORKERS,
+                previous | state.get("pending", {}),
+                config,
+                state.get("roots", []),
+                in_checkout,
+                now,
             )
         )
     except OSError:

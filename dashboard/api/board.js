@@ -2,7 +2,7 @@ import {put} from '@vercel/blob'
 import {randomBytes,createHash,createHmac,timingSafeEqual} from 'node:crypto'
 import QRCode from 'qrcode'
 import {change,read} from '../lib/storage.js'
-import {bridge,control,path,publish} from '../lib/tasks.js'
+import {bridge,control,path,publish,shown} from '../lib/tasks.js'
 import {publicKey,subscribe,notify} from '../lib/notifications.js'
 
 const key = process.env.BOARD_SECRET?.trim()
@@ -64,9 +64,9 @@ export default async function handler(req,res) {
     if (!post) {
       if (!owner&&!viewer) return respond(401)
       const board=await read(path)||[]
-      const tasks=board.map(({owner:source,command,receipt,...task})=>({
-        ...task,pending:command?.until>Date.now() || (receipt?.status==='accepted' && receipt.until>Date.now()),receipt:receipt?.status,
-        ...(owner==='bridge'&&command?.until>Date.now()?{nonce:command.nonce}:{})
+      const tasks=board.map(task=>({
+        ...shown(task),
+        ...(owner==='bridge'&&task.command?.until>Date.now()?{nonce:task.command.nonce}:{})
       }))
       return respond(200,{tasks,controller,publicKey})
     }

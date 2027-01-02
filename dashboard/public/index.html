@@ -195,13 +195,22 @@
     </svg>
   </section>
   <section id="board" hidden>
+    <p id="feedback" role="status"></p>
+    <div class="counts">
+      <button type="button" class="review" data-to="waiting"><b id="waitingCount">0</b>Rád vár</button>
+      <button type="button" class="blocked" data-to="stuck"><b id="stuckCount">0</b>Elakadt</button>
+      <button type="button" class="running" data-to="running"><b id="runningCount">0</b>Most fut</button>
+    </div>
+    <section class="now"><h2>Rád vár</h2><div id="waiting"></div></section>
+    <section class="now"><h2>Elakadt <span>az elmúlt 24 órában</span></h2><div id="stuck"></div></section>
+    <section class="now"><h2>Most fut</h2><div id="running"></div></section>
+    <details id="more" open><summary>Részletek</summary>
     <div class="topline">
       <select id="project" aria-label="Projekt"></select>
       <div class="actions-board"><span class="mono" id="access"></span>
         <button id="notify" hidden>Értesítések</button><button id="add" hidden>+ Új feladat</button>
       </div>
     </div>
-    <p id="feedback" role="status"></p>
     <div class="summary">
       <div>
         <p class="eyebrow"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg> Futás áttekintése</p>
@@ -239,6 +248,7 @@
       <div id="empty" hidden><p id="emptyText"></p><button id="reset">Szűrők törlése</button></div>
     </div>
     </div>
+    </details>
     <footer><span>FreeSwarm · Rajnapló</span><span>Aktív futásnál 5 másodpercenként frissül</span></footer>
   </section>
 </main>
