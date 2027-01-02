@@ -137,4 +137,7 @@ mkdir -p "$account"
 echo '{"payload":{"rate_limits":{"primary":{"used_percent":57,"resets_at":1700000000}}}}' > "$account/b.jsonl"
 touch -d '1 hour ago' home/sessions/day/a.jsonl
 [[ $("$tool" quota) == '57 % used, until 2023-'* ]]
+# Many newer sessions that tell nothing do not hide it.
+for i in {1..40}; do echo '{}' > "$account/empty$i.jsonl"; done
+[[ $("$tool" quota) == '57 % used, until 2023-'* ]]
 echo ok
