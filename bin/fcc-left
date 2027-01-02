@@ -257,12 +257,12 @@ class Scan:
         self.trees = repo.worktrees()
         self.bring({sha for name, sha in self.remote.items() if not is_start(name)})
         self.main = set(repo.own("rev-list", self.base, limit=600).split())
-        if kept and kept.data.get("base") not in self.main:   # the default branch was moved back: what parted where is not known any more
-            kept.facts, kept.merged = {}, {}
         self.merged = {p["headRefOid"] for p in self.prs if p["state"] == "MERGED" and p["baseRefName"] == self.default}
         self.tree = repo.own("rev-parse", self.base + "^{tree}").strip()
         self.verdict, self.blind = {}, 0
         tips = {sha for name, sha in (*self.remote.items(), *self.local.items()) if not is_start(name)}
+        if kept:
+            kept.parted(self, tips)
         hard = [sha for sha in tips if not self.easy(sha)]
         for sha, (code, same) in zip(hard, kept.merges(self, hard) if kept else self.pool.map(self.merge, hard)):
             self.verdict[sha] = same
@@ -408,6 +408,18 @@ def keep_status(repo, rows):
     now = int(time.time())
     with contextlib.suppress(OSError):   # a cache
         write(os.path.join(repo.folder, "status"), "%d %d %d %d\n" % (now, len(rows), min((r["committed"] for r in rows), default=0), now))
+    here = {"%s %s" % (r["tip"], key_of(r["name"])) for r in rows}
+    still_to_decide(repo, lambda row: row in here)
+
+
+def still_to_decide(repo, keep):
+    """Takes what is merged or given up since the last `sort` out of its count."""
+    with contextlib.suppress(OSError, ValueError, IndexError):
+        path = os.path.join(repo.folder, "sorted")
+        with open(path, encoding="utf-8", errors="surrogateescape") as f:
+            head, *rest = f.read().split("\n")[:-1]
+        rest = [row for row in rest if keep(row)]
+        write(path, "%s %d\n" % (head.split()[0], len(rest)) + "".join(row + "\n" for row in rest))
 
 
 # ---- what people see ----------------------------------------------------------------------
@@ -526,7 +538,7 @@ class Kept:
         try:
             with open(path, encoding="utf-8") as f:
                 data = json.load(f)
-            if data["version"] != 2 or not all(isinstance(data[name], dict) for name in ("prs", "has", "facts", "merged", "at")):
+            if data["version"] != 3 or not all(isinstance(data[name], dict) for name in ("prs", "has", "facts", "merged", "at", "lacking")):
                 raise ValueError
         except (OSError, ValueError, KeyError, TypeError):
             data = {}
@@ -536,25 +548,36 @@ class Kept:
         self.facts = data.get("facts", {})      # "tip since" → [anchor, [[path, mode, blob, added]]]
         self.merged = data.get("merged", {})    # "tip since" → [default branch then, code, nothing changes]
         self.at = data.get("at", {})            # "tip commit" → merging tip into that commit changes nothing
-        self.lacking = set(data.get("lacking", []))   # heads of pull requests GitHub did not give
+        self.lacking = {sha: at for sha, at in data.get("lacking", {}).items() if type(at) is int and 0 <= time.time() - at < DAY}   # heads of pull requests that did not come, and when: asked again after a day
         self.moved = {}
 
     def save(self, tips):
         """Only what is about TIPS: the rest would grow for ever."""
         for name in ("has", "facts", "merged", "at"):
             setattr(self, name, {k: v for k, v in getattr(self, name).items() if k.split(" ")[-1 if name == "has" else 0] in tips})
-        write(self.path, json.dumps({"version": 2, "repo": self.data.get("repo", ""), "base": self.data.get("base", ""), "until": self.data.get("until", ""), "prs": self.prs, "has": self.has, "facts": self.facts,
-                                     "merged": self.merged, "at": self.at, "lacking": sorted(self.lacking)}))
+        write(self.path, json.dumps({"version": 3, "repo": self.data.get("repo", ""), "base": self.data.get("base", ""), "until": self.data.get("until", ""), "prs": self.prs, "has": self.has, "facts": self.facts,
+                                     "merged": self.merged, "at": self.at, "lacking": self.lacking}))
 
     def pulls(self, repo):
         if self.data.get("repo") != repo.full:   # origin is another repository now
-            self.prs, self.lacking = {}, set()
+            self.prs, self.lacking = {}, {}
         self.data["repo"] = repo.full
         since = self.data.get("until", "") if self.prs else ""
         default, found = repo.pulls(since=since)
         self.prs.update((str(p["number"]), p) for p in found)
         self.data["until"] = max([since, *(p["updatedAt"] for p in found)])
         return default, [dict(p) for _, p in sorted(self.prs.items(), key=lambda x: int(x[0]))]
+
+    def parted(self, scan, tips):
+        """Forgets where each branch parted once that can have moved: the default branch went back, or took commits of one of them."""
+        then, self.data["base"] = self.data.get("base"), scan.base
+        if then == scan.base:
+            return
+        known = sorted(tips.intersection(key.split(" ")[0] for key in (*self.facts, *self.merged)))
+        if then in scan.main and (not known or scan.main.isdisjoint(
+                scan.repo.own("rev-list", "--stdin", text="".join(s + "\n" for s in known) + "^" + then + "\n", limit=600).split())):
+            return
+        self.facts, self.merged = {}, {}
 
     def fact(self, scan, tip, since):
         """The files that TIP changed since SINCE (the default branch: since they parted). None: they have no commit in common."""
@@ -578,7 +601,7 @@ class Kept:
             key = tip + " " + (since[tip] if since else "")
             old = self.merged.get(key)
             if old:
-                fact = self.fact(scan, tip, scan.base) if old[0] != scan.base else None
+                fact = self.fact(scan, tip, since[tip] if since else scan.base) if old[0] != scan.base else None
                 if old[0] == scan.base or (fact and self.moved_since(scan, old[0]) is not None and
                                            not self.moved[old[0]].intersection(f[0] for f in fact[1])):
                     self.merged[key] = [scan.base, *old[1:]]
@@ -619,8 +642,8 @@ class Main:
                 self.paths.add(path)
         self.named, self.reverted, subjects, quoted = collections.defaultdict(list), set(), {}, set()
         self.reverted_prs = set()
-        out = scan.repo.own("log", "--no-show-signature", "--format=%x01%H%x02%s%x02%B", scan.base, limit=600)
-        for part in out.split("\x01")[1:]:
+        out = scan.repo.own("log", "--no-show-signature", "--format=%x00%H%x02%s%x02%B", scan.base, limit=600)
+        for part in out.split("\0")[1:]:
             sha, subject, body = part.split("\x02", 2)
             subjects[sha] = subject
             for job in set(re.findall(r"^\* FCC-CLOUD (\S+) ", body, re.M)):
@@ -644,15 +667,15 @@ def merged_heads(scan, kept):
     def here():
         out = scan.repo.own("cat-file", "--batch-check=%(objectname) %(objecttype)", text="".join(s + "\n" for s in sorted(merged)))
         return {line.split()[0] for line in out.splitlines() if line.endswith(" commit")}
-    lacking = sorted(set(merged) - here() - kept.lacking)
+    lacking = sorted(set(merged) - here() - set(kept.lacking))
     for i in range(0, len(lacking), 200):
         with contextlib.suppress(Unknown):   # without it there is only no proof
             scan.bring(lacking[i:i + 200])
     have = here()
-    kept.lacking.update(set(lacking) - have)
-    out = scan.repo.own("log", "--no-show-signature", "--stdin", "--format=%x01%H %P%x02%B", text="".join(s + "\n" for s in sorted(have)) + "^" + scan.base + "\n", limit=600)
+    kept.lacking.update((sha, int(time.time())) for sha in set(lacking) - have)
+    out = scan.repo.own("log", "--no-show-signature", "--stdin", "--format=%x00%H %P%x02%B", text="".join(s + "\n" for s in sorted(have)) + "^" + scan.base + "\n", limit=600)
     parents, undone = {}, set()
-    for part in out.split("\x01")[1:]:
+    for part in out.split("\0")[1:]:
         head, body = part.split("\x02", 1)
         sha, *parents[sha] = head.split()
         undone.update(re.findall(r"This reverts commit ([0-9a-f]{40,64})", body))
@@ -683,9 +706,9 @@ def sort_rows(scan, rows, kept):
     if not rows:
         return
     main, (inside, undone, made_of) = Main(scan), merged_heads(scan, kept)
-    told = scan.repo.own("log", "--no-walk=unsorted", "--no-show-signature", "--stdin", "--format=%H%x02%s%x02%b%x01",
+    told = scan.repo.own("log", "--no-walk=unsorted", "--no-show-signature", "--stdin", "--format=%H%x02%s%x02%b%x00",
                          text="".join(r["tip"] + "\n" for r in rows))
-    told = {sha: (subject, body) for sha, subject, body in (part.strip("\n").split("\x02", 2) for part in told.split("\x01") if "\x02" in part)}
+    told = {sha: (subject, body) for sha, subject, body in (part.strip("\n").split("\x02", 2) for part in told.split("\0") if "\x02" in part)}
     facts = dict(zip(((r["name"], r["tip"]) for r in rows), scan.pool.map(lambda r: kept.fact(scan, r["tip"], r["since"]), rows)))
     # A branch with a merged pull request: would merging what came after it change anything?
     later = {r["tip"]: r["since"] for r in rows if r["state"] == "after-merge" and r["since"] != scan.base}
@@ -700,6 +723,8 @@ def sort_rows(scan, rows, kept):
             key = row["tip"] + " " + sha
             if key not in kept.at:
                 code, out, _ = scan.repo.try_own("merge-tree", "--write-tree", "--no-messages", sha, row["tip"])
+                if code not in (0, 1):   # a failure is asked again
+                    continue
                 kept.at[key] = code == 0 and out.strip() == main.tree[sha]
             if kept.at[key] and sha not in main.reverted:
                 return sha
@@ -864,7 +889,6 @@ def cmd_sort(words):
             with scanned(kept=kept) as (repo, scan):
                 rows = scan.rows()
                 left, dropped = split(repo, rows)
-                kept.data["base"] = scan.base
                 sort_rows(scan, left, kept)
                 kept.save({*scan.remote.values(), *scan.local.values()})
             keep_status(repo, left)
@@ -913,12 +937,7 @@ def cmd_drop(words):
         marks = given_up(repo)
         marks[key_of(name)] = {tip: {"reason": reason, "at": int(time.time())} for tip in tips}
         keep_given_up(repo, marks)
-        with contextlib.suppress(OSError, ValueError, IndexError):   # one less needs a decision
-            path = os.path.join(repo.folder, "sorted")
-            with open(path, encoding="utf-8", errors="surrogateescape") as f:
-                head, *rest = f.read().split("\n")[:-1]
-            rest = [row for row in rest if row.split(" ", 1) not in [[tip, key_of(name)] for tip in tips]]
-            write(path, "%s %d\n" % (head.split()[0], len(rest)) + "".join(row + "\n" for row in rest))
+        still_to_decide(repo, lambda row: row not in {"%s %s" % (tip, key_of(name)) for tip in tips})
     forget_status(repo)
     for tip in sorted(tips):
         print("%s %s %s: %s" % (t("feladva:", "given up:"), shown(name), tip, reason))

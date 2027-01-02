@@ -224,11 +224,14 @@ n=$(count); left drop s-big "not wanted"; [[ $rc == 0 && $(count) == $((n - 1)) 
 left sort; [[ $rc == 0 ]] && says 'needs a decision' && says 'fcc-worker left finish' && ! says 'clean --yes' || fail "the list of sort"
 left sort --yes; [[ $rc == 2 ]] || fail "sort takes no --yes"
 rm -r "$HOME"/.fcc/workers/.cloud/0102-*
-echo '{"version":2,"prs":[],"has":null}' > .git/fcc-left/sort.json; left sort --json; [[ $rc == 0 ]] || fail "a broken cache"
+echo '{"version":3,"prs":[],"has":null}' > .git/fcc-left/sort.json; left sort --json; [[ $rc == 0 ]] || fail "a broken cache"
 branch s-side 'echo v1 > side' 'echo v2 > side'; ( cd "$tmp/other"; git fetch -q; git checkout -q --detach origin/main; git merge -q --no-ff -m "a merge" origin/s-side; git push -q origin HEAD:main )
 ( cd "$tmp/other"; git checkout -q --detach origin/main~1; echo v1 > side; git add -A; git commit -qm stale; git push -q origin +HEAD:refs/heads/s-stale )
 branch s-work 'echo w1 > work'; on s-work s-undo 'rm work'
-left sort --json; groups s-stale:unknown s-work:decide s-undo:outdated
+left sort --json; groups s-stale:unknown s-work:decide s-undo:none
+more main 'echo z > z'; left sort --json   # keeps that s-undo changes nothing
+( cd "$tmp/other"; git fetch -q; git checkout -q --detach origin/main; git merge -q --no-ff -m "takes s-work" origin/s-work; git push -q origin HEAD:main )
+left sort --json; groups s-work:none s-undo:decide
 echo "ok: a state that only a merged side branch had, or a branch that took the work back, is no proof"
 echo "ok: a kept answer does not outlive a change of the same file"
 
@@ -243,6 +246,7 @@ status "$tmp/wt"; says 'left: ' || fail "in a worktree"; mkdir -p sub/dir; statu
 echo "$now 1 $((now - 3 * 86400 - 60)) $now" > "$cache"; status "$repo"; says 'left: 1 work not merged (oldest 3 days)' || fail "the age"
 echo "$now 7 $now $now" > "$cache"; echo "$now 2" > .git/fcc-left/sorted; status "$repo"; says 'left: 2 works need a decision (7 not merged): fcc-worker left sort' || fail "the line after sort"
 for c in "$((now - 700000)) 2" 'x[$(touch pwned)] 1' ''; do echo "$c" > .git/fcc-left/sorted; status "$repo"; says 'left: 7 works not merged' || fail "the old line for '$c'"; done; rm .git/fcc-left/sorted
+echo "$now 1 $((now - 3 * 86400 - 60)) $now" > "$cache"
 FCC_LANG=hu status "$repo"; says '3 napos' || fail "in Hungarian"
 for c in "$now 0 0 $now" "$((now - 3700)) 4 $now $now" 'x[$(touch pwned)] 1 1 1' ''; do echo "$c" > "$cache"; status "$repo"; ! says 'left: ' || fail "a line for '$c'"; done
 status "$tmp"; ! says 'left: ' || fail "outside a repository"

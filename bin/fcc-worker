@@ -299,7 +299,7 @@ status_left() {
   if (( count > 0 && EPOCHSECONDS - made <= 3600 )); then
     age=$((EPOCHSECONDS > oldest ? (EPOCHSECONDS - oldest) / 3600 : 0))
     { read -r at decide < "$g/fcc-left/sorted"; } 2>/dev/null || true   # of `left sort`; after a week it says too little
-    [[ "$at $decide" =~ ^[1-9][0-9]{0,11}\ (0|[1-9][0-9]{0,8})$ ]] && (( EPOCHSECONDS - at <= 604800 )) || decide=""
+    [[ "$at $decide" =~ ^[1-9][0-9]{0,11}\ [1-9][0-9]{0,8}$ ]] && (( decide <= count )) && (( EPOCHSECONDS - at <= 604800 )) || decide=""
     if [[ -n $decide && $_UI_LANG == hu ]]; then
       echo "left: $decide munkáról kell dönteni ($count nincs beolvasztva): fcc-worker left sort"
     elif [[ -n $decide ]]; then
