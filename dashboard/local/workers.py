@@ -383,9 +383,9 @@ def execute(path: Path, op: str, message: str) -> bool:
         and metadata(path / "exit").strip().isdigit()
         and metadata(path / "exit").strip() != b"0"
     ):
-        # Noted before the start and never taken back: a start whose answer was lost may well run.
         if restarted(path):
             return False
+        # Noted before the start and never taken back: a start whose answer was lost may well run.
         (CONFIG / "retried").mkdir(mode=0o700, exist_ok=True)
         try:
             os.close(os.open(CONFIG / "retried" / path.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
