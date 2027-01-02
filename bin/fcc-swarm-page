@@ -474,7 +474,7 @@ def page(title, workers, root, found=()):
 
         brief = w.get("plain") or ""
         of_tile = brief if several else ""   # alone, it is the line at the top already
-        badge = "" if good else f'<span class="state {look}">{esc(state)}</span>'
+        badge = "" if good else f'<span class="state {look}">{esc(state.split(" (")[0])}</span>'
         groups = {}
         for i in own:
             groups.setdefault(named(i).lower(), []).append(i)
