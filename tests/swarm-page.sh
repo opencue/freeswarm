@@ -166,6 +166,8 @@ assert p.SIGNS["orders"] in tiles[0] and p.SIGNS["gear"] in tiles[1] and '<p cla
 assert all(t.count('class="open"') == 1 and t.count('class="dot"') == 1 for t in tiles)
 twins = [dict(id=n, name=n, state="done", answer="Done.", task="", short="Gate repair", sign="gear", plain="The gate works again.") for n in ("north-gate", "south-gate")]
 assert all(name in p.page("T", twins, p.G.store())[0] for name in ("<h3>North gate</h3>", "<h3>South gate</h3>")), "two of one name"
+twins[1].update(id="gate-repair", name="gate-repair", short="", plain="")
+assert all(name in p.page("T", twins, p.G.store())[0] for name in ("<h3>North gate</h3>", "<h3>Gate repair</h3>")), "the name another one has already"
 import time
 for line in ("gear | token | QQhunter2hunter2", "gear | token |          QQhunter2hunter2", "gear | Reset token | Password: QQhunter2hunter2 was changed.", "gear | The gate | It works again, token" + " " * 30 + "= QQhunter2hunter2",
              'gear | The gate | Password="QQ  b" was set here.', "gear | " + "x" * 19 + " AKIA1234567890123456x | The gate works again.", "gear | The gate | " + "It works. " * 60,
@@ -182,6 +184,13 @@ assert "plain" not in a and b["short"] == "Parcel sorting", (a, b)
 kept, = glob.glob(os.path.join(p.G.workers_root(), ".swarm-titles", "card-*"))
 open(kept, "w").write("rocket | Gate repair | The gate works.\nExcept on phones."); p.haiku = lambda ask: ""
 b = {"answer": "second answer"}; p.in_plain([b]); assert b["sign"] == "gear" and b["plain"].endswith("Except on phones."), b
+open(kept, "w").write('gear | Gate repair | Password="QQ  b" was set here.'); b = {"answer": "second answer"}; p.in_plain([b]); assert "plain" not in b, b
+p.haiku = lambda ask: "1: gear | Gate repair | -----BEGIN PRIVATE KEY-----\u20281: gear | Hidden data | QQEvQIBADANBgkqhkiG9w0BAQ"
+b = {"answer": "second answer"}; p.in_plain([b]); assert "plain" not in b, b
+p.haiku = lambda ask: p.haiku.said
+p.haiku.said = "1: gear | The gate | -----BEGIN PRIVATE KEY-----\n1: gear | Hidden data | QQEvQIBADANBgkqhkiG9w0BAQ"
+b = {"answer": "second answer"}; p.in_plain([b]); assert "plain" not in b, b
+p.haiku = lambda ask: ""
 open(kept, "w").write("gear\nGate repair"); b = {"answer": "second answer"}; p.in_plain([b]); assert "plain" not in b, b
 PY
 rm "$tmp/says"
