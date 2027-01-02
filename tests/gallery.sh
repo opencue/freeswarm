@@ -388,8 +388,10 @@ PY
 ! grep -q " get " "$tmp/haszno.log" || fail "asked for a page that is new"
 rm "$tmp/letters/published.json"; "$gallery" publish letters > /dev/null
 grep -q '"revision": "r1"' "$tmp/sent.json" || fail "a page this computer forgot is not saved as its next version"
+puts=$(grep -c " put " "$tmp/haszno.log")
 "$gallery" publish letters > /dev/null
 grep -q '"revision": "r1"' "$tmp/sent.json" || fail "the second time is not a new version"
+[ "$(grep -c " put " "$tmp/haszno.log")" -eq "$((puts + 1))" ] || fail "a known page was not asked for its revision first"
 one=$("$gallery" list | grep -oE '^  [0-9a-f-]{40,}' | head -1 | tr -d ' ')
 "$gallery" publish "$one" > /dev/null
 [ "$(grep -o 'data:image/' "$tmp/sent.json" | wc -l)" = 1 ] || fail "one picture alone"

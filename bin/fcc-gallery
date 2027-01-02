@@ -946,7 +946,9 @@ def save_page(path, sent, known, put):
     if known:
         ask()
     saved, said = put()
-    if not saved and not known and status_in(said) == 409 and ask():
+    status = status_in(said)
+    # A long refusal is cut before its status. After a 400 the caller may save again without a field: that needs the revision too.
+    if not saved and not known and (status in (400, 409) or status is None and len(said) >= 200) and ask():
         saved, said = put()
     return saved, said
 
