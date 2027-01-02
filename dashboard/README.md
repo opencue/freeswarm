@@ -16,6 +16,10 @@ Setup asks you to confirm the Vercel project name. It provisions the project, pr
 
 **Pairing.** Scan the single-use QR in a trusted terminal within three minutes for read-only access. Alternatively, open the URL, click **Párosítás indítása**, and run the displayed approval command on the host. A reader session lasts 30 days. To authorize control for eight hours, append `--control` to the approval command for your own browser. Re-pair after signing out. Never approve a code sent by another person or agent. Logout removes this browser cookie; rotate BOARD_SECRET and the local key together to invalidate every session.
 
+### The first screen
+
+On a phone the board opens on three lists with their counts, across all runs: **Rád vár** (decisions and reviews), **Elakadt** (stopped in the last 24 hours, with the reason in plain words) and **Most fut** (since when). Everything else is under **Részletek**. Cloud and server jobs are listed too, from the records on this computer, as they were last asked about; their names show only for directories listed under `projects`. **Újraindítás** appears only with control pairing, on a local worker allowed with `swarm-board allow`, and once per worker.
+
 ### Follow a run
 
 Pick a project and run, then use Tasks, Connections, Timeline, Replay or Summary. The graph associates agents with tasks, not inferred dependencies. Replay shows observed transitions only, not a reconstruction of past work. Agent statistics reflect recorded states. Token figures come from the latest available usage sample, not cumulative billing. Unknown costs are not treated as savings. A running task with no new activity for ten minutes is marked for attention, not stopped.
