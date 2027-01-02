@@ -6,4 +6,5 @@ Type=oneshot
 # The ssh names of the servers, separated by spaces: FCC_LOGIN_HOSTS=my-server
 EnvironmentFile=%h/.config/freeswarm/logins.env
 ExecStart=/bin/sh -c 'exec %h/.local/share/fcc-logins/fcc-logins push $FCC_LOGIN_HOSTS'
-TimeoutStartSec=120
+# One server after the other, 40 s each at most.
+TimeoutStartSec=600

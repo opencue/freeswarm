@@ -21,7 +21,11 @@ for only in "--only" "--only nobody" "--only ,"; do
   ! "$here/bin/fcc-logins" push box $only > /dev/null 2>&1 || fail "$only is refused"
   [[ -e $far/claude-home-good/.credentials.json ]] || fail "$only takes nothing away"
 done
+login other 7200; "$here/bin/fcc-logins" push box > /dev/null
 "$here/bin/fcc-logins" push --only GOOD box > /dev/null || fail "capitals in a name do not matter"
+[[ -e $far/claude-home-other/.credentials.json ]] || fail "--only leaves the other lent logins there"
+! FCC_CLAUDE_ACCOUNTS=$tmp/nowhere "$here/bin/fcc-logins" push box > /dev/null 2>&1 || fail "no accounts folder is an error"
+[[ -e $far/claude-home-good/.credentials.json ]] || fail "no accounts folder takes nothing away"
 cp "$FCC_CLAUDE_ACCOUNTS/good/.credentials.json" "$tmp/good"; echo '{"claudeAi' > "$FCC_CLAUDE_ACCOUNTS/good/.credentials.json"
 "$here/bin/fcc-logins" push box > /dev/null 2>&1; [[ $(cat "$far/claude-home-good/.credentials.json") == *tok-good* ]] || fail "a file that cannot be read now takes nothing away"
 cp "$tmp/good" "$FCC_CLAUDE_ACCOUNTS/good/.credentials.json"
