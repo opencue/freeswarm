@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tracemalloc
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -76,7 +77,7 @@ class Parse(unittest.TestCase):
         ):
             with self.subTest(bad=str(bad)[:100]), self.assertRaises(ValueError):
                 matrix.parse(json.dumps(bad))
-        for text in ("", "{", '{"tests": [], "tests": [1]}'):
+        for text in ("", "{", '{"tests": [], "tests": ' + json.dumps([good]) + "}"):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 matrix.parse(text)
 
@@ -96,6 +97,11 @@ class Select(unittest.TestCase):
         ):
             with self.subTest(pattern=pattern, path=path):
                 self.assertEqual(matrix._matches(pattern, path), expected)
+
+    def test_many_wildcards_take_no_time(self):
+        code = "import sys; sys.path.insert(0, sys.argv[1]); import fcc_turbo_matrix as m; print(m._matches('**/*a' * 12 + 'b', 'a/' * 60))"
+        done = subprocess.run([sys.executable, "-c", code, str(BIN)], capture_output=True, text=True, timeout=10)
+        self.assertEqual(done.stdout, "False\n")
 
     def test_changed_takes_dependencies_along(self):
         tests = tests_of(entry("a", required=False), entry("b", ["a"]), entry("c", ["b"]), entry("d"))
@@ -304,6 +310,19 @@ class Cli(unittest.TestCase):
         with mock.patch.object(matrix.os, "geteuid", return_value=os.geteuid() + 1), \
                 self.assertRaisesRegex(ValueError, "of yours"):
             matrix.load(str(self.manifest))
+        above = self.tmp / "above"
+        (above / "mine").mkdir(parents=True)
+        inner = above / "mine" / "matrix.json"
+        inner.write_bytes(self.manifest.read_bytes())
+        inner.chmod(0o600)
+        for mode, safe in ((0o775, False), (0o757, False), (0o1777, True), (0o755, True)):
+            above.chmod(mode)
+            with self.subTest(above=oct(mode)):
+                if safe:
+                    self.assertEqual(list(matrix.load(str(inner))), ["a"])
+                else:
+                    with self.assertRaisesRegex(ValueError, "exchange a folder"):
+                        matrix.load(str(inner))
         pipe = self.tmp / "pipe"
         os.mkfifo(pipe)
         for other in (pipe, self.tmp):
@@ -326,6 +345,47 @@ class Cli(unittest.TestCase):
                 code, _, notes = self.go([entry("a")], "--final", "--run", env=env)
                 self.assertEqual(code, 96)
                 self.assertIn("HEAD of ROOT has moved", notes)
+
+    def test_each_start_is_bound_to_the_approved_commit(self):
+        # Like cmd_check of fcc-cloud: it refuses another commit than the approved one.
+        worker = self.tmp / "fcc-worker"
+        worker.write_text(worker.read_text().replace('note("start")\n', """
+import subprocess
+now = subprocess.run(["git", "-C", sys.argv[3], "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+if os.environ.get("FCC_CLOUD_APPROVED_SHA", now) != now: sys.exit(96)
+note("start")
+"""))
+        (self.tmp / "act-run-a").write_text(
+            "subprocess.run(['git', '-C', sys.argv[3], '-c', 'user.name=t', '-c', 'user.email=t@localhost',"
+            " 'commit', '-q', '--allow-empty', '-m', 'y'], check=True)\n")
+        code, report, _ = self.go([entry("a"), entry("b", ["a"])], "--final", "--run")
+        self.assertEqual((code, self.statuses(report)), (96, {"a": "passed", "b": "no-result"}))
+        self.assertEqual([call[-1] for call in self.calls()], ["run a"])
+
+    def test_dispatcher_gets_no_git_overrides(self):
+        (self.tmp / "act-run-a").write_text(
+            "(here / 'env').write_text(' '.join(name for name in os.environ if name.startswith('GIT_')))\n")
+        foreign = {name: str(self.tmp / "elsewhere") for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR")}
+        code, report, notes = self.go([entry("a")], "--final", "--run", env=foreign)
+        self.assertEqual((code, report and report["head"]), (0, self.head), notes)
+        self.assertEqual(set((self.tmp / "env").read_text().split()), {"GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"})
+
+    def test_long_log_is_not_held_in_memory(self):
+        loud = self.tmp / "loud"
+        loud.write_text(f"""#!/usr/bin/env python3
+import sys
+for _ in range(64): sys.stderr.write("x" * (1 << 20))
+print("[fcc-cloud] {SHA} exit=1 (not at the start of a line)", file=sys.stderr)
+for _ in range(2): print("y" * 9000, file=sys.stderr)
+print("[fcc-cloud] {SHA} exit=0 (1 s in the cloud)", file=sys.stderr)
+""")
+        loud.chmod(0o755)
+        tracemalloc.start()
+        self.addCleanup(tracemalloc.stop)
+        with mock.patch.object(matrix, "WORKER", str(loud)):
+            results = matrix.run(tests_of(entry("a")), ["a"], str(self.root), 1, self.tmp / "logs")
+        self.assertEqual(results["a"]["status"], "passed")
+        self.assertLess(tracemalloc.get_traced_memory()[1], 8 << 20)
 
     def test_root_without_a_commit_starts_nothing(self):
         self.root = self.tmp / "plain"

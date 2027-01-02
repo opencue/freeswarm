@@ -6,7 +6,7 @@
   fcc_turbo_coordinator.py MANIFEST --submit    start its jobs (paid Claude) through codex-free-swarm --cloud
   fcc_turbo_coordinator.py --monitor ID [--wait]   what became of them, at any later time
 
-MANIFEST is JSON, a regular file of yours that nobody else can read (chmod 600):
+MANIFEST is JSON, a regular file of yours that nobody else can read (chmod 600), in folders nobody else can write to:
   {"id": "nightly-1", "provider": "cloud", "repo": "/abs/checkout", "commit": "<full HEAD commit>",
    "jobs": [{"name": "api", "task": "...", "files": ["src/api.py"]},
             {"name": "docs", "task": "...", "files": ["docs/api.md"], "after": ["api"],
@@ -35,6 +35,7 @@ import time
 BIN = Path(__file__).resolve().parent
 sys.path.insert(0, str(BIN))
 from fcc_quality import _SECRET  # noqa: E402
+from fcc_turbo_matrix import environment as caller, exchangeable  # noqa: E402
 from fcc_waves import plan  # noqa: E402
 
 ROOT = Path(os.getenv("FCC_WORKER_DIR") or Path(os.getenv("FCC_HOME") or Path.home() / ".fcc") / "workers").resolve()
@@ -45,6 +46,7 @@ DIRECTIVE = re.compile(r"^\s*(AFTER|OWNS|MODEL|PIPELINE)\s*:", re.M | re.I)
 OVER = ("done", "failed", "lost", "stopped")
 MAX_JOBS = 64
 POLL = 60
+UNLISTED = 3  # so many looks in a row may not show a job whose receipt is there
 
 
 class Refused(ValueError):
@@ -69,12 +71,7 @@ def unique(pairs):
 
 def environment():
     """The caller's, without variables that point git at another repository."""
-    env = dict(os.environ, FCC_WORKER_DIR=str(ROOT))
-    names = subprocess.run(["git", "rev-parse", "--local-env-vars"], capture_output=True, text=True, check=True).stdout
-    for name in names.split():
-        if not name.startswith("GIT_CONFIG"):
-            env.pop(name, None)
-    return env
+    return {**caller(), "FCC_WORKER_DIR": str(ROOT)}
 
 
 def git(repo, *args):
@@ -85,7 +82,10 @@ def git(repo, *args):
 
 def load(path):
     """The validated manifest and its digest. Only local reads."""
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    path = Path(path).absolute()
+    real = path.parent.resolve(strict=True) / path.name
+    need(not exchangeable(*path.parents, *real.parents), "others can exchange a folder above the manifest: chmod go-w, or keep it in another place")
+    fd = os.open(real, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with open(fd, "rb") as source:
         info = os.fstat(source.fileno())
         need(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and not info.st_mode & 0o077,
@@ -189,15 +189,30 @@ def mark(state, name):
     return f"PIPELINE: {state['id']} {state['digest'][:16]} {name}"
 
 
+def rules_of(repo):
+    """What fcc-worker puts before each task, as its swarm_rules says it. In another shape nothing is sent:
+    the receipts could not be compared with the manifest."""
+    own = os.getenv("FCC_SWARM_RULES_FILE")
+    if own and os.access(Path(repo) / own, os.R_OK):
+        return (Path(repo) / own).read_bytes().decode()
+    found = re.search(r"^swarm_rules\(\) \{$.*?<<'RULES'\n(.*?)^RULES$", (BIN / "fcc-worker").read_text(), re.M | re.S)
+    need(found, "the swarm rules of fcc-worker were not found")
+    return found[1]
+
+
 def write_rows(folder, state, jobs):
-    rows = []
-    for job in jobs:
+    """The rows for the dispatcher. The digest of each whole task, as a receipt must have it, goes into the state."""
+    rows, rules = [], rules_of(state["repo"])
+    for job, kept in zip(jobs, state["jobs"]):
         brief = folder / f"{job['name']}.md"
         head = [f"AFTER: {', '.join(job['after'])}"] if job["after"] else []
         head.append("OWNS: " + ", ".join("./" + name for name in job["files"]))  # a bare name is no path to the dispatcher
         if job["model"] == "opus":
             head.append(f"MODEL: opus, because {job['reason']}")
-        write(brief, "\n".join([*head, mark(state, job["name"]), "", job["task"], ""]))
+        text = "\n".join([*head, mark(state, job["name"]), "", job["task"], ""])
+        write(brief, text)
+        whole = rules.rstrip("\n") + "\n\n" + text.rstrip("\n") + "\n"
+        kept["task"] = hashlib.sha256(whole.encode()).hexdigest()
         rows.append(f"cloud:{job['model']} | {job['name']} | {state['repo']} | write | @{brief}\n")
     write(folder / "tasks", "".join(rows))
     return str(folder / "tasks")
@@ -218,16 +233,19 @@ def reconcile(state):
     """Take over the ids of our jobs from the receipts of fcc-cloud, found by the mark in their task. Starts nothing.
     Also a job that has its id is looked for again: a second receipt means that it was sent twice."""
     jobs = state["jobs"]
-    found = {job["name"]: [] for job in jobs}
+    found, named = {job["name"]: [] for job in jobs}, {job["name"]: job for job in jobs}
     for folder in sorted((ROOT / ".cloud").glob("*")):
         match = CLOUD_ID.fullmatch(folder.name)
         if not match or match[1] not in found:
             continue
         with contextlib.suppress(OSError, UnicodeError):  # gone, or not whole yet
-            lines = (folder / "task").read_text().splitlines()
+            raw = (folder / "task").read_bytes()
+            lines = raw.decode().splitlines()
             if mark(state, match[1]) in lines:
-                told = receipt(folder.name)
-                if told is not None:
+                told, job = receipt(folder.name), named[match[1]]
+                # `after` is written behind the other fields: a job that should have it is not taken over without it.
+                if told is not None and ("after" in told or not job["after"] or job["id"]):
+                    told["task"] = hashlib.sha256(raw).hexdigest()
                     told["ownership"] = [line for line in lines if re.match(r"^\s*OWNS:", line, re.I)]
                     found[match[1]].append((folder.name, told))
     ids = {job["name"]: job["id"] or next((name for name, _ in found[job["name"]]), None) for job in jobs}
@@ -239,6 +257,7 @@ def reconcile(state):
                 job["id"] = hits[0][0]
             told = dict(hits).get(job["id"], {})
             expected = {"name": job["name"], "tree": state["repo"], "base": state["commit"], "access": "write", "model": job["model"]}
+            expected["task"] = job.get("task")
             expected["ownership"] = ["OWNS: " + ", ".join("./" + name for name in job["files"])]
             wrong = [key for key, value in expected.items() if told.get(key) != value]
             if set(told.get("after", "").split()) != {ids[name] for name in job["after"]}:
@@ -317,8 +336,11 @@ def refresh(name):
                 job["state"] = told
             elif job["id"] in live:
                 job["state"] = live[job["id"]]
+                job.pop("unlisted", None)
             elif answered and job["state"] not in OVER:  # a receipt may be cleaned once its job is over
-                job["state"] = "missing"
+                job["unlisted"] = job.get("unlisted", 0) + 1
+                if job["unlisted"] >= UNLISTED or not (ROOT / ".cloud" / job["id"] / "job").exists():
+                    job["state"] = "missing"
         save(folder, state)
     return state, answered
 
