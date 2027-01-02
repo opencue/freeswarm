@@ -61,3 +61,21 @@ updates private files, not a network service. `dashboard` renders supplied
 JSON reports. `cost` and `efficiency` summarize observed usage; missing
 measurements are not savings. Keep the final checks and independent GX
 review on the same PR head.
+
+## When cloud jobs fall silent
+
+`fcc-worker today` and `fcc-worker cloud-trouble [HOURS]` count jobs that ended
+in the period. A worker that reported a failure finished. A refused start
+counts as lost. Each job started again counts once, even after several tries.
+The summary includes the two most common reasons. Test machines and tests
+stay out of these totals.
+
+When a job would be lost but has a saved answer or patch, look for
+`has work, take it` and run `fcc-worker result ID`. It counts as failed so a
+job waiting for it cannot use unfinished work as a successful result.
+
+Five eligible sessions on one account that fall silent together or are lost
+within 15 minutes wait for 15 quiet minutes. Once the plan has room, the
+queue checks up to two per pass. It checks for a late answer and a fresh
+sign of life, and must reach the old session with the stop message before
+starting another. These starts leave the ordinary restart available.

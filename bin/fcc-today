@@ -95,12 +95,15 @@ def job(folder, now):
                  and (end or now) - last_start >= (SILENT if state in ("", "stopped") else 0) and silent(folder))
     lost = state == "lost" or (state == "failed" and not session)   # refused: no session ever answered
     why = ""
-    if lost:
+    if lost or state == "failed":
         first = ((read(folder / "why") or "").strip().split("\n") or [""])[0]
+        if not first and session and state == "failed":
+            first = "its worker reported it as failed"
         why = clean(re.sub(r" \[[^][]* lost within 15 minutes\]$", "", first)) or UNKNOWN   # what was seen of one job is not counted
     tokens = sum(int(n) for n in re.findall(r"\boutput=([0-9]{1,12})\b", read(folder / "usage") or ""))
     since = stamp(last.get("queued_at")) or starts[0]
     return {"kind": kind, "state": state, "end": end, "lost": lost, "why": why, "queued": queued, "since": since,
+            "restarted": bool(re.search(r"^again=.", text, re.M)),
             "launch": last_start, "wait": wait, "run": run, "never": never, "tokens": tokens,
             "name": re.sub(r"(-[0-9]+)+$", "", clean(last.get("name", ""))) or UNKNOWN,
             "model": clean(last.get("model", "")) or UNKNOWN}
@@ -192,6 +195,8 @@ def collect(base, days=1, now=None):
             hours[datetime.datetime.fromtimestamp(j["end"]).hour]["lost" if j["lost"] else "finished"] += 1
     data = {
         "date": today.isoformat(), "days": days, **totals, "previous": previous,
+        "restarted": sum(j["restarted"] for j in ended if j["state"] != "stopped"),
+        "top_reasons": dict(Counter(re.sub(r"\d+", "N", j["why"]) for j in ended if j["why"]).most_common(2)),
         "lost_reasons": dict(Counter(j["why"] for j in ended if j["lost"]).most_common()),
         "never_started": never, "never_started_running": never_running,
         "wait_minutes": {"p50": minutes(waits, .5), "p90": minutes(waits, .9)},
@@ -244,8 +249,12 @@ def headline(data):
 def lines(data):
     before, prev = when(data)[1], data["previous"]
     out = [headline(data)]
+    summary = f"{data['finished']} végzett, {data['lost']} elveszett, {data['restarted']} újraindult"
     if data["failed"]:
-        out.append(f"A végzettek közül {data['failed']} hibát jelentett.")
+        summary += f", {data['failed']} hibát jelentett"
+    if data["top_reasons"]:
+        summary += " — " + listed(data["top_reasons"], 2)
+    out.append(summary)
     out.append(f"{before}: {prev['finished']} végzett, {prev['lost']} elveszett ({number(prev['lost_percent'])}%).")
     if data["lost"]:
         out.append(f"Az elveszés oka: {listed(data['lost_reasons'])}.")

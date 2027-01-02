@@ -54,7 +54,7 @@ with tempfile.TemporaryDirectory() as tmp:
     for n in range(1, 10):
         make(cloud, f"0101-120000-review-{n}", "done", lines=record(f"review-{n}", waited=60, ran=600),
              usage="USAGE messages=2 output=100 input=1\n")
-    make(cloud, "fix-a", "failed", lines=record("fix-1", waited=1800, ran=1200))
+    make(cloud, "fix-a", "failed", lines=record("fix-1", waited=1800, ran=1200, again="abc"))
     # Lost with a reason that carries things which must not be shown, and one that never gave a sign of life.
     make(cloud, "lost-a", "lost", lines=record("docs", ran=3000, task="secret task"),
          why="nincs memória someone@example.com https://example.com/x /home/someone/y\nsecond line\n",
@@ -102,6 +102,7 @@ with tempfile.TemporaryDirectory() as tmp:
     text = today.lines(data)
     assert len(text) <= 15, text
     assert text[0] == "Ma 10 munkás végzett, 3 elveszett (23,1%).", text[0]
+    assert "10 végzett, 3 elveszett, 1 újraindult" in text[1] and "ismeretlen 2" in text[1] and len(data["top_reasons"]) == 2, text
     assert any("El sem indult" in line and "2" in line for line in text), text
 
     week = today.collect(cloud, days=2, now=noon)

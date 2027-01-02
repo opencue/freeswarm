@@ -11,7 +11,10 @@ export HOME=$tmp FCC_WORKER_DIR="$tmp/jobs" FCC_BIN_DIR="$src" FCC_SESSION_ID=te
 cloud=$tmp/jobs/.cloud; mkdir -p "$cloud"
 fail() { echo "FAIL: $*"; exit 1; }
 worker="$src/fcc-worker"
-trouble() { "$worker" cloud-trouble "$@" > "$tmp/out" 2> "$tmp/err" || fail "exit $?: $(cat "$tmp/err")"; [[ ! -s $tmp/err ]] || fail "$(cat "$tmp/err")"; }
+trouble() { "$worker" cloud-trouble "$@" > "$tmp/report" 2> "$tmp/err" || fail "exit $?: $(cat "$tmp/err")"; [[ ! -s $tmp/err ]] || fail "$(cat "$tmp/err")"
+  head -n 1 "$tmp/report" > "$tmp/summary"; tail -n +2 "$tmp/report" > "$tmp/out"
+  grep -qE '^[0-9]+ finished, [0-9]+ lost, [0-9]+ started again' "$tmp/summary" || fail "summary: $(cat "$tmp/report")"
+}
 lib() { bash -c 'set -u; . "$1"; shift; "$@"' x "$tmp/lib.sh" "$@"; }
 sed '/^case ${1:-} in$/,$d' "$src/fcc-cloud" > "$tmp/lib.sh"
 now=$(date +%s)
@@ -61,10 +64,11 @@ end 0101-100000-c-0003 failed "" "config=$tmp/me@example.com"
 end 0101-100000-d-0004 failed "" session= ; echo "cannot reach https://me:hidden@x.test/y on 2027-01-01" > "$cloud/0101-100000-d-0004/start.log"
 end 0101-100000-e-0005 lost "closed: the machine was idle" kind=host
 end 0101-100000-f-0006 lost "the machine did not begin in time" kind=host
-end 0101-100000-g-0007 done ""
+end 0101-100000-g-0007 done "" again=abc again=def
 end 0101-100000-h-0008 lost "long ago"; touch -d '-30 hours' "$cloud/0101-100000-h-0008/state"
 touch -d "@$((now - 600))" "$cloud/0101-100000-a-0001/state"
 trouble
+grep -qxF '2 finished, 3 lost, 1 started again — silent for N minutes (never gave a sign) (2), its worker reported it as failed (1)' "$tmp/summary" || fail "totals: $(cat "$tmp/summary")"
 [[ $(wc -l < "$tmp/out") == 4 ]] || fail "lines: $(cat "$tmp/out")"
 head -n 1 "$tmp/out" | grep -qE '^2  work  first [0-9-]+ [0-9:]+  last [0-9-]+ [0-9:]+  e\.g\. 0101-100000-b-0002  silent for N minutes \(never gave a sign\)$' || fail "first: $(cat "$tmp/out")"
 grep -q '  redacted .*its worker reported it as failed$' "$tmp/out" || fail "failed: $(cat "$tmp/out")"
@@ -84,8 +88,17 @@ trouble
 o=0101-110000-old-0009; job "$o"; echo lost > "$cloud/$o/state"
 printf 'is=session_01%s x y\nlooked=%s\nstill=600\nbegan=%s\nstuck=0\n' "$o" "$(date +%s)" "$((now - 900))" > "$cloud/$o/beat"
 lib reason_of "$o"; [[ $(why "$o") == "nothing was noted when it was given up [last sign 10 minutes ago]" ]] || fail "old: $(why "$o")"
-n=0101-110000-blank-0010; job "$n" lean=0 session=; echo lost > "$cloud/$n/state"; lib reason_of "$n"; [[ $(why "$n") == "no reason was kept" ]] || fail "blank: $(why "$n")"
+n=0101-110000-blank-0010; job "$n" lean=0 session=; echo lost > "$cloud/$n/state"; lib reason_of "$n"; [[ $(why "$n") == "no session or answer was recorded" ]] || fail "blank: $(why "$n")"
 echo "ok: many at once are one event, and what is known is said"
+
+# A fetch is evidence even when the last look failed. A message saying there was no answer is not.
+for file in answer.md patch; do
+  job "$n"; echo lost > "$cloud/$n/state"; echo work > "$cloud/$n/$file"
+  [[ $(lib refresh "$n") == failed && $(why "$n") == "has work, take it"* ]] || fail "$file was lost"
+  rm "$cloud/$n/$file"
+done
+echo lost > "$cloud/$n/state"; echo "(no answer came back)" > "$cloud/$n/answer.md"
+[[ $(lib refresh "$n") == lost ]] || fail "a missing answer counted as work"
 
 # 5. Quick with many jobs.
 rm -rf "$cloud"; mkdir -p "$cloud"

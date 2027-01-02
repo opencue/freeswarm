@@ -182,3 +182,29 @@ bash "$src/fcc-cloud" stop "$w"; [[ -z $(on_hub "$w-beat") ]] || fail "stop leav
 for id in "$off" "$r"; do bash "$src/fcc-cloud" clean "$id"; [[ ! -e $cloud/$id && -z $(git -C "$hub" for-each-ref "refs/heads/fcc-cloud/$id*") ]] || fail "clean leaves: $(git -C "$hub" for-each-ref "refs/heads/fcc-cloud/$id*")"; done
 over off; call off; sleep .7; [[ -z $(on_hub "$off-beat") ]] || fail "a beat after clean"
 echo "ok: stop and clean remove the beat"
+
+# Five sessions without a first sign in one look. Hold the pump and advance its clock by hand.
+echo 30 > "$cloud/.max"
+exec 7>> "$cloud/.pump2"; flock -w 10 7 || fail "the line did not empty"
+sed '/^case ${1:-} in$/,$d' "$src/fcc-cloud" > "$tmp/lib.sh"
+due() { bash -c '. "$1"; revivals' _ "$tmp/lib.sh"; }
+batch=()
+for i in 1 2 3 4 5; do batch+=("$(start "batch$i" read)"); done
+look
+for id in "${batch[@]}"; do quiet_for "$id" 500; done
+look
+for id in "${batch[@]}"; do
+  [[ $(cat "$cloud/$id/state") == lost && $(cat "$cloud/$id/revive") == event && ! -e $cloud/$id/restarted ]] || fail "no event for $id"
+done
+[[ -z $(due) ]] || fail "no time for the account to recover"
+id=${batch[0]}; was=$(last "$id" session); account=$(last "$id" account)
+mkdir -p "$cloud/.plan"; echo "100 $(($(date +%s) + 3600)) 0 0" > "$cloud/.plan/$account"
+for one in "${batch[@]}"; do quiet_for "$one" 1600; touch -d '-16 minutes' "$cloud/$one/revive"; done
+[[ -z $(due) ]] || fail "tried while the plan was used up"
+rm "$cloud/.plan/$account"
+[[ $(due | wc -l) == 2 ]] || fail "not two at a time"
+touch "$tmp/deaf"; bash "$src/fcc-cloud" _restart "$id"; rm "$tmp/deaf"
+[[ -z $(last "$id" again) && $(last "$id" session) == "$was" && ! -e $cloud/$id/restarted ]] || fail "started beside a live session"
+touch -d '-16 minutes' "$cloud/$id/revive"; bash "$src/fcc-cloud" _restart "$id"
+[[ -n $(last "$id" again) && -e $cloud/$id/queued && ! -e $cloud/$id/restarted && ! -e $cloud/$id/revive ]] || fail "the event spent the restart"
+echo "ok: five together wait, then go back in pairs without spending a restart"
