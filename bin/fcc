@@ -1,17 +1,22 @@
 #!/usr/bin/env bash
-# Short form outside an agent session. Only explicit "turbo" opts into subscriptions.
+# Short form outside an agent session. Ordinary goals default to free workers.
 set -euo pipefail
 here=$(dirname "$(realpath -e -- "$0")")
 policy=--lean
+usage='usage: fcc [turbo] [--preview] "goal" | board | pilot | insights | console'
 case ${1:-} in
+  pilot|insights|console)
+    tool=$1; shift
+    [[ $tool != pilot ]] || tool=scheduler
+    exec python3 -I "$here/fcc_$tool.py" "$@" ;;
   turbo) policy=--turbo-max; shift ;;
   board) shift; exec "$here/fcc-worker" board "$@" ;;
 esac
 case ${1:-} in
-  -h|--help) echo 'usage: fcc [turbo] [--preview] "goal" | board'; exit 0 ;;
+  -h|--help) echo "$usage"; exit 0 ;;
   --preview) ;;
   -*) echo 'unknown option' >&2; exit 2 ;;
 esac
-(( $# )) || { echo 'usage: fcc [turbo] [--preview] "goal" | board' >&2; exit 2; }
+(( $# )) || { echo "$usage" >&2; exit 2; }
 export FCC_SESSION_ID=${FCC_SESSION_ID:-auto-$$}
 exec "$here/codex-free-swarm" "$policy" auto "$@"

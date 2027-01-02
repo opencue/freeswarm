@@ -5,6 +5,15 @@ description: Use proactively for complex code investigations with independent im
 
 # FreeSwarm for Codex
 
+## Codex in its own cloud
+
+When the owner asks a Codex session for a swarm “a felhőben”, with Codex, or on their own plan,
+use `fcc-worker swarm -f FILE` with `gpt-cloud` rows. Keep the coordinator on this computer.
+Connect the repository to the GitHub account in ChatGPT, commit and push first, give each writer
+a separate clean worktree, and verify each returned patch. Free-only and FCC requests stay free.
+
+## Other swarms
+
 Use `codex-free-swarm`, not OMX Team, native subagents or plain `fcc-worker swarm`
 (which permits paid takeover). Codex owns planning, integration and verification.
 Offload the implementation and evidence gathering, not the decisions.
@@ -152,6 +161,8 @@ free | test | /path/to/test-copy | write | Create only tests/retry.sh with Write
    with a concrete correction; respect denials. Integrate verified changes,
    run required checks through the repo's queue and keep its review gates.
    Report verified results and any unfinished work, not raw worker logs.
+   `fcc-worker prs` shows the pull requests of this window; a Claude window gets
+   a `[fcc-pr]` message when one is merged, closed, red or in conflict.
 
 ## Swarm guards (brief the coordinator)
 

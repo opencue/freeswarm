@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # Shared install and uninstall logic, sourced by install.sh with errexit and pipefail enabled.
 # Keep the lock in the calling shell through service and config changes.
-COMMANDS=(fcc fcc-worker fcc-testdoor fcc-bughunter fcc-diag fcc-accounts fcc-learn fcc-split fcc-flow fcc_graph.py fcc_quality.py fcc_board.py
-          fcc_mission.py fcc_control.py fcc_notes.py fcc_waves.py
+COMMANDS=(fcc fcc-worker fcc-codex-cloud fcc-testdoor fcc-bughunter fcc-diag fcc-accounts fcc-learn fcc-split fcc-flow fcc_graph.py fcc_quality.py fcc_board.py
+          fcc_mission.py fcc_control.py fcc_notes.py fcc_waves.py fcc-left
           fcc_capacity.py fcc_conflicts.py fcc_lessons.py fcc_visual.py
           fcc_living.py fcc_team.py fcc_queue.py fcc_ram.py fcc_gx.py fcc_resources.py
           fcc_storage2.py fcc_governor2.py fcc_registry2.py fcc_drafts2.py fcc_context2.py
           fcc_recovery2.py fcc_cost2.py fcc_dashboard2.py fcc_autopilot2.py
           fcc_turbo_matrix.py fcc_turbo_pool.py fcc_turbo_critic.py fcc_turbo_control.py
           fcc_turbo_coordinator.py fcc_turbo_efficiency.py fcc_turbo_visual.mjs fcc_turbo_video.mjs
-          claude-fcc-hud fcc-serverstate fcc-cloud fcc-sites fcc-gather fcc-loop fcc-ship fcc-check fcc-apart fcc-red fcc-cue fcc-statusline codex-free-swarm fcc-gallery fcc-swarm-page)
+          claude-fcc-hud fcc-serverstate fcc-cloud fcc-model fcc-sites fcc-gather fcc-tidy fcc-today fcc-loop fcc-ship fcc-check fcc-apart fcc-red fcc-cue fcc-statusline codex-free-swarm fcc-gallery fcc-swarm-page fcc-asks fcc-prs)
 CODEX_SKILL=$HOME/.agents/skills/free-swarm
 
 lock_commands() {

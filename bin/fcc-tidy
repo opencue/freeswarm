@@ -1,0 +1,222 @@
+#!/usr/bin/env bash
+# fcc-tidy — `fcc-worker tidy`: what became of the cloud jobs of this repository that are over, and what of them can go.
+#   fcc-tidy [--all]     changes nothing. Each job is one of
+#     merged   its patch is in origin/main already, also when it was edited on the way there
+#     useful   its patch is not there and still applies cleanly
+#     stale    its patch no longer applies
+#     empty    it changed nothing (a review, or never started)
+#     unknown  nobody can tell from what is on this computer
+#   merged and empty are only counted without --all.
+#   fcc-tidy --apply     removes the merged and the empty ones that are older than a day and belong to this window, a closed one or nobody,
+#     and the start folders such windows' other jobs have left. Exit 1: something could not be removed.
+# It goes by the refs that are here and asks no network; only --apply does, for what it removes. Patches are tried in the index of a
+# repository of its own (as in fcc-gather), never in yours.
+set -uo pipefail
+unset CDPATH
+here=$(dirname "$(readlink -f "$0")")
+. "$here/fcc-apart" || exit 2
+W=${FCC_WORKER_DIR:-${FCC_HOME:-$HOME/.fcc}/workers}
+ROOT=$W/.cloud
+ID='^[0-9]{4}-[0-9]{6}-[a-z0-9][a-z0-9-]{0,30}-[0-9a-f]{4}$'
+die() { echo "fcc-tidy: $1" >&2; exit "${2:-2}"; }
+t() { if [[ ${FCC_LANG:-} == hu* ]]; then printf '%s' "$1"; else printf '%s' "$2"; fi; }  # MAGYAR ENGLISH
+last() { sed -n "s/^$2=//p" "$1" 2>/dev/null | tail -n 1; }  # FILE KEY
+all=0 apply=0
+for word; do case $word in --all) all=1 ;; --apply) apply=1 ;; *) die "usage: fcc-worker tidy [--all | --apply]" ;; esac; done
+(( ! all || ! apply )) || die "usage: fcc-worker tidy [--all | --apply]"
+for var in $(git rev-parse --local-env-vars); do [[ $var == GIT_CONFIG_* ]] || unset "$var"; done
+common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || die "$(t "ez a mappa nem git-tároló" "this folder is no git repository")"
+main=$(git symbolic-ref -q refs/remotes/origin/HEAD) || main=refs/remotes/origin/main
+tip=$(git rev-parse -q --verify "$main^{commit}") || die "$(t "nincs itt" "not here"): ${main#refs/remotes/} (git fetch origin)" 1
+! git config --get-regexp '^remote\..*\.promisor$' > /dev/null || die "this is a partial clone (--filter): run it in a full clone"
+
+tmp=""
+trap '[[ -z $tmp ]] || rm -rf -- "$tmp"' EXIT
+trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
+tmp=$(mktemp -d) && tmp=$(cd "$tmp" && pwd -P) || die "no temporary folder" 1
+GIT_AUTHOR_NAME=fcc-tidy GIT_AUTHOR_EMAIL=fcc-tidy@localhost isolate "$tmp/git" || die "no temporary repository" 1
+
+# What origin/main tells about jobs: `KEY COMMIT TIME`, KEY a job that fcc-gather named in a commit (a squash keeps that line) or the
+# number of a pull request; and `- COMMIT` or `- #N` for what was taken back.
+own log --no-show-signature -E --grep='^Job: ' --grep='\(#[0-9]+\)$' --grep='^Merge pull request #' --grep='^This reverts commit ' --grep='^Reverts ' \
+  --format='%x01%H %ct%n%B' "$tip" > "$tmp/log" || die "the history of ${main#refs/remotes/} could not be read" 1
+LC_ALL=C awk '
+  { sub(/\r$/, "") }
+  /^\001[0-9a-f]+ [0-9]+$/ { split(substr($0, 2), c, " "); subject = 1; next }
+  subject { subject = 0
+    if (match($0, /\(#[0-9]+\)$/)) print substr($0, RSTART + 1, RLENGTH - 2), c[1], c[2]
+    else if (/^Merge pull request #[0-9]+ /) print $4, c[1], c[2] }
+  /^Job: [0-9a-z-]+$/ { print $2, c[1], c[2] }
+  /^This reverts commit [0-9a-f]+/ { match($4, /^[0-9a-f]+/); print "-", substr($4, 1, RLENGTH) }
+  /^Reverts [^ ]*#[0-9]+$/ { sub(/.*#/, "#"); print "-", $0 }' "$tmp/log" > "$tmp/told"
+
+try() {  # COMMIT → same: the patch changes nothing there | new: it applies | no: it does not | nothing: git could not tell
+  local tree rc=0
+  own read-tree "$1" 2> /dev/null || return 0
+  own apply --3way --cached --whitespace=nowarn "$tmp/patch" > /dev/null 2>&1 || rc=$?
+  (( rc != 1 )) || { echo no; return 0; }
+  (( ! rc )) && tree=$(own write-tree 2> /dev/null) || return 0
+  if [[ $tree == "$(own rev-parse "$1^{tree}")" ]]; then echo same; else echo new; fi
+}
+taken_back() {  # COMMIT KEY: also when the merge that brought it was
+  local what
+  while read -r _ what; do
+    [[ $what != "$2" ]] || return 0
+    [[ $what != "#"* ]] && own merge-base --is-ancestor "$1" "$what" 2> /dev/null && ! own merge-base --is-ancestor "$1" "$what^" 2> /dev/null && return 0
+  done < <(grep '^- ' "$tmp/told")
+  return 1
+}
+# The patch does not apply to origin/main any more. Was it there once? Either a commit that names the job holds just this patch, or the
+# job was gathered, nothing was pushed for it afterwards, and a later commit that names it or its pull request changes each of its files.
+came_in() {  # ID COMMIT
+  local mark=$ROOT/$1/gathered link number="" at=0 key commit time
+  if [[ -f $mark ]]; then
+    link=$(last "$mark" link) at=$(stat -c %Y "$mark" 2>/dev/null || echo 0)
+    [[ ! $link =~ /pull/[0-9]+$ || $(repo_of "${link%/pull/*}") != "$(repo_of "$(git remote get-url origin 2>/dev/null)")" ]] || number="#${link##*/}"
+    (( $(own log -1 --no-show-signature --format=%ct "$2") <= at )) || at=0
+  fi
+  while read -r key commit time; do
+    [[ $key == "$1" || ( -n $number && $key == "$number" ) ]] || continue
+    ! taken_back "$commit" "$key" || continue
+    [[ $key != "$1" || $(try "$commit") != same ]] || return 0
+    (( at && time >= at )) || continue
+    own diff --name-only --no-renames -z "$commit^" "$commit" 2> /dev/null | sort -z > "$tmp/there"
+    [[ -n $(comm -z -23 "$tmp/files" "$tmp/there" | tr '\0' x) ]] || return 0
+  done < "$tmp/told"
+  return 1
+}
+judge() {  # ID → sets GROUP, FILES and COMMIT (none: nothing was pushed)
+  local job=$ROOT/$1/job base range
+  GROUP=unknown FILES="?" COMMIT=none
+  if ! COMMIT=$(git --git-dir="$common" rev-parse -q --verify "refs/fcc-cloud/$1"); then
+    COMMIT=none
+    # Without a session there was nobody who could push. Else its work may be on GitHub, unseen.
+    grep -q '^session=.' "$job" || GROUP=empty FILES=0
+    return 0
+  fi
+  base=$(last "$job" base)
+  [[ $base =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] && own cat-file -e "$base^{commit}" 2> /dev/null && own cat-file -e "$COMMIT^{commit}" 2> /dev/null || return 0
+  range=("$base" "$COMMIT" -- ':(exclude)fcc-shots')   # as fcc-cloud takes the patch: pictures are no change
+  own diff --name-only --no-renames -z "${range[@]}" 2> /dev/null | sort -z > "$tmp/files" &&
+    own diff --binary --full-index --no-color --no-ext-diff --no-textconv --submodule=short --ignore-submodules=none "${range[@]}" > "$tmp/patch" 2> /dev/null || return 0
+  FILES=$(tr -dc '\0' < "$tmp/files" | wc -c)
+  if [[ ! -s $tmp/patch ]]; then GROUP=empty; return 0; fi
+  case $(try "$tip") in
+    same) GROUP=merged ;;
+    new) GROUP=useful ;;
+    no) if came_in "$1" "$COMMIT"; then GROUP=merged; else GROUP=stale; fi ;;
+  esac
+}
+
+now=$(date +%s)
+over() { [[ -f $ROOT/$1/job && -s $ROOT/$1/state && ! -e $ROOT/$1/queued ]]; }
+start_of() { printf '%s/fcc-cloud/%s-start' "$common" "$1"; }
+ids=() starts=0 orphans=0
+declare -A group=() files=() commit=() ended=() count=([merged]=0 [useful]=0 [stale]=0 [empty]=0 [unknown]=0)
+for dir in "$ROOT"/*/; do
+  dir=${dir%/} id=${dir##*/}
+  [[ $id =~ $ID ]] && over "$id" && [[ -z $(last "$dir/job" kind) && $(last "$dir/job" store) == "$common" ]] || continue
+  ended[$id]=$(stat -c %Y "$dir/state" 2>/dev/null) || continue
+  judge "$id"
+  ids+=("$id") group[$id]=$GROUP files[$id]=$FILES commit[$id]=$COMMIT
+  count[$GROUP]=$((count[$GROUP] + 1))
+  [[ ! -d $(start_of "$id") ]] || starts=$((starts + 1))
+done
+for dir in "$common"/fcc-cloud/*-start/; do
+  id=${dir%-start/}; id=${id##*/}
+  [[ ! -d $dir || -f $ROOT/$id/job ]] || orphans=$((orphans + 1))
+done
+label() { local name=${1:12}; printf '%s (%s)' "${name%-*}" "$1"; }  # ID: the name in it is plain letters
+age() { local s=$((now - ended[$1])); if (( s >= 86400 )); then echo "$((s / 86400))$(t " napos" "d")"; else echo "$((s / 3600))$(t " órás" "h")"; fi; }
+line() { printf '%s  %s  %s %s%s' "$(label "$1")" "$(age "$1")" "${files[$1]}" "$(t fájl "file(s)")" "$([[ $(cat "$ROOT/$1/state" 2>/dev/null) != lost ]] || t ", elveszett" ", lost")"; }
+means() {  # GROUP
+  case $1 in
+    merged) t "már benne van" "already in it" ;;
+    useful) t "nincs benne, és még ráilleszthető" "not in it, and still applies" ;;
+    stale) t "már nem illeszthető rá" "no longer applies" ;;
+    empty) t "nem változtatott semmit" "changed nothing" ;;
+    *) t "innen nem dönthető el" "cannot be told from here" ;;
+  esac
+}
+summary() {
+  local g out=""
+  for g in merged useful stale empty unknown; do out+="${out:+ · }$g ${count[$g]}"; done
+  echo "$out"
+}
+# The refs here are as old as the last fetch: an older origin/main shows less as merged, never more.
+echo "${main#refs/remotes/} ${tip:0:9}, $(own log -1 --no-show-signature --format=%cs "$tip") ($(t "frissebb: git fetch origin" "a newer one: git fetch origin"))"
+(( ${#ids[@]} )) || echo "$(t "nincs befejeződött felhős munka ebben a tárolóban" "no cloud job of this repository is over")"
+
+if (( ! apply )); then
+  for g in useful stale unknown merged empty; do
+    (( count[$g] )) && { (( all )) || [[ $g != merged && $g != empty ]]; } || continue
+    echo; echo "$g: $(means "$g")"
+    for id in "${ids[@]}"; do [[ ${group[$id]} != "$g" ]] || echo "  $(line "$id")"; done
+  done
+  echo; summary
+  (( ! starts )) || echo "$(t "indítómappák, amelyekre már nincs szükség" "start folders that are no longer needed"): $starts"
+  (( ! orphans )) || echo "$(t "indítómappák, amelyek munkájáról nincs adat" "start folders without a record of their job"): $orphans"
+  (( ! count[merged] && ! count[empty] && ! starts )) || echo "$(t "törlés" "remove"): fcc-worker tidy --apply"
+  exit 0
+fi
+
+me=${FCC_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-${CODEX_THREAD_ID:-}}}
+hands_off() {  # ID → why neither it nor its start folder may be touched; nothing: they may
+  local record=$W/.server/$1 session seen
+  over "$1" && [[ $(stat -c %Y "$ROOT/$1/state" 2>/dev/null) == "${ended[$1]}" ]] || { t "közben megváltozott" "it changed meanwhile"; return; }
+  [[ $(cat "$ROOT/$1/state") != lost ]] || { t "elveszett, a munkamenete még dolgozhat" "it is lost, its session may still be at work"; return; }
+  (( now - ended[$1] > 86400 )) || { t "egy napnál nem régebbi" "not older than a day"; return; }
+  [[ -f $record ]] || { t "nincs adat arról, kié" "there is no record of whose it is"; return; }
+  # The record follows the launcher; until then its window has not seen the end.
+  [[ ! $(last "$record" state) =~ ^(queued|running|checking|unknown)$ ]] || { t "a listán még nyitott" "the list still shows it as open"; return; }
+  session=$(last "$record" session)
+  [[ -n $session && $session != "$me" ]] || return 0
+  seen=$(stat -c %Y "$W/.windows/$(printf %s "$session" | sha256sum | cut -c1-32)" 2>/dev/null) || { t "olyan ablaké, amelyről nem tudni, nyitva van-e" "of a window that may still be open, nobody can tell"; return; }
+  (( $(date +%s) - seen >= 600 )) || t "egy nyitott ablaké" "of a window that is open"
+}
+awaited() {  # ID → the job that waits for it, or would again after a fix
+  local job other
+  while IFS= read -r job; do
+    other=${job%/job}; other=${other##*/}
+    if [[ ! -s $ROOT/$other/state || -e $ROOT/$other/queued || ( $(cat "$ROOT/$other/state") != done && -z $(last "$job" took) ) ]]; then label "$other"; return; fi
+  done < <(grep -lE "^after=(.* )?$1( .*)?\$" "$ROOT"/*/job 2>/dev/null)
+}
+untouched() {  # ID: its start folder holds what fcc-cloud put there, and nothing else
+  local tree; tree=$(start_of "$1")
+  [[ -d $tree ]] || return 0
+  [[ $(git -C "$tree" rev-parse HEAD 2>/dev/null) == "$(last "$ROOT/$1/job" start)" ]] &&
+    left=$(git -C "$tree" --no-optional-locks -c core.fsmonitor=false status --porcelain --untracked-files=all --ignored 2>/dev/null) && [[ -z $left ]]
+}
+failed=0 removed=0 dropped=0
+left() { echo "$(t maradt left): $(label "$1") ${group[$1]}: $2"; }
+one() {  # ID
+  local why other dirty=0
+  why=$(hands_off "$1")
+  [[ -z $why ]] || { left "$1" "$why"; return 0; }
+  # Held until it is gone: loop, ship and fix take the first lock, gather the second.
+  { exec 6>> "$ROOT/$1/.loop"; } 2> /dev/null && flock -n 6 || { left "$1" "$(t "egy loop, ship vagy fix dolgozik rajta" "a loop, ship or fix is at work on it")"; return 0; }
+  { exec 5>> "$ROOT/.gather.lock"; } 2> /dev/null && flock -n 5 || { left "$1" "$(t "egy gather dolgozik" "a gather is at work")"; return 0; }
+  why=$(hands_off "$1")   # again: it may have changed before the locks were held
+  [[ -z $why ]] || { left "$1" "$why"; return 0; }
+  untouched "$1" || dirty=1
+  if [[ ${group[$1]} == merged || ${group[$1]} == empty ]]; then
+    other=$(awaited "$1")
+    if [[ -n $other ]]; then left "$1" "$(t "erre vár" "waited for by"): $other"
+    elif (( dirty )); then left "$1" "$(t "az indítómappájában el nem mentett változás van" "its start folder has changes of its own"): $(start_of "$1")"; return 0
+    # With the commit it was judged by: what was pushed since then is not thrown away.
+    elif why=$(bash "$here/fcc-cloud" clean "$1" "${commit[$1]}" 2>&1 < /dev/null 5>&- 6>&-); then
+      rm -f -- "$W/.server/.$1.owns"
+      removed=$((removed + 1)); echo "$(t törölve removed): $(line "$1") (${group[$1]})"; return 0
+    else failed=1; left "$1" "$(tail -n 1 <<< "$why" | clean)"; return 0; fi
+  else left "$1" "$(means "${group[$1]}")"; fi
+  [[ -d $(start_of "$1") ]] || return 0
+  if (( dirty )); then echo "  $(t "az indítómappája is marad, változás van benne" "its start folder stays too, it has changes of its own"): $(start_of "$1")"
+  elif bash "$here/fcc-cloud" _drop_start "$1" > /dev/null 2>&1 < /dev/null 5>&- 6>&- && [[ ! -d $(start_of "$1") ]]; then
+    dropped=$((dropped + 1)); echo "  $(t "az indítómappája törölve" "its start folder is removed")"
+  else failed=1; echo "  $(t "az indítómappáját vagy annak ágát nem sikerült törölni" "its start folder or its branch could not be removed")"; fi
+}
+# The newest first: a job that waited for others goes before them.
+for (( i = ${#ids[@]} - 1; i >= 0; i-- )); do one "${ids[i]}"; exec 5>&- 6>&-; done
+echo; summary
+echo "$(t törölve removed): $removed, $(t indítómappa "start folders"): $dropped"
+exit "$failed"

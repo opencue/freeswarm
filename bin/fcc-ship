@@ -324,6 +324,7 @@ open_pr() {
   [[ $link =~ /pull/[0-9]+$ ]] || { link=""; die "gh named no pull request" 1; }
   save
   for id in "${taken[@]}" "${clash[@]}" $helpers; do mark_job "$id"; done
+  ( bare "$here/fcc-prs" wake < /dev/null > /dev/null 2>&1 ) &   # its window hears what becomes of it
   echo "pull request: $link"
 }
 # Sets pr_state, pr_head, pr_base and checks: none, wait, bad or good; names: the bad ones. Skipped and neutral ones have tested nothing.

@@ -14,9 +14,11 @@
 #                                # -c CMD: isolated read-only check (bubblewrap, FCC_CHECK_TIMEOUT s, default 600) after
 #                                # an attempt reports success; non-zero = failed attempt → retry, Claude
 #                                # takeover (not with -F off). Still failing at the end: check-failed (exit 3)
+#   fcc-worker run -e gpt-cloud -d DIR -a read|write TASK   # also KIND gpt-cloud: paid Codex cloud, clean pushed HEAD
+#   fcc-worker codex-quota       # latest plan usage
 #   fcc-worker swarm -f FILE [--lean] [-F off] [-t SECONDS] [-w|--wait] [-c CMD]
 #                                # mixed swarm, one task per line: KIND | NAME | DIR | ACCESS | TASK
-#                                # KIND free|codex|gpt|claude|design or an authmux account (below), ACCESS read|write|tool list, TASK text or @file
+#                                # KIND free|codex|gpt|gpt-cloud|claude|design or an authmux account (below), ACCESS read|write|tool list, TASK text or @file
 #                                # gpt: real Codex on the saved login with most usage left (= codex:auto); `codex` is a free model in Codex CLI
 #                                # design: visual/UI work, paid like claude: runs as claude-auto (as claude when the machine
 #                                # has no logged-in authmux Claude account) and gets design rules after the swarm rules
@@ -29,25 +31,36 @@
 #                                # --lean: free-only retries, no paid takeover, wait and return one line per task
 #                                # server[:MODEL]: paid Claude on the project's own machine, through DIR's scripts/server-worker.sh:
 #                                #   only committed code goes there; its patch is fetched, never applied. No -F off, no --lean
+#                                # claude: when this computer is overloaded (CPU load or memory) a row that only reads starts as `cloud`, with a note,
+#                                # if `any` could send it there and it names no local file or server. FCC_LOAD_CLOUD=0 turns this off.
 #                                # any: cloud when all is committed and on GitHub and Claude trusts the folder; else claude here while memory allows, else (and only
 #                                #   for committed code) server
 #                                # cloud[:MODEL]: paid Claude in a cloud session (claude.ai/code) with a machine of its own, where its
 #                                #   tests run too; only code that is on GitHub. Started by fcc-cloud, 15 at a time in all windows together, the rest wait
 #                                #   Sonnet (the default) writes code; cloud:haiku for lookups, cloud:opus for security, money and hard bugs
+#   fcc-worker cloud-crew [N|auto]  # how many cloud rows may share one machine when places are short: at most N (1 to 8), or decided at each start
+#   fcc-worker cloud-here [on|off] # what the cloud has no place for is done on this computer by gpt when it has room (off until you say on)
 #   fcc-worker cloud-max [N|auto] # how many cloud rows run at a time; with N this many from now on, `auto`: as many as the plan bears
+#   fcc-worker cloud-accounts [on ID...|off ID...] # the Claude accounts signed in here, and which of them share their cloud rows and test machines
+#   fcc-worker cloud-state       # how the Claude cloud stands, as one line of JSON for other programs: accounts, plan, places, line (read-only)
+#   fcc-worker cloud-trouble [HOURS] # what went wrong in the cloud in these hours (default 24): failed and lost jobs by reason (read-only)
+#   fcc-worker use [NAME... [all] [until HH:MM]|auto] # new cloud jobs go only to these accounts at once, tests to the machines of the others (all: these too)
 #   fcc-worker usage-cloud       # what the cloud jobs seen today have used, by model
 #   fcc-worker sites [check|add|probe] [NAME...]  # websites that cloud workers may open. A swarm sees to the ones its cloud tasks name
 #                                #   (a line `SITES: a.com, b.org`): missing ones are added in the browser before it starts
-#   fcc-worker test [-d DIR] [-s COMMIT] [-t SECONDS] "COMMAND"
+#   fcc-worker test [-d DIR] [--again] [-s COMMIT] [-t SECONDS] "COMMAND"
 #                                # run one command (a test, a build) in a Claude cloud session and wait: prints its output and ends
 #                                #   with its exit code, both brought back by a script, not by the model. Only a commit that is on
-#                                #   GitHub; FCC_CLOUD_TESTS (25) at a time. 75 = no place now, 96 = no result
+#                                #   GitHub; FCC_CLOUD_TESTS (50) at a time. 75 = no place now (FCC_CLOUD_PLACE_WAIT=N waits up to
+#                                #   N seconds for one first), 96 = no result
+#                                #   What has passed on that commit in the last 6 hours is not run again (--again or FCC_TEST_REUSE=0: it is)
 #                                #   A test that is red again at a later commit gets one cloud worker that repairs it (bin/fcc-red)
+#   fcc-worker test --machines [N]  # how many test machines may be open at a time (default 16); with N (1 to 25) this many from now on
 #   fcc-worker red [-d DIR] EXIT COMMIT LOG "COMMAND" | on | off
 #                                # the same for a test that ran elsewhere; on/off for this computer, FCC_RED=0 for one run
 #   fcc-worker shots URL DIR      # full-page DIR/mobile.png (375px) and DIR/desktop.png (1280px) of a file:// or
 #                                # http(s):// page, at most 6000px tall (own headless google-chrome)
-#   fcc-worker swarm -f FILE --plan  # with a cloud, server or any row in FILE: only checks everything and prints the plan (what starts,
+#   fcc-worker swarm -f FILE --plan  # with a cloud, server, any or claude row in FILE: only checks everything and prints the plan (what starts,
 #                                #   what waits, who owns which files). `AFTER: name[, name]` in the task of a cloud write row: it starts
 #                                #   when those cloud write rows are done, from their changes
 #   fcc-worker gather ID|NAME|WORD ... [-b BRANCH] [-t TITLE] [--no-pr]
@@ -70,17 +83,20 @@
 #                                # -r classic: the older tool-using review prompt
 #   fcc-worker diag [--auto]     # health/load/model probes; --auto routes best healthy model first
 #   fcc-worker accounts [--json] # authmux accounts with the usage they have left
-#   fcc-worker status            # all workers: running / done / failed
-#   fcc-worker result ID         # final result text of one worker
+#   fcc-worker status [--all]    # what is open anywhere, and this window's of today and yesterday; --all: every one that is kept
+#   fcc-worker result ID|NAME    # final result text of one worker (NAME: the newest of this window that is called so)
 #   fcc-worker log ID            # raw stderr/stdout of one worker
 #   fcc-worker help              # short cheatsheet (also -h, --help, no arguments)
 #   fcc-worker top               # live view of every worker (all sessions); keys: s stop,
 #                                # t takeover, r retry (keeps free-only policy), m msg, ? help, q quit
 #   fcc-worker stop ID|all       # stop worker(s) — no Claude takeover
 #   fcc-worker takeover ID|all   # hand running free worker(s) to Claude now
-#   fcc-worker adopt ID|NAME [--force]  # this window becomes the owner of a cloud or server job that nobody owns or whose window is
-#                                # closed; --force: also of one whose window is open or unknown. Workers of this machine stay where they are
+#   fcc-worker adopt ID|NAME [--force]  # this window becomes the owner of a cloud or server job, or of a running or queued worker of this
+#                                # machine, that nobody owns or whose window is closed; --force: also of one whose window is open or
+#                                # unknown. Never of a worker whose launcher still waits for it (swarm -w, a batch, a mission, a flow)
 #   fcc-worker adopt [--here]    # all such jobs of this repository that are not over; without --here they are only listed
+#   fcc-worker main              # the fault main of this repository has now, and which window repairs it (exit 1: no fault)
+#   fcc-worker main take|drop    # this window becomes the repairer, or gives it back; --force: take it from an open or unknown window
 #   fcc-worker msg TARGET "text"  # send a message to a running worker, here or in the cloud. TARGET: an id, the name of a
 #                                # running worker of this session, or `all` running workers of this machine
 #   fcc-worker msg --swarm WORD "text"  # to every running worker that is called WORD or WORD-…
@@ -88,10 +104,17 @@
 #                                # Exit 0 when all got it, 75 when the others only wait (their lines say whether to send it again), else 1. FCC_MSG_WAIT: seconds a worker here has to take it (10)
 #   fcc-worker questions [--all] # open questions of this session's workers (--all: of every session)
 #   fcc-worker windows           # open Claude windows with a mailbox of cue (cue launch)
+#   fcc-worker prs [--all|--json] # the pull requests of this window and how they stand; mine|not-mine N, off|on (fcc-prs --help)
 #   fcc-worker tell WINDOW "text" # a message to one of them: its session id or a word of its title, profile or folder name
 #   fcc-worker answer TARGET "text"  # like msg, for one worker that has an open question
 #   fcc-worker retry ID [-m M]   # re-run a finished worker's task (optionally on model M / claude)
+#   fcc-worker night             # cloud jobs that wait for the night (PRIORITY: night), and what the last night did
 #   fcc-worker clean [--days N]  # delete finished workers older than N days (default 1)
+#   fcc-worker tidy [--all]      # what became of this repository's cloud jobs that are over: merged, useful, stale, empty or unknown.
+#                                # Changes nothing; --all: names also the merged and the empty ones, which are else only counted
+#   fcc-worker tidy --apply      # removes the merged and the empty ones older than a day, of this window, a closed one or nobody
+#   fcc-worker left [--all|--json] # the branches of this repository whose work is not in its default branch, and why; it changes nothing
+#                                # drop BRANCH "REASON" | undrop BRANCH | finish BRANCH... | clean [--yes]  (fcc-left --help)
 #
 # -a  allowed tools: "read" (default: Read,Glob,Grep), "write" (Read,Glob,Grep,Edit,Write,Bash)
 #     or an explicit comma list.
@@ -104,11 +127,21 @@
 #                    start 20 s apart; a worker held back for FCC_LOAD_WAIT_MAX s (default 600,
 #                    0 = no limit; waiting for a provider slot starts the count again) ends as
 #                    `no-memory` (exit 75). Running workers are never stopped.
+#   FCC_MAX_LOAD_PER_CPU  a new free worker waits while the 1-minute load per CPU is above this (default
+#                    2.5, decimals fine, 0 = off), at most FCC_LOAD_WAIT_MAX s, then starts anyway.
+#                    With $FCC_HOME/adaptive-memory every local start waits (accounts, takeover and
+#                    design review too) and after that time does not start (exit 75); the pauses
+#                    between two looks at load or memory grow from 3 to 15 s.
 #   FCC_SERVER_WORKER  the launcher `server` rows use (default: scripts/server-worker.sh of DIR's repository)
 #   FCC_SERVER_MODEL   its model when the row names none (default sonnet)
 #   FCC_BIG_TASK       a cloud task that writes and is longer than this many characters gets a hint to split it (default 6000)
+#   FCC_OPUS_JUDGE     0: rows that ask for Opus are not looked at again; else what Sonnet can do goes to Sonnet (kept in $ROOT/.models)
 #   FCC_OPUS_REASON    0: a cloud:opus row that writes needs no `MODEL: opus, because <reason>` in its task
 #   FCC_CLOUD_MODEL    the model of `cloud` rows that name none (default sonnet); FCC_CLOUD_MAX: how many run at a time (default 15, or `cloud-max N|auto`; the variable only decides whether a new row starts at once)
+#   FCC_CLOUD_STUCK    seconds without a sign of life after which a cloud job is marked `no progress` and asked (default 600, 0 = never);
+#                      FCC_CLOUD_RESTART=0: it is then not started again (else once, five minutes later); the others: head of fcc-cloud
+#   FCC_STATUS_TTL   seconds for which `status` prints the answer that another call has just made (default 5,
+#                    0 = always look again)
 #   FCC_MAX_ACTIVE   free attempts across providers and sessions in one FCC_WORKER_DIR (default 6);
 #                    the rest wait as `queued`. Claude workers do not count.
 #   FCC_CLAUDE_MAX_USE  an account this % used (5-hour or weekly window) counts as out of usage (default 90)
@@ -133,6 +166,185 @@ set -euo pipefail
 SHOT_CAP=6000   # tallest screenshot `shots` takes
 
 die() { printf 'fcc-worker: %s\n' "$*" >&2; exit 2; }
+
+settings_lang() {  # settings.json → REPLY: its language; 1: only a JSON parser can tell. No process
+  local text before open close
+  REPLY=""
+  IFS= read -r -d '' text 2>/dev/null < "$1" || true
+  [[ $text != *'\u'* ]] || return 1
+  [[ $text == *'"language"'* ]] || return 0
+  before=${text%%'"language"'*} text=${text#*'"language"'}
+  open=${before//[!\{]/} close=${before//[!\}]/}
+  [[ $text != *'"language"'* && $((${#open} - ${#close})) == 1 && $text =~ ^[[:space:]]*:[[:space:]]*\"([^\"\\]*)\" ]] || return 1
+  REPLY=${BASH_REMATCH[1]}
+}
+ui_lang() { echo "$_UI_LANG"; }
+if [[ -z ${_UI_LANG:-} ]]; then
+  _UI_LANG=${FCC_LANG:-}
+  if [[ -z $_UI_LANG ]]; then
+    for REPLY in "${CLAUDE_CONFIG_DIR:-}" "$HOME/.claude"; do
+      [[ -n $REPLY && -f $REPLY/settings.json ]] || continue
+      _UI_LANG=$REPLY/settings.json
+      settings_lang "$_UI_LANG" ||
+        REPLY=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("language",""))' "$_UI_LANG" 2>/dev/null) || REPLY=""
+      _UI_LANG=$REPLY
+      [[ -z $_UI_LANG ]] || break
+    done
+  fi
+  case "${_UI_LANG,,}" in hu*|magyar*) _UI_LANG=hu ;; *) _UI_LANG=en ;; esac
+fi
+
+# ── One answer of `status` for all windows ──────────────────────────────────────────────────────
+# Many windows ask at the same moment, so one of them looks (it holds .status/lock, which the kernel gives back when it is
+# killed) and the others print its answer. The file: a line MADE COUNT KEY (MADE: when it was ready, for on a busy computer a
+# look can take longer than its answer is good for), COUNT lines each with a mark before it (L, S: a local or server record
+# that is over and is not opened again before it changes; ~: over, and worked out every time; -: open, or no record at all, and worked
+# out every time), lines ID<TAB>REF (a branch on
+# which that line depends) and a dot. Its time is the moment the look began: what changed since then is not in it.
+# .status/changed is touched by everything here that changes a job; an answer from before it is never printed.
+# This stands before the rest of the script, whose start alone takes more than ten processes.
+STATUS_DIR="" STATUS_LOCKED=""
+status_file() {  # sets STATUS_DIR, STATUS_KEY, STATUS_FILE. Windows whose answers could differ get different files
+  local root=${FCC_WORKER_DIR:-${FCC_HOME:-$HOME/.fcc}/workers} v i hash=5381 at="" line
+  [[ -d $root && ! $root =~ [[:cntrl:]] ]] || return 1
+  STATUS_KEY=$_UI_LANG
+  for v in 0 HOME FCC_HOME FCC_WORKER_DIR FCC_BIN_DIR FREESWARM_BIN FCC_URL XDG_CONFIG_HOME LC_ALL LC_CTYPE LANG FCC_MIN_FREE_MB \
+    FCC_GX_RESERVE_MB FCC_RAM_KIND FCC_RAM_PATH FCC_MAX_LOAD_PER_CPU FCC_NPROC FCC_PROC FCC_PROC_DISK FCC_PROC_MEMINFO \
+    FCC_PROC_PRESSURE FCC_PROC_VMSTAT FCC_PROC_LOADAVG FCC_CLOUD_SESSIONS FCC_CLOUD_BEGIN FCC_CLOUD_START FCC_CLOUD_MACHINES \
+    FCC_CLAUDE_PROFILES TZ; do
+    STATUS_KEY+="|${!v-unset}"
+  done
+  if [[ "$0$root${FCC_HOME:-/}${FCC_BIN_DIR:-/}" != /*/* || -n ${FCC_RAM_PATH:-} ]] || [[ $0 != /* || $root != /* || ${FCC_HOME:-/} != /* || ${FCC_BIN_DIR:-${FREESWARM_BIN:-/}} != /* ]]; then
+    STATUS_KEY+="|$PWD"
+  elif [[ -f ${FCC_HOME:-$HOME/.fcc}/adaptive-memory ]]; then
+    # The RAM line also tells how full the disk of the caller's folder is.
+    cd -P . 2>/dev/null || true
+    while read -r _ v _; do
+      [[ $v != *\\* ]] || printf -v v %b "$v"
+      [[ ${#v} -lt ${#at} || $PWD/ != "${v%/}"/* ]] || at=$v
+    done 2>/dev/null < /proc/self/mounts || true
+    STATUS_KEY+="|${at:-$PWD}"
+  fi
+  STATUS_KEY=${STATUS_KEY//[[:cntrl:]]/ }
+  for ((i = 0; i < ${#STATUS_KEY}; i++)); do
+    printf -v v %d "'${STATUS_KEY:i:1}"
+    hash=$(((hash * 33 + v) & 0xffffffffffff))
+  done
+  STATUS_DIR=$root/.status STATUS_FILE=$root/.status/$hash
+}
+status_read() {  # → STATUS_LINES, STATUS_MADE, STATUS_COUNT; 1: no whole answer of ours
+  local key
+  STATUS_LINES=() STATUS_COUNT=0
+  # An updated script may print other words.
+  [[ $STATUS_FILE -nt $0 ]] && mapfile -t STATUS_LINES 2>/dev/null < "$STATUS_FILE" || return 1
+  IFS=' ' read -r STATUS_MADE STATUS_COUNT key <<< "${STATUS_LINES[0]:-}"
+  [[ $key == "$STATUS_KEY" && $STATUS_MADE =~ ^[0-9]{1,18}$ && $STATUS_COUNT =~ ^[0-9]{1,9}$ && ${STATUS_LINES[-1]} == . ]] &&
+    (( STATUS_COUNT > 0 && ${#STATUS_LINES[@]} >= STATUS_COUNT + 2 && STATUS_MADE <= ${EPOCHREALTIME//[!0-9]/} ))
+}
+# Two thousand lines hid the few that matter. Shown: what is open in any window, and what this window started today or yesterday (without
+# a window: whoever did). The rest is counted. The mark says what is over, never the words of the line. An id without a date is always
+# shown. Builtins only, and only the records of these two days are read.
+STATUS_ALL=""
+status_print() {  # LINES, each with its mark
+  local line id me today before mine f words hidden=0 root=${FCC_WORKER_DIR:-${FCC_HOME:-$HOME/.fcc}/workers}
+  local -a out=()
+  if [[ -n $STATUS_ALL ]]; then printf '%s\n' "${@#?}"; return; fi
+  me=${FCC_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-${CODEX_THREAD_ID:-}}}
+  # Yesterday about noon: a day is an hour shorter or longer when the clocks are changed.
+  printf -v today '%(%m%d)T' -1; printf -v f '%(%H)T' -1; printf -v before '%(%m%d)T' $((EPOCHSECONDS - (10#$f + 12) * 3600))
+  for line in "$@"; do
+    if [[ $line == [LS~]* && ${line:1} =~ ^[0-9]{4}-[0-9]+- ]]; then
+      mine=""
+      if [[ ${line:1:4} == "$today" || ${line:1:4} == "$before" ]]; then
+        [[ -n $me ]] || mine=1
+        id=${line#?} id=${id%% *}
+        # A name may hold blanks: the longest one that has a folder.
+        if [[ $line == "~"* ]]; then
+          f=$id
+          while [[ ${line#?} == "$f "* ]]; do
+            [[ ! -d $root/$f ]] || id=$f
+            words=${line#?} words=${words#"$f "}; f+=" ${words%% *}"
+          done
+        fi
+        for f in "$root/.server/$id" "$root/$id/meta" "$root/.checks/$id.owner"; do
+          [[ -z $mine && -f $f ]] || continue
+          while IFS= read -r id || [[ -n $id ]]; do
+            [[ $id != "session=$me" && $id != "asked=$me" && $id != "owner=$me" ]] || { mine=1; break; }
+          done 2>/dev/null < "$f" || true
+        done
+      fi
+      [[ -n $mine ]] || { hidden=$((hidden + 1)); continue; }
+    fi
+    out+=("${line#?}")
+  done
+  if (( hidden )); then
+    [[ $_UI_LANG == hu ]] && line="régebbi vagy más ablaké, befejezve" || line="finished ones of other windows or older"
+    out+=("(+ $hidden $line: fcc-worker status --all)")
+  fi
+  printf '%s\n' "${out[@]}"
+}
+# What `fcc-worker left` last knew of the repository of this folder. By this window's folder, so it is in no kept answer. Builtins only,
+# and never the network: an answer older than an hour is not shown, and from three quarters on a new one is made in the background.
+status_left() {
+  local d=$PWD g="" made="" count="" oldest="" tried="" age word root=${FCC_WORKER_DIR:-${FCC_HOME:-$HOME/.fcc}/workers}
+  while [[ -n $d && ! -e $d/.git ]]; do d=${d%/*}; done
+  if [[ -d $d/.git ]]; then g=$d/.git
+  elif [[ -f $d/.git ]] && IFS= read -r g < "$d/.git" && [[ $g == "gitdir: "* ]]; then
+    g=${g#gitdir: }; [[ $g == /* ]] || g=$d/$g
+    if [[ -f $g/commondir ]] && IFS= read -r word < "$g/commondir"; then [[ $word == /* ]] && g=$word || g=$g/$word; fi
+  fi 2>/dev/null
+  [[ -n $g && -f $g/config ]] || return 0
+  { read -r made count oldest tried < "$g/fcc-left/status"; } 2>/dev/null || true
+  [[ "$made $count $oldest $tried" =~ ^[0-9]{1,12}\ [0-9]{1,9}\ [0-9]{1,12}\ [0-9]{1,12}$ ]] || made=0 count=0 oldest=0 tried=0
+  if (( count > 0 && EPOCHSECONDS - made <= 3600 )); then
+    age=$((EPOCHSECONDS > oldest ? (EPOCHSECONDS - oldest) / 3600 : 0))
+    if [[ $_UI_LANG == hu ]]; then
+      (( age < 24 )) && word="$age órás" || word="$((age / 24)) napos"
+      echo "left: $count munka nincs beolvasztva (a legrégebbi $word): fcc-worker left"
+    else
+      (( age < 24 )) && word="$age hour" || word="$((age /= 24, age)) day"
+      (( age == 1 )) || word+=s
+      (( count == 1 )) && g="1 work" || g="$count works"
+      echo "left: $g not merged (oldest $word): fcc-worker left"
+    fi
+  fi
+  # Not for the jobs folder of a test, as it would ask GitHub.
+  (( EPOCHSECONDS - tried >= 2700 )) && [[ $root -ef $HOME/.fcc/workers ]] && command -v gh > /dev/null || return 0
+  word=${FCC_BIN_DIR:-${FREESWARM_BIN:-}}; [[ -n $word ]] || word=$(dirname -- "$(realpath -- "$0")")
+  "$word/fcc-left" _refresh < /dev/null > /dev/null 2>&1 9>&- &
+  disown || true
+}
+status_kept() {  # SECONDS: prints the kept answer when it is younger and nothing was changed since
+  (( STATUS_TTL > 0 )) && [[ $STATUS_FILE -nt $STATUS_DIR/changed ]] && status_read &&
+    (( ${EPOCHREALTIME//[!0-9]/} - STATUS_MADE < $1 * 1000000 )) || return 1
+  STATUS_LINES=("${STATUS_LINES[@]:1:STATUS_COUNT}")
+  exec 9>&-   # a reader that does not read must not hold up the other windows
+  status_print "${STATUS_LINES[@]}" && status_left || exit 1   # not a look without the lock
+}
+status_changed() {  # the next `status` looks again
+  local dir=${ROOT:-}/.status
+  [[ -d $dir ]] || return 0
+  { echo > "$dir/changed"; } 2>/dev/null || rm -f -- "$dir"/[0-9]* 2>/dev/null || true
+}
+[[ ${1:-} != status || ${2:-} != --all ]] || STATUS_ALL=1
+if [[ ${1:-} == status ]] && status_file; then
+  STATUS_TTL=${FCC_STATUS_TTL:-5}
+  [[ $STATUS_TTL =~ ^[0-9]{1,4}$ ]] && STATUS_TTL=$((10#$STATUS_TTL)) || STATUS_TTL=5
+  ! status_kept "$STATUS_TTL" || exit 0
+  if { [[ -d $STATUS_DIR ]] || mkdir -m 700 "$STATUS_DIR" || [[ -d $STATUS_DIR ]]; } 2>/dev/null && { exec 9>> "$STATUS_DIR/lock"; } 2>/dev/null; then
+    if flock -n 9; then
+      STATUS_LOCKED=1
+      ! status_kept "$STATUS_TTL" || exit 0   # made between our look and the lock
+    else
+      ! status_kept 60 || exit 0
+      # Nothing that may be shown. Whoever looks needs no longer than this, or is stopped: then look without it.
+      if flock -w 10 9; then
+        STATUS_LOCKED=1
+        ! status_kept 60 || exit 0
+      fi
+    fi
+  fi
+fi
 
 # A. Swarm rules preamble — prints the rules block to stdout.
 swarm_rules() {
@@ -435,7 +647,7 @@ PROMPT
   mem_wait "$w" || gate=$?
   if (( gate )); then
     (( gate != 130 )) || CRITIC_VERDICT=stopped
-    echo "no verdict: the reviewer was not started (stopped, or low memory)" > "$w/critic.txt"
+    echo "no verdict: the reviewer was not started (stopped, low memory or host load)" > "$w/critic.txt"
     forget_mem_wait "$w"
     rm -rf -- "$room"
     return
@@ -534,7 +746,7 @@ $(<"$w/critic.txt")"
       run_checked "$w" claude "$timeout" "" "$allow" "$adddir"; reason=$ATTEMPT_REASON
       if (( ! ATTEMPT_LAUNCHED )); then repair="not started"; mv -f "$w/first.json" "$w/out.json" 2>/dev/null
         # The work itself succeeded: no memory for the repair does not undo that.
-        if [[ $reason == no-memory ]]; then reason=""; forget_mem_wait "$w"; fi
+        if [[ $reason == no-memory || $reason == host-load ]]; then reason=""; forget_mem_wait "$w"; fi
       else case $reason in "") repair=done ;; stopped) repair=stopped ;; *) repair=failed ;; esac
       fi
       meta_set "$w" repair "$repair" ;;
@@ -679,6 +891,7 @@ def workers():
             if entry.name.startswith(".") or os.path.exists(entry.path + "/exit") or not entry.is_dir():
                 continue
             meta = read(entry.path + "/meta")
+            meta["session"] = read(root + "/.checks/" + entry.name + ".owner").get("owner") or meta.get("session", [""])  # adopted
             if "owns" in meta and alive(entry.path, meta):
                 queued = os.path.exists(entry.path + "/queued") and not os.path.exists(entry.path + "/active")
                 yield entry.name, meta, meta, queued
@@ -804,7 +1017,14 @@ accounts() { python3 "$HELPERS/fcc-accounts" "$@"; }
 # A login token inherited from the session would win over the account's own login.
 ACCOUNT_ENV=(-u CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR -u CLAUDE_CODE_OAUTH_REFRESH_TOKEN)
 # Free Codex, or real Codex on an authmux account?
-runs_codex() { if [ "$(meta_get "$1" phase)" = claude ]; then [[ $(meta_get "$1" account) == codex:* ]]; else [ "$(meta_get "$1" engine)" = codex ]; fi; }
+runs_codex() {
+  local REPLY
+  meta_read "$1" phase || true
+  if [[ $REPLY == claude ]]; then
+    meta_read "$1" account || true; [[ $REPLY == codex:* ]] && return
+    meta_read "$1" planned_account || true; [[ $REPLY == codex:* ]]
+  else meta_read "$1" engine || true; [[ $REPLY == codex ]]; fi
+}
 
 # Called for every row before any work starts, and again for standalone runs.
 validate_launch() {
@@ -817,7 +1037,8 @@ validate_launch() {
       ( PATH=$(codex_path); type -P fcc-codex >/dev/null && type -P codex >/dev/null ) ||
         die "fcc-codex (free-claude-code) and Codex CLI are required" ;;
     claude) command -v "${FCC_CLAUDE_BIN:-$HOME/.local/bin/claude}" >/dev/null || die "Claude Code CLI not found" ;;
-    *) die "-e must be claude or codex" ;;
+    gpt-cloud) [[ -x $HELPERS/fcc-codex-cloud ]] || die "fcc-codex-cloud not found" ;;
+    *) die "-e must be claude, codex or gpt-cloud" ;;
   esac
   if [[ -n $check ]]; then
     bwrap --help 2>/dev/null | grep -F -- --ro-bind-fd >/dev/null ||
@@ -842,10 +1063,12 @@ fcc_available() {
     curl -fs --max-time 3 -o /dev/null -- "$FCC_URL/v1/models"
 }
 
+cloud_access() { [[ $1 == read || $1 == write ]] || die "gpt-cloud ACCESS must be read or write"; }
+
 cmd_run() {
   local scope
   scope=$(session_id) || return 2
-  local OPTIND=1 dir="" allow="Read,Glob,Grep" timeout=900 name="w" model_override=""
+  local OPTIND=1 dir="" allow timeout=900 name="w" model_override=""
   local takeover=on kind=task adddir="" engine=claude prompt_file="" diff_file="" role="" check=""
   while getopts "d:a:t:n:m:F:k:x:e:c:P:D:R:" opt; do
     case $opt in
@@ -860,7 +1083,14 @@ cmd_run() {
   [[ $takeover == on || $takeover == off ]] || die "-F must be on or off"
   # One field per line in the launch record. User-supplied values must
   # never introduce another setting before the snapshot is taken.
-  [[ ! $kind$role$allow$model_override =~ [[:cntrl:]] ]] || die "invalid control character in job settings"
+  [[ ! $kind$role${allow-}$model_override =~ [[:cntrl:]] ]] || die "invalid control character in job settings"
+  if [[ $engine == gpt-cloud ]]; then
+    [[ $takeover == on && $kind == task && -z $model_override ]] || die "gpt-cloud requires -F on and no -m or -k"
+    allow=${allow-read}
+    cloud_access "$allow"
+  else
+    allow=${allow-Read,Glob,Grep}
+  fi
   local strict_account=0
   if [[ $kind == planned-design ]]; then
     [[ $model_override == claude-auto || $model_override =~ ^claude[0-9]+$ ]] || die "planned design requires a Claude account"
@@ -920,7 +1150,7 @@ cmd_run() {
   validate_launch "$name" "$dir" "$engine" "$check"
   # A simple planned row checks availability at reservation time. Its
   # original policy remains free on retry, even if the server is offline.
-  [[ $model_override == claude || $kind == planned ]] || fcc_available ||
+  [[ $engine == gpt-cloud || $model_override == claude || $kind == planned ]] || fcc_available ||
     die "fcc-server is not running (start fcc-server or its systemd user service)"
   # FCC silently routes an unknown model to its default: reject a pinned -m it does not list.
   if [ -n "$model_override" ] && [ "$model_override" != claude ]; then
@@ -976,7 +1206,7 @@ PY
   # A custom worker root or hand-started server may not have created it.
   mkdir -p -- "$route_home"
   command -v flock >/dev/null || die "flock is required for slot reservations"
-  if [ "$model_override" != claude ] && { [ ! -f "$cache_file" ] || [ $(( $(date +%s) - $(stat -c %Y "$cache_file") )) -gt 900 ]; }; then
+  if [[ $engine != gpt-cloud && $model_override != claude ]] && { [ ! -f "$cache_file" ] || [ $(( $(date +%s) - $(stat -c %Y "$cache_file") )) -gt 900 ]; }; then
     # Non-blocking: a foreground probe took 75-90 s and the caller got killed mid-probe
     # (lost worker, 2026-12-08). Route on the stale cache now; the refresh lands for the next launch.
     setsid -f flock -n "$route_home/diag.lock" env NO_COLOR=1 "$HELPERS/fcc-diag" --auto </dev/null >/dev/null 2>&1 || true
@@ -990,7 +1220,9 @@ PY
     project=$(git -C "$dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || project=$dir
     [[ -n $project && ! $project =~ [[:cntrl:]] ]] || project=$dir
   fi
-  if [ -n "$model_override" ]; then
+  if [[ $engine == gpt-cloud ]]; then
+    model=gpt-cloud
+  elif [ -n "$model_override" ]; then
     model="$model_override"
   else
     local cands running=0 w2
@@ -1066,6 +1298,12 @@ PY
   fi
   (set -C; umask 077; launch_policy "$w" > "$ROOT/.checks/$id.policy") ||
     die "could not record launch policy"
+  # Who waits for it: `adopt` leaves it to that process. Kept where the worker does not write; not for swarms the worker starts.
+  if [[ ${FCC_LAUNCHER:-} =~ ^[1-9][0-9]{0,8}$ ]]; then
+    (set -C; umask 077; printf 'launcher=%s %s\n' "$FCC_LAUNCHER" "$(process_start "$FCC_LAUNCHER")" > "$ROOT/.checks/$id.launcher") ||
+      die "could not record the launcher"
+  fi
+  unset FCC_LAUNCHER
   if [[ -n ${FCC_EXPECT_INPUTS:-} ]]; then
     # Check what actually got copied, not just the preflight paths.
     [[ $(grep '^input_sha=' "$ROOT/.checks/$id.policy") == "$FCC_EXPECT_INPUTS" ]] ||
@@ -1073,6 +1311,9 @@ PY
     unset FCC_EXPECT_INPUTS
   fi
 
+  # For fcc-cloud: without this file nothing was started. From here on it may be at work, whatever this program ends with.
+  [[ -z ${FCC_STARTS_NOTE:-} ]] || : > "$FCC_STARTS_NOTE" || die "cannot write $FCC_STARTS_NOTE"
+  unset FCC_STARTS_NOTE
   # Own systemd scope (own cgroup): setsid alone leaves the worker in the caller's cgroup,
   # so a killed/timed-out caller took it down with it (lost worker, 2026-12-08).
   if command -v systemd-run >/dev/null && systemd-run --user --scope --quiet --collect true >/dev/null 2>&1; then
@@ -1111,7 +1352,8 @@ cmd_exec() {
   [[ $model != claude || $takeover != on ]] || paid=1
   echo $$ > "$w/pid"
   # The EXIT trap can run after cmd_exec's local variables have gone away.
-  trap 'rm -f -- "$1/active" "$1/queued"; messages_close "$1"; tmux_update' EXIT
+  trap 'rm -f -- "$1/active" "$1/queued"; messages_close "$1"; status_changed; tmux_update' EXIT
+  status_changed   # until the pid was there, `status` called it lost
   tmux_update
   if [[ $model == claude && ( $takeover != on || $kind == lean ) ]]; then
     echo 2 > "$w/exit"; return
@@ -1129,6 +1371,7 @@ cmd_exec() {
     [[ $model == claude ]] || plan_start=1
   fi
   [ "$model" = claude ] && [ "$kind" != lean ] && lane=claude
+  [[ $(meta_get "$w" engine) != gpt-cloud ]] || lane=gpt-cloud
   if [ "$lane" = fcc ] && [ "$takeover" != off ] && free_all_down; then
     lane=claude; meta_set "$w" takeover_reason nofree
   fi
@@ -1163,6 +1406,22 @@ cmd_exec() {
   fi
   [ "$lane" = claude ] && meta_set "$w" phase claude
   run_checked "$w" "$lane" "$timeout" "$model" "$allow" "$adddir"; reason=$ATTEMPT_REASON
+  # Codex's cloud cannot see the repository (77): nothing began there, so a saved login takes the task here.
+  if [[ $lane == gpt-cloud && $reason == failed && $ATTEMPT_CODE == 77 && ! -e $w/ctl.stop ]]; then
+    local picked
+    read -r picked planned_account _ <<< "$(accounts pick codex:auto)" || true
+    if [[ $picked == ok && $planned_account == codex:* ]]; then
+      lane=claude
+      mv -f "$w/out.json" "$w/cloud.json" 2>/dev/null
+      meta_set "$w" planned_account "$planned_account"; meta_set "$w" planned_route codex
+      meta_set "$w" phase claude; meta_set "$w" takeover_reason cloud-repository; meta_set "$w" reason ""
+      echo "fcc-worker: the repository is not connected in ChatGPT; going on here with $planned_account" >> "$w/stderr.log"
+      ATTEMPT_LAUNCHED=0 ATTEMPT_CODE=0
+      run_checked "$w" claude "$timeout" "" "$allow" "$adddir"; reason=$ATTEMPT_REASON
+      (( ATTEMPT_LAUNCHED )) || mv -f "$w/cloud.json" "$w/out.json" 2>/dev/null
+    else planned_account=""
+    fi
+  fi
   [ "$lane" = fcc ] && case "$reason" in stalled|thinking|timeout|failed|notools|nowrites) stall_diag "$w" "$reason" ;; esac
   # Another free model first (FCC_FREE_RETRIES, default 1; not for a pinned -m model), then Claude.
   local tries=${FCC_FREE_RETRIES:-1} tried=("$(slot_model "$w")") next
@@ -1247,7 +1506,7 @@ cmd_exec() {
     task-directory) echo 2 > "$w/exit" ;;
     check|check-error) echo 3 > "$w/exit" ;;
     screenshots) echo 4 > "$w/exit" ;;
-    no-memory) echo 75 > "$w/exit" ;;
+    no-memory|host-load) echo 75 > "$w/exit" ;;
     *) [ "${ATTEMPT_CODE:-1}" -ne 0 ] && echo "$ATTEMPT_CODE" > "$w/exit" || echo 1 > "$w/exit" ;;
   esac
 }
@@ -1353,13 +1612,14 @@ run_checked() {
   local w=$1 rc child log_fd logger marker limit=${FCC_CHECK_TIMEOUT:-600}
   local checked=0
   [[ -n $trusted_check ]] && checked=1
-  # Free attempts passed the memory gate in claim_slot; every paid start passes it here,
+  # Free attempts passed the memory gate in claim_slot; paid local starts pass it here,
   # outside the attempt's -t time.
   if [[ $2 == claude ]]; then
     local gate=0
     mem_wait "$w" || gate=$?
     if (( gate )); then
       ATTEMPT_REASON=no-memory
+      [[ $(meta_get "$w" waiting_reason) != "$LOAD_HELD" ]] || ATTEMPT_REASON=host-load
       (( gate != 130 )) || ATTEMPT_REASON=stopped
       return 0
     fi
@@ -1734,8 +1994,19 @@ $(shots_note "$shots")"
     actual_route=claude
     [[ $account != codex:* ]] || actual_route=codex
   fi
+  [[ $lane != gpt-cloud ]] || actual_route=gpt-cloud
   meta_set "$w" actual_route "$actual_route" || { ATTEMPT_REASON=metadata; return 0; }
-  if { [ "$lane" = fcc ] && [ "$(meta_get "$w" engine)" = codex ]; } || [[ $lane == claude && $account == codex:* ]]; then
+  local grace=0
+  if [[ $lane == gpt-cloud ]]; then
+    # The helper keeps the time itself and ends first; it may wait for a place before.
+    stall=$((timeout + 86400)) grace=30
+    rm -f "$w/began"
+    local access=read
+    can_edit "$allow" && access=write
+    PATH=$(codex_path) setsid "$HELPERS/fcc-codex-cloud" run -d . -a "$access" -t "$timeout" \
+      -n "$(meta_get "$w" name)" -o "$w" "$w/prompt.txt" 2>> "$w/stderr.log" &
+    child=$!; fd7=none
+  elif { [ "$lane" = fcc ] && [ "$(meta_get "$w" engine)" = codex ]; } || [[ $lane == claude && $account == codex:* ]]; then
     # Codex CLI on the free models. Lean CODEX_HOME = Codex's --bare: no AGENTS.md, skills, MCP,
     # plugins or hooks (with ~/.codex the free model stalled after its first tool call).
     # No CLAUDE_CODE_SESSION_ID: claude-fcc-hud shows this worker, claude-codex-hud must not too.
@@ -1816,7 +2087,8 @@ $task" > "$w/out.json" 2>> "$w/stderr.log" &
   while kill -0 "$child" 2>/dev/null; do
     sleep 2
     prev=$now; now=$(date +%s); last=$(stat -c %Y "$w/out.json" 2>/dev/null || echo "$now")
-    if (( now >= sample_at )) && adaptive_ram && [[ -f $HELPERS/fcc_resources.py ]] && kill -0 "$child" 2>/dev/null; then
+    [[ $lane != gpt-cloud || -f $w/began ]] || start=$now last=$now
+    if [[ $lane != gpt-cloud ]] && (( now >= sample_at )) && adaptive_ram && [[ -f $HELPERS/fcc_resources.py ]] && kill -0 "$child" 2>/dev/null; then
       sample_at=$((now + 10))
       sample=$(timeout 2 python3 -I "$HELPERS/fcc_resources.py" sample "$FCC_HOME" "$ram_kind" "$child" "$peak" 2>/dev/null) || sample=""
       [[ $sample =~ ^[1-9][0-9]{0,8}$ ]] && peak=$sample
@@ -1832,7 +2104,7 @@ $task" > "$w/out.json" 2>> "$w/stderr.log" &
     if [ -f "$w/ctl.stop" ]; then ATTEMPT_REASON=stopped
     elif [ -f "$w/ctl.takeover" ] && [ "$lane" = fcc ] && [ "$(meta_get "$w" takeover)" != off ]; then ATTEMPT_REASON=manual; rm -f "$w/ctl.takeover"
     # -t is always a wall-clock deadline. Backoff only grants silence credit.
-    elif [ $((now - start)) -ge "$timeout" ]; then ATTEMPT_REASON=timeout
+    elif [ $((now - start)) -ge $((timeout + grace)) ]; then ATTEMPT_REASON=timeout
     elif [[ $lane == fcc ]] && (( now > last && backoff_used < backoff_max )) && provider_backing_off "$prov"; then
       # Count only silence during this poll, even before the normal timeout.
       credit=$((now - (prev > last ? prev : last)))
@@ -1917,6 +2189,10 @@ print(o+i, 1 if hit else 0, 1 if think else 0)' "$w/out.json" "$off" "$fast" 2>/
   : > "$w/inbox.closed"
   [ "$fd7" = open ] && exec 7>&-
   rm -f "$w/in.fifo"
+  if [[ $lane == gpt-cloud ]]; then
+    cloud_result "$w" "$access" "$start"
+    return
+  fi
   # Codex events → one Claude-style result line, so result/status/review/retry read it unchanged.
   [ "$codex" = 1 ] && codex_result "$w" "$ATTEMPT_CODE" "$start" >> "$w/out.json"
   # A fast exit can beat the live monitor. An unsuccessful Edit is not a write.
@@ -1957,6 +2233,40 @@ print(o+i, 1 if hit else 0, 1 if think else 0)' "$w/out.json" "$off" "$fast" 2>/
     timeout 2 python3 -I "$HELPERS/fcc_resources.py" record "$FCC_HOME" "$ram_kind" "$peak" 2>/dev/null || :
   fi
   printf '%s lane=%s reason=%s code=%s\n' "$(date +%T)" "$lane" "${ATTEMPT_REASON:-ok}" "$ATTEMPT_CODE" >> "$w/attempts.log"
+}
+
+# Cloud reports have no local tool events. Serialize returning writers per checkout.
+cloud_result() {
+  local w=$1 error="" top clean prefix outside
+  [[ ! -f $w/ctl.stop ]] || ATTEMPT_REASON=stopped
+  if [[ -n $ATTEMPT_REASON || $ATTEMPT_CODE != 0 ]]; then
+    ATTEMPT_REASON=${ATTEMPT_REASON:-failed}
+    error=$(tail -1 "$w/stderr.log")
+    error=${error:-$ATTEMPT_REASON}
+  elif [[ $2 == write && -s $w/patch ]]; then
+    if ! (
+      same_task_dir "$w" "$dir" && prefix=$(git rev-parse --show-prefix) && top=$(git rev-parse --show-toplevel) && cd "$top" &&
+        exec 8<. && flock -n 8 && clean=$(git status --porcelain -uall) &&
+        [[ -z $clean && -s $w/head && $(git rev-parse HEAD) == "$(<"$w/head")" ]] &&
+        if [[ $prefix ]]; then
+          # Nothing outside the folder of the task, the old name of a moved file included.
+          export GIT_INDEX_FILE=$w/index
+          git read-tree HEAD && git apply --cached "$w/patch" &&
+            outside=$(git diff --cached --no-renames --name-only HEAD -- . ":(exclude,top,literal)$prefix") || exit 1
+          unset GIT_INDEX_FILE
+          [[ -z $outside ]] || { echo "outside $prefix: $outside" >&2; exit 1; }
+        fi &&
+        git apply "$w/patch"
+    ) 2>> "$w/stderr.log"; then
+      ATTEMPT_REASON=patch
+      error="Could not apply patch: $w/patch"
+    fi
+  fi
+  [[ -z $error ]] || meta_set "$w" reason "$error"
+  local report=$w/report.md
+  [[ -f $report ]] || report=/dev/null
+  jq -nc --rawfile report "$report" --arg error "$error" --argjson ms "$(( ($(date +%s) - $3) * 1000 ))" \
+    '{type:"result",result:($report+$error),is_error:($error!=""),duration_ms:$ms,num_turns:1}' > "$w/out.json" || ATTEMPT_REASON=failed
 }
 
 # codex exec --json events in $1/out.json (+ -o last.md) → a stream-json "result" line on stdout.
@@ -2204,23 +2514,40 @@ sys.exit(0 if time.time()-d.get("ts",0)<900 and not d.get("healthy") and not d.g
     "${FCC_DIAG_CACHE:-$HOME/.fcc/diag.json}" 2>/dev/null
 }
 
-meta_get() {
-  local file=$1/meta policy=$ROOT/.checks/${1##*/}.policy
+meta_get() {  # DIR KEY [quiet]: prints the value, or only sets REPLY. No process: `status` asks for more than a thousand
+  local file=$1/meta policy=$ROOT/.checks/${1##*/}.policy line fixed=""
   case $2 in
     model|reserved_model)
       # Use only the original launch or a supervisor-recorded free switch.
       # Never let an append inside a job change its provider or cost.
       if [[ -f $policy && ! -L $policy ]]; then
         file=$policy
-        if [[ -f $policy.selection && ! -L $policy.selection ]] && ! grep -Eqx 'pinned=1|model=claude' "$policy"; then
-          file=$policy.selection
+        if [[ -f $policy.selection && ! -L $policy.selection ]]; then
+          while IFS= read -r line || [[ -n $line ]]; do
+            [[ $line != pinned=1 && $line != model=claude ]] || fixed=1
+          done 2>/dev/null < "$policy" || true
+          [[ -n $fixed ]] || file=$policy.selection
         fi
       fi ;;
     dir|dir_id|adddir|allow|engine|kind|takeover|endpoint|timeout|role|pinned|check|name|session|account)
       # Use the supervisor's values even between two policy checks.
       if [[ -f $policy && ! -L $policy ]]; then file=$policy; fi ;;
+    owner)
+      # `session` is who started it and stays; this is whose it is now. Only `adopt` writes the mark, beside the launch record:
+      # a line owner= in the meta, where the worker can write, counts for nothing.
+      file=${policy%.policy}.owner
+      [[ -f $file && ! -L $file && ! -L $ROOT/.checks ]] || { meta_get "$1" session "${3:-}"; return; } ;;
   esac
-  sed -n "s/^$2=//p" "$file" 2>/dev/null | tail -1
+  REPLY=""
+  while IFS= read -r line || [[ -n $line ]]; do [[ $line != "$2="* ]] || REPLY=${line#*=}; done 2>/dev/null < "$file" || return
+  [[ -z $REPLY || -n ${3:-} ]] || printf '%s\n' "$REPLY"
+}
+meta_read() { meta_get "$1" "$2" quiet; }
+# The last value of KEY= in FILE → REPLY
+last_value() {  # FILE KEY
+  local line
+  REPLY=""
+  while IFS= read -r line || [[ -n $line ]]; do [[ $line != "$2="* ]] || REPLY=${line#*=}; done 2>/dev/null < "$1"
 }
 meta_set() {
   if [[ $2 == model || $2 == reserved_model ]]; then
@@ -2334,10 +2661,10 @@ host_busy() {
   local nproc=${FCC_NPROC:-$(nproc 2>/dev/null || echo 1)}
   local max_load_per_cpu=${FCC_MAX_LOAD_PER_CPU:-2.5}
 
-  if [[ $max_load_per_cpu != 0 ]] && [[ -r $loadavg_file ]]; then
+  if [[ $max_load_per_cpu != 0 && -f $loadavg_file && -r $loadavg_file ]]; then
     local load1
     load1=$(awk '{print $1}' "$loadavg_file" 2>/dev/null) || load1=""
-    if [[ -n $load1 ]] && awk -v avg="$load1" -v cpus="$nproc" -v limit="$max_load_per_cpu" 'BEGIN { exit (avg/cpus > limit) ? 0 : 1 }'; then
+    if [[ -n $load1 ]] && awk -v avg="$load1" -v cpus="$nproc" -v limit="$max_load_per_cpu" 'BEGIN { exit (limit + 0 > 0 && avg/cpus > limit + 0) ? 0 : 1 }'; then
       return 0  # busy
     fi
   fi
@@ -2351,7 +2678,8 @@ host_busy() {
 # that waited start MEM_START_GAP seconds apart, so one's memory use shows before the next goes.
 # Polling never writes the stamp; only mem_start does, at a real start.
 MEM_START_GAP=20
-MEM_SINCE="" MEM_WAITED=""
+MEM_SINCE="" MEM_WAITED="" MEM_DEADLINE=0
+LOAD_HELD="host-load wait limit reached, not started"
 adaptive_ram() { [[ -n ${FCC_HOME:-} && -f $FCC_HOME/adaptive-memory ]]; }
 ram_guard() {
   local min=${FCC_MIN_FREE_MB:-3072}
@@ -2373,7 +2701,9 @@ mem_step() {
   (( 10#$min )) || return 0
   now=$(date +%s)
   why=""
-  if adaptive_ram; then
+  if [[ -n ${2:-} ]]; then
+    why=$2  # A final reservation can lose the race after a successful probe.
+  elif adaptive_ram; then
     why=$(ram_guard check)
   else
     free=$(awk '/^MemAvailable:/ {print int($2 / 1024)}' "${FCC_PROC_MEMINFO:-/proc/meminfo}" 2>/dev/null) || free=""
@@ -2384,12 +2714,14 @@ mem_step() {
       why="low memory: waiting workers start one at a time"
     fi
   fi
+  MEM_DEADLINE=0
   if [[ -z $why ]]; then
     [[ $(meta_get "$w" waiting_reason) != "low memory"* ]] || meta_set "$w" waiting_reason "" 2>/dev/null || true
     return 0
   fi
   MEM_WAITED=1
   MEM_SINCE=${MEM_SINCE:-$now}
+  (( ! 10#$max )) || MEM_DEADLINE=$(( MEM_SINCE + 10#$max ))
   [[ $(meta_get "$w" waiting_reason) == "$why" ]] || meta_set "$w" waiting_reason "$why" 2>/dev/null || true
   if (( 10#$max && now - MEM_SINCE >= 10#$max )); then
     meta_set "$w" reason "not started: $why (waited $max s)" 2>/dev/null || true
@@ -2420,52 +2752,97 @@ mem_start() {
 
 # A skipped optional step (design review, repair) leaves no "not started" note on the worker.
 forget_mem_wait() {
-  [[ $(meta_get "$1" waiting_reason) == "low memory"* ]] || return 0
+  local why
+  why=$(meta_get "$1" waiting_reason)
+  [[ $why == "low memory"* || $why == "$LOAD_HELD" ]] || return 0
   meta_set "$1" waiting_reason ""; meta_set "$1" reason ""
 }
 
-# Both callers keep their CPU deadline separate from the memory gate.
+# One pause between two looks for worker $1: 3 s. With the adaptive marker the pauses of one wait
+# grow 3, 6, 12, 15 s (the next one is kept in the variable named $2), end at the deadline $3
+# (epoch seconds, 0 = none), and a stop (with $4 = takeover also a takeover) ends one within a second.
+queue_pause() {
+  local w=$1 secs left i
+  adaptive_ram || { sleep 3; return 0; }
+  secs=${!2:-3}
+  printf -v "$2" %s "$(( secs < 8 ? secs * 2 : 15 ))"
+  if (( $3 )); then
+    left=$(( $3 - $(date +%s) ))
+    (( left >= secs )) || secs=$(( left > 1 ? left : 1 ))
+  fi
+  for (( i = 0; i < secs; i++ )); do
+    [[ ! -f $w/ctl.stop ]] || return 0
+    [[ ${4:-} != takeover || ! -f $w/ctl.takeover || $(meta_get "$w" takeover) == off ]] || return 0
+    sleep 1
+  done
+}
+
+# Both callers keep their CPU deadline separate from the memory gate. $2 as queue_pause's $4.
+# 0 = waited, look again; 1 = go on; 75 = do not start (only with the adaptive marker).
 wait_on_load() {
-  local w=$1 max=${FCC_LOAD_WAIT_MAX:-600}
+  local w=$1 max=${FCC_LOAD_WAIT_MAX:-600} deadline=0
   [[ $load_wait_since != done ]] || return 1
   if ! host_busy; then
-    if [[ -n $load_wait_since && $(meta_get "$w" waiting_reason) == host-load ]]; then
+    if { [[ -n $load_wait_since ]] || adaptive_ram; } && [[ $(meta_get "$w" waiting_reason) == host-load ]]; then
       meta_set "$w" waiting_reason "" 2>/dev/null || true
     fi
+    # Recovered: a later busy spell gets its own time limit and starts with short pauses again.
+    ! adaptive_ram || load_wait_since="" load_pause=""
     return 1
   fi
   load_wait_since=${load_wait_since:-$(date +%s)}
   [[ $max =~ ^[0-9]+$ ]] || max=600
-  if (( max && $(date +%s) - load_wait_since >= max )); then
+  (( ! 10#$max )) || deadline=$(( load_wait_since + 10#$max ))
+  if (( deadline && $(date +%s) >= deadline )); then
+    if adaptive_ram; then
+      local why="not started: host load per CPU stayed above ${FCC_MAX_LOAD_PER_CPU:-2.5} (waited $max s)"
+      meta_set "$w" waiting_reason "$LOAD_HELD" 2>/dev/null || true
+      meta_set "$w" reason "$why" 2>/dev/null || true
+      echo "fcc-worker: $why" >> "$w/stderr.log"
+      return 75
+    fi
     meta_set "$w" waiting_reason "host-load wait limit reached, starting anyway" 2>/dev/null || true
     load_wait_since=done
     return 1
   fi
   [[ -f $w/queued ]] || date +%s > "$w/queued"
-  meta_set "$w" waiting_reason host-load 2>/dev/null || true
-  sleep 3
+  [[ $(meta_get "$w" waiting_reason) == host-load ]] || meta_set "$w" waiting_reason host-load 2>/dev/null || true
+  queue_pause "$w" load_pause "$deadline" "${2:-}"
 }
 
 # The blocking form, for starts that take no provider slot (Claude and Codex accounts, takeovers,
 # design review). 0 = start, 75 = do not start, 130 = stopped while waiting.
 mem_wait() {
-  local w=$1 rc load_wait_since=""
+  local w=$1 rc load_wait_since="" load_pause="" mem_pause=""
   local FCC_RAM_KIND=claude
   if [[ ${planned_account:-} == codex:* || $(meta_get "$w" account) == codex:* ]]; then
     FCC_RAM_KIND=codex
   fi
   while :; do
     [[ ! -f $w/ctl.stop ]] || { rm -f "$w/queued"; return 130; }
-    if [[ ${FCC_FLOW_MAX:-} == 1 ]] && wait_on_load "$w"; then continue; fi
+    if adaptive_ram || [[ ${FCC_FLOW_MAX:-} == 1 ]]; then
+      rc=0; wait_on_load "$w" || rc=$?
+      (( rc )) || continue
+      if (( rc == 75 )); then MEM_SINCE="" MEM_WAITED=""; rm -f "$w/queued"; return 75; fi
+    fi
     rc=0; mem_step "$w" || rc=$?
-    if (( rc == 0 )); then mem_start || rc=1; fi
+    if (( rc == 0 )) && ! mem_start; then
+      rc=1
+      if adaptive_ram; then mem_step "$w" "low memory: reservation deferred" || rc=$?; fi
+    fi
     if (( rc != 1 )); then
       MEM_SINCE="" MEM_WAITED=""
       rm -f "$w/queued"; return "$rc"
     fi
     [[ -f $w/queued ]] || date +%s > "$w/queued"
-    sleep 3
+    queue_pause "$w" mem_pause "$MEM_DEADLINE"
   done
+}
+
+# tmux under a time limit: a hung tmux server must not hold the queue or the reservation lock.
+# A shell function standing in for tmux (tests) cannot run under timeout and runs as it is.
+bounded_tmux() {
+  if declare -F tmux >/dev/null; then tmux "$@"; else timeout -k 1 2 tmux "$@"; fi
 }
 
 # Called under the reservation lock. Give a less represented session one
@@ -2487,7 +2864,7 @@ yield_slot() {
     local focus pane
     if adaptive_ram && [[ -n ${TMUX:-} ]]; then
       pane=$(meta_get "$w" pane)
-      focus=$(tmux list-clients -F '#{client_activity} #{pane_id}' 2>/dev/null |
+      focus=$(bounded_tmux list-clients -F '#{client_activity} #{pane_id}' 2>/dev/null |
         awk '$1 > last {last=$1; pane=$2; next} $1 == last && $2 != pane {pane=""} END {print pane}') || focus=""
       if [[ $focus =~ ^%[0-9]+$ && $pane =~ ^%[0-9]+$ && $pane != "$focus" ]]; then
         for d in "${waiting[@]}"; do
@@ -2519,7 +2896,7 @@ yield_slot() {
 # up to far more than the free tiers bear at once. May switch to a model on a provider with
 # room. Only capacity contention is retryable; lock and I/O errors fail closed.
 claim_slot() {
-  local w=$1 max total_max d m p cands c orig caps load_wait_since="" yielded=0
+  local w=$1 max total_max d m p cands c orig caps load_wait_since="" load_pause="" mem_pause="" yielded=0
   local FCC_RAM_KIND=free
   [[ $(meta_get "$w" engine) != codex ]] || FCC_RAM_KIND=codex
   max=$(max_workers)
@@ -2530,16 +2907,21 @@ claim_slot() {
     [ -f "$w/ctl.takeover" ] && [ "$(meta_get "$w" takeover)" != off ] && { rm -f "$w/queued"; return 0; }
     # Host load gate: only new starts wait; running workers are never touched.
     # Waits at most FCC_LOAD_WAIT_MAX seconds (default 600, 0 = no limit), so a swarm whose own
-    # workers keep the load up cannot hold its later workers back for ever.
-    if wait_on_load "$w"; then continue; fi
+    # workers keep the load up cannot hold its later workers back for ever: then they start anyway,
+    # or, with the adaptive marker, end with 75.
+    local load=0
+    wait_on_load "$w" takeover || load=$?
+    (( load )) || continue
+    (( load != 75 )) || { rm -f "$w/queued"; return 75; }
     # Before the slot is taken: a worker waiting for memory must not hold one.
     local mem=0
     mem_step "$w" || mem=$?
     if (( mem == 1 )); then
       [ -f "$w/queued" ] || date +%s > "$w/queued"
-      sleep 3
+      queue_pause "$w" mem_pause "$MEM_DEADLINE" takeover
       continue
-    elif (( mem )); then
+    fi
+    if (( mem )); then
       rm -f "$w/queued"
       return "$mem"
     fi
@@ -2605,33 +2987,29 @@ claim_slot() {
       case $? in
         75) (( ${plan_start:-0} )) && return 77   # distinct from memory timeout (75)
             MEM_SINCE="" ;;   # held back by the slots now, not by memory
-        76) ;;                # another waiter started first
+        76) # Another waiter started first, or pressure rose after the probe.
+            if adaptive_ram; then
+              mem_step "$w" "low memory: reservation deferred" || mem=$?
+              if (( mem == 75 )); then rm -f "$w/queued"; return 75; fi
+              [[ -f $w/queued ]] || date +%s > "$w/queued"
+              queue_pause "$w" mem_pause "$MEM_DEADLINE" takeover
+              continue
+            fi ;;
         78) yielded=1 ;;      # bounded fairness: try again after the other session
         *) echo 'Could not reserve a provider slot' >&2; return 2 ;;
       esac
     fi
+    mem_pause=""
     [ -f "$w/queued" ] || date +%s > "$w/queued"
-    sleep 3
+    local slot_pause=3
+    queue_pause "$w" slot_pause 0 takeover
   done
 }
 
 # UI language: FCC_LANG, else Claude Code's "language" setting; English by default.
-ui_lang() {
-  [ -n "${_UI_LANG:-}" ] && { echo "$_UI_LANG"; return; }
-  local v=${FCC_LANG:-} d
-  if [ -z "$v" ]; then
-    for d in "${CLAUDE_CONFIG_DIR:-}" "$HOME/.claude"; do
-      [ -n "$d" ] && [ -f "$d/settings.json" ] || continue
-      v=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("language",""))' "$d/settings.json" 2>/dev/null)
-      [ -n "$v" ] && break
-    done
-  fi
-  case "${v,,}" in hu*|magyar*) echo hu ;; *) echo en ;; esac
-}
-_UI_LANG=$(ui_lang)
-t() { [ "$(ui_lang)" = hu ] && printf '%s' "$1" || printf '%s' "$2"; }  # t "magyar" "english"
+t() { [ "$_UI_LANG" = hu ] && printf '%s' "$1" || printf '%s' "$2"; }  # t "magyar" "english"
 
-is_running() { [ ! -f "$1/exit" ] && [ -f "$1/pid" ] && kill -0 "$(cat "$1/pid")" 2>/dev/null; }
+is_running() { local pid=""; [[ ! -f $1/exit && -f $1/pid ]] && { IFS= read -r pid < "$1/pid" || true; } 2>/dev/null && kill -0 "$pid" 2>/dev/null; }
 
 # Push the running count into a tmux option; the status bar only reads it
 # (no #() polling — see ~/.tmux.conf). Cleared when nothing runs.
@@ -2640,41 +3018,49 @@ tmux_update() {
   local n=0 w
   for w in "$ROOT"/*/; do is_running "${w%/}" && n=$((n + 1)); done
   if [ "$n" -gt 0 ]; then
-    tmux set -g @fcc_workers "FCC ◯ $n $(t fut running)" 2>/dev/null || true
+    bounded_tmux set -g @fcc_workers "FCC ◯ $n $(t fut running)" 2>/dev/null || true
   else
-    tmux set -gu @fcc_workers 2>/dev/null || true
+    bounded_tmux set -gu @fcc_workers 2>/dev/null || true
   fi
 }
 
-state_of() {
-  local w=$1
-  if [ ! -f "$w/exit" ]; then is_running "$w" && echo running || echo lost; return; fi
-  local code; code=$(cat "$w/exit")
-  if [ "$code" = 124 ]; then echo timeout; return; fi
-  if [ "$code" = 125 ]; then echo stalled; return; fi
-  if [ "$code" = 126 ]; then echo denied; return; fi
-  if [ "$code" = 130 ]; then echo stopped; return; fi
-  if [ "$code" = 75 ] && [[ $(meta_get "$w" waiting_reason) == "low memory"* ]]; then echo no-memory; return; fi
-  # check_result too: a worker without -c may exit 3 for its own reasons.
-  if [ "$code" = 3 ] && [ "$(meta_get "$w" check_result)" = fail ]; then echo check-failed; return; fi
-  if [ "$code" = 3 ] && [ "$(meta_get "$w" check_result)" = error ]; then echo check-error; return; fi
-  if [ "$code" = 4 ] && [ "$(meta_get "$w" design_result)" = no-shots ]; then echo no-shots; return; fi
-  if grep -q '^kind=' "$w/meta" 2>/dev/null; then
-    [ "$code" = 0 ] && echo done || echo "failed($code)"; return
-  fi
-  if python3 -I -c 'import json,sys; d=json.loads(open(sys.argv[1]).read().strip().splitlines()[-1]); sys.exit(1 if d.get("is_error") else 0)' "$w/out.json" 2>/dev/null; then
-    echo done
-  else
-    echo "failed($code)"
+state_of() { local REPLY; state_read "$1"; echo "$REPLY"; }
+state_read() {  # DIR → REPLY. A process only for old workers without a kind
+  local w=$1 code=""
+  if [[ ! -f $w/exit ]]; then is_running "$w" && REPLY=running || REPLY=lost; return 0; fi
+  IFS= read -r code 2>/dev/null < "$w/exit" || true
+  case $code in
+    124) REPLY=timeout; return ;;
+    125) REPLY=stalled; return ;;
+    126) REPLY=denied; return ;;
+    130) REPLY=stopped; return ;;
+    75) meta_read "$w" waiting_reason || true
+      [[ $REPLY != "low memory"* ]] || { REPLY=no-memory; return; } ;;
+    3) # check_result too: a worker without -c may exit 3 for its own reasons.
+      meta_read "$w" check_result || true
+      case $REPLY in fail) REPLY=check-failed; return ;; error) REPLY=check-error; return ;; esac ;;
+    4) meta_read "$w" design_result || true
+      [[ $REPLY != no-shots ]] || return 0 ;;
+  esac
+  REPLY="failed($code)"
+  if has_kind "$w"; then
+    [[ $code != 0 ]] || REPLY=done
+  elif python3 -I -c 'import json,sys; d=json.loads(open(sys.argv[1]).read().strip().splitlines()[-1]); sys.exit(1 if d.get("is_error") else 0)' "$w/out.json" 2>/dev/null; then
+    REPLY=done
   fi
 }
+has_kind() {
+  local line
+  while IFS= read -r line || [[ -n $line ]]; do [[ $line != kind=* ]] || return 0; done 2>/dev/null < "$1/meta" || true
+  return 1
+}
 
-model_short() {
-  local w=$1 m
-  m=$(meta_get "$w" model)
-  local account; account=$(meta_get "$w" account)
-  if [[ -n $account ]]; then m=$account; elif runs_codex "$w"; then m="codex·${m##*/}"; fi
-  [ -n "$m" ] && printf ' [%s]' "${m##*/}"
+model_short() {  # DIR → REPLY
+  local m
+  meta_read "$1" model || true; m=$REPLY
+  meta_read "$1" account || true
+  if [[ -n $REPLY ]]; then m=$REPLY; elif runs_codex "$1"; then m="codex·${m##*/}"; fi
+  REPLY=${m:+" [${m##*/}]"}
 }
 
 # Alive but still waiting for a slot. state_of keeps saying "running" (swarm -w relies on it).
@@ -2693,21 +3079,22 @@ server_script() {  # DIR → the launcher
   else top=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null)/scripts/server-worker.sh; fi
   [[ -f $top ]] && printf '%s\n' "$top"
 }
-server_get() { sed -n "s/^$2=//p" "$ROOT/.server/$1" 2>/dev/null | tail -n 1; }
-server_place() { local s; s=$(server_get "$1" script); [[ ${s##*/} == fcc-cloud ]] && echo cloud || echo server; }
+server_get() { local REPLY; last_value "$ROOT/.server/$1" "$2" || return; [[ -z $REPLY ]] || printf '%s\n' "$REPLY"; }
+server_place() { local REPLY; last_value "$ROOT/.server/$1" script || true; [[ ${REPLY##*/} == fcc-cloud ]] && echo cloud || echo server; }
 on_place() { [[ $(server_place "$1") == cloud ]] && echo "in the cloud" || echo "on the server"; }
 is_server_job() { [[ ${1:-} =~ $SERVER_ID && -f $ROOT/.server/$1 ]]; }
 # The launcher a job was started with, or (its worktree is gone) that of any other job: all are for the same machine.
 server_launcher() {  # ID
-  local f script
+  local f script REPLY
   for f in "$ROOT/.server/$1" "$ROOT"/.server/*; do
     is_server_job "${f##*/}" || continue
-    script=$(server_get "${f##*/}" script)
+    last_value "$f" script || true; script=$REPLY
     # The launcher of the cloud only knows its own jobs.
     [[ ! -f $script || ( ${script##*/} == fcc-cloud && ${f##*/} != "$1" ) ]] || { printf '%s\n' "$script"; return 0; }
   done
   server_script "$(server_get "$1" dir)" 2>/dev/null
 }
+is_open_job() { local REPLY; is_server_job "$1" && last_value "$ROOT/.server/$1" state && server_open "$REPLY"; }  # ID
 server_open() { case $1 in queued|running|checking|unknown) return 0 ;; *) return 1 ;; esac; }
 
 server_start() {  # NAME DIR ACCESS TIMEOUT MODEL [LAUNCHER [ID+ID that it waits for]] < task → id
@@ -2741,24 +3128,27 @@ server_put() {  # ID STATE SINCE AHEAD
     exec 8>> "$ROOT/.server/.write"; flock 8
     server_open "$(server_get "$1" state)" || exit 0
     { sed -E '/^(state|since|ahead|seen)=/d' "$f"
-      printf 'state=%s\nsince=%s\nahead=%s\nseen=%s\n' "$2" "$3" "$4" "$(date +%s)"; } > "$ROOT/.server/.put" && mv -f "$ROOT/.server/.put" "$f"
+      printf 'state=%s\nsince=%s\nahead=%s\nseen=%s\n' "$2" "$3" "$4" "$(date +%s)"; } > "$ROOT/.server/.put" && mv -f "$ROOT/.server/.put" "$f" && touch "$f"   # a rename keeps the older time
   )
 }
 
 # Ask for the state of the jobs that are not finished, at most every FCC_SERVER_POLL seconds (default 60). It can take
 # long, so `status` and the HUD run it in the background (server_ask) and show the last known state. No answer leaves
-# that as it is: an unreachable machine is not a failed job.
+# that as it is: an unreachable machine is not a failed job. While somebody else asks, only a caller that needs the answer
+# of now (FCC_SERVER_POLL=0: stop, result) waits; the others leave at once.
 server_refresh() {
-  local stamp=$ROOT/.server/.asked now last=0 f id script out seen="" asked=" " answered=" " first="" state secs since ahead
+  local stamp=$ROOT/.server/.asked now last=0 f id script out seen="" asked=" " answered=" " first="" state secs since ahead put=""
+  local wait=(-n)
+  (( ${FCC_SERVER_POLL:-60} )) || wait=(-w "${FCC_SERVER_TIMEOUT:-60}")
   [[ -d $ROOT/.server ]] || return 0
   exec 7>> "$ROOT/.server/.asking"
-  flock -w "${FCC_SERVER_TIMEOUT:-60}" 7 || { exec 7>&-; return 0; }
+  flock "${wait[@]}" 7 || { exec 7>&-; return 0; }
   now=$(date +%s)
   [[ ! -f $stamp ]] || last=$(stat -c %Y "$stamp")
   if (( now - last < ${FCC_SERVER_POLL:-60} )); then exec 7>&-; return 0; fi
   for f in "$ROOT"/.server/*; do
     id=${f##*/}
-    is_server_job "$id" && server_open "$(server_get "$id" state)" || continue
+    is_open_job "$id" || continue
     script=$(server_launcher "$id") || script=""
     # Every worktree has its own copy of the launcher, all for the same machine: one answer usually has all jobs.
     if ! grep -q "^$id"$'\t' <<< "$seen" && [[ -n $script && $asked != *" $script "* ]]; then
@@ -2790,9 +3180,10 @@ server_refresh() {
         $2 == "queued" && $6 == "" && ($4 == "cloud") == (p == "cloud") && (rank($1) < rank(id) || rank($1) == rank(id) && $1 < id) { n++ } END { print n + 0 }' <<< "$seen")
     elif ! server_open "$state"; then since=$now
     elif [[ $secs =~ ^[0-9]{1,9}$ ]]; then since=$((now - 10#$secs)); fi
-    server_put "$id" "$state" "$since" "$ahead"
+    server_put "$id" "$state" "$since" "$ahead"; put=1
     server_open "$state" || red_done "$id" "$state"
   done
+  [[ -z $put ]] || status_changed
   exec 7>&-
 }
 # A worker of fcc-red is over: its window hears it once, when it has a mailbox. The HUD shows it anyway.
@@ -2806,21 +3197,22 @@ red_done() {  # ID STATE
 }
 # Has the server been asked for this job for $2 seconds without an answer? Nobody asking is not silence.
 SILENT=0
-server_silent() {  # ID SECONDS; sets SILENT
-  local seen asked
-  seen=$(server_get "$1" seen); [[ $seen =~ ^[0-9]+$ ]] || seen=$(server_get "$1" since)
+server_silent() {  # ID SECONDS [ASKED, the time of .asked when it is known]; sets SILENT
+  local seen asked=${3:-} REPLY
+  last_value "$ROOT/.server/$1" seen || true; seen=$REPLY
+  [[ $seen =~ ^[0-9]+$ ]] || { last_value "$ROOT/.server/$1" since || true; seen=$REPLY; }
   [[ $seen =~ ^[0-9]+$ && -f $ROOT/.server/.asked ]] || return 1
-  asked=$(stat -c %Y "$ROOT/.server/.asked")
+  [[ -n $asked ]] || asked=$(stat -c %Y "$ROOT/.server/.asked")
   SILENT=$((asked - seen)); (( SILENT >= $2 ))
 }
-server_ask() {  # the same in the background, when it is due and a job is open
-  local f stamp=$ROOT/.server/.asked
-  [[ ! -f $stamp ]] || (( $(date +%s) - $(stat -c %Y "$stamp") >= ${FCC_SERVER_POLL:-60} )) || return 0
-  for f in "$ROOT"/.server/*; do
-    is_server_job "${f##*/}" && server_open "$(server_get "${f##*/}" state)" || continue
-    setsid -f "$0" _server_refresh > /dev/null 2>&1 < /dev/null || true
-    return 0
-  done
+server_ask() {  # [ASKED]: the same in the background, when it is due. For a caller that has seen an open job
+  local poll=${FCC_SERVER_POLL:-60} begun=0
+  (( EPOCHSECONDS - ${1:-0} >= poll )) || return 0
+  # .begun: somebody has started one a moment ago and it has not asked yet. The HUD of every window looks at it too.
+  [[ ! -f $ROOT/.server/.begun ]] || begun=$(stat -c %Y "$ROOT/.server/.begun") || begun=0
+  (( EPOCHSECONDS - begun >= poll )) || return 0
+  touch "$ROOT/.server/.begun" 2>/dev/null || true
+  setsid -f "$0" _server_refresh > /dev/null 2>&1 < /dev/null || true
 }
 
 server_result() {  # ID
@@ -2828,6 +3220,7 @@ server_result() {  # ID
   # A job that is over stays over: asking all launchers again (and waiting for another window that asks) tells nothing new.
   ! server_open "$(server_get "$1" state)" || FCC_SERVER_POLL=0 server_refresh
   [[ -z $(server_get "$1" reason) ]] || printf 'model: opus, because %s\n' "$(server_get "$1" reason)"
+  [[ -z $(server_get "$1" spared) ]] || printf 'model: sonnet, though Opus was asked for: %s. Not good enough? Send the row again with: MODEL: opus, because Sonnet failed on it\n' "$(server_get "$1" spared)"
   if server_open "$(server_get "$1" state)"; then echo "(no output yet: $(server_get "$1" state) $(on_place "$1"))"; return 0; fi
   script=$(server_launcher "$1") || { echo "(the launcher of this job is gone)"; return 1; }
   # A failed job may still have an answer. `fetch` saves answer and patch and prints both paths; it applies nothing.
@@ -2839,6 +3232,7 @@ server_result() {  # ID
 
 # KIND any: memory here for one more Claude? $1 = how many this swarm already starts (they do not show in the numbers yet).
 room_here() {
+  ! host_busy || return 1  # an overloaded CPU is no room either
   if adaptive_ram; then
     [[ -z $(FCC_RAM_PATH=${2:-$PWD} FCC_RAM_KIND=claude ram_guard check "$1") ]]
     return
@@ -2850,94 +3244,286 @@ room_here() {
   [[ -z $free ]] || (( free - $1 * 1024 >= 10#$min ))
 }
 
-# The start of a worker's task, without the rule blocks (swarm_rules, design_rules) before it.
-task_head() {
-  awk '/^\[[a-z ]+ rules\]$/ { rules = 1 } /^$/ && !task { rules = 0; next } rules { next } { task = 1; print }' "$1" 2>/dev/null | head -c 70 | tr '\n' ' '
+# For fcc-cloud: may a job that waits for the cloud be done here by GPT? Room, a Codex login with usage left, and at most three at a time.
+cmd_room_gpt() {  # DIR
+  local w n=0 state
+  room_here 0 "$1" || return 1
+  for w in "$ROOT"/*/; do w=${w%/}; ! is_running "$w" || [[ $(meta_get "$w" account) != codex:* ]] || n=$((n + 1)); done
+  (( n < 3 )) || return 1
+  read -r state _ <<< "$(accounts pick codex:auto)"; [[ $state == ok ]]
 }
 
-cmd_status() {
-  local any=0 st w line f why ask place name reason
-  if adaptive_ram; then
-    local summary
-    summary=$(ram_guard status)
-    [[ -z $summary ]] || printf 'RAM: %s\n' "$summary"
+# Why this computer is overloaded for one more Claude worker; fails when it is not.
+load_cause() {  # LOCAL_ROWS DIR
+  if host_busy; then t "CPU-terhelés" "CPU load"
+  elif ! room_here "$1" "$2"; then t "memória" "memory"
+  else return 1; fi
+}
+
+# The cloud gets committed code only, and only from a folder that it and Claude accept.
+cloud_takes() {  # DIR
+  [[ -z $(git -C "$1" status --porcelain --untracked-files=normal 2>/dev/null) ]] &&
+    (cd -- "$1" && bash "$HELPERS/fcc-cloud" check && bash "$HELPERS/fcc-cloud" doctor) < /dev/null > /dev/null 2>&1
+}
+
+# A task that needs more than the cloud has stays here: AFTER: is judged differently there, and a site that is not yet
+# on the cloud's list could hold the row back. Files outside the commit and servers of this computer do not exist there.
+movable_task() {  # TASK
+  local here='(^|[^[:alnum:]_/.:~-])(~|\.{1,2})?/[[:alnum:]_.]|localhost|127\.0\.0\.1'
+  [[ $1 != *AFTER:* && ! $1 =~ $here ]] || return 1
+  [[ ${FCC_CLOUD_SITES:-} == off || ( $1 != *SITES:* && $1 != *http?(s)://* ) ]] || "$HELPERS/fcc-sites" check <<< "$1" > /dev/null 2>&1
+}
+
+# The start of a worker's task, without the rule blocks (swarm_rules, design_rules) before it.
+task_head() {  # PROMPT → REPLY: 70 bytes, without a process
+  local LC_ALL=C line rules="" task=""
+  REPLY=""
+  while (( ${#REPLY} < 70 )) && { IFS= read -r line || [[ -n $line ]]; }; do
+    [[ ! $line =~ ^\[[a-z\ ]+\ rules\]$ ]] || rules=1
+    if [[ -z $line && -z $task ]]; then rules=""; continue; fi
+    [[ -z $rules ]] || continue
+    task=1 REPLY+="$line "
+  done 2>/dev/null < "$1" || true
+  REPLY=${REPLY:0:70}
+}
+
+waits_for() {  # ID → REPLY: the names of the cloud jobs it waits for, as `fcc-cloud waiting` tells them, without a process
+  local job=$ROOT/.cloud/$1 after p names="" state
+  REPLY=""
+  [[ -f $job/job && -e $job/queued && ! -s $job/state ]] || return 0
+  last_value "$job/job" after || true; after=$REPLY
+  last_value "$job/job" took || true
+  [[ -z $REPLY ]] || { REPLY=""; return 0; }
+  for p in $after; do
+    state=""
+    IFS= read -r state 2>/dev/null < "$ROOT/.cloud/$p/state" || true
+    p=${p:12}
+    [[ $state == done ]] || names+="${names:+, }${p%-*}"
+  done
+  REPLY=$names
+}
+
+cloud_still() {  # ID; sets STILL: the minutes a running cloud job has given no sign of life, once that is too long. Builtins only
+  local line; STILL=""
+  while IFS= read -r line; do
+    [[ ! $line =~ ^stuck=([1-9][0-9]{0,8})$ ]] || STILL=$((BASH_REMATCH[1] / 60))
+  done 2>/dev/null < "$ROOT/.cloud/$1/beat"
+  (( ${STILL:-0} > 0 ))
+}
+cloud_at() {  # ID; sets AT: what a running cloud job does now, by its last sign of life, or that it has not begun. Builtins only
+  local line began="" looked="" still=0 step="" saved="" note="" now is="" at="" session="" beat; AT=""
+  while IFS= read -r line; do
+    case $line in is=*) is=${line#*=} ;; looked=*) looked=${line#*=} ;; still=*) still=${line#*=} ;; began=*) began=${line#*=} ;; esac
+  done 2>/dev/null < "$ROOT/.cloud/$1/beat"
+  [[ $looked =~ ^[0-9]{1,12}$ && $still =~ ^[0-9]{1,9}$ ]] || return 1
+  while IFS= read -r line; do [[ $line != session=* ]] || session=${line#*=}; done 2>/dev/null < "$ROOT/.cloud/$1/job"
+  [[ -n $session && $is == "$session "* ]] || return 1   # the signs of a session before this one
+  beat=${is#* }; beat=${beat%% *}; printf -v now '%(%s)T' -1
+  if [[ -z $began ]]; then
+    (( looked )) || return 1   # GitHub gave no answer just now
+    still=$(( (still + now - looked) / 60 ))
+    (( still > 0 )) || return 1
+    AT=$(t "még nem kezdte el, $still perce vár" "not begun yet, waiting for $still min"); return 0
   fi
-  server_ask
+  while IFS= read -r line; do
+    case $line in at=*) at=${line#*=} ;; step=*) step=${line#*=} ;; saved=*) saved=${line#*=} ;; note=*) note=${line#*=} ;; esac
+  done 2>/dev/null < "$ROOT/.cloud/$1/progress"
+  if [[ -z $step || $at != "$beat" ]]; then   # a commit was its sign, or the beat is not read yet
+    (( looked )) || return 1
+    still=$(( (still + now - looked) / 60 )); AT=$(t "jel $still perce" "sign $still min ago"); return 0
+  fi
+  AT="${note:+$note, }$(t "$step. lépés" "step $step")"
+  [[ ! $saved =~ ^[1-9] ]] || AT+=", $(t "$saved mentés" "$saved saved")"
+  (( looked )) || return 0
+  still=$(( (still + now - looked) / 60 )); AT+=", $(t "jel $still perce" "sign $still min ago")"
+}
+cloud_why() {  # ID; sets CLOUD_WHY: why a cloud job was given up, has failed or did not start. Builtins only
+  CLOUD_WHY=""
+  read -r CLOUD_WHY 2>/dev/null < "$ROOT/.cloud/$1/why" || true
+  local many="did not start: too many at once"
+  [[ $CLOUD_WHY != "$many"* ]] || CLOUD_WHY=$(t "nem indult el: egyszerre túl sok" "$many")${CLOUD_WHY#"$many"}
+  [[ -n $CLOUD_WHY ]]
+}
+
+# Shows one line and, with the mark L or S, keeps it until its record changes.
+status_out() { STATUS_OUT+=("$1$2"); }  # MARK LINE
+status_look() {  # RAM → STATUS_OUT, STATUS_REFS. KEPT, REFS: what the last answer knew of records that are over
+  local REPLY st w id line f why ask place name reason ahead open="" asked="" child mark ref
+  STATUS_OUT=() STATUS_REFS=()
+  [[ -z $1 ]] || status_out - "RAM: $1"
   for w in "$ROOT"/*/; do
-    [ -d "$w" ] || continue; any=1
-    w=${w%/}
+    [ -d "$w" ] || continue
+    w=${w%/} id=${w##*/}
+    if [[ -n ${KEPT[L$id]:-} && $STATUS_FILE -nt $w/exit && $STATUS_FILE -nt $w/pid && $STATUS_FILE -nt $w/meta && $STATUS_FILE -nt $w/out.json &&
+      $STATUS_FILE -nt $w/prompt.txt && $STATUS_FILE -nt $w/status-line && ( -f $w/exit || ! -s $w/child ) ]]; then
+      status_out L "${KEPT[L$id]}"
+      continue
+    fi
+    mark=L
+    [[ $id != *[[:space:]]* ]] || mark=\~   # the kept lines are found by their first word
     line=""
     for f in exit pid meta out.json prompt.txt; do
       [ ! -e "$w/$f" ] || [ "$w/status-line" -nt "$w/$f" ] || { f=stale; break; }
     done
-    # Builtins only. Without the final newline the line is still being written.
-    if [ "$f" != stale ] && IFS= read -r line 2>/dev/null <"$w/status-line" && [ -n "$line" ] && [[ ! $line =~ \[[a-z\ ]+\ rules\] ]] && [[ -f $w/exit || ! -s $w/child ]]; then
-      printf '%s\n' "$line"
+    # Builtins only. Without the final newline the line is still being written. One held back for memory has words in the
+    # language of the window that looked, so it is not remembered here.
+    if [ "$f" != stale ] && IFS= read -r line 2>/dev/null <"$w/status-line" && [ -n "$line" ] && [[ ! $line =~ \[[a-z\ ]+\ rules\] && $line != *" no-memory ("* ]] && [[ -f $w/exit || ! -s $w/child ]]; then
+      status_out "$mark" "$line"
       continue
     fi
-    st=$(state_of "$w")
+    state_read "$w"; st=$REPLY
     is_queued "$w" && st=queued
     if [[ $st == lost && -s $w/child ]]; then
-      local child
-      child=$(<"$w/child")
+      child=""
+      IFS= read -r child 2>/dev/null < "$w/child" || true
       if [[ $child =~ ^[1-9][0-9]{0,8}$ ]] && { kill -0 "$child" 2>/dev/null || kill -0 -- "-$child" 2>/dev/null; }; then
         st="lost (possible orphan PID/PGID $child)"
       fi
     fi
     why=""
-    [[ $st != queued && $st != no-memory ]] || why=$(meta_get "$w" waiting_reason)
-    if [[ $why == "low memory"* ]]; then
+    case $st in queued|no-memory|"failed(75)") meta_read "$w" waiting_reason || true; why=$REPLY ;; esac
+    [[ $st != "failed(75)" || $why != "$LOAD_HELD" ]] || st="$st ($LOAD_HELD)"
+    f=""
+    if [[ $st == failed* ]] && { meta_read "$w" engine || true; [[ $REPLY == gpt-cloud ]]; } && { meta_read "$w" planned_route || true; [[ $REPLY != codex ]]; }; then
+      # Words in the language of the window that looks: kept for windows of that language, not in the file of the job.
+      f=localized
+      case $st in
+        'failed(75)') st+=" ($(t "elfogyott a kvóta vagy túl sok kérés" "quota or rate limit reached"))" ;;
+        'failed(77)') st+=" ($(t "Kapcsold össze a GitHub-tárhelyet a ChatGPT-ben" "connect the GitHub repository in ChatGPT Settings, Codex"))" ;;
+        *) meta_read "$w" reason || true; [[ -z $REPLY ]] || st+=" ($REPLY)" ;;
+      esac
+    fi
+    if [[ $why == "low memory"* && $st != failed* ]]; then
       [[ $st != no-memory ]] || why+="; $(t "a memória hiánya tartotta vissza, újra lehet próbálni" "held back for lack of memory, can be retried")"
       st="$st ($why)"
     fi
     ask=""
     [[ ! -f $w/question ]] || ! is_running "$w" || ! msg_tool question "$w" >/dev/null 2>&1 || ask=" ❓"
-    line=$(printf '%-34s %-11s%s %s' "${w##*/}" "$st" "$(model_short "$w")" "$(task_head "$w/prompt.txt")")
-    printf '%s%s\n' "$line" "$ask"
-    case $st in running | queued*) ;; *) { printf '%s\n' "$line" >"$w/status-line"; } 2>/dev/null || true ;; esac
+    model_short "$w"; line=$REPLY
+    task_head "$w/prompt.txt"
+    printf -v line '%-34s %-11s%s %s' "$id" "$st" "$line" "$REPLY"
+    case $st in
+      running | queued*) mark=- ;;
+      no-memory*) ;;
+      *) [[ -n $f ]] || { printf '%s\n' "$line" >"$w/status-line"; } 2>/dev/null || true ;;
+    esac
+    [[ -f $w/exit || ! -s $w/child ]] || mark=-
+    status_out "$mark" "$line$ask"
   done
+  [[ ! -f $ROOT/.server/.asked ]] || asked=$(stat -c %Y "$ROOT/.server/.asked" 2>/dev/null) || asked=""
   for f in "$ROOT"/.server/*; do
-    is_server_job "${f##*/}" || continue; any=1
+    id=${f##*/}
+    is_server_job "$id" || continue
+    ref=${REFS[$id]:-}
+    if [[ -n ${KEPT[S$id]:-} && $STATUS_FILE -nt $f && $STATUS_FILE -nt $ROOT/.cloud/$id/why && ( -z $ref || ( $STATUS_FILE -nt $ref && $STATUS_FILE -nt $ROOT/.cloud/$id/job ) ) ]]; then
+      status_out S "${KEPT[S$id]}"
+      [[ -z $ref ]] || STATUS_REFS+=("$id"$'\t'"$ref")
+      continue
+    fi
     # Finished jobs are kept for weeks. Builtins only: a dozen processes for each of a thousand jobs held up the whole computer.
-    st="" why="" place=server name="" reason=""
+    st="" why="" place=server name="" reason="" ahead="" mark=S
     while IFS= read -r line || [[ -n $line ]]; do
       case $line in
         state=*) st=${line#*=} ;;
         name=*) name=${line#*=} ;;
         reason=*) reason=${line#*=} ;;
+        ahead=*) ahead=${line#*=} ;;
         script=*) line=${line#*=}; [[ ${line##*/} == fcc-cloud ]] && place=cloud || place=server ;;
       esac
     done 2>/dev/null < "$f" || true
-    if [[ $st != lost ]] && ! server_open "$st"; then
-      printf '%-34s %-11s[%s] %s%s\n' "${f##*/}" "$st" "$place" "$name" "${reason:+ (opus: $reason)}"
-      continue
-    fi
+    # Why it was given up, has failed or did not start.
+    CLOUD_WHY=""
+    [[ $place != cloud || $st == done || $st == stopped || $st == checking ]] || cloud_why "$id" || true
     if server_open "$st"; then
-      [[ $st != queued || -z $(server_get "${f##*/}" ahead) ]] || why=" ($(server_get "${f##*/}" ahead) before it)"
-      if [[ $st == queued ]] && grep -qs '^after=' "$ROOT/.cloud/${f##*/}/job"; then
-        ask=$(bash "$HELPERS/fcc-cloud" waiting "${f##*/}" 2>/dev/null); [[ -z $ask ]] || why=" ($(t "erre vár" "waiting for"): $ask)"
+      open=1 mark=-
+      if [[ $st == queued ]]; then
+        [[ -z $ahead ]] || why=" ($ahead before it)"
+        waits_for "$id"
+        [[ -z $REPLY ]] || why=" ($(t "erre vár" "waiting for"): $REPLY)"
+        # Its start broke for a passing reason (fcc-cloud, again_later).
+        last_value "$ROOT/.cloud/$id/job" retry || true
+        if [[ $place == cloud && $REPLY =~ ^[1-9][0-9]{0,11}$ ]] && (( REPLY > $(printf '%(%s)T' -1) )); then
+          printf -v REPLY '%(%H:%M)T' "$REPLY"; why=" ($(t "újra próbálja ekkor: $REPLY" "tries again at $REPLY"))"
+        fi
       fi
-      server_silent "${f##*/}" 300 && why+=" (no answer from the $(server_place "${f##*/}") for $(( SILENT / 60 )) min)"
-      [[ ! -f $ROOT/.cloud/${f##*/}/question || $(server_place "${f##*/}") != cloud ]] ||
-        ! msg_tool question "$ROOT/.cloud/${f##*/}" >/dev/null 2>&1 || why+=" ❓"
+      ! server_silent "$id" 300 "$asked" || why+=" (no answer from the $place for $(( SILENT / 60 )) min)"
+      [[ ! -f $ROOT/.cloud/$id/question || $place != cloud ]] ||
+        ! msg_tool question "$ROOT/.cloud/$id" >/dev/null 2>&1 || why+=" ❓"
+      REPLY=""; [[ $place != cloud || $st != running ]] || last_value "$ROOT/.cloud/$id/job" local || true
+      if [[ -n $REPLY ]]; then why+=" ($(t "a felhőben nem volt hely, ezen a gépen fut" "the cloud had no place, it runs on this computer"): $REPLY)"
+      elif [[ -n $CLOUD_WHY ]]; then why+=" ⚠ $CLOUD_WHY"
+      elif [[ $st != running || $why == *❓ ]]; then :
+      else
+        [[ $place != cloud ]] || ! cloud_at "$id" || why+=" · $AT"
+        ! cloud_still "$id" || why+=" $(t "⚠ $STILL perce nem halad" "⚠ no progress for $STILL min")"
+      fi
+    elif [[ $st == lost && $place == cloud ]]; then
+      if bash "$HELPERS/fcc-cloud" partial "$id" 2>/dev/null; then
+        why=" ($(t "részmunka van az ágon" "partial work is on the branch"): git fetch origin fcc-cloud/$id)"
+      fi
+      # `result` may still fetch the branch, which changes this answer.
+      last_value "$ROOT/.cloud/$id/job" store || true
+      STATUS_REFS+=("$id"$'\t'"$REPLY/refs/fcc-cloud/$id")
     fi
-    if [[ $st == lost && $(server_place "${f##*/}") == cloud ]] && bash "$HELPERS/fcc-cloud" partial "${f##*/}" 2>/dev/null; then
-      why=" ($(t "részmunka van az ágon" "partial work is on the branch"): git fetch origin fcc-cloud/${f##*/})"
-    fi
-    [[ -z $(server_get "${f##*/}" reason) ]] || why+=" (opus: $(server_get "${f##*/}" reason))"
-    printf '%-34s %-11s[%s] %s%s\n' "${f##*/}" "$st" "$(server_place "${f##*/}")" "$(server_get "${f##*/}" name)" "$why"
+    [[ -z $CLOUD_WHY ]] || server_open "$st" || name+=" ($CLOUD_WHY)"
+    [[ -z $reason ]] || why+=" (opus: $reason)"
+    printf -v line '%-34s %-11s[%s] %s%s' "$id" "$st" "$place" "$name" "$why"
+    status_out "$mark" "$line"
   done
-  [ $any = 1 ] || echo "no workers"
+  [[ -z $open ]] || server_ask "$asked"
+}
+cmd_status() {
+  local line ram="" new=$STATUS_DIR/new
+  local -A KEPT=() REFS=()
+  # The lock (9) is for this process alone: a helper that outlives it would hold up everybody.
+  wake_asks 9>&-
+  wake_prs 9>&-
+  # Without the lock (a folder that cannot be written, somebody who looks for too long) nothing is kept.
+  [[ -n $STATUS_LOCKED ]] && { echo > "$STATUS_DIR/start"; } 2>/dev/null || STATUS_LOCKED=""
+  if [[ -n $STATUS_LOCKED ]] && status_read; then
+    for line in "${STATUS_LINES[@]:1:STATUS_COUNT}"; do [[ $line == [-~]* ]] || KEPT[${line%% *}]=${line#?}; done
+    for line in "${STATUS_LINES[@]:STATUS_COUNT+1}"; do [[ $line != *$'\t'* ]] || REFS[${line%%$'\t'*}]=${line#*$'\t'}; done
+  elif [[ -n $STATUS_LOCKED ]]; then
+    find "$STATUS_DIR" -type f -name '[0-9]*' -mtime +0 -delete 2>/dev/null || true   # of windows that are gone
+  fi
+  ! adaptive_ram || ram=$(exec 9>&-; ram_guard status)
+  status_look "$ram" 9>&-
+  (( ${#STATUS_OUT[@]} )) && [[ ${#STATUS_OUT[@]} != 1 || ${STATUS_OUT[0]} != "-RAM: "* ]] || STATUS_OUT+=("-no workers")
+  # A line for people: whatever it waits for, the rows come without it.
+  line=$(timeout -k 1 4 bash "$HELPERS/fcc-cloud" _places 2>/dev/null 9>&-) || line=""
+  [[ -z $line ]] || while IFS= read -r line; do STATUS_OUT+=("-$line"); done <<< "$line"   # one for each account
+  if [[ -s $ROOT/.prs/look.json ]]; then
+    line=$(timeout -k 1 4 "$HELPERS/fcc-prs" line 2>/dev/null 9>&-) || line=""
+    [[ -z $line ]] || while IFS= read -r line; do STATUS_OUT+=("-$line"); done <<< "$line"
+  fi
+  if [[ -n $STATUS_LOCKED ]]; then
+    { printf '%s\n' "${EPOCHREALTIME//[!0-9]/} ${#STATUS_OUT[@]} $STATUS_KEY" "${STATUS_OUT[@]}" "${STATUS_REFS[@]}" . > "$new" &&
+      touch -r "$STATUS_DIR/start" "$new" && mv -f -- "$new" "$STATUS_FILE"; } 2>/dev/null || true
+  fi
+  exec 9>&-   # a reader that does not read must not hold up the other windows
+  status_print "${STATUS_OUT[@]}"
+  status_left
+}
+
+own_named() {  # NAME → the newest worker of this window that is called so
+  local w scope best=""
+  scope=$(session_id) || return 2
+  [[ -n $scope ]] || return 1
+  for w in "$ROOT"/*-"$1"-*/; do   # the name is a part of the id: only few records are read
+    w=${w%/}
+    [[ $(meta_get "$w" name) != "$1" || $(meta_get "$w" owner) != "$scope" ]] || best=$w
+  done
+  [[ -n $best ]] && printf '%s\n' "$best"
 }
 
 cmd_result() {
   [[ ${1:-} != */* && ${1:-} != . && ${1:-} != .. ]] || die "invalid worker id"
   if is_server_job "${1:-}"; then server_result "$1"; return; fi
-  local w="$ROOT/${1:?ID}"; [ -d "$w" ] || die "no worker $1"
+  local w="$ROOT/${1:?ID}"; [ -d "$w" ] || w=$(own_named "$1") || die "no worker $1"
   if [[ ! -s $w/out.json && ! -f $w/critic.txt ]]; then
     if [[ -f $w/exit ]]; then
       printf '%s (no model output, exit %s)\n' "$(state_of "$w")" "$(cat "$w/exit")"
-      [[ $(state_of "$w") != no-memory ]] || meta_get "$w" reason
+      [[ $(state_of "$w") != no-memory && $(meta_get "$w" waiting_reason) != "$LOAD_HELD" ]] || meta_get "$w" reason
     else
       echo "(no output yet)"
     fi
@@ -3078,7 +3664,7 @@ running_rows() {
   for w in "$ROOT"/*/; do
     w=${w%/}
     is_running "$w" || continue
-    printf 'local\x1f%s\x1f%s\x1f%s\n' "${w##*/}" "$(meta_get "$w" session)" "$(meta_get "$w" name)"
+    printf 'local\x1f%s\x1f%s\x1f%s\n' "${w##*/}" "$(meta_get "$w" owner)" "$(meta_get "$w" name)"
   done
   for f in "$ROOT"/.server/*; do
     id=${f##*/}
@@ -3168,7 +3754,7 @@ message_matches() {  # TEXT
       cloud) state[i]=cloud ;;
       server) state[i]=never; line[i]=$(t "a projekt szerverén fut" "runs on the project's server") ;;
       *)
-        if runs_codex "$ROOT/$id" || [[ $(meta_get "$ROOT/$id" planned_route) == codex ]]; then
+        if runs_codex "$ROOT/$id" || [[ $(meta_get "$ROOT/$id" planned_route) == codex || $(meta_get "$ROOT/$id" engine) == gpt-cloud ]]; then
           state[i]=never; line[i]=$(t "codex worker" "codex worker")
         elif mid=$(printf '%s' "$text" | msg_tool send "$ROOT/$id" "${label:-terminal}" 2>/dev/null) && [[ -n $mid ]]; then
           state[i]=sent; mids[i]=$mid
@@ -3288,7 +3874,7 @@ cmd_takeover() {
   while read -r w; do
     [ -n "$w" ] || continue
     [ "$(meta_get "$w" phase)" = claude ] && { echo "$(t "már Claude-on fut" "already on Claude"): $(basename "$w")"; continue; }
-    if [ "$(meta_get "$w" takeover)" = off ]; then
+    if [[ $(meta_get "$w" takeover) == off || $(meta_get "$w" engine) == gpt-cloud ]]; then
       echo "takeover disabled: $(basename "$w")" >&2
       continue
     fi
@@ -3297,9 +3883,65 @@ cmd_takeover() {
   [ $n -gt 0 ] || die "no running free worker matches '${1:-}'"
 }
 
-adoptable() { case $(server_get "$1" state) in queued|running|checking|lost) return 0 ;; *) return 1 ;; esac; }  # by its record; _own decides
-# The calling window becomes the owner of jobs in the cloud or on the server. Not of workers of this machine: their session also stands
-# in the launch record that valid_policy compares, and the queue counts by it while they run.
+cmd_main() {  # [take [--force] | drop]; the rules are in the HUD, which shows the same
+  local scope
+  case "$*" in ""|take|"take --force"|drop) ;; *) die "usage: fcc-worker main [take [--force] | drop]" ;; esac
+  scope=$(session_id) || return 2
+  [[ -z $* || -n $scope ]] || die "$(t "nincs munkamenet: csak egy Claude- vagy Codex-ablak javíthatja a maint" "no session: only a window of Claude or Codex can take on main")"
+  (( $# )) || set -- show
+  FCC_SESSION_ID=$scope FCC_WORKER_DIR=$ROOT FCC_LANG=$(ui_lang) "$HELPERS/claude-fcc-hud" --main "$@"
+}
+
+# When a process started, in clock ticks since boot: with its number it names one process, for numbers are used again.
+process_start() {
+  local stat rest
+  stat=$(cat "/proc/$1/stat" 2>/dev/null) || return 0
+  read -r -a rest <<< "${stat##*) }"
+  printf '%s' "${rest[19]:-}"
+}
+
+# Is the launcher that waits for this worker still there? A batch is known by its wave too, for workers of an older fcc-worker.
+waited_for() {  # ID
+  local file=$ROOT/.checks/$1.launcher pid="" start="" wave
+  if [[ -f $file && ! -L $file ]]; then read -r pid start < <(sed -n 's/^launcher=//p' "$file")
+  else wave=$(meta_get "$ROOT/$1" hud_wave); [[ ! $wave =~ ^[1-9][0-9]*-[0-9]+$ ]] || pid=${wave%-*}; fi
+  [[ $pid =~ ^[1-9][0-9]{0,8}$ ]] && kill -0 "$pid" 2>/dev/null && [[ -z $start || $start == "$(process_start "$pid")" ]]
+}
+
+# `own` of fcc-cloud for a worker of this machine: the same WHEN and the same exit codes, and 8: its launcher still waits for it, which
+# --force does not change either. The mark is a file of its own that is moved into place: the running worker appends to its meta
+# all the time, and valid_policy compares `session` there. The worker itself is not touched.
+own_local() {  # ID WHEN (closed|open|look|force)
+  local w=$ROOT/$1 dir=$ROOT/.checks
+  (
+    [[ ! -L $dir && ! -L $w && -f $dir/$1.policy && ! -L $dir/$1.policy ]] && exec 8>> "$dir/.adopt" && flock -w 10 8 || exit 7
+    me=$(session_id) was=$(meta_get "$w" owner) rc=0
+    beat() { printf '%s/.windows/%s' "$ROOT" "$(printf %s "$1" | sha256sum | cut -c1-32)"; }   # touched by the HUD of that window
+    if [[ -z $me ]]; then rc=2
+    elif ! is_running "$w"; then rc=6
+    elif [[ $was == "$me" ]]; then rc=3
+    else
+      if [[ -n $was && $2 != force ]]; then
+        if ! seen=$(stat -c %Y "$(beat "$was")" 2>/dev/null); then rc=5
+        elif (( $(date +%s) - seen < 600 )); then rc=4; fi
+      fi
+      # Of those that are only looked through, the ones of open windows are not worth a word.
+      [[ $rc != 0 && ( $2 == look || $2 == open ) ]] || ! waited_for "$1" || rc=8
+    fi
+    [[ $rc == 0 && $2 != look ]] || exit "$rc"
+    (umask 077; printf 'owner=%s\n' "$me" > "$dir/.adopt.new") && mv -fT -- "$dir/.adopt.new" "$dir/$1.owner" || exit 1
+    touch -c "$(beat "$me")" 2>/dev/null   # as in fcc-cloud: a window that takes work is open
+    exit 0
+  )
+}
+
+adoptable() {  # by its record; _own and own_local decide
+  if ! is_server_job "$1"; then is_running "$ROOT/$1"; return; fi
+  case $(server_get "$1" state) in queued|running|checking|lost) return 0 ;; *) return 1 ;; esac
+}
+# The calling window becomes the owner of jobs in the cloud or on the server, or of workers of this machine that run or are queued. For
+# those the owner is a mark of its own: `session` stays who started them, for valid_policy compares it and the queue counts by it.
+# So the owner is what the HUD, msg, questions, result and OWNS warnings go by; fair turns in the queue and collections go by `session`.
 cmd_adopt() {  # [ID|NAME [--force] | --here]
   local usage="usage: fcc-worker adopt [ID|NAME [--force] | --here]" target="" here=0 force=0 scope f id n=0 rc common store dir ids=() live=()
   while (( $# )); do
@@ -3308,15 +3950,19 @@ cmd_adopt() {  # [ID|NAME [--force] | --here]
   if [[ -n $target ]]; then (( ! here )); else (( ! force )); fi || die "$usage"
   scope=$(session_id) || return 2
   [[ -n $scope ]] || die "$(t "nincs munkamenet: csak egy Claude- vagy Codex-ablak vehet át munkát" "no session: only a window of Claude or Codex can take over jobs")"
+  local waits; waits=$(t "az indítója még fut és vár rá, ezért annál marad" "its launcher is still running and waits for it, so it stays there")
   one() {  # ID WHEN → what became of it
-    local rc=0 label; label=$(server_get "$1" name); label="$1 (${label//[^[:alnum:] ._-]/})"
-    bash "$HELPERS/fcc-cloud" _own "$1" "$2" || rc=$?
+    local rc=0 label
+    if is_server_job "$1"; then label=$(server_get "$1" name); bash "$HELPERS/fcc-cloud" _own "$1" "$2" || rc=$?
+    else label=$(meta_get "$ROOT/$1" name); own_local "$1" "$2" || rc=$?; fi
+    label="$1 (${label//[^[:alnum:] ._-]/})"
     case $rc in
       0) if [[ $2 == look ]]; then echo "$(t "átvehető" "can be taken") → $label"; else echo "$(t "átvéve" "taken") → $label"; fi ;;
       3) [[ $2 == open || $2 == look ]] || echo "$(t "már ezé az ablaké" "already of this window"): $label" ;;
       4) echo "fcc-worker: $label: $(t "egy nyitott ablaké; --force így is átveszi" "it belongs to a window that is open; --force takes it all the same")" >&2 ;;
       5) echo "fcc-worker: $label: $(t "olyan ablaké, amelyről nem tudni, nyitva van-e; --force így is átveszi" "it belongs to a window that may still be open, nobody can tell; --force takes it all the same")" >&2 ;;
-      6) ;;
+      6) [[ $2 == open || $2 == look ]] || echo "fcc-worker: $label: $(t "már nem fut" "not running any more")" >&2 ;;
+      8) echo "fcc-worker: $label: $waits" >&2 ;;
       *) echo "fcc-worker: $label: $(t "nem sikerült átvenni" "could not be taken")" >&2 ;;
     esac
     return "$rc"
@@ -3327,6 +3973,10 @@ cmd_adopt() {  # [ID|NAME [--force] | --here]
       for f in "$ROOT"/.server/*; do
         id=${f##*/}; is_server_job "$id" && [[ $(server_get "$id" name) == "$target" ]] && ids+=("$id") || true
       done
+      for f in "$ROOT"/*/; do
+        f=${f%/} id=${f##*/}
+        is_running "$f" && [[ $id == "$target" || $(meta_get "$f" name) == "$target" ]] && ids+=("$id") || true
+      done
     fi
     # A name that was used before: the job that is not over is meant.
     if (( ${#ids[@]} > 1 )); then
@@ -3334,13 +3984,23 @@ cmd_adopt() {  # [ID|NAME [--force] | --here]
       (( ${#live[@]} == 0 )) || ids=("${live[@]}")
     fi
     target=${target//[^[:alnum:] ._-]/}
-    (( ${#ids[@]} )) || die "$(t "nincs ilyen felhős vagy szerveres munka" "no cloud or server job has this name or id"): '$target'"
+    (( ${#ids[@]} )) || die "$(t "nincs ilyen felhős vagy szerveres munka, sem ilyen futó worker" "no cloud or server job and no running worker has this name or id"): '$target'"
     (( ${#ids[@]} == 1 )) || die "'$target': $(t "több munka neve, add meg az azonosítót" "several jobs have this name, give the id"):$(printf '\n  %s' "${ids[@]}")"
     rc=0; one "${ids[0]}" "$( (( force )) && echo force || echo closed)" || rc=$?
-    case $rc in 0|3) return 0 ;; 4|5) return 2 ;; *) return 1 ;; esac
+    case $rc in 0|3) return 0 ;; 4|5|8) return 2 ;; *) return 1 ;; esac
   fi
   common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || die "$(t "ez a mappa nem git-tároló" "this folder is no git repository")"
   local failed=0
+  consider() {  # ID
+    # Those of open and unknown windows are not meant: no word about each.
+    rc=0; one "$1" "$( (( here )) && echo open || echo look)" 2>/dev/null || rc=$?
+    case $rc in
+      0) n=$((n + 1)) ;;
+      3|4|5|6|7) ;;
+      8) echo "fcc-worker: $1: $waits" >&2 ;;
+      *) failed=1; echo "fcc-worker: $1: $(t "nem sikerült átvenni" "could not be taken")" >&2 ;;
+    esac
+  }
   for f in "$ROOT"/.server/*; do
     id=${f##*/}; is_server_job "$id" && adoptable "$id" || continue   # most records are over: no launcher is started for them
     # The worktree of a cloud job may be gone; its launcher noted the repository.
@@ -3348,9 +4008,13 @@ cmd_adopt() {  # [ID|NAME [--force] | --here]
     dir=$(server_get "$id" dir)
     [[ -n $store || -z $dir ]] || store=$(git -C "$dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || continue
     [[ $store == "$common" ]] || continue
-    # Those of open and unknown windows are not meant: no word about each.
-    rc=0; one "$id" "$( (( here )) && echo open || echo look)" 2>/dev/null || rc=$?
-    case $rc in 0) n=$((n + 1)) ;; 3|4|5|6|7) ;; *) failed=1; echo "fcc-worker: $id: $(t "nem sikerült átvenni" "could not be taken")" >&2 ;; esac
+    consider "$id"
+  done
+  for f in "$ROOT"/*/; do
+    f=${f%/}; is_running "$f" || continue
+    dir=$(meta_get "$f" dir)
+    [[ -n $dir ]] && store=$(git -C "$dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || continue
+    [[ $store != "$common" ]] || consider "${f##*/}"
   done
   if (( ! n && ! failed )); then echo "$(t "nincs átvehető munka ebben a tárolóban" "no job of this repository can be taken")"
   elif (( n && ! here )); then echo "$(t "átvétel" "take them"): fcc-worker adopt --here"; fi
@@ -3361,7 +4025,7 @@ hud_control() {
   local action=$1 id=$2 w="$ROOT/$2" scope other
   scope=$(session_id) || return 2
   [[ $id =~ ^[a-zA-Z0-9_.-]+$ && $id != .* && -d $w && ! -L $w &&
-     -n $scope && $(meta_get "$w" session) == "$scope" &&
+     -n $scope && $(meta_get "$w" owner) == "$scope" &&
      ${FCC_HUD_WAVE:-} =~ ^[0-9]+-[0-9]+$ && $(meta_get "$w" hud_wave) == "$FCC_HUD_WAVE" &&
      $(meta_get "$w" kind) =~ ^(lean|planned|planned-design)$ ]] &&
     valid_policy "$w" || die "not a verified worker in this session"
@@ -3450,6 +4114,8 @@ cmd_retry() {
   elif [[ -z $m && $(meta_get "$w" pinned) == 1 ]]; then
     m=$(meta_get "$w" model)
     [[ -n $m && $m != claude ]] || die "could not recover pinned model"
+  elif [[ -z $m && $(meta_get "$w" engine) == gpt-cloud && $(meta_get "$w" planned_route) == codex ]]; then
+    m=codex:auto   # it went on here: the cloud cannot see the repository, and refuses a folder with edits
   fi
   local check=""
   if has_check "$w"; then
@@ -3457,8 +4123,13 @@ cmd_retry() {
   fi
   [[ -n $(meta_get "$w" dir_id) ]] || die "older worker without directory identity; verify the directory and start a new run"
   same_task_dir "$w" "$(meta_get "$w" dir)" || die "task directory changed or unverified; not retrying"
-  local engine takeover role retry_kind diff=()
+  local engine takeover role retry_kind diff=() access
   engine=$(meta_get "$w" engine); takeover=$(meta_get "$w" takeover)
+  access=$(meta_get "$w" allow)
+  if [[ $engine == gpt-cloud ]]; then
+    if can_edit "$access"; then access=write; else access=read; fi
+    [[ -z $m ]] || engine=claude
+  fi
   retry_kind=$(meta_get "$w" kind)
   # A retry cannot re-authorize a planner decision to consume a subscription.
   if [[ $retry_kind == planned && $takeover == off ]]; then retry_kind=lean; fi
@@ -3468,7 +4139,7 @@ cmd_retry() {
   local expected
   expected=$(grep '^input_sha=' "$ROOT/.checks/${w##*/}.policy") || die "missing retry input hashes"
   FCC_OWNS=$(grep -E '^owns(_repo)?=' "$w/meta" || true) FCC_EXPECT_INPUTS="$expected" FCC_EXPECT_DIR_ID=$(meta_get "$w" dir_id) \
-    cmd_run -e "${engine:-claude}" -F "${takeover:-on}" ${check:+-c "$check"} -n "$(meta_get "$w" name)-r" -d "$(meta_get "$w" dir)" -a "$(meta_get "$w" allow)" \
+    cmd_run -e "${engine:-claude}" -F "${takeover:-on}" ${check:+-c "$check"} -n "$(meta_get "$w" name)-r" -d "$(meta_get "$w" dir)" -a "$access" \
     -t "$(meta_get "$w" timeout)" -k "$retry_kind" ${m:+-m "$m"} \
     -x "$(meta_get "$w" adddir)" -R "$role" "${diff[@]}" -P "$w/prompt.txt"
 }
@@ -3501,7 +4172,7 @@ PY
       rm -rf -- "$w"
       [[ -L $ROOT/.codex ]] || rm -rf -- "$ROOT/.codex/${w##*/}"
       [[ -L $ROOT/.codex-missions ]] || rm -rf -- "$ROOT/.codex-missions/${w##*/}"
-      [[ -L $ROOT/.checks ]] || rm -f -- "$ROOT/.checks/${w##*/}" "$ROOT/.checks/${w##*/}.policy"{,.selection}
+      [[ -L $ROOT/.checks ]] || rm -f -- "$ROOT/.checks/${w##*/}" "$ROOT/.checks/${w##*/}."{policy,policy.selection,owner,launcher}
       n=$((n + 1))
     fi
   done
@@ -3515,6 +4186,8 @@ PY
   done
   echo "removed $n finished worker(s) older than $days day(s)"
 }
+
+cmd_tidy() { FCC_LANG=$(ui_lang) exec bash "$HELPERS/fcc-tidy" "$@"; }
 
 cmd_brief() {
   local name=${1:-task}
@@ -3558,12 +4231,21 @@ cmd_help() {  # short cheatsheet; the long version is the comment at the top of 
   printf '  %s\n' "$(t "KIND gpt = valódi GPT (Codex) a saját előfizetésedből, ezen a gépen; codex = ingyenes modell" "KIND gpt = real GPT (Codex) from your own plan, on this computer; codex = a free model")"
   printf '  %s\n' "$(t "KIND cloud[:MODELL] = saját gép a Claude felhőjében, a tesztjei is ott futnak (feltöltött kódból)" "KIND cloud[:MODEL] = a machine of its own in the Claude cloud, its tests run there too (code that is on GitHub)")"
   printf '\n%s\n' "$(t "Vezérlés (fcc-worker …):" "Control (fcc-worker …):")"
+  help_row 'left [finish|drop|clean]' "$(t "ágak, amelyek munkája nincs beolvasztva: lista, befejezés, feladás, a készek törlése" "branches whose work is not merged: list, finish, give up, delete the done ones")"
   help_row 'top' "$(t "minden worker élőben (tmux: prefix + F)" "live view of every worker (tmux: prefix + F)")"
+  help_row 'test --machines [N]' "$(t "hány tesztgép lehet nyitva egyszerre (1-25)" "how many test machines may be open at a time (1 to 25)")"
+  help_row 'run -e gpt-cloud' "$(t "KIND gpt-cloud, fizetős Codex a felhőben" "KIND gpt-cloud, paid Codex in its own cloud") (read|write)"
+  help_row 'codex-quota' "$(t "Codex keret" "Codex plan usage")"
+  help_row 'cloud-crew [N|auto]' "$(t "hány munka osztozhat egy felhős gépen, ha kevés a hely (1: soha; auto: az fcc dönti el, legfeljebb 8)" "how many jobs may share one cloud machine when places are short (1: never; auto: fcc decides, 8 at most)")"
+  help_row 'cloud-here [on|off]' "$(t "amire a felhőben nincs hely, azt ez a gép csinálja, ha ráér (alapból: off)" "what the cloud has no place for is done on this computer when it has room (off at first)")"
   help_row 'cloud-max [N|auto]' "$(t "hány munka fut egyszerre a felhőben (auto: a heti keret szerint)" "how many jobs run in the cloud at a time (auto: by the week's quota)")"
+  help_row 'cloud-accounts' "$(t "a felhős munkát megosztó Claude-fiókok (on ID... | off ID...)" "the Claude accounts that share the cloud work (on ID... | off ID...)")"
+  help_row 'use' "$(t "melyik fiókon fusson a felhős munka: use claude7 | use claude7 all | until 11:00 | auto" "which account the cloud work goes to: use claude7 | use claude7 all | until 11:00 | auto")"
   help_row 'board [--watch|--json]' "$(t "projektek, keretek, modellranglista" "projects, quotas, model rankings")"
   help_row 'flow start|resume ID FILE' "$(t "függőségek, prioritás, független ellenőrzés" "dependencies, priorities, independent review")"
   help_row 'hud [--watch|--open]' "$(t "saját munkamenet (élőben vagy a Codex alatt)" "this session only (live or below Codex)")"
   help_row 'status' "$(t "mi fut, mi készült el, mi hibázott" "what runs, what finished, what failed")"
+  help_row 'night' "$(t "mi vár éjszakára, és mit végzett a legutóbbi éjszaka" "what waits for the night, and what the last night did")"
   help_row 'result <id>' "$(t "egy worker válasza" "a worker's answer")"
   help_row 'msg <id|name|all> "text"' "$(t "üzenet egy futó workernek, a felhőben is" "message a running worker, in the cloud too")"
   help_row 'msg --swarm WORD "text"' "$(t "üzenet minden WORD vagy WORD-… nevű workernek" "message all workers called WORD or WORD-…")"
@@ -3575,16 +4257,23 @@ cmd_help() {  # short cheatsheet; the long version is the comment at the top of 
   help_row 'windows' "$(t "nyitott Claude-ablakok, amelyeknek írni lehet (cue)" "open Claude windows that take messages (cue)")"
   help_row 'tell <window> "text"' "$(t "üzenet egy nyitott Claude-ablaknak" "message an open Claude window")"
   help_row 'red on|off' "$(t "másodszor is piros teszt: felhős munkás javítja" "a test that is red again: a cloud worker repairs it")"
+  help_row 'cloud-state' "$(t "a Claude felhő állása egy sor JSON-ban, programoknak (csak olvas)" "how the Claude cloud stands, as one line of JSON for programs (read-only)")"
+  help_row 'cloud-trouble [hours]' "$(t "mi ment félre a felhőben: a sikertelen és elveszett munkák okonként (csak olvas)" "what went wrong in the cloud: failed and lost jobs by reason (read-only)")"
   help_row 'usage-cloud' "$(t "a mai felhős feladatok tokenjei modellenként" "tokens of today's cloud jobs, by model")"
+  help_row 'today [--html FILE]' "$(t "a felhős munkások napja röviden" "the day of the cloud workers, in Hungarian")"
   help_row 'takeover <id|all>' "$(t "futó ingyenes workert most átad Claude-nak" "hand a running free worker to Claude now")"
   help_row 'adopt [<id|name>|--here]' "$(t "gazdátlan vagy bezárt ablakhoz tartozó munkák átvétele ebbe az ablakba" "take over jobs of nobody or of a closed window")"
+  help_row 'main [take|drop]' "$(t "a main hibája: melyik ablak javítja; take: ez, drop: visszaadás" "a broken main: which window repairs it; take: this one, drop: give it back")"
   help_row 'stop <id|all>' "$(t "leállítás, Claude-átvétel nélkül" "stop without takeover")"
   help_row 'retry <id> [-m claude|MODEL]' "$(t "egy befejezett worker feladatának újrafuttatása" "re-run a finished worker's task")"
   help_row 'accounts' "$(t "authmux-fiókok és a megmaradt keretük" "authmux accounts and the usage they have left")"
   help_row 'pictures [list|publish]' "$(t "a felhős és böngészős képek: lista, feltöltés a Haszno Artifactsba" "cloud and browser pictures: list, upload to Haszno Artifacts")"
   help_row 'page ID...|auto on' "$(t "egy raj eredménye egy privát Haszno-oldalon, saját linkkel" "a swarm's results as one private Haszno page with its own link")"
+  help_row 'asks [done ID "…"|off|on]' "$(t "amit a tulajdonos egy Haszno-oldalra írt: hol tart, kész, ki-be" "what the owner wrote on a Haszno page: where it is, done, off, on")"
+  help_row 'prs [--all|mine N|off|on]' "$(t "az ablakok pull requestjei és a sorsuk; mine: ez az enyém" "the pull requests of the windows and how they stand; mine: this one is ours")"
   help_row 'diag [--auto]' "$(t "modellek állapota; --auto újrarangsorol (indításkor 15 percenként magától is)" "model health; --auto re-ranks routing (also runs every 15 min on launch)")"
   help_row 'clean [--days N]' "$(t "régi, befejezett workerek törlése" "delete old finished workers")"
+  help_row 'tidy [--all|--apply]' "$(t "mi lett a régi felhős munkákkal; --apply törli a beolvasztottakat és az üreseket" "what became of old cloud jobs; --apply removes the merged and the empty ones")"
   help_row 'brief [NAME]' "$(t "brief-váz egy swarm-feladathoz" "brief skeleton for a swarm task")"
 }
 
@@ -3823,6 +4512,37 @@ print(summary if len(summary) <= 240 else summary[:239] + "…")
 PY
 }
 
+# The rows that ask for Opus are read once more before they start: what Sonnet can do goes to Sonnet. Those of which only a design decision
+# speaks for Opus go there when the week's plan is used up fast. Without an answer a row stays as it is. Uses the rows of cmd_swarm.
+choose_models() {
+  local i n=0 level why week fast out again can will ask=()
+  local sure='(owner (asked|asks) for Opus|Sonnet[^.]*(fail|stuck|wrong|could not|did not)|(failed|wrong|stuck)[^.]*Sonnet)' answers=0
+  for i in "${!kinds[@]}"; do
+    [[ ${kinds[$i]} == cloud:*opus* ]] && ! [[ ${tasks[$i]} =~ MODEL:\ opus,\ because[^$'\n']*$sure ]] && ask+=("$i")
+  done
+  [[ ${kinds[*]} != *cloud* ]] || { read -r week fast out again can will < <(bash "$HELPERS/fcc-cloud" _week 2> /dev/null < /dev/null) || true
+    if [[ ${fast:-0} == 1 && ${week:-0} -lt 100 ]]; then
+      printf '%s\n' "$(t "megjegyzés: a heti keret $week%-on áll, ezzel a tempóval $(date -d "@$out" '+%m. %d. %H:%M') körül elfogy, és $(date -d "@$again" '+%m. %d. %H:%M')-kor indul újra; ami ráér, annak a feladatába írj egy sort: PRIORITY: low" "note: $week% of the week's plan is used; at this pace it is used up about $(date -d "@$out" '+%b %d %H:%M') and begins anew $(date -d "@$again" '+%b %d %H:%M'); give the task of a row that can wait a line PRIORITY: low")" >&2
+    fi
+    # The week is nearly over and most of what is left of it would be lost: more rows may start.
+    if [[ ${can:-0} -gt 2 && ${will:--1} -ge 0 ]] && (( can > 2 * will )); then
+      printf '%s\n' "$(t "megjegyzés: a heti keretből még $can% használható fel az újraindulásig, a mostani tempóval ebből csak kb. $will%: indíts többet" "note: $can% of the week's plan can still be used before it begins anew, at the present speed only about $will% of it: start more")" >&2
+    fi; }
+  (( ${#ask[@]} )) && [[ ${FCC_OPUS_JUDGE:-1} != 0 ]] || return 0
+  while IFS=$'\t' read -r level why; do
+    i=${ask[$n]:-}; n=$((n + 1)); [[ -n $i && $level =~ ^[1-3]$ ]] || continue
+    answers=$((answers + 1))
+    [[ $level == 1 || ( $level == 2 && ( ${fast:-0} == 1 || ${week:-0} -ge 70 ) ) ]] || { printf '%s %s opus %s %s\n' "$(date +%FT%T)" "$level" "${names[$i]}" "$why" >> "$ROOT/.models"; continue; }
+    kinds[$i]=cloud:sonnet reasons[$i]="" spared[$i]=${why:-no reason given}
+    printf '%s %s sonnet %s %s\n' "$(date +%FT%T)" "$level" "${names[$i]}" "$why" >> "$ROOT/.models"
+    printf '%s\n' "$(t "modell: ${names[$i]}: elég a Sonnet, nem Opus ($why)" "model: ${names[$i]}: Sonnet is enough, not Opus ($why)")" >&2
+  done < <(for i in "${ask[@]}"; do printf '%s\0%s\0%s\0' "${names[$i]}" "${access[$i]}" "${tasks[$i]}"; done |
+    python3 -I -c 'import json, sys; p = sys.stdin.buffer.read().decode(errors="replace").split("\0"); print(json.dumps([dict(name=a, access=b, task=c) for a, b, c in zip(p[::3], p[1::3], p[2::3])]))' |
+    python3 "$HELPERS/fcc-model" 2> /dev/null)
+  (( answers )) || printf '%s\n' "$(t "megjegyzés: nem jött válasz arra, kell-e az Opus, ezért marad" "note: no answer to whether Opus is needed, so it stays")" >&2
+  [[ ! -f $ROOT/.models ]] || { chmod 600 "$ROOT/.models"; (( $(wc -l < "$ROOT/.models") < 4000 )) || { tail -n 2000 "$ROOT/.models" > "$ROOT/.models.$$" && chmod 600 "$ROOT/.models.$$" && mv -f "$ROOT/.models.$$" "$ROOT/.models"; }; }
+}
+
 # Why a row writes with Opus: `MODEL: opus, because <reason>`, a line of a brief file, anywhere in an inline task up to
 # the next full stop. Empty when there is none.
 opus_reason() {  # INLINE TASK
@@ -3837,7 +4557,9 @@ opus_reason() {  # INLINE TASK
 
 # A project may want to look at a swarm's work before it is merged: its scripts/after-swarm.sh gets the ids of the cloud and
 # server workers that may write, once per repository, right after the start. It returns at once and waits by itself.
+# FCC_AFTER_SWARM=0: the folders hold commits that nobody has looked at yet, so nothing of them runs here.
 after_swarm() {  # ID...
+  [[ ${FCC_AFTER_SWARM:-} != 0 ]] || return 0
   local id dir top store log
   local -A hook=() jobs=()
   for id in "$@"; do
@@ -3874,12 +4596,56 @@ swarm_page() {  # ID...
 # Words of a task that reads the web: it should name its sites.
 WEB_WORK='\b(search|browse|crawl|scrape|research)\b[^.]{0,40}\b(the (web|internet)|online|websites|web ?pages)\b|WebSearch|WebFetch|\bweb search\b|\bcite\b[^.]{0,20}\bsources?\b|\b(primary|official) sources?\b|\bofficial (home ?)?(page|site)s?\b|\b(interneten|neten|weben|weboldalak|honlapok|források)\b'
 
+# The cloud jobs that wait for the night (PRIORITY: night), and what the last night did. Nothing is merged, released or deployed.
+cmd_night() {
+  (( $# == 0 )) || die "usage: fcc-worker night"
+  local cloud=$ROOT/.cloud d id line name tree priority kind queued started state at now h m s to=22 last form count=0 waits="" told
+  local -A ended=() names=()
+  [[ ! ${FCC_CLOUD_DAY:-} =~ ^[0-9]{1,2}-([0-9]{1,2})$ ]] || to=$((10#${BASH_REMATCH[1]}))
+  # A job that has ended since anybody last asked gets its state now.
+  [[ ! -d $cloud ]] || bash "$HELPERS/fcc-cloud" status > /dev/null 2>&1 < /dev/null ||
+    echo "$(t "megjegyzés: a felhő most nem felelt, az állapotok régiek lehetnek" "note: the cloud did not answer just now, the states may be old")" >&2
+  form=$(t '+%m. %d. %H:%M' '+%b %d %H:%M')
+  now=$(date +%s); read -r h m s <<< "$(printf '%(%H %M %S)T' "$now")"
+  last=$((now + to * 3600 - 10#$h * 3600 - 10#$m * 60 - 10#$s)); (( last <= now )) || last=$((last - 86400))
+  for d in "$cloud"/*/; do
+    d=${d%/} id=${d##*/}; [[ -r $d/job ]] || continue
+    name="" tree="" priority="" kind="" queued="" started=""
+    while IFS= read -r line || [[ -n $line ]]; do
+      case $line in
+        name=*) name=${line#*=} ;; tree=*) tree=${line#*=} ;; priority=*) priority=${line#*=} ;;
+        kind=*) kind=${line#*=} ;; queued_at=*) queued=${line#*=} ;; started=*) started=${line#*=} ;;
+      esac
+    done < "$d/job"
+    [[ $priority == night && -z $kind ]] || continue
+    name=${name//[[:cntrl:]]/} state=""
+    [[ ! -s $d/state ]] || read -r state < "$d/state" || true
+    if [[ -z $state && -e $d/queued ]]; then
+      at=${queued:-$started}; [[ $at =~ ^[1-9][0-9]{0,11}$ ]] || at=$now
+      count=$((count + 1)); waits+="  $name  ${tree//[[:cntrl:]]/}  $(t "$(date -d "@$at" "$form") óta" "since $(date -d "@$at" "$form")")"$'\n'
+    elif [[ $state =~ ^(done|failed|lost)$ ]]; then
+      # When its answer was committed; without one, when its state was written.
+      told=""; [[ $state == lost ]] || told=$(git --git-dir="$(sed -n 's/^store=//p' "$d/job" | tail -n 1)" log -1 --no-show-signature --format='%ct %s' "refs/fcc-cloud/$id" 2> /dev/null) || told=""
+      if [[ $told == *" FCC-CLOUD $id $state" ]]; then at=${told%% *}; else at=$(stat -c %Y "$d/state" 2> /dev/null) || continue; fi
+      (( at >= last )) || continue
+      ended[$state]=$((${ended[$state]:-0} + 1)); names[$state]+="${names[$state]:+, }$name"
+    fi
+  done
+  echo "$(t "éjszakára vár: $count ($to:00-tól indulhatnak)" "waiting for the night: $count (they may start from $to:00)")"
+  printf '%s' "$waits"
+  echo "$(t "a legutóbbi éjszaka, $(date -d "@$last" "$form") óta:" "the last night, since $(date -d "@$last" "$form"):")"
+  for state in done failed lost; do
+    case $state in done) line=$(t kész done) ;; failed) line=$(t sikertelen failed) ;; *) line=$(t elveszett lost) ;; esac
+    echo "  $line: ${ended[$state]:-0}${names[$state]:+ (${names[$state]})}"
+  done
+}
+
 cmd_swarm() {
   local plan=0 dry=0 codex_only=0 collect=""
-  local OPTIND=1 file="" timeout=900 wait_flag=0 check="" opt lean=0 takeover="" rules=1 strict_owns=0
+  local OPTIND=1 file="" timeout=900 time_given="" wait_flag=0 check="" opt lean=0 takeover="" rules=1 strict_owns=0
   while getopts "f:t:wc:F:-:" opt; do
     case $opt in
-      f) file=$OPTARG ;; t) timeout=$OPTARG ;; w) wait_flag=1 ;;
+      f) file=$OPTARG ;; t) timeout=$OPTARG time_given=1 ;; w) wait_flag=1 ;;
       c) [[ $OPTARG == *[![:space:]]* ]] || die "-c requires a check command"; check=$OPTARG ;;
       F) [[ $OPTARG == on || $OPTARG == off ]] || die "-F must be on or off"
          [[ -z $takeover || $takeover == "$OPTARG" ]] || die "conflicting -F options"
@@ -3911,6 +4677,8 @@ cmd_swarm() {
   (( ! codex_only || ! plan )) || die "--codex conflicts with --plan"
   # The planner refuses rows of paid Claude, so with one in the file --plan means: show what would start.
   if (( plan )) && [[ -f $file ]] && grep -qE '^[[:space:]]*(any|server|cloud)(:[^|]*)?[[:space:]]*\|' -- "$file"; then plan=0 dry=1; fi
+  # A claude row may go to the cloud too, when this computer is overloaded.
+  if (( plan )) && [[ ${FCC_LOAD_CLOUD:-1} != 0 && -f $file ]] && grep -qE '^[[:space:]]*claude[[:space:]]*\|' -- "$file"; then plan=0 dry=1; fi
   if (( plan )); then
     [[ $lean == 0 && -z $takeover ]] || die "--plan conflicts with --lean and -F"
     lean=1  # same validation, wait and compact results; only planner rows may use accounts
@@ -3930,7 +4698,11 @@ cmd_swarm() {
   fi
   local kinds=() names=() dirs=() access=() tasks=() line kind name d acc task n=0
   local inlines=() checks=() dir_ids=() linenos=() row_check engine dir_id design_model=claude here=0 reasons=() reason inline why
+  local -A spared=() row_times=()
+  local row_time row_priority value
   local -A doctored=()   # folders the cloud's doctor has passed, so that each is asked once
+  local -A moved=()      # claude rows that go to the cloud because this computer is overloaded
+  local asked cause
   while IFS= read -r line || [ -n "$line" ]; do
     if (( plan )); then n=${line%%$'\t'*}; line=${line#*$'\t'}
     else n=$((n + 1)); fi
@@ -3948,6 +4720,9 @@ cmd_swarm() {
       auto|simple|quality|visual)
         (( plan )) || die "line $n: $kind requires --plan"
         [[ $FCC_ROUTE_ID == local ]] || die "line $n: planner routes require the local FCC endpoint" ;;
+      gpt-cloud)
+        cloud_access "$acc"
+        [[ $takeover == on ]] || die "line $n: gpt-cloud is not allowed with -F off" ;;
       claude) paid=1 ;;
       any|server|server:*|cloud|cloud:*) paid=1
         (( ! lean )) || die "line $n: $kind is paid Claude, not for --lean"
@@ -3956,7 +4731,7 @@ cmd_swarm() {
       # back to this session's account when no profile has usage left.
       design) paid=1
         ! accounts check claude-auto 2>/dev/null || design_model=claude-auto ;;
-      *) is_account_kind "$kind" || die "line $n: KIND must be free, codex, gpt, claude, design, server, cloud, any or an authmux account (fcc-worker accounts)"
+      *) is_account_kind "$kind" || die "line $n: KIND must be free, codex, gpt, gpt-cloud, claude, design, server, cloud, any or an authmux account (fcc-worker accounts)"
         accounts check "$kind" || die "line $n: cannot use account '$kind'"
         paid=1 ;;
     esac
@@ -3967,9 +4742,18 @@ cmd_swarm() {
     fi
     d="${d/#\~/$HOME}"; [ -d "$d" ] || die "line $n: no such directory: $d"
     [ -n "$acc" ] || acc=read
+    # `write,time=900,priority=low`: options of a cloud or server row, no tools. Taken for tools they once made a writer one that only reads.
+    row_time="" row_priority=""
+    while [[ $acc =~ ^(.*),[[:space:]]*(time|priority)=([^,]*)(,.*)?$ ]]; do
+      acc=${BASH_REMATCH[1]}${BASH_REMATCH[4]}
+      value=${BASH_REMATCH[3]}
+      if [[ ${BASH_REMATCH[2]} == time ]]; then row_time=$(trim "$value"); else row_priority=$(trim "$value"); fi
+    done
+    acc=$(trim "$acc")
+    [[ $row_time =~ ^([1-9][0-9]{0,5})?$ && $row_priority =~ ^(high|normal|low|night)?$ ]] || die "line $n: time= takes seconds, priority= takes high, normal, low or night"
     [[ ! $acc =~ [[:cntrl:]] ]] || die "line $n: invalid control character in ACCESS"
     if (( lean )); then lean_access "$acc" || die "line $n: invalid lean tool list"; fi
-    row_check=""
+    row_check="" asked=$kind
     if (( lean )); then
       if [[ $acc == write ]] || can_edit "$acc"; then row_check=$check; fi
     elif [[ $acc != read ]]; then row_check=$check
@@ -3977,7 +4761,7 @@ cmd_swarm() {
     if [[ $kind == any ]]; then
       # The cloud first: it costs no memory here. It and the server only get committed code: with uncommitted
       # changes or new files the row waits for memory here instead. A folder Claude does not trust yet stays here too.
-      if [[ -z $(git -C "$d" status --porcelain --untracked-files=normal 2>/dev/null) ]] && (cd -- "$d" && bash "$HELPERS/fcc-cloud" check && bash "$HELPERS/fcc-cloud" doctor) < /dev/null > /dev/null 2>&1; then kind=cloud doctored[$d]=1
+      if cloud_takes "$d"; then kind=cloud doctored[$d]=1
       elif room_here "$here" "$d" || [[ -n $(git -C "$d" status --porcelain 2>/dev/null) ]] || ! server_script "$d" > /dev/null; then kind=claude
       else kind=server; fi
       [[ $kind != claude ]] || here=$((here + 1))
@@ -3996,7 +4780,7 @@ cmd_swarm() {
       row_check=""
     fi
     engine=claude
-    [[ $kind != codex ]] || engine=codex
+    [[ $kind != codex && $kind != gpt-cloud ]] || engine=$kind
     d=$(canonical_path -- "$d") || return 2
     dir_id=$(task_dir_id "$d") || die "line $n: cannot identify task directory"
     dir_ids+=("$dir_id")
@@ -4016,6 +4800,16 @@ cmd_swarm() {
     if [[ $kind == cloud:*opus* ]] && (( edits )) && [[ ${FCC_OPUS_REASON:-1} != 0 ]]; then
       reason=$(opus_reason "$inline" "$task")
       [[ $reason == *[[:alnum:]]* && $reason != '<'* ]] || die "line $n: $(t "cloud:opus csak indoklással ír kódot: írd a feladatba, hogy 'MODEL: opus, because <ok>'. Opus kell biztonsághoz, pénzhez, adatmigrációhoz, párhuzamossághoz, több részt érintő tervezési döntéshez vagy olyan hibához, amin a Sonnet elakadt; különben cloud:sonnet" "cloud:opus writes code only with a reason: add 'MODEL: opus, because <reason>' to the task. Use opus for security, money, data migrations, concurrency, a design decision across several parts, or a bug Sonnet failed on; else cloud:sonnet")"
+    fi
+    # Same subscription in the cloud. Only rows that read: what a writer changes there would stay a patch that nobody applies.
+    if [[ $asked == claude && ${FCC_LOAD_CLOUD:-1} != 0 ]]; then
+      if (( ! edits )) && [[ -z $row_check ]] && cause=$(load_cause "$here" "$d") && movable_task "$task" && cloud_takes "$d"; then
+        kind=cloud moved[${#kinds[@]}]=1
+        local shown said
+        shown=$(printf '%s' "$name" | LC_ALL=C tr -d '\000-\037\177')
+        if (( dry )); then said=$(t "a felhőbe menne" "would go to the cloud"); else said=$(t "a felhőben indul" "goes to the cloud"); fi
+        printf '%s\n' "$(t "megjegyzés: $shown: a gép túlterhelt ($cause), ezért $said" "note: $shown: this computer is overloaded ($cause), so it $said")" >&2
+      else here=$((here + 1)); fi
     fi
     if [[ $kind == auto ]]; then
       kind=$(planner_kind "$acc" "$task" "$edits")
@@ -4039,9 +4833,19 @@ cmd_swarm() {
     elif [[ $kind == free || $kind == codex ]] && (( edits )) && looks_visual "$task"; then
       echo "warning: line $n: this looks like visual work; consider KIND design (paid real Claude)" >&2
     fi
+    [[ -z $row_priority ]] || task=$(grep -avE '^PRIORITY:[[:space:]]*(high|normal|low|night)[[:space:]]*$' <<< "$task")$'\n'"PRIORITY: $row_priority"   # the row goes before its brief
+    if (( wait_flag && ! dry )) && [[ $kind == cloud* ]] && grep -qx 'PRIORITY:[[:space:]]*low[[:space:]]*' <<< "$task"; then
+      echo "$(t "figyelem: ${name//[[:cntrl:]]/} ráér (PRIORITY: low): ha a heti keret gyorsan fogy, napokig várhat, és a -w vele együtt vár" "warning: ${name//[[:cntrl:]]/} can wait (PRIORITY: low): while the week's plan is used too fast that may be days, and -w waits with it")" >&2
+    fi
+    if (( wait_flag && ! dry )) && [[ $kind == cloud* ]] && grep -qx 'PRIORITY:[[:space:]]*night[[:space:]]*' <<< "$task"; then
+      echo "$(t "figyelem: ${name//[[:cntrl:]]/} az éjszakára vár (PRIORITY: night): a munkaidő végéig várhat, és a -w vele együtt vár" "warning: ${name//[[:cntrl:]]/} waits for the night (PRIORITY: night): that may be until the working day is over, and -w waits with it")" >&2
+    fi
+    row_times[${#kinds[@]}]=$row_time
     kinds+=("$kind"); names+=("$name"); dirs+=("$d"); access+=("$acc"); tasks+=("$task"); linenos+=("$n"); inlines+=("$inline"); reasons+=("$reason")
   done <<< "$rows"
   [ ${#kinds[@]} -gt 0 ] || die "no tasks in $file"
+
+  (( dry )) || choose_models   # before the lock below: it takes some seconds
 
   # B. OWNS overlap check — before any worker starts
   local owns_rows i
@@ -4093,6 +4897,12 @@ cmd_swarm() {
     for i in "${deps[@]}"; do follows[${i%%:*}]=${i#*:}; done
   fi
   owns_conflict "$ordered" <<< "$owns_rows" || exit 2
+  # The default time ends a worker of this computer in the middle of its work; one of the cloud goes on while it works.
+  for i in "${!kinds[@]}"; do
+    [[ -z $time_given && ${kinds[$i]} != cloud* && ${#tasks[$i]} -gt 1500 ]] && { [[ ${access[$i]} == write || ${access[$i]} == full ]] || can_edit "${access[$i]}"; } || continue
+    printf 'warning: line %d (%s): a long task that writes, and it is ended after %d minutes; -t SECONDS gives it more\n' \
+      "${linenos[$i]}" "$(printf '%s' "${names[$i]}" | LC_ALL=C tr -d '\000-\037\177')" "$((timeout / 60))" >&2
+  done
   for i in "${cloud_writes[@]}"; do
     (( ${writers[${repos[$i]}]} > 1 )) && ! grep -qE '^[[:space:]]*OWNS:' <<< "${tasks[$i]}" || continue
     warned[$i]=1
@@ -4243,7 +5053,6 @@ cmd_swarm() {
   # One row alone needs no plan.
   [[ -z $plan_text ]] || (( ! dry && ${#kinds[@]} < 2 )) || printf '%s\n' "$plan_text" >&2
   if (( dry )); then echo "plan: nothing was started" >&2; exec 6>&-; return 0; fi
-
   # A. Swarm rules preamble — prefix each task when rules are ON
   if (( rules )); then
     local rules_block design_block
@@ -4267,6 +5076,7 @@ ${tasks[$i]}"
       local model=${FCC_SERVER_MODEL:-sonnet} launcher="" hint="scripts/server-worker.sh status"
       [[ ${kinds[$i]} != cloud* ]] || { model=${FCC_CLOUD_MODEL:-sonnet}; launcher=$HELPERS/fcc-cloud; hint=https://claude.ai/code; }
       [[ ${kinds[$i]} != *:* ]] || model=${kinds[$i]#*:}
+      [[ -z ${moved[$i]:-} ]] || model=${FCC_CLAUDE_MODEL:-sonnet}  # what the row would run with here
       after=""
       deps=${follows[$i]:-}
       for d in ${deps//,/ }; do
@@ -4274,16 +5084,18 @@ ${tasks[$i]}"
         after+="${after:++}${started_id[$d]}"
       done
       [[ $after != none ]] || { failed=1; echo "${kinds[$i]} ${names[$i]} FAILED-TO-START (${names[$d]}, which it waits for, did not start)" >&2; continue; }
-      id=$(server_start "${names[$i]}" "${dirs[$i]}" "${access[$i]}" "$timeout" "$model" "$launcher" "$after" <<< "${tasks[$i]}" 6>&-) ||
+      id=$(server_start "${names[$i]}" "${dirs[$i]}" "${access[$i]}" "${row_times[$i]:-$timeout}" "$model" "$launcher" "$after" <<< "${tasks[$i]}" 6>&-) ||
         { failed=1; echo "${kinds[$i]} ${names[$i]} FAILED-TO-START (if the connection broke, it may run there: $hint)" >&2; continue; }
       started_id[$i]=$id
       [[ -z ${owns_record[$i]:-} ]] || printf '%s\n' "${owns_record[$i]}" > "$ROOT/.server/.$id.owns"
       [[ -z ${reasons[$i]} ]] || ( flock 8; printf 'reason=%s\n' "${reasons[$i]}" >> "$ROOT/.server/$id" ) 8>> "$ROOT/.server/.write"
+      [[ -z ${spared[$i]:-} ]] || ( flock 8; printf 'spared=%s\n' "${spared[$i]}" >> "$ROOT/.server/$id" ) 8>> "$ROOT/.server/.write"
+      [[ -z ${moved[$i]:-} ]] || ( flock 8; printf 'moved=load\n' >> "$ROOT/.server/$id" ) 8>> "$ROOT/.server/.write"
       printf '%-12s %-20s %s\n' "${kinds[$i]}" "${names[$i]}" "$id"
       ids+=("$id"); labels+=("${kinds[$i]} ${names[$i]}")
       continue
     fi
-    case "${kinds[$i]}" in free) extra=() ;; codex) extra=(-e codex) ;; design) extra=(-m "$design_model" -k design) ;; *) extra=(-m "${kinds[$i]}") ;; esac
+    case "${kinds[$i]}" in free) extra=() ;; codex|gpt-cloud) extra=(-e "${kinds[$i]}") ;; design) extra=(-m "$design_model" -k design) ;; *) extra=(-m "${kinds[$i]}") ;; esac
     local row_policy=$takeover
     if (( plan )); then
       case "${kinds[$i]}" in
@@ -4295,7 +5107,7 @@ ${tasks[$i]}"
       esac
     elif (( lean )); then extra+=(-k lean); fi
     [[ -z ${checks[$i]} ]] || extra+=(-c "${checks[$i]}")
-    id=$(FCC_OWNS=${owns_record[$i]:-} FCC_EXPECT_DIR_ID="${dir_ids[$i]}" "$0" run -F "$row_policy" "${extra[@]}" -n "${names[$i]}" -d "${dirs[$i]}" -a "${access[$i]}" -t "$timeout" -P - <<< "${tasks[$i]}" 6>&-) ||
+    id=$(FCC_LAUNCHER=$( (( ! wait_flag )) || echo $$) FCC_OWNS=${owns_record[$i]:-} FCC_EXPECT_DIR_ID="${dir_ids[$i]}" "$0" run -F "$row_policy" "${extra[@]}" -n "${names[$i]}" -d "${dirs[$i]}" -a "${access[$i]}" -t "$timeout" -P - <<< "${tasks[$i]}" 6>&-) ||
       { failed=1
         if (( lean )); then ids+=(""); labels+=("${names[$i]}")
         else echo "${kinds[$i]} ${names[$i]} FAILED-TO-START" >&2; fi
@@ -4374,20 +5186,46 @@ ${tasks[$i]}"
   return "$failed"
 }
 
+# A "before and after" link made here in the last 7 days: what the owner writes on its page needs the listener (fcc-asks).
+wake_asks() {
+  local made=${XDG_STATE_HOME:-$HOME/.local/state}/claude-pages/done
+  [[ -d $made && -n $(find "$made" -name '*.json' -mtime -7 -print -quit 2>/dev/null) ]] || return 0
+  "$HELPERS/fcc-asks" wake < /dev/null > /dev/null 2>&1 &
+  disown || true
+}
+
+# Pull requests of Claude windows are watched by one listener per computer (fcc-prs). Not for a folder of a test: it checks that too.
+wake_prs() {
+  [[ ${FCC_PRS:-} != 0 && $ROOT -ef $HOME/.fcc/workers ]] && command -v gh > /dev/null || return 0
+  "$HELPERS/fcc-prs" wake < /dev/null > /dev/null 2>&1 &
+  disown || true
+}
+
+case "${1:-}" in run|swarm|stop|clean|retry|takeover|adopt|answer|msg|_hud_control) trap status_changed EXIT ;; esac
 case "${1:-}" in
   run) shift; cmd_run "$@" ;;
   shots) shift; cmd_shots "$@" ;;
   test) shift; cmd_test "$@" ;;
   red) shift; cmd_red "$@" ;;
   sites) shift; FCC_LANG=$(ui_lang) exec "$HELPERS/fcc-sites" "$@" ;;
+  cloud-crew) shift; exec bash "$HELPERS/fcc-cloud" crew "$@" ;;
   cloud-max) shift; exec bash "$HELPERS/fcc-cloud" max "$@" ;;
+  cloud-here) shift; exec bash "$HELPERS/fcc-cloud" here "$@" ;;
+  _room_gpt) shift; cmd_room_gpt "$@" ;;
+  use) shift; exec bash "$HELPERS/fcc-cloud" use "$@" ;;
+  cloud-accounts) shift; exec bash "$HELPERS/fcc-cloud" accounts "$@" ;;
+  cloud-state) shift; exec bash "$HELPERS/fcc-cloud" cloud-state "$@" ;;
+  cloud-trouble) shift; exec bash "$HELPERS/fcc-cloud" cloud-trouble "$@" ;;
   usage-cloud) exec bash "$HELPERS/fcc-cloud" usage ;;
+  today) shift; exec python3 -I "$HELPERS/fcc-today" "$@" ;;
   _exec) shift; cmd_exec "$@" ;;
   review) shift; cmd_review "$@" ;;
   diag) shift; exec "$HELPERS/fcc-diag" "$@" ;;
   accounts) shift; accounts list "$@" ;;
   pictures) shift; exec "$HELPERS/fcc-gallery" "$@" ;;
   page) shift; exec "$HELPERS/fcc-swarm-page" "$@" ;;
+  asks) shift; exec "$HELPERS/fcc-asks" "$@" ;;
+  prs) shift; exec "$HELPERS/fcc-prs" "$@" ;;
   status) cmd_status ;;
   result) shift; cmd_result "$@" ;;
   log) shift; cmd_log "$@" ;;
@@ -4396,7 +5234,9 @@ case "${1:-}" in
   stop) shift; cmd_stop "$@" ;;
   takeover) shift; cmd_takeover "$@" ;;
   adopt) shift; cmd_adopt "$@" ;;
+  main) shift; cmd_main "$@" ;;
   msg) shift; cmd_msg "$@" ;;
+  codex-quota) exec "$HELPERS/fcc-codex-cloud" quota ;;
   gather) shift; exec bash "$HELPERS/fcc-gather" "$@" ;;
   fix) shift; exec bash "$HELPERS/fcc-cloud" fix "$@" ;;
   loop) shift
@@ -4417,9 +5257,12 @@ case "${1:-}" in
     printf '%s' "$3" | bash "$HELPERS/fcc-cue" send "$2"; exit "${PIPESTATUS[1]}" ;;
   retry) shift; cmd_retry "$@" ;;
   clean) shift; cmd_clean "$@" ;;
+  tidy) shift; cmd_tidy "$@" ;;
+  left) shift; FCC_LANG=$(ui_lang) exec python3 -I "$HELPERS/fcc-left" "$@" ;;
   top) cmd_top ;;
+  night) shift; cmd_night "$@" ;;
   hud) shift; cmd_hud "$@" ;;
-  swarm) shift; cmd_swarm "$@" ;;
+  swarm) shift; wake_asks; wake_prs; cmd_swarm "$@" ;;
   board) shift; exec python3 -I "${worker_path%/*}/fcc_board.py" "$@" ;;
   flow) shift; exec python3 -I -B "${worker_path%/*}/fcc-flow" "$@" ;;
   _flow_candidates) candidates ;;

@@ -11,10 +11,10 @@ on:
       - 'tests/*.py'
       - 'tests/*gather.sh'
       - 'tests/cloud-kind.sh'
-      - 'tests/cloud-ram.sh'
       - 'tests/cloud-turbo.sh'
       - 'tests/turbo-gallery.sh'
       - 'tests/turbo_*.mjs'
+      - 'tests/load-cloud.sh'
       - 'tests/codex-batch.sh'
 
 permissions:
@@ -41,14 +41,14 @@ jobs:
       - name: Exercise local provider fixtures without a Claude account
         run: |
           bash tests/cloud-kind.sh
+          bash tests/load-cloud.sh
           bash tests/codex-batch.sh
-      - name: Check cloud admission, planning and visual evidence with isolated fixtures
+      - name: Check planning and visual evidence with isolated fixtures
         run: |
           # A glob alone would silently drop a missing suite. Require the complete tracked set.
-          git ls-files --error-unmatch tests/{cloud-ram,cloud-turbo,turbo-gallery}.sh \
+          git ls-files --error-unmatch tests/{cloud-turbo,turbo-gallery}.sh \
             tests/{storage,governor,registry,drafts,context,recovery,cost,dashboard,autopilot}2.py \
             tests/turbo_{control,coordinator,critic,efficiency,matrix,pool}.py tests/turbo_{video,visual}.mjs
-          bash tests/cloud-ram.sh
           bash tests/cloud-turbo.sh
           bash tests/turbo-gallery.sh
           for suite in tests/{storage,governor,registry,drafts,context,recovery,cost,dashboard,autopilot}2.py tests/turbo_*.py; do
@@ -70,7 +70,7 @@ jobs:
           done
       - name: Check planning, evidence and mission controls
         run: |
-          for suite in team mission-tools quality waves notes control; do
+          for suite in team mission-tools quality waves notes control today; do
             python3 "tests/$suite.py"
           done
       - name: Exercise Git publication with local provider and PR fixtures

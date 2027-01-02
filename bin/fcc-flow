@@ -259,7 +259,7 @@ def launch(path, state, specs, name):
     job.update(status="starting", label=label, started=time.time(), boot=BOOT)
     job.pop("worker", None)
     save(path, state)
-    env = {**os.environ, "FCC_EXPECT_DIR_ID": spec["identity"]}
+    env = {**os.environ, "FCC_EXPECT_DIR_ID": spec["identity"], "FCC_LAUNCHER": str(os.getpid())}
     if state["mode"] == "turbo-max":
         env["FCC_FLOW_MAX"] = "1"
     if mixed:

@@ -395,6 +395,7 @@ if (( codex )); then
     die "draft created but head not verified: $link" 1
 fi
 mark "$link"
+"$here/fcc-prs" wake < /dev/null > /dev/null 2>&1 9>&- &   # its window hears what becomes of it
 echo "branch: $branch"
 echo "pull request: $link"
 exit "$rc"

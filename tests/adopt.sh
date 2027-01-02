@@ -90,7 +90,7 @@ adopt $new $ask; [[ $rc == 0 ]] || fail "adopt with a question"
 bash "$bin/fcc-cue" question $ask > "$tmp/out" 2>&1 || fail "cue"; grep -qF -- "--to $new" "$tmp/sent" && grep -q 'Red or blue?' "$tmp/told" || fail "the question did not arrive"
 echo "ok: questions"
 
-# Workers of this machine are no jobs that can be taken.
+# A worker of this machine that does not run is no job that can be taken (those that run: adopt-local.sh).
 mkdir -p "$tmp/jobs/0101-000000-local"; printf 'name=local\nsession=\n' > "$tmp/jobs/0101-000000-local/meta"
 adopt me local; [[ $rc == 2 ]] && grep -qx session= "$tmp/jobs/0101-000000-local/meta" || fail "a worker of this machine"
 [[ $("$bin/fcc-worker" help) == *"adopt ["* ]] || fail "not in the help"

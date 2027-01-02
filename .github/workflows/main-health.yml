@@ -6,20 +6,38 @@ on:
       - bin/claude-fcc-hud
       - bin/fcc-cloud
       - bin/fcc-worker
+      - bin/fcc-cue
+      - bin/fcc-flow
+      - bin/fcc-prs
+      - bin/fcc-asks
+      - tests/prs.sh
       - tests/main-health.sh
       - tests/hud-owners.sh
       - tests/adopt.sh
+      - bin/fcc-tidy
+      - bin/fcc-apart
+      - tests/tidy.sh
+      - tests/main-owner.sh
+      - tests/adopt-local.sh
+      - tests/cloud-stuck.sh
+      - tests/cloud-lost.sh
       - .github/workflows/main-health.yml
 permissions:
   contents: read
 jobs:
   stub:
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: bash tests/main-health.sh
       - run: bash tests/hud-owners.sh
+      - run: bash tests/prs.sh
       - run: bash tests/adopt.sh
+      - run: bash tests/tidy.sh
+      - run: bash tests/main-owner.sh
+      - run: bash tests/adopt-local.sh
+      - run: bash tests/cloud-stuck.sh
+      - run: bash tests/cloud-lost.sh

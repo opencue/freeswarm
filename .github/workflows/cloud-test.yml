@@ -3,7 +3,28 @@ on:
   pull_request:
     paths:
       - bin/fcc-cloud
+      - bin/fcc-worker
+      - bin/fcc-testdoor
       - tests/cloud-test.sh
+      - tests/cloud-line.sh
+      - tests/cloud-here.sh
+      - tests/cloud-chat.sh
+      - tests/cloud-crew.sh
+      - tests/cloud-crew-size.sh
+      - tests/cloud-memory.sh
+      - tests/cloud-pack.sh
+      - tests/cloud-model.sh
+      - bin/fcc-model
+      - bin/fcc-worker
+      - tests/cloud-accounts.sh
+      - tests/cloud-night.sh
+      - tests/cloud-again.sh
+      - tests/cloud-state.sh
+      - tests/cloud-use.sh
+      - tests/cloud-plan.sh
+      - tests/cloud-reuse.sh
+      - tests/cloud-trouble.sh
+      - tests/cloud-tidy.sh
       - .github/workflows/cloud-test.yml
 permissions:
   contents: read
@@ -15,4 +36,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - run: bash tests/cloud-line.sh
+      - run: bash tests/cloud-here.sh
+      - run: bash tests/cloud-chat.sh
+      - run: bash tests/cloud-crew.sh
+      - run: bash tests/cloud-crew-moved.sh
+      - run: bash tests/cloud-crew-size.sh
+      - run: bash tests/cloud-memory.sh
+      - run: bash tests/cloud-model.sh
+      - run: bash tests/cloud-accounts.sh
+      - run: bash tests/cloud-night.sh
+      - run: bash tests/cloud-again.sh
+      - run: bash tests/cloud-state.sh
+      - run: bash tests/cloud-use.sh
+      - run: bash tests/cloud-plan.sh
+      - run: bash tests/cloud-reuse.sh
+      - run: bash tests/cloud-trouble.sh
+      - run: bash tests/cloud-tidy.sh
+      - run: sudo bash tests/cloud-pack.sh
       - run: sudo bash tests/cloud-test.sh

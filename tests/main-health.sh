@@ -82,8 +82,8 @@ other=$(git -C "$tmp/other repo" rev-parse HEAD)
 record "$wt_sha" MAIN_BLOCKED tests repair 60
 record "$other" AUTO_FIXING typecheck theirs 0
 short=${wt_sha:0:8}
-[[ $(window "$tmp/repo") == "⚠ main is broken · tests · $short · repair" ]] || fail "window of the repository: $(window "$tmp/repo")"
-[[ $(window "$tmp/repo/api/src" hu) == "⚠ a main hibás · tesztek · $short · repair" ]] || fail "Hungarian line: $(window "$tmp/repo/api/src" hu)"
+[[ $(window "$tmp/repo") == "⚠ main is broken · tests · $short · repair · fcc-worker main take" ]] || fail "window of the repository: $(window "$tmp/repo")"
+[[ $(window "$tmp/repo/api/src" hu) == "⚠ a main hibás · tesztek · $short · repair · fcc-worker main take" ]] || fail "Hungarian line: $(window "$tmp/repo/api/src" hu)"
 [[ $(window "$tmp/other repo") == "🔧 main is being repaired · typecheck · ${other:0:8} · theirs" ]] ||
   fail "window of the other repository: $(window "$tmp/other repo")"
 [[ $(window "$tmp/other repo" hu) == "🔧 a main javítása folyik · típusellenőrzés"* ]] || fail "Hungarian repair line"
