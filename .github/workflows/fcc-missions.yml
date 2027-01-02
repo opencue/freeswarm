@@ -6,10 +6,14 @@ on:
       - 'bin/codex-free-swarm'
       - 'bin/fcc-*'
       - 'bin/fcc_*.py'
+      - 'bin/fcc_turbo_*.mjs'
       - 'scripts/commands.sh'
       - 'tests/*.py'
       - 'tests/*gather.sh'
       - 'tests/cloud-kind.sh'
+      - 'tests/cloud-turbo.sh'
+      - 'tests/turbo-gallery.sh'
+      - 'tests/turbo_*.mjs'
       - 'tests/load-cloud.sh'
       - 'tests/codex-batch.sh'
 
@@ -39,6 +43,18 @@ jobs:
           bash tests/cloud-kind.sh
           bash tests/load-cloud.sh
           bash tests/codex-batch.sh
+      - name: Check planning and visual evidence with isolated fixtures
+        run: |
+          # A glob alone would silently drop a missing suite. Require the complete tracked set.
+          git ls-files --error-unmatch tests/{cloud-turbo,turbo-gallery}.sh \
+            tests/{storage,governor,registry,drafts,context,recovery,cost,dashboard,autopilot}2.py \
+            tests/turbo_{control,coordinator,critic,efficiency,matrix,pool}.py tests/turbo_{video,visual}.mjs
+          bash tests/cloud-turbo.sh
+          bash tests/turbo-gallery.sh
+          for suite in tests/{storage,governor,registry,drafts,context,recovery,cost,dashboard,autopilot}2.py tests/turbo_*.py; do
+            python3 "$suite"
+          done
+          node --test tests/turbo_*.mjs
 
   missions:
     runs-on: ubuntu-latest

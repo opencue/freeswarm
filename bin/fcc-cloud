@@ -3081,6 +3081,7 @@ cmd_check() {  # [COMMIT]
   cloud_origin "$url" || die "a cloud session needs a repository on GitHub"
   [[ -n ${1:-} || -z $(git status --porcelain --untracked-files=no) ]] || die "commit first: a cloud session only sees what is on GitHub"
   sha=$(git rev-parse -q --verify "${1:-HEAD}^{commit}") || die "no such commit: ${1:-HEAD}"
+  [[ -z ${FCC_CLOUD_APPROVED_SHA:-} || $sha == "$FCC_CLOUD_APPROVED_SHA" ]] || die "the cloud commit differs from the approved pipeline"
   on_github "$url" "$sha" || die "push first: ${sha:0:12} is not on GitHub"
 }
 

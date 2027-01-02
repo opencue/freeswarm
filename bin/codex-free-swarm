@@ -2,6 +2,7 @@
 # One persistent HUD per Codex pane and thread. Batch lifetime is independent.
 set -euo pipefail
 usage() {
+  echo '       codex-free-swarm turbo --help (cloud tools and reports)' >&2
   echo '       codex-free-swarm --cloud TASKS_FILE (explicit paid Claude Cloud only)' >&2
   echo '       codex-free-swarm mission --help (direct, design, plan, check, start, resume, status, publish, queue, drain, background, score)' >&2
   echo '       codex-free-swarm --codex [--collect|--gather] [-c CMD] TASKS_FILE' >&2
@@ -10,6 +11,28 @@ usage() {
   exit 2
 }
 action=batch
+if [[ ${1:-} == turbo ]]; then
+  shift
+  script=$(realpath -e -- "$0")
+  bin=${script%/*}
+  tool=${1:---help}
+  (( $# == 0 )) || shift
+  case "$tool" in
+    -h|--help)
+      echo 'usage: codex-free-swarm turbo TOOL [--help]'
+      echo '  Reports and plans: storage governor registry drafts context recovery cost dashboard autopilot'
+      echo '  Cloud operations: matrix pool control coordinator efficiency'
+      echo '  Visual evidence: visual video critic gallery'
+      exit 0 ;;
+    storage|governor|registry|drafts|context|recovery|cost|dashboard|autopilot)
+      exec python3 -I "$bin/fcc_${tool}2.py" "$@" ;;
+    matrix|pool|critic|control|coordinator|efficiency)
+      exec python3 -I "$bin/fcc_turbo_${tool}.py" "$@" ;;
+    visual|video) exec node "$bin/fcc_turbo_${tool}.mjs" "$@" ;;
+    gallery) exec python3 -I "$bin/fcc-gallery" "$@" ;;
+    *) usage ;;
+  esac
+fi
 if [[ ${1:-} == mission ]]; then
   shift
   script=$(realpath -e -- "$0")
