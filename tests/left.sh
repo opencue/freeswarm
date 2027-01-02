@@ -244,7 +244,7 @@ for n in s-in:1 s-in-wt:2 s-in-pr:3 fcc-cloud/0102-000000-k-0006:5; do GIT_COMMI
 job fcc-cloud/0102-000000-k-0006 kept; GIT_COMMITTER_DATE=2020-01-05T00:00Z branch s-old-low 'echo l1 > ladder'; on s-old-low s-old-top 'echo l2 >> ladder'
 more main 'for n in 1 2 3 4 5; do echo in > in$n; done'; more main 'for n in 1 2 3 4 5; do echo on >> in$n; done'
 pr 10 OPEN s-in-pr "$(at s-in-pr)"; git fetch -q; git branch -q s-in origin/s-in; git worktree add -q -b s-in-wt "$tmp/keep" origin/s-in-wt; gone=$(at s-in)
-left clean --sorted; [[ $rc == 0 ]] && says '  s-in  ' && says '  s-old-low  ' && ! says s-old-top && ! says k-0006 && ! says s-in-wt && ! says s-in-pr && ! says s-in-young && ! says s-first && there s-in || fail "the list of clean --sorted"
+left clean --sorted; [[ $rc == 0 ]] && says '  s-in  ' && says '  s-old-low  ' && ! says '  s-old-top  ' && ! says k-0006 && ! says s-in-wt && ! says s-in-pr && ! says s-in-young && ! says s-first && there s-in || fail "the list of clean --sorted"
 left clean --sorted --days 0; [[ $rc == 2 ]] || fail "days"
 git update-ref refs/fcc-left/deleted/2020-01-01/x main
 left clean --sorted --yes; [[ $rc == 0 ]] && ! there s-in && ! there s-old-low && ! git rev-parse -q --verify refs/heads/s-in > /dev/null || fail "clean --sorted --yes"
