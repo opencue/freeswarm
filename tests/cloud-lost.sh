@@ -230,7 +230,7 @@ v=$(dozed unpushed vm-v part); vw=$(last "$v" session); saved=$(on_hub "$v"); ec
 for _ in $(seq 300); do [[ $(cat "$tmp/refused-push" 2> /dev/null | wc -l) -lt 5 ]] || break; sleep .1; done
 soon 'flock -n "$cloud/$v/.restarting" true' || fail "the restart does not end"
 rm "$tmp/no-push"; for _ in 1 2 3; do sleep 1; look; done
-[[ $(wc -l < "$tmp/refused-push") == 5 && $(state "$v") == lost && $(last "$v" session) == "$vw" && -z $(last "$v" again) && -e $cloud/$v/restarted && ! -e $cloud/$v/revive && ! -e $cloud/$v/queued && $(on_hub "$v") == "$saved" ]] || fail "after five failed pushes: $(state "$v") $(cat "$cloud/$v/job")"
+[[ $(wc -l < "$tmp/refused-push") == 5 && $(state "$v") == lost && $(last "$v" session) == "$vw" && -z $(last "$v" again) && -e $cloud/$v/restarted && ! -e $cloud/$v/revive && ! -e $cloud/$v/queued && $(on_hub "$v") == "$saved" ]] || fail "after five failed pushes: $(state "$v"), refused $(wc -l < "$tmp/refused-push"), session $(last "$v" session) of $vw, again $(last "$v" again), hub $(on_hub "$v") of $saved, marks $(cd "$cloud/$v" && ls -d restarted revive queued 2> /dev/null | tr '\n' ' ')"
 rm "$cloud/$v/why"; bash "$src/fcc-cloud" result "$v" > "$tmp/out"
 grep -q 'the last message to it arrived' "$tmp/out" && ! grep -q 'failed to push' "$tmp/out" || fail "a push error is taken for the last message: $(cat "$tmp/out")"
 echo "ok: five failed pushes leave it lost, with nothing in the line, and are not told as its last message"
