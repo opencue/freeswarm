@@ -104,7 +104,7 @@ run -d "$repo" 'cat file; echo "it'\''s \"quoted\" $CLAUDE_CODE_REMOTE"; printf 
 [[ $rc == 0 && $(cat "$tmp/out") == $'one\nit\'s "quoted" true\n[31mred' ]] || fail "a pass: $rc $(cat "$tmp/out" "$tmp/err")"
 grep -q -- '--model haiku --cloud' "$tmp/briefs" && grep -q 'exit=0 (.* s in the cloud' "$tmp/err" &&
   grep -qE -- '--name Tests - hub [0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}$' "$tmp/briefs" &&
-  [[ $(ls -A "$tmp"/vm.*/ | grep -v '^\.git$' | tr '\n' ' ') == ".claude run.sh " ]] || fail "model or note: $(cat "$tmp/err")"
+  [[ $(ls -A "$tmp"/vm.*/ | grep -v '^\.git$' | tr '\n' ' ') == ".claude run.sh vercel.json " ]] || fail "model or note: $(cat "$tmp/err")"
 only_hosts && [[ $(hosts | wc -l) == 1 && $(git worktree list | wc -l) == 2 && -z $(git for-each-ref | grep -- -test-) &&
   $(ls .git/fcc-cloud | wc -l) == 1 && -z $(bash "$bin/fcc-cloud" status) ]] || fail "only the machine should stay"
 run 'echo no >&2; exit 7'; [[ $rc == 7 && $(cat "$tmp/out") == no ]] || fail "its own exit code: $rc"

@@ -52,7 +52,11 @@ look; quiet_for "$w" 200; look; [[ $(stuck "$w") == 0 ]] || fail "marked before 
 [[ -z $(call vm) ]] || fail "the hook says something"
 soon '[[ -n $(on_hub "$w-beat") ]]' || fail "no beat"
 one=$(on_hub "$w-beat")
-[[ $(git -C "$hub" log -1 --format=%s%b "$one") == 'beat 1' && -z $(git -C "$hub" ls-tree "$one") && -z $(on_hub "$w") ]] || fail "what the beat holds"
+[[ $(git -C "$hub" log -1 --format=%s%b "$one") == 'beat 1' && $(git -C "$hub" ls-tree --name-only "$one") == vercel.json && -z $(on_hub "$w") ]] || fail "what the beat holds"
+# Vercel reads the file from the commit itself: without it every beat and every start stood there as a blocked deployment.
+for at in "$one" "fcc-cloud/$w-start"; do
+  [[ $(git -C "$hub" show "$at:vercel.json") == '{"git": {"deploymentEnabled": false}}' ]] || fail "Vercel would build $at"
+done
 [[ $before == "$(git -C "$tmp/vm" status --porcelain; git -C "$tmp/vm" rev-parse HEAD)" ]] || fail "the beat touched the clone"
 call vm; call vm failed; sleep .7; [[ $(on_hub "$w-beat") == "$one" ]] || fail "a beat before five minutes are over"
 soon '[[ -e $(echo "$tmp"/vm-tmp/*.arrived) ]]'; over vm; call vm failed
