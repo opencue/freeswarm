@@ -8,24 +8,41 @@ import argparse
 import json
 import os
 import re
+import stat
 import sys
+import time
 from collections import Counter
 from pathlib import Path
 
 JOB_ID = re.compile(r"[0-9]{4}-[0-9]{6}-[a-z0-9][a-z0-9-]{0,30}-[0-9a-f]{4}")
-MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/\[\]-]{0,63}")
+# Claude's own names only: anything else may be a path or a credential and is reported as unknown.
+MODEL = re.compile(r"(?:claude-)?(?:haiku|sonnet|opus|fable)(?:-[0-9]{1,8}){0,3}(?:\[1m\])?")
 USAGE = re.compile(r"(?:[a-z_]+=[0-9]{1,12})(?: [a-z_]+=[0-9]{1,12})*")
 # Test machines and their tests, as fcc-cloud names them; for lines whose job folder is gone.
 TEST_ID = re.compile(r"[0-9]{4}-[0-9]{6}-(?:host|test-[0-9a-f]{4})-[0-9a-f]{4}")
 TOKENS = ("input", "output", "cache_write", "cache_read")
 STATES = ("done", "failed", "lost", "stopped", "running", "queued", "unknown")
+MAX_RECORD = 8 * 1024 * 1024
+
+
+def read(path):
+    """Text of a regular file of at most MAX_RECORD bytes, never through a link or from a pipe.
+    "" when there is no such file; None when there is one that cannot be read so."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with open(fd, "rb") as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                return None
+            data = handle.read(MAX_RECORD + 1)
+    except FileNotFoundError:
+        return ""
+    except OSError:
+        return None
+    return data.decode(errors="replace") if len(data) <= MAX_RECORD else None
 
 
 def lines(path):
-    try:
-        return path.read_text(errors="replace").splitlines()
-    except OSError:
-        return []
+    return (read(path) or "").splitlines()
 
 
 def usage(text):
@@ -47,7 +64,10 @@ def read_job(folder):
     record, sessions, waits = {}, set(), []
     queued = launched = None
     paired = False
-    for line in lines(folder / "job"):
+    text = read(folder / "job")
+    # Missing, unreadable or cut off while written: what it leaves out was not measured.
+    known = bool(text) and text.endswith("\n")
+    for line in (text or "").splitlines():
         key, _, value = line.partition("=")
         record[key] = value
         number = int(value) if re.fullmatch(r"[0-9]{1,12}", value) else None
@@ -66,9 +86,17 @@ def read_job(folder):
                 waits.append(launched - queued)
     if record.get("kind") not in (None, "", "job"):
         return None
-    state = "".join(lines(folder / "state")).strip()
-    if not state:
-        state = "queued" if (folder / "queued").exists() else "running"
+    final = read(folder / "state")
+    state = (final or "").strip()
+    if not state and (final is None or os.path.lexists(folder / "state")):
+        state = "unknown"
+    elif not state and os.path.lexists(folder / "queued"):
+        state = "queued"
+    elif not state:     # as mission control reads it: running only within its time
+        started, limit = (record.get(key, "") for key in ("started", "time"))
+        running = (re.fullmatch(r"[0-9]{1,12}", started) and re.fullmatch(r"[0-9]{1,12}", limit)
+                   and time.time() <= int(started) + int(limit) + 900)
+        state = "running" if running else "unknown"
     # One line per report: two attempts may well have used the same numbers.
     used = Counter(usage(line[6:]) for line in lines(folder / "usage") if line.startswith("USAGE "))
     del used[None]
@@ -79,13 +107,20 @@ def read_job(folder):
             reports[session] = counts
     return {"model": model_name(record.get("model")), "state": state if state in STATES else "unknown",
             "matched": Counter(reports.values()),
-            "attempts": len(sessions), "waits": waits, "usage": used}
+            # No session is "nothing was used" only for a job still waiting for its first one.
+            "attempts": (len(sessions) or (0 if state == "queued" else None)) if known else None,
+            "waits": waits, "usage": used}
 
 
 def collect(root):
-    jobs, skipped = {}, set()
+    jobs, skipped, unread = {}, set(), False
     for folder in sorted(root.glob("*/")):
-        if JOB_ID.fullmatch(folder.name) and (folder / "job").is_file():
+        if JOB_ID.fullmatch(folder.name) and folder.is_symlink():
+            unread = True
+        elif JOB_ID.fullmatch(folder.name) and folder.is_dir():
+            # A test without its record is still a test.
+            if TEST_ID.fullmatch(folder.name) and not read(folder / "job"):
+                continue
             job = read_job(folder)
             if job is None:
                 skipped.add(folder.name)
@@ -94,7 +129,9 @@ def collect(root):
     # The books of the day outlive a cleaned job. A report is in one book and in the job's folder.
     booked, models = {}, {}
     for book in sorted(root.glob(".usage-*")):
-        for line in lines(book):
+        text = read(book)
+        unread = unread or text is None
+        for line in (text or "").splitlines():
             model, _, rest = line.partition(" ")
             job_id, _, numbers = rest.partition(" ")
             used = usage(numbers)
@@ -108,7 +145,7 @@ def collect(root):
         job = jobs.setdefault(job_id, {"model": models[job_id], "state": "unknown", "attempts": None,
                                        "waits": [], "usage": Counter()})
         job["usage"] |= used    # the larger count of each report, not the sum of both sources
-    return list(jobs.values()), len(skipped)
+    return list(jobs.values()), len(skipped), unread
 
 
 def total(records):
@@ -166,13 +203,13 @@ def budget(limit, used, whole):
 
 
 def summarize(root, max_tokens=None, max_cached=None):
-    jobs, skipped = collect(Path(root))
+    jobs, skipped, unread = collect(Path(root))
     report = aggregate(jobs)
     report["test_records_skipped"] = skipped
     report["by_model"] = {model: aggregate([job for job in jobs if job["model"] == model])
                           for model in sorted({job["model"] for job in jobs})}
     # A job that never started a session has nothing to report.
-    whole = bool(jobs) and all(job["attempts"] == 0 or complete(job) for job in jobs)
+    whole = bool(jobs) and not unread and all(job["attempts"] == 0 or complete(job) for job in jobs)
     budgets = {}
     if max_tokens is not None:
         budgets["tokens"] = budget(max_tokens, report["tokens"] and report["tokens"]["total"], whole)

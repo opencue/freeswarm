@@ -100,6 +100,28 @@ class Registry(unittest.TestCase):
         self.assertNotIn("RAW", json.dumps(data))
         self.assertEqual(data["warnings"][0]["jobs"], ["cloud1", "local"])
 
+    def test_unreadable_records_are_reported(self):
+        self.job("ok")
+        self.assertTrue(registry.build(self.root)["complete"])
+        (self.job("huge")/"meta").write_text("x=" + "y"*registry.META_BYTES + "\n")
+        (self.job("cut")/"meta").write_text("dir=/x\nowns=sr")
+        (self.job("locked")/"meta").unlink()
+        os.symlink("nowhere", self.root/"locked"/"meta")
+        (self.job("ended", code="0")/"meta").write_text("")
+        server = self.root/".server"
+        server.mkdir()
+        (server/"cloud-cut").write_text("state=run")
+        (server/"cloud-owns").write_text("state=running\n")
+        (server/".cloud-owns.owns").write_text("owns=sr")
+        data = registry.build(self.root)
+        self.assertFalse(data["complete"])
+        self.assertEqual(data["unreadable"], ["cloud-cut", "cloud-owns", "cut", "huge", "locked"])
+
+    def test_claims_differing_in_case_collide(self):
+        self.job("one", claims=("src/App.ts",))
+        self.job("two", claims=("SRC/app.ts",))
+        self.assertEqual(len(registry.build(self.root)["warnings"]), 1)
+
     def test_symlinks_ignored(self):
         folder = self.job("real")
         (self.root/"linked").symlink_to(folder)

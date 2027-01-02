@@ -1,13 +1,16 @@
 """Offline cloud efficiency summary fixtures."""
 import json
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 CLI = Path(__file__).resolve().parents[1] / "bin" / "fcc_turbo_efficiency.py"
 sys.path.insert(0, str(CLI.parent))
-from fcc_turbo_efficiency import human, summarize
+from fcc_turbo_efficiency import MAX_RECORD, human, summarize
 
 FIRST = "USAGE messages=2 output=20 input=10 cache_write=30 cache_read=40"
 SECOND = "USAGE messages=1 output=2 input=1 cache_write=3 cache_read=4"
@@ -103,6 +106,55 @@ with tempfile.TemporaryDirectory() as temp:
     # A cleaned job keeps both attempts, also when they used the same.
     (root / ".usage-2026-12-31").write_text(f"sonnet 1231-000000-gone-0005 {SECOND[6:]}\n" * 2)
     assert summarize(root)["by_model"]["sonnet"]["tokens"]["total"] == 220
+
+# Pipes, links and oversized files are not read, and what they hide is not counted as nothing.
+def budget_of(root):
+    return summarize(root, max_tokens=1000)["budgets"]["tokens"]
+
+
+HEAD = "model=sonnet\nstarted=1\nstarted=2\nsession=x\n"
+with tempfile.TemporaryDirectory() as temp:
+    root = Path(temp)
+    job(root, "1231-000000-a-0001", HEAD, "done", [FIRST])
+    assert budget_of(root)["exceeded"] is False
+    other = root / "1231-000000-b-0002"
+    for name in ("job", "state", "usage", "usage-sessions"):
+        job(root, other.name, HEAD, "done", [FIRST])
+        (other / name).unlink(missing_ok=True)
+        os.mkfifo(other / name)
+        done = subprocess.run([sys.executable, str(CLI), "--root", temp], capture_output=True, timeout=20)
+        assert done.returncode == 0, (name, done.stderr)
+        shutil.rmtree(other)
+    os.mkfifo(root / ".usage-2026-12-31")
+    assert budget_of(root)["exceeded"] is None
+    (root / ".usage-2026-12-31").unlink()
+    (root / ".usage-2026-12-31").write_bytes(b"\n" * (MAX_RECORD + 1))
+    assert budget_of(root)["exceeded"] is None
+    (root / ".usage-2026-12-31").unlink()
+    other.symlink_to(root / "1231-000000-a-0001")
+    assert budget_of(root)["exceeded"] is None
+    other.unlink()
+    # A finished job with no readable or a cut-off record, or no session in it.
+    for record in (None, "", "model=sonnet\nsess", "model=sonnet\n"):
+        job(root, other.name, record or "", "done")
+        if record is None:
+            (other / "job").unlink()
+        found = summarize(root, max_tokens=1000)
+        assert found["attempts_unknown_jobs"] == 1 and found["budgets"]["tokens"]["remaining"] is None, record
+        shutil.rmtree(other)
+
+with tempfile.TemporaryDirectory() as temp:
+    root = Path(temp)
+    for number, model in enumerate(("/home/user/private", "sk-ant-abc123", "claude-sonnet-5-6", "opus[1m]")):
+        job(root, f"1231-000000-a-000{number}", f"model={model}\n", queued=True)
+    assert sorted(summarize(root)["by_model"]) == ["claude-sonnet-5-6", "opus[1m]", "unknown"]
+
+with tempfile.TemporaryDirectory() as temp:
+    root = Path(temp)
+    job(root, "1231-000000-a-0001", "started=100\ntime=60\n")
+    job(root, "1231-000000-b-0002", f"started={int(time.time())}\ntime=60\n")
+    states = summarize(root)["states"]
+    assert states["running"] == 1 and states["unknown"] == 1
 
 assert run("--help").returncode == 0
 assert run("--max-tokens", "-1").returncode == 2

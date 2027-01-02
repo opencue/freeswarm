@@ -109,16 +109,21 @@ def png_size(data):
         elif kind == b"IHDR" or (kind == b"IDAT" and pixels and previous != b"IDAT"):
             break
         elif kind == b"PLTE":
-            palette = not pixels and 0 < length <= 768 and length % 3 == 0
+            # At most one, before the pixels, and none in a greyscale picture.
+            if palette or pixels or header[9] in (0, 4) or not 0 < length <= 768 or length % 3:
+                break
+            palette = True
         elif kind == b"IDAT":
             if header[9] == 3 and not palette:
                 break
             pixels.append(data[offset + 8:end - 4])
         elif kind == b"IEND":
-            if end != len(data):
+            if length or end != len(data):
                 break
             check_pixels(b"".join(pixels), passes)
             return size
+        elif not (kind.isalpha() and kind[:1].islower()):
+            break  # a critical chunk nobody knows: a decoder has to refuse the file
         offset, previous = end, kind
     raise ValueError("damaged PNG")
 
@@ -130,11 +135,11 @@ def unique(pairs):
     return result
 
 
-def load_pages(path):
+def load_pages(path, limit):
     report = json.loads(read_bounded(path, MAX_REPORT).decode("utf-8"), object_pairs_hook=unique)
     pages = report.get("pages") if isinstance(report, dict) else None
-    if not isinstance(pages, list) or not 0 < len(pages) <= MAX_PAGES:
-        raise ValueError("pages must be a list of 1 to %d entries" % MAX_PAGES)
+    if not isinstance(pages, list) or not 0 < len(pages) <= limit:
+        raise ValueError("pages must be a list of 1 to %d entries" % limit)
     return pages
 
 
@@ -174,9 +179,9 @@ def critique(report, shots, round_number=1, diff=False, before=None):
         findings.append({"status": status, "kind": kind, **where, **extra, "repair": repair})
 
     try:
-        pages = load_pages(report)
+        pages = load_pages(report, MAX_PAGES if before is not None else 2 * MAX_PAGES)  # alone it holds both phases
         if before is not None:
-            baseline = load_pages(before)
+            baseline = load_pages(before, MAX_PAGES)
             for entries, phase in ((baseline, "before"), (pages, "after")):
                 if any(not isinstance(page, dict) or page.get("phase") != phase for page in entries):
                     raise ValueError("unexpected capture phase")
@@ -184,7 +189,7 @@ def critique(report, shots, round_number=1, diff=False, before=None):
     except (OSError, ValueError, RecursionError):
         pages = []
         add("unknown", "report_unreadable",
-            "Write the geometry report as bounded JSON: a regular file with 1 to %d pages." % MAX_PAGES)
+            "Write the geometry report as bounded JSON: a regular file with 1 to %d pages a phase." % MAX_PAGES)
     for index, page in enumerate(pages):
         fields = page if isinstance(page, dict) else {}
         name, theme, width, phase = (fields.get(k) for k in ("name", "theme", "width", "phase"))

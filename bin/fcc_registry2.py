@@ -57,6 +57,12 @@ def read_own(path, limit):
         return None
 
 
+def whole(path):
+    """read_own of a record; None also when its writing was cut off (every writer ends with a newline)."""
+    found = read_own(path, META_BYTES)
+    return found if found and found[0].endswith("\n") else None
+
+
 def fields(text):
     found = {}
     for line in text.split("\n"):
@@ -99,7 +105,7 @@ def record(kind, ident, meta, owns, status, finished):
                 _repo=last(owns, "owns_repo"), _claims=owns.get("owns", []))
 
 
-def local_jobs(root, limit, now):
+def local_jobs(root, limit, now, unreadable):
     import fcc_board as board
     open_jobs, ended = [], []
     for folder, mtime in own_dirs(root):
@@ -107,8 +113,11 @@ def local_jobs(root, limit, now):
     ended.sort(reverse=True)
     # Unfinished jobs are never cut: their claims can collide.
     for _, folder in open_jobs + ended[:limit]:
-        found = read_own(folder / "meta", META_BYTES)
+        found = whole(folder / "meta")
         if not found:
+            # An unfinished job may hold claims nobody can see: say so instead of leaving it out.
+            if folder.is_dir() and not os.path.exists(folder / "exit"):
+                unreadable.append(folder.name)
             continue
         meta = fields(found[0])
         status = board.status(folder)
@@ -122,26 +131,35 @@ def local_jobs(root, limit, now):
         yield item
 
 
-def server_jobs(root, limit):
+def server_jobs(root, limit, unreadable):
     folder = root / ".server"
     records = []
     try:
         if folder.is_symlink():
+            unreadable.append(folder.name)
             return
         with os.scandir(folder) as entries:
             for entry in entries:
                 if not entry.name.startswith("."):
                     records.append(entry.name)
+    except FileNotFoundError:
+        return
     except OSError:
+        unreadable.append(folder.name)
         return
     ended = []
     for name in records:
-        found = read_own(folder / name, META_BYTES)
+        found = whole(folder / name)
         if not found:
+            if os.path.lexists(folder / name):
+                unreadable.append(name)
             continue
         meta = fields(found[0])
         status = last(meta, "state") if last(meta, "state") in SERVER_STATES else "unknown"
-        owns = read_own(folder / f".{name}.owns", META_BYTES)
+        claims = folder / f".{name}.owns"
+        owns = whole(claims)
+        if not owns and status in ACTIVE and os.path.lexists(claims):
+            unreadable.append(name)
         item = record("server", name, meta, fields(owns[0]) if owns else {}, status, None)
         if item["active"]:
             yield item
@@ -174,7 +192,7 @@ def missions(root, limit):
 
 
 def overlap(a, b):
-    a, b = a.rstrip("/"), b.rstrip("/")
+    a, b = a.rstrip("/").casefold(), b.rstrip("/").casefold()
     return a == b or "." in (a, b) or a.startswith(b + "/") or b.startswith(a + "/")
 
 
@@ -208,11 +226,15 @@ def build(root, limit=256, now=None):
     if not root.is_dir() or root.stat().st_uid != os.getuid():
         raise ValueError("worker folder is missing or not owned by this user")
     now = time.time() if now is None else now
-    jobs = list(local_jobs(root, limit, now)) + list(server_jobs(root, limit))
+    os.listdir(root)  # an unlistable folder is an error, not an empty registry
+    unreadable = []
+    jobs = list(local_jobs(root, limit, now, unreadable)) + list(server_jobs(root, limit, unreadable))
     jobs.sort(key=lambda j: (not j["active"], -(j["started"] or 0), str(j["id"])))
     warnings, truncated = collisions(jobs)
     return dict(version=1, generated=int(now), jobs=[publish(j) for j in jobs],
-                missions=list(missions(root, limit)), warnings=warnings, warnings_truncated=truncated)
+                missions=list(missions(root, limit)), warnings=warnings, warnings_truncated=truncated,
+                # complete false: the warnings may miss a writer, namely one of these records.
+                complete=not unreadable, unreadable=sorted(shown(name, 48) for name in unreadable)[:MAX_WARNINGS])
 
 
 def output_path(out, root):
