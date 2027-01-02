@@ -51,7 +51,8 @@
 #                    once: one above that is there and does nothing. It is told once to begin, then another takes its place;
 #                    FCC_CLOUD_STARTS  sessions that are tried so, each for longer than the one before (default 4)
 #                    FCC_CLOUD_HERE=0  this job waits for the cloud, also when this computer has room and `here on` was said (move_here)
-#                    FCC_CLOUD_HERE_AFTER  seconds in the line before this computer does a job (default 600)
+#                    FCC_CLOUD_HERE_AFTER  seconds in the line before this computer does a job (default 600; none when every account of it is used up)
+#                    FCC_CLOUD_HERE_CLAUDE  Claude workers at a time for such jobs (default 3, 0 = none)
 #                    A start that broke before claude ran, or in which claude reached nothing, is tried again after 1, 3 and 9 minutes;
 #                    one that may have made a session is not. `why` names the step that broke and its exit code
 #   FCC_CLOUD_RESTART=0  nothing is told or started again, only marked and given up
@@ -1428,6 +1429,78 @@ cmd__places() {  # for `status`; nothing when there is nothing in the cloud
   [[ -d $ROOT ]] || return 0
   ( flock -w 2 9 || exit 0; survey; learn; (( ! ${#ACCOUNTS[@]} )) || all_places ) 9>> "$ROOT/.lock"
 }
+t() { case ${FCC_LANG:-} in hu*|HU*|[Mm]agyar*) printf '%s' "$1" ;; *) printf '%s' "$2" ;; esac; }  # t "magyar" "english"
+clock_of() { if (( $1 - NOW < 72000 )); then date -d "@$1" +%H:%M; else date -d "@$1" '+%m-%d %H:%M'; fi; }  # EPOCH
+typical() {  # ID → REPLY: the middle of the minutes its like took; empty: too few to say
+  local class; class_of "$1"; class=$REPLY
+  REPLY=$(tail -n 2000 "$ROOT/.times" 2> /dev/null | grep -xE "$class [0-9]{1,4}" | tail -n 50 | cut -d' ' -f2 | sort -n | awk '{ a[NR] = $1 } END { if (NR >= 10) print a[int(NR * .5 + .5)] }')
+}
+# What the line can expect, in one line: for the jobs of a swarm, or for all that wait. Only from what is known here: nothing is asked
+# of GitHub or Claude, and nothing is written.
+cmd__expect() {  # [ID...]
+  [[ -d $ROOT ]] || return 0
+  local READ_ONLY=1 id d i best=9 oldest=0 rank since before=0 held="" first="" spent=0 renew=0 back at running=0 movable="" by="" wait="" line here
+  local -a mine=()
+  local -A is=() seen=()
+  (( $# )) || for d in "$ROOT"/*/; do d=${d%/}; [[ ! -e $d/queued ]] || set -- "$@" "${d##*/}"; done
+  for id in "$@"; do
+    [[ $id =~ $ID && -e $ROOT/$id/queued && ! -s $ROOT/$id/state ]] && ! waiting "$id" || continue
+    mine+=("$id"); is[$id]=1
+  done
+  (( ${#mine[@]} )) || return 0
+  survey
+  for i in "${!LINE[@]}"; do
+    [[ -n ${is[${LINE[i]}]:-} ]] || continue
+    rank=${LINE_RANK[i]} since=${LINE_SINCE[i]}
+    if (( rank < best || (rank == best && since < oldest) )); then best=$rank oldest=$since first=${LINE[i]}; fi
+  done
+  for i in "${!LINE[@]}"; do
+    [[ -z ${is[${LINE[i]}]:-} ]] || continue
+    (( LINE_RANK[i] > best || (LINE_RANK[i] == best && LINE_SINCE[i] >= oldest) )) || before=$((before + 1))
+  done
+  # One that is not in the line just now waits for the plan or its next try: no time can be told then.
+  for id in "${mine[@]}"; do
+    [[ " ${LINE[*]} " == *" $id "* ]] || held=1
+    cloud_accounts "$id" || continue
+    for d in $REPLY; do seen[$d]=1; done
+  done
+  for id in "${!seen[@]}"; do
+    ! plan_bears "$id" || { running=$((running + ${N["$id jobs"]:-0})); continue; }
+    spent=$((spent + 1)) back=0
+    (( ${HOURS:-0} < 90 )) || back=${RESETS:-0}
+    (( ${WEEK:-0} < MOST || UNTIL <= back )) || back=$UNTIL
+    (( ! back || (renew && back >= renew) )) || renew=$back
+  done
+  line=$(t "felhős sor: ${#mine[@]} munka vár" "cloud line: ${#mine[@]} waiting")
+  (( ! before )) || line+=$(t ", $before van előttük" ", $before before them")
+  if (( ${#seen[@]} )); then
+    line+=$(t "; ${#seen[@]} Claude-fiókból $spent fogyott el" "; $spent of ${#seen[@]} Claude accounts used up")
+    (( ! renew )) || line+=$(t ", a következő $(clock_of "$renew")-kor újul meg" ", the next is renewed at $(clock_of "$renew")")
+  fi
+  # A time only when it is an honest one: places that work, none used up, and enough recorded durations.
+  if [[ -z $held && -n $first ]] && (( ! spent && running )); then
+    typical "$first"
+    [[ -z $REPLY ]] || { at=$(( (REPLY * (before + 1) / running + 5) / 5 * 5 )); line+=$(t "; körülbelül $at perc múlva kerül sorra" "; their turn comes in about $at min"); }
+  fi
+  if ! here_allowed; then here=$(t "ez a gép nem veheti át (fcc-worker cloud-here on)" "this computer may not take them (fcc-worker cloud-here on)")
+  else
+    ASKED=()
+    for id in "${mine[@]}"; do
+      may_move "$id" any || continue
+      movable=1
+      if [[ $(get "$id" model) =~ ^(sonnet|haiku)$ ]] && "$WORKER" _room_gpt "$(get "$id" store)" known > /dev/null 2>&1 < /dev/null; then by=GPT
+      elif room_once _room_claude "$(get "$id" store)" && claude_here "$id" known; then by=Claude
+      else continue; fi
+      may_move "$id" || { at=$(get "$id" queued_at); [[ $at =~ ^[1-9][0-9]{0,11}$ ]] || at=$(get "$id" started); wait=$(( (${FCC_CLOUD_HERE_AFTER:-600} - (NOW - ${at:-0}) + 59) / 60 )); }
+      break
+    done
+    if [[ -z $movable ]]; then here=$(t "ezek a felhőre várnak, ez a gép nem veszi át" "these need the cloud, this computer does not take them")
+    elif [[ -z $by ]]; then here=$(t "ez a gép most nem tudja átvenni (nincs hely vagy szabad keret)" "this computer cannot take one now (no room or no account with usage left)")
+    elif [[ -n $wait ]]; then here=$(t "ez a gép ($by) $wait perc várakozás után átveheti" "this computer ($by) may take one once it has waited $wait more min")
+    else here=$(t "ez a gép ($by) most átvehet egyet" "this computer ($by) could take one now"); fi
+  fi
+  echo "$line; $here"
+}
 label() { name_of "${CONFIGS[$1]:-}"; printf '%s %s: ' "$1" "$REPLY"; }  # ACCOUNT
 all_places() {  # after survey: a line for each account in use; with one, or none, the line alone
   local account
@@ -2444,9 +2517,11 @@ start_some() {  # → 0 something was started or refused, 75 there is no place n
 # Only on a computer whose owner has said so, once: `fcc-worker cloud-here on`. A job meant for the cloud runs nowhere else without that.
 # Here it is under the rules of every other GPT worker: `fcc-worker run -m codex:auto`, with the sandbox of that lane.
 # When the cloud has no place and this computer has room, a job that has waited ten minutes, or whose session did not begin, is done here
-# by GPT (real Codex). Only one that stands in the line: it has no session, and one that was given up before can push nothing any more
+# by GPT (real Codex), and when GPT has no room or usage left, or the job asks for Opus, by a Claude worker with the job's own model on an
+# account with usage left. With every account of the job used up it does not wait the ten minutes. Only one that stands in the line: it has
+# no session, and one that was given up before can push nothing any more
 # (cmd__restart), so a job never runs in both places. Its answer goes to the branch of the job, as a session would push it: `result`,
-# `gather`, `loop` and AFTER: know no difference. It stays in the line when its task needs the other machine or model: cloud:opus,
+# `gather`, `loop` and AFTER: know no difference. It stays in the line when its task needs the other machine:
 # SITES:, a line `PLACE: cloud`, work of a session before it, FCC_CLOUD_HERE=0 at its start. `cloud-here off` ends it for all.
 WORKER=$(dirname "$(realpath "$0")")/fcc-worker
 works_here() {  # ID
@@ -2478,24 +2553,74 @@ cmd_here() {  # [on|off]
   if here_allowed; then echo "on: what the cloud has no place for is done on this computer when it has room"; [[ -z ${1:-} ]] || wake
   else echo "off: what the cloud has no place for waits for it"; fi
 }
-may_move() {  # ID, which stands in the line
+# The Claude accounts the cloud may use for it: what `use` names, else those that share, else its own.
+cloud_accounts() {  # ID → REPLY: account ids; 1: not known
+  local account; account=$(get "$1" account)
+  NOW=$(date +%s); known_sharing
+  [[ $account =~ ^[0-9a-f]{16}$ ]] || return 1
+  REPLY=$account
+  [[ $(get "$1" share) == own ]] || ! shares "$account" || REPLY=${USE_JOBS:-$SHARING}
+}
+all_spent() {  # ID → 0 each of them is used up, as far as this computer knows
+  local id
+  cloud_accounts "$1" || return 1
+  for id in $REPLY; do ! plan_bears "$id" || return 1; done
+}
+# The account a Claude worker here takes: one of authmux's, as for claude-auto, never one at its limit, only what `use` names, and for a
+# job that stays with its account that one. With `known` no login is asked: only whether there is one by what is known.
+claude_here() {  # ID [known] → REPLY: its authmux name
+  local d name only account own low="" state=ok
+  local -a names=()
+  NOW=$(date +%s); known_sharing; only=$USE_JOBS
+  if [[ $(get "$1" share) == own ]]; then
+    own=$(get "$1" account); [[ $own =~ ^[0-9a-f]{16}$ && ( -z $only || " $only " == *" $own "* ) ]] || return 1
+    only=$own
+  fi
+  [[ $(get "$1" priority) != low ]] || low=1   # it spares the week's plan, here as there
+  for d in "${FCC_CLAUDE_ACCOUNTS:-$HOME/.claude-accounts}"/*/; do
+    d=${d%/} name=${d##*/}; [[ -s $d/.credentials.json ]] || continue
+    account_id "$d"; account=$REPLY
+    [[ -z $only || " $only " == *" $account "* ]] && plan_bears "$account" || continue
+    [[ -z $low ]] || { plan_pace "$account"; (( ! FAST )) || continue; }
+    names+=("$name")
+  done
+  (( ${#names[@]} )) || return 1
+  name=${names[0]}
+  [[ ${2:-} == known ]] || read -r state name _ <<< "$(python3 "${WORKER%/*}/fcc-accounts" pick-among "${names[@]}" 2> /dev/null < /dev/null)"
+  REPLY=$name; [[ $state == ok ]]
+}
+declare -A ASKED=()   # what this process has been told about room and logins
+room_once() {  # _room_gpt|_room_claude STORE
+  [[ -n ${ASKED[$1]:-} ]] || { if "$WORKER" "$1" "$2" > /dev/null 2>&1 < /dev/null; then ASKED[$1]=0; else ASKED[$1]=1; fi; }
+  return "${ASKED[$1]}"
+}
+engine_for() {  # ID → REPLY: `gpt`, or `claude NAME`; 1: nobody here can do it now
+  local store key; store=$(get "$1" store)
+  if [[ $(get "$1" model) =~ ^(sonnet|haiku)$ ]] && room_once _room_gpt "$store"; then REPLY=gpt; return 0; fi
+  room_once _room_claude "$store" || return 1
+  key="$(get "$1" share) $(get "$1" account) $(get "$1" priority)"
+  [[ -n ${ASKED[$key]:-} ]] || { if claude_here "$1"; then ASKED[$key]="claude $REPLY"; else ASKED[$key]=none; fi; }
+  REPLY=${ASKED[$key]}; [[ $REPLY != none ]]
+}
+may_move() {  # ID [any], which stands in the line; with `any` however long it has waited
   local dir=$ROOT/$1 at
   [[ $(get "$1" may) == 1 ]] && ! cleaning "$1" && ! works_here "$1" || return 1   # `may`: it was allowed when the job was given
   [[ -e $dir/queued && ! -s $dir/state && -f $dir/task && -z $(get "$1" kind)$(get "$1" stay)$(get "$1" after)$(get "$1" helper)$(get "$1" fixed)$(get "$1" local) ]] || return 1
-  [[ $(get "$1" model) =~ ^(sonnet|haiku)$ && $(get "$1" lean) == 1 ]] || return 1
+  [[ $(get "$1" model) =~ ^(sonnet|haiku|opus|fable|claude-[a-z0-9.-]+)$ && $(get "$1" lean) == 1 ]] || return 1
   [[ $(get "$1" priority) != night ]] || { NOW=$(date +%s); ! daytime; } || return 1   # by day this computer is the owner's
   grep -qE '(^|[[:space:]])SITES:|^[[:space:]]*PLACE:[[:space:]]*cloud[[:space:]]*$' "$dir/task"; at=$?
   (( at == 1 )) && ! partial "$1" || return 1   # 2: it cannot be read
+  [[ ${2:-} != any ]] || return 0
   at=$(get "$1" unstarted); (( ${at:-0} == 0 )) || return 0
   at=$(get "$1" queued_at); [[ $at =~ ^[1-9][0-9]{0,11}$ ]] || at=$(sed -n 's/^started=//p' "$dir/job" | head -n 1)
-  (( $(date +%s) - ${at:-0} >= ${FCC_CLOUD_HERE_AFTER:-600} ))
+  (( $(date +%s) - ${at:-0} >= ${FCC_CLOUD_HERE_AFTER:-600} )) || all_spent "$1"
 }
 none_begins() {  # → 1 one is just starting on this computer
   local d
   while IFS= read -r d; do d=${d%/job}; [[ -s $d/state || -n $(get "${d##*/}" local) ]] || ! works_here "${d##*/}" || return 1; done < <(grep -l '^here=.' "$ROOT"/*/job 2> /dev/null)
 }
 move_here() {  # → 0 one was sent to work here
-  local d id="" rank at best=9 oldest=0
+  local d id rank at list=""
   here_allowed || return 1
   # One that is just starting here does not show in the numbers yet: the next comes after it.
   none_begins || return 1
@@ -2505,16 +2630,27 @@ move_here() {  # → 0 one was sent to work here
     at=$(get "${d##*/}" queued_at); [[ $at =~ ^[1-9][0-9]{0,11}$ ]] || at=$(get "${d##*/}" started); [[ $at =~ ^[1-9][0-9]{0,11}$ ]] || at=0
     [[ $(get "${d##*/}" priority) != night || ! -e $d/held ]] || at=$(stat -c %Y "$d/held" 2> /dev/null) || at=0   # the day it waited does not count
     (( $(date +%s) - at < 7200 )) || rank=0
-    (( rank > best || ( rank == best && at >= oldest ) )) || best=$rank oldest=$at id=${d##*/}; }; done   # as in the line: two hours, reviews and urgent ones, the oldest
-  [[ -n $id ]] && "$WORKER" _room_gpt "$(get "$id" store)" > /dev/null 2>&1 < /dev/null || return 1
-  setsid -f bash "$0" _here "$id" > /dev/null 2>&1 < /dev/null
+    list+="$rank $at ${d##*/}"$'\n'; }; done   # as in the line: two hours, reviews and urgent ones, the oldest
+  ASKED=()
+  while read -r rank at id; do
+    [[ -n $id ]] && engine_for "$id" || continue   # one that only Claude can do does not hold up one that GPT can
+    setsid -f bash "$0" _here "$id" > /dev/null 2>&1 < /dev/null; return
+  done < <(printf %s "$list" | LC_ALL=C sort -s -k1,1n -k2,2n)
+  return 1
 }
 cmd__here() {  # ID
   known "$1"
-  local id=$1 dir=$ROOT/$1 tree=$ROOT/$1/tree store url tip new window secs w="" code state=failed n g pid="" at="" kept="" old="" ours=""
+  local id=$1 dir=$ROOT/$1 tree=$ROOT/$1/tree store url tip new window secs w="" code state=failed n g pid="" at="" kept="" old="" ours="" how name model by=GPT
+  local -a with=(-m codex:auto) lane=()
+  # Which of the two, and on which account: asked before the lock, for a login may take a while to answer.
+  here_allowed && may_move "$id" && none_begins && engine_for "$id" || return 0
+  read -r how name <<< "$REPLY"
+  model=$(get "$id" model)
+  # FCC_STRICT_ACCOUNT: never another account than the chosen one, nor the caller's own.
+  [[ $how != claude ]] || { with=(-m "$name") lane=("FCC_CLAUDE_MODEL=$model" FCC_STRICT_ACCOUNT=1) by="Claude ($model)"; }
   (
     flock 9; here_allowed && may_move "$id" && none_begins || exit 1
-    "$WORKER" _room_gpt "$(get "$id" store)" > /dev/null 2>&1 < /dev/null 9>&- || exit 1   # once more: a moment has passed
+    "$WORKER" "_room_$how" "$(get "$id" store)" > /dev/null 2>&1 < /dev/null 9>&- || exit 1   # once more: a moment has passed
     rm -f "$dir/here.started" "$dir/here.tree" || exit 1
     # In this order: one that dies in between leaves both marks, and a `here` without its program counts for nothing.
     printf 'here_since=%s\nhere=%s\nstarted=%s\n' "$(since $$)" "$$" "$(date +%s)" >> "$dir/job" && rm -f "$dir/queued"
@@ -2536,8 +2672,8 @@ cmd__here() {  # ID
     flock -o -w 120 "$ROOT/.trees" "${g[@]}" -c core.hooksPath=/dev/null worktree add -q --detach "$tree" "$tip" 2>> "$dir/here.log" && ours=1 && touch "$dir/here.tree" && [[ ! -s $dir/state ]]; then
     ours=2
     # A `stop` comes before it, then nothing starts, or after it, then it finds the worker.
-    ( flock 9; [[ ! -s $dir/state ]] && cd "$tree" && env -u CLAUDE_CODE_SESSION_ID -u CODEX_THREAD_ID -u TMUX_PANE FCC_SESSION_ID="$window" FCC_STARTS_NOTE="$dir/here.started" "$WORKER" run -n "$(get "$id" name)" -d "$tree" \
-      -a "$(get "$id" access)" -t "$secs" -m codex:auto -P "$dir/task.here" >> "$dir/here.log" 2>&1 < /dev/null 9>&-
+    ( flock 9; [[ ! -s $dir/state ]] && cd "$tree" && env -u CLAUDE_CODE_SESSION_ID -u CODEX_THREAD_ID -u TMUX_PANE FCC_SESSION_ID="$window" FCC_STARTS_NOTE="$dir/here.started" "${lane[@]}" "$WORKER" run -n "$(get "$id" name)" -d "$tree" \
+      -a "$(get "$id" access)" -t "$secs" "${with[@]}" -P "$dir/task.here" >> "$dir/here.log" 2>&1 < /dev/null 9>&-
       : ) 9>> "$dir/.more"   # the `:` keeps this shell, and with it the lock, until the worker has begun
     # It notes its folder before it begins, so this knows it also when its start ended badly. A late note is waited for.
     for n in 1 2 3 4 5 6; do w=$(local_of "$id"); [[ -z $w && -e $dir/here.started ]] || break; sleep "${FCC_CLOUD_HERE_POLL:-5}"; done
@@ -2583,7 +2719,7 @@ d = json.loads(open(sys.argv[1]).read().strip().splitlines()[-1]); sys.exit(not 
       n=$(mktemp -d) && new=$(cd "$tree" && python3 -I "${WORKER%/*}/fcc-testdoor" tree "$n" 2>> "$dir/here.log") && new=$new^{tree} || new=""
       [[ -z $n ]] || rm -rf -- "$n"; }
     "$WORKER" result "${w##*/}" > "$dir/here.said" 2>&1 || { state=failed; echo "(its report could not be read)" >> "$dir/here.said"; }
-    { printf 'FCC-CLOUD %s %s\n\nDone on this computer by GPT, the cloud had no place (%s).\n\n' "$id" "$state" "${w##*/}"
+    { printf 'FCC-CLOUD %s %s\n\nDone on this computer by %s, the cloud had no place (%s).\n\n' "$id" "$state" "$by" "${w##*/}"
       cat "$dir/here.said"; } > "$dir/here.raw" || new=""
     python3 -I "${WORKER%/*}/fcc-testdoor" text "$dir" "$dir/here.raw" 2>> "$dir/here.log"; n=$?
     if (( n == 0 )); then cp "$dir/here.raw" "$dir/here.md" || new=""
@@ -2646,7 +2782,7 @@ cmd__pump() {
     [[ -n $id ]] || (( ! moved )) || continue
     # A place that has just become free is not left empty for half a minute.
     if [[ -n $id && $rc == 75 ]] && survey && [[ -n $NEXT && -n $PLACE ]]; then continue; fi
-    [[ -z $id ]] || (( SECONDS - sent < ${FCC_CLOUD_HERE_GAP:-60} )) || ! move_here 8>&- || sent=$SECONDS
+    [[ -z $id && -z $(retrying_jobs) ]] || (( SECONDS - sent < ${FCC_CLOUD_HERE_GAP:-60} )) || ! move_here 8>&- || sent=$SECONDS
     sleep "${FCC_CLOUD_PUMP:-30}" 8>&-
     [[ -z $id ]] || refresh "$id" > /dev/null 8>&-
   done
@@ -4037,7 +4173,7 @@ cmd_clean() {  # ID [COMMIT|none]
 case ${1:-} in
   cloud-state) shift; cmd_state_json "$@" ;;
   cloud-trouble) shift; cmd_cloud_trouble "$@" ;;
-  swarm|test|max|crew|result|blocked|fetch|fix|msg|stop|clean|usage|accounts|use|_places|_week|_pump|_state|_own|_source|_drop_start|_restart|here|_here) c=$1; shift; "cmd_$c" "$@" ;;
+  swarm|test|max|crew|result|blocked|fetch|fix|msg|stop|clean|usage|accounts|use|_places|_week|_pump|_state|_own|_source|_drop_start|_restart|here|_here|_expect) c=$1; shift; "cmd_$c" "$@" ;;
   check) cmd_check ;;
   doctor) cmd_doctor ;;
   status) rc=0; cmd_status || rc=$?; cmd__places >&2; exit "$rc" ;;   # stdout is read by programs, a line for each job

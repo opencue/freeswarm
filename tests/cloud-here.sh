@@ -29,7 +29,8 @@ cat > "$src/fcc-worker" <<'STUB'
 jobs=$FCC_WORKER_DIR
 case $1 in
   _room_gpt) [[ -e $FAKE/room ]] ;;
-  run) echo "$FCC_SESSION_ID $*" >> "$FAKE/runs"; [[ ! -e $FAKE/refuse ]] || exit 2
+  _room_claude) [[ -e $FAKE/croom ]] ;;
+  run) echo "$FCC_SESSION_ID $*" >> "$FAKE/runs"; echo "${FCC_CLAUDE_MODEL:-none} ${FCC_STRICT_ACCOUNT:-0}" > "$FAKE/lane"; [[ ! -e $FAKE/refuse ]] || exit 2
     while (( $# )); do [[ $1 != -d ]] || dir=$2; shift; done
     w=$jobs/0101-local-$RANDOM; mkdir "$w"; : > "$FCC_STARTS_NOTE"
     [[ ! -e $FAKE/lost ]] || exit 3
@@ -168,7 +169,40 @@ soon '[[ $(last "$v" stay) == 1 ]]' || fail "tau"
 bash "$src/fcc-cloud" stop "$v" > /dev/null 2>&1 || true
 echo "ok: a refused start and a lost program are told"
 
-# 7. Room: the real question, with a fake of the logins.
+# 7. Real Claude, when GPT has no room, and for Opus: on an account with usage left, with the job's model, and no wait when all are used up.
+cp "$src/fcc-accounts" "$tmp/accounts.real"; rm -f "${cloud:?}"/*/queued; rm "$tmp/room"; echo 0 > "$tmp/code"; echo made > "$tmp/file"; touch "$tmp/go"
+printf '%s\n' 'import sys; print("ok %s 5" % sorted(sys.argv[2:])[0] if sys.argv[1] == "pick-among" else "ok codex:x 3")' > "$src/fcc-accounts"
+mkdir -p "$tmp/.claude-accounts/claude9"; echo '{}' > "$tmp/.claude-accounts/claude9/.credentials.json"
+printf '{"oauthAccount":{"accountUuid":"nine"}}' > "$tmp/.claude-accounts/claude9/.claude.json"
+opus() { printf 'nu | write,model=opus,time=900 | @task.md\n' > "$tmp/row"; echo "MODEL: opus, because it is a test" > "$tmp/task.md"; bash "$src/fcc-cloud" swarm -f "$tmp/row" 2> /dev/null; }
+touch "$tmp/room"; o=$(opus); sleep 3; [[ -e $cloud/$o/queued ]] || fail "opus went to gpt"
+touch "$tmp/croom"; soon '[[ $(state "$o") == done && -z $(last "$o" here) ]]' || fail "opus by claude: $(state "$o") $(cat "$cloud/$o/job")"
+grep -q -- '-m claude9 ' <(tail -n 1 "$tmp/runs") && [[ $(cat "$tmp/lane") == 'opus 1' ]] || fail "its account or model: $(tail -n 1 "$tmp/runs") / $(cat "$tmp/lane")"
+git -C "$hub" log -1 --format=%B "fcc-cloud/$o" | grep -q 'by Claude (opus)' || fail "who did it"
+rm "$tmp/room"; s=$(start sonnet-by-claude read); soon '[[ $(state "$s") == done && -z $(last "$s" here) ]]' || fail "sonnet without gpt: $(state "$s")"
+grep -q -- '-m claude9 ' <(tail -n 1 "$tmp/runs") && [[ $(cat "$tmp/lane") == 'sonnet 1' ]] || fail "sonnet: $(tail -n 1 "$tmp/runs")"
+echo "ok: Claude does it with the job's own model"
+# An account at its limit is never used.
+mkdir -p "$cloud/.plan"; later=$(( $(date +%s) + 7200 ))
+id9=$(python3 -c 'import hashlib; print(hashlib.sha256(b"nineNone").hexdigest()[:16])')
+echo "99 $later 10 $((later + 400000))" > "$cloud/.plan/$id9"
+n=$(runs); o=$(opus); sleep 3; [[ $(runs) == "$n" && -e $cloud/$o/queued ]] || fail "a used up account was used"
+rm "$cloud/.plan/$id9"; soon '[[ $(state "$o") == done && -z $(last "$o" here) ]]' || fail "after its renewal"
+echo "ok: never an account at its limit"
+# It waits its time, but not when every account of the job is used up.
+own=$(last "$o" account); [[ $own =~ ^[0-9a-f]{16}$ ]] || fail "no account of the job"
+export FCC_CLOUD_HERE_AFTER=3600; pkill -f "$src/fcc-cloud _pump" || true; sleep 2
+n=$(runs); o=$(opus); sleep 3; [[ $(runs) == "$n" && -e $cloud/$o/queued ]] || fail "before its wait"
+line=$(bash "$src/fcc-cloud" _expect "$o"); [[ $line == 'cloud line: 1 waiting'*'0 of 1 Claude accounts used up'*'(Claude) may take one once it has waited 60 more min' ]] || fail "expect: $line"
+echo "99 $later 10 $((later + 400000))" > "$cloud/.plan/$own"
+line=$(bash "$src/fcc-cloud" _expect "$o"); [[ $line == *'1 of 1 Claude accounts used up, the next is renewed at '* && $line != *'turn comes'* ]] || fail "expect when used up: $line"
+bash "$src/fcc-cloud" here on > /dev/null; soon '[[ $(state "$o") == done && -z $(last "$o" here) ]]' || fail "it waits though all accounts are used up"
+rm "$cloud/.plan/$own"; export FCC_CLOUD_HERE_AFTER=0; rm "$tmp/croom"
+[[ -z $(bash "$src/fcc-cloud" _expect) ]] || fail "a line without a job in the line"
+echo "ok: at once when every account is used up, and the line says what to expect"
+cp "$tmp/accounts.real" "$src/fcc-accounts"
+
+# 8. Room: the real question, with a fake of the logins.
 printf '%s\n' 'import os; print(open(os.environ["FAKE"] + "/login").read())' > "$src/fcc-accounts"
 room() { FCC_MAX_LOAD_PER_CPU=0 FCC_MIN_FREE_MB=${1:-0} "$src/real-worker" _room_gpt "$repo" > /dev/null 2>&1; }
 touch "$tmp/go"; sleep 1; echo "ok codex:x 3" > "$tmp/login"; room || fail "there is room"
@@ -177,4 +211,10 @@ echo "full codex:x 3" > "$tmp/login"; ! room || fail "no login is no room"
 echo "ok codex:x 3" > "$tmp/login"; sleep 60 & p=$!
 for i in 1 2 3; do mkdir "$tmp/jobs/0102-gpt-$i"; echo "$p" > "$tmp/jobs/0102-gpt-$i/pid"; echo account=codex:x > "$tmp/jobs/0102-gpt-$i/meta"; done
 ! room || fail "a fourth gpt worker"
+claude() { FCC_MAX_LOAD_PER_CPU=0 FCC_MIN_FREE_MB=${1:-0} "$src/real-worker" _room_claude "$repo" > /dev/null 2>&1; }
+for i in 1 2 3; do printf 'account=claude9\ndir=%s/x/tree\n' "$cloud" > "$tmp/jobs/0102-gpt-$i/meta"; done
+! claude || fail "a fourth claude worker"
+FCC_CLOUD_HERE_CLAUDE=4 claude || fail "the limit of claude workers"
+rm -r "${tmp:?}"/jobs/0102-gpt-*; claude || fail "room for claude"
+! claude 999999999 && ! FCC_CLOUD_HERE_CLAUDE=0 claude || fail "no memory, or switched off"
 kill "$p"; echo "ok: memory, login and the number of gpt workers decide"
