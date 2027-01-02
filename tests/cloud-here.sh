@@ -8,6 +8,7 @@ tmp=$(mktemp -d)
 cp -r "$src" "$tmp/bin"; src=$tmp/bin
 trap 'rm -f "$tmp/jobs/.cloud"/*/queued; pkill -f "$src/fcc-cloud _" || true; sleep .3; rm -rf -- "$tmp"' EXIT
 export FCC_GALLERY=off; unset FCC_GALLERY_DIR FCC_HOME FCC_LOOP_ID FCC_CLOUD_STUCK FCC_CLOUD_BEGIN FCC_CLOUD_STARTS FCC_CLOUD_END FCC_CLOUD_RESTART FCC_CLOUD_HELPER FCC_CLOUD_HERE CLAUDE_PROJECT_DIR
+unset FCC_CLAUDE_ACCOUNTS FCC_CODEX_ACCOUNTS FCC_CODEX_BIN FCC_CLAUDE_MAX_USE FCC_CLOUD_HERE_CLAUDE
 export PATH="$tmp:$(getconf PATH)" HOME=$tmp FCC_WORKER_DIR="$tmp/jobs" FCC_BIN_DIR="$src" FCC_SESSION_ID=test FCC_SERVER_POLL=0 FCC_LANG=en
 export GIT_CONFIG_GLOBAL="$tmp/gitconfig" FCC_CLAUDE_BIN="$tmp/claude" FCC_CLOUD_ANY_REMOTE=1 FCC_CLOUD_PUMP=1 FAKE=$tmp
 export FCC_CLOUD_HERE_AFTER=0 FCC_CLOUD_HERE_GAP=0 FCC_CLOUD_HERE_POLL=.2
@@ -28,7 +29,7 @@ cat > "$src/fcc-worker" <<'STUB'
 # The worker of this computer: it waits for $FAKE/go, writes a file, and ends with what $FAKE/code says.
 jobs=$FCC_WORKER_DIR
 case $1 in
-  _room_gpt) [[ -e $FAKE/room ]] ;;
+  _room_gpt) echo "$*" >> "$FAKE/asked-room"; [[ -e $FAKE/room || -e $2/room ]] ;;
   _room_claude) [[ -e $FAKE/croom ]] ;;
   run) echo "$FCC_SESSION_ID $*" >> "$FAKE/runs"; echo "${FCC_CLAUDE_MODEL:-none} ${FCC_STRICT_ACCOUNT:-0}" > "$FAKE/lane"; [[ ! -e $FAKE/refuse ]] || exit 2
     while (( $# )); do [[ $1 != -d ]] || dir=$2; shift; done
@@ -198,6 +199,17 @@ echo "99 $later 10 $((later + 400000))" > "$cloud/.plan/$own"
 line=$(bash "$src/fcc-cloud" _expect "$o"); [[ $line == *'1 of 1 Claude accounts used up, the next is renewed at '* && $line != *'turn comes'* ]] || fail "expect when used up: $line"
 bash "$src/fcc-cloud" here on > /dev/null; soon '[[ $(state "$o") == done && -z $(last "$o" here) ]]' || fail "it waits though all accounts are used up"
 rm "$cloud/.plan/$own"; export FCC_CLOUD_HERE_AFTER=0; rm "$tmp/croom"
+# A long line asks about room once for a repository, not once for each job; and one repository's answer is not another's.
+echo off > "$cloud/.here"; pkill -f "$src/fcc-cloud _pump" || true; sleep 2
+w1=$(start w1 read); w2=$(start w2 read); w3=$(start w3 read); for i in "$w1" "$w2" "$w3"; do echo may=1 >> "$cloud/$i/job"; done
+pkill -f "$src/fcc-cloud _pump" || true; sleep 2; echo on > "$cloud/.here"; : > "$tmp/asked-room"
+bash "$src/fcc-cloud" _expect "$w1" "$w2" "$w3" > "$tmp/out"; [[ $(grep -c ' known$' "$tmp/asked-room") == 1 ]] || fail "asked for each job: $(cat "$tmp/asked-room" "$tmp/out")"
+echo off > "$cloud/.here"; for i in "$w1" "$w2" "$w3"; do bash "$src/fcc-cloud" stop "$i" > /dev/null; done
+sed '/^case \${1:-} in$/,$d' "$src/fcc-cloud" > "$tmp/lib.sh"
+lib() { bash -c 'set -u; . "$1"; shift; "$@"' "$src/fcc-cloud" "$tmp/lib.sh" "$@"; }
+mkdir -p "$tmp/no" "$tmp/yes"; touch "$tmp/yes/room"
+lib eval "! room_once _room_gpt '$tmp/no' && room_once _room_gpt '$tmp/yes' && ! room_once _room_gpt '$tmp/no'" || fail "the answer of one repository counts for another"
+echo "ok: room is asked once for each repository"
 [[ -z $(bash "$src/fcc-cloud" _expect) ]] || fail "a line without a job in the line"
 echo "ok: at once when every account is used up, and the line says what to expect"
 cp "$tmp/accounts.real" "$src/fcc-accounts"
@@ -218,3 +230,50 @@ FCC_CLOUD_HERE_CLAUDE=4 claude || fail "the limit of claude workers"
 rm -r "${tmp:?}"/jobs/0102-gpt-*; claude || fail "room for claude"
 ! claude 999999999 && ! FCC_CLOUD_HERE_CLAUDE=0 claude || fail "no memory, or switched off"
 kill "$p"; echo "ok: memory, login and the number of gpt workers decide"
+
+# 9. The account, with the real fcc-accounts and the real worker: only the logins are fakes. Every account asked is written down.
+cp "$tmp/accounts.real" "$src/fcc-accounts"; rm -rf "${tmp:?}/.claude-accounts"
+printf '#!/usr/bin/env bash\necho x >> "$FAKE/codex-asked"\n' > "$tmp/codex"
+cat > "$tmp/quota-claude" <<'STUB'
+#!/usr/bin/env bash
+n=${CLAUDE_CONFIG_DIR##*/}; echo "$n" >> "$FAKE/asked"
+printf '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","unifiedWindows":{"five_hour":{"utilization":%s,"resetsAt":%s}}}}\n' "$(cat "$FAKE/used-$n")" "$(($(date +%s) + 3600))"
+STUB
+chmod +x "$tmp/codex" "$tmp/quota-claude"; export FCC_CLAUDE_BIN="$tmp/quota-claude" FCC_CODEX_BIN="$tmp/codex"
+signed() { mkdir -p "$1"; echo '{}' > "$1/.credentials.json"; printf '{"oauthAccount":{"accountUuid":"%s"}}' "$2" > "$1/.claude.json"; }   # FOLDER UUID
+of() { printf '%sNone' "$1" | sha256sum | cut -c1-16; }
+for i in 1 2 3; do signed "$tmp/.claude-accounts/claude$i" "u$i"; done
+signed "$tmp/window1" u1   # another profile of the first account, as a window has it
+j=$cloud/0101-000000-pick-0001; mkdir "$j"; : > "$j/job"
+used() { echo "$1" > "$tmp/used-claude1"; echo "$2" > "$tmp/used-claude2"; echo "$3" > "$tmp/used-claude3"; rm -f "$tmp"/jobs/.quota-claude*; : > "$tmp/asked"; }
+only() { printf '%s\n' "$(of u1)" "$(of u2)" "$(of u3)" > "$cloud/.accounts"; echo "jobs $*" > "$cloud/.use"; }   # ACCOUNT... as `use` keeps them
+takes() { lib eval "claude_here '${j##*/}' ${1:-} && echo \"\$REPLY\"" || echo none; }
+only "$(of u1)" "$(of u2)"; used .5 .1 0
+[[ $(takes) == claude2 ]] && ! grep -q claude3 "$tmp/asked" || fail "not the one with the most usage left of those that use names: $(cat "$tmp/asked")"
+used .95 .95 0; [[ $(takes) == none ]] && ! grep -q claude3 "$tmp/asked" || fail "an account that use excludes was taken: $(cat "$tmp/asked")"
+printf 'share=own\naccount=%s\n' "$(of u3)" > "$j/job"; used .1 .1 0; [[ $(takes) == none && $(takes known) == none ]] || fail "a job that stays with an excluded account was done"
+printf 'share=own\naccount=%s\n' "$(of u2)" > "$j/job"; used .1 .95 0; [[ $(takes) == none ]] && ! grep -q 'claude[13]' "$tmp/asked" || fail "it fell back from its own account: $(cat "$tmp/asked")"
+: > "$j/job"
+# The account of the window that wakes the line: only when no other that may be taken has usage left.
+export CLAUDE_CONFIG_DIR=$tmp/window1
+used .1 .5 0; [[ $(takes) == claude2 ]] && ! grep -q claude1 "$tmp/asked" || fail "the window's account was taken though another has usage: $(cat "$tmp/asked")"
+used .1 .95 0; [[ $(takes) == claude1 ]] || fail "the window's account, when the others are used up"
+only "$(of u1)"; used .1 .1 0; [[ $(takes) == claude1 && $(takes known) == claude1 ]] || fail "the window's account, when it is the only one"
+used .95 .1 0; [[ $(takes) == none ]] && ! grep -q 'claude[23]' "$tmp/asked" || fail "another than the only one"
+unset CLAUDE_CONFIG_DIR
+echo "ok: only what use names, and the window's own account last"
+# The real worker: the named account or none, never another one or the caller's own.
+used .95 0 0; before=$(ls "$tmp/jobs"); rc=0
+FCC_STRICT_ACCOUNT=1 FCC_MAX_LOAD_PER_CPU=0 FCC_MIN_FREE_MB=0 "$src/real-worker" run -n strict -d "$repo" -a read -t 900 -m claude1 look > "$tmp/out" 2>&1 || rc=$?
+(( rc )) && grep -q 'claude1 unavailable' "$tmp/out" && [[ $(ls "$tmp/jobs") == "$before" ]] && ! grep -q 'claude[23]' "$tmp/asked" || fail "strict: $rc $(cat "$tmp/out")"
+echo "ok: a used up account gives no worker on another one"
+# GPT's room by what is kept: no login is asked.
+known() { FCC_MAX_LOAD_PER_CPU=0 FCC_MIN_FREE_MB=0 "$src/real-worker" _room_gpt "$repo" known > /dev/null 2>&1; }
+rm -f "$tmp"/jobs/.quota-codex*; ! known || fail "known: room without a Codex login"
+mkdir -p "$tmp/.codex/accounts"; echo '{}' > "$tmp/.codex/accounts/x.json"
+known || fail "known: a login of which nothing is kept yet"
+kept=$tmp/jobs/.quota-codex_x-$(printf codex:x | sha256sum | cut -c1-8)
+echo "full $(($(date +%s) + 3600))" > "$kept"; ! known || fail "known: a used up login"
+echo 'ok 3' > "$kept"; known || fail "known: a login with usage left"
+[[ ! -e $tmp/codex-asked ]] || fail "known asked a login"
+echo "ok: what is kept about Codex is enough for the forecast"

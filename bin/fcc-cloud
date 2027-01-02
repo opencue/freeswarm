@@ -1487,9 +1487,9 @@ cmd__expect() {  # [ID...]
     ASKED=()
     for id in "${mine[@]}"; do
       may_move "$id" any || continue
-      movable=1
-      if [[ $(get "$id" model) =~ ^(sonnet|haiku)$ ]] && "$WORKER" _room_gpt "$(get "$id" store)" known > /dev/null 2>&1 < /dev/null; then by=GPT
-      elif room_once _room_claude "$(get "$id" store)" && claude_here "$id" known; then by=Claude
+      movable=1 d=$(get "$id" store)
+      if [[ $(get "$id" model) =~ ^(sonnet|haiku)$ ]] && room_once _room_gpt "$d" known; then by=GPT
+      elif room_once _room_claude "$d" && claude_once "$id" known; then by=Claude
       else continue; fi
       may_move "$id" || { at=$(get "$id" queued_at); [[ $at =~ ^[1-9][0-9]{0,11}$ ]] || at=$(get "$id" started); wait=$(( (${FCC_CLOUD_HERE_AFTER:-600} - (NOW - ${at:-0}) + 59) / 60 )); }
       break
@@ -2567,40 +2567,50 @@ all_spent() {  # ID → 0 each of them is used up, as far as this computer knows
   for id in $REPLY; do ! plan_bears "$id" || return 1; done
 }
 # The account a Claude worker here takes: one of authmux's, as for claude-auto, never one at its limit, only what `use` names, and for a
-# job that stays with its account that one. With `known` no login is asked: only whether there is one by what is known.
+# job that stays with its account that one. The account of the window that woke the line (this process has its CLAUDE_CONFIG_DIR) only
+# when no other of these has usage left: the owner's windows run on it. With `known` no login is asked: only whether there is one by
+# what is known.
+pick_among() {  # NAME... → REPLY: the one with the most usage left; 1: none, or none was given
+  local state name
+  (( $# )) || return 1
+  read -r state name _ <<< "$(python3 "${WORKER%/*}/fcc-accounts" pick-among "$@" 2> /dev/null < /dev/null)"
+  REPLY=$name; [[ $state == ok ]]
+}
 claude_here() {  # ID [known] → REPLY: its authmux name
-  local d name only account own low="" state=ok
-  local -a names=()
+  local d name only account own window low=""
+  local -a names=() mine=()
   NOW=$(date +%s); known_sharing; only=$USE_JOBS
   if [[ $(get "$1" share) == own ]]; then
     own=$(get "$1" account); [[ $own =~ ^[0-9a-f]{16}$ && ( -z $only || " $only " == *" $own "* ) ]] || return 1
     only=$own
   fi
   [[ $(get "$1" priority) != low ]] || low=1   # it spares the week's plan, here as there
+  account_id "${CLAUDE_CONFIG_DIR:-}"; window=$REPLY
   for d in "${FCC_CLAUDE_ACCOUNTS:-$HOME/.claude-accounts}"/*/; do
     d=${d%/} name=${d##*/}; [[ -s $d/.credentials.json ]] || continue
     account_id "$d"; account=$REPLY
     [[ -z $only || " $only " == *" $account "* ]] && plan_bears "$account" || continue
     [[ -z $low ]] || { plan_pace "$account"; (( ! FAST )) || continue; }
-    names+=("$name")
+    if [[ $account == "$window" && $window != unknown ]]; then mine+=("$name"); else names+=("$name"); fi
   done
-  (( ${#names[@]} )) || return 1
-  name=${names[0]}
-  [[ ${2:-} == known ]] || read -r state name _ <<< "$(python3 "${WORKER%/*}/fcc-accounts" pick-among "${names[@]}" 2> /dev/null < /dev/null)"
-  REPLY=$name; [[ $state == ok ]]
+  if [[ ${2:-} == known ]]; then names+=("${mine[@]}"); REPLY=${names[0]:-}; [[ -n $REPLY ]]; return; fi
+  pick_among "${names[@]}" || pick_among "${mine[@]}"
 }
 declare -A ASKED=()   # what this process has been told about room and logins
-room_once() {  # _room_gpt|_room_claude STORE
-  [[ -n ${ASKED[$1]:-} ]] || { if "$WORKER" "$1" "$2" > /dev/null 2>&1 < /dev/null; then ASKED[$1]=0; else ASKED[$1]=1; fi; }
-  return "${ASKED[$1]}"
+room_once() {  # _room_gpt|_room_claude STORE [known]; asked once for each repository
+  local key="$*"
+  [[ -n ${ASKED[$key]:-} ]] || { if "$WORKER" "$@" > /dev/null 2>&1 < /dev/null; then ASKED[$key]=0; else ASKED[$key]=1; fi; }
+  return "${ASKED[$key]}"
+}
+claude_once() {  # ID [known] → REPLY: `claude NAME`; asked once for the jobs that may take the same accounts
+  local key; key="$(get "$1" share) $(get "$1" account) $(get "$1" priority) ${2:-}"
+  [[ -n ${ASKED[$key]:-} ]] || { if claude_here "$@"; then ASKED[$key]="claude $REPLY"; else ASKED[$key]=none; fi; }
+  REPLY=${ASKED[$key]}; [[ $REPLY != none ]]
 }
 engine_for() {  # ID → REPLY: `gpt`, or `claude NAME`; 1: nobody here can do it now
-  local store key; store=$(get "$1" store)
+  local store; store=$(get "$1" store)
   if [[ $(get "$1" model) =~ ^(sonnet|haiku)$ ]] && room_once _room_gpt "$store"; then REPLY=gpt; return 0; fi
-  room_once _room_claude "$store" || return 1
-  key="$(get "$1" share) $(get "$1" account) $(get "$1" priority)"
-  [[ -n ${ASKED[$key]:-} ]] || { if claude_here "$1"; then ASKED[$key]="claude $REPLY"; else ASKED[$key]=none; fi; }
-  REPLY=${ASKED[$key]}; [[ $REPLY != none ]]
+  room_once _room_claude "$store" && claude_once "$1"
 }
 may_move() {  # ID [any], which stands in the line; with `any` however long it has waited
   local dir=$ROOT/$1 at
