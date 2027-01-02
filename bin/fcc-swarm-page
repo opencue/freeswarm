@@ -454,7 +454,8 @@ def page(title, workers, root, found=()):
         parts = R.sections(w["answer"] or L("Nem érkezett válasz.", "No answer came back."))
         label = G.clean(w["name"].replace("-", " ").replace("_", " "), 80)
         label = label[:1].upper() + label[1:] if "-" in w["name"] or "_" in w["name"] else label
-        label = w.get("short") or label
+        if w.get("short") and sum(o.get("short") == w["short"] for o in workers) == 1:   # two of one name could not be told apart
+            label = w["short"]
         who = f" <small>{esc(label)}</small>" if several else ""
 
         def item(kind, sign, head, inside):
@@ -542,12 +543,13 @@ def haiku(ask):
 
 
 def tile_words(line):
-    """(sign, short name, sentences) of one line "sign | name | sentences"; None when a part is missing, or when anything in it looks like a key: cut up, a key is no longer seen as one."""
-    line = G.clean(line[:2000], 700)
+    """(sign, short name, sentences) of one line "sign | name | sentences"; None when a part is missing, or when anything in it looks like a key, as it came or as it would be shown. Too long is dropped, not cut: a cut can make a key of it."""
+    raw = line
+    line = G.clean(raw, 2000)
     parts = [part.strip() for part in re.sub(r"^(\w+) ?:", r"\1|", line).split("|", 2)]
-    if len(parts) < 3 or not 3 <= len(parts[1]) <= 60 or len(parts[2]) < 15 or any(black_out(text) != text for text in (line, *parts)):
+    if len(raw) > 700 or len(parts) < 3 or not 3 <= len(parts[1]) <= 40 or not 15 <= len(parts[2]) <= 400 or any(black_out(text) != text for text in (raw, line, *parts)):
         return None
-    return parts[0] if parts[0] in SIGNS else "gear", parts[1][:40], parts[2][:400]
+    return parts[0] if parts[0] in SIGNS else "gear", parts[1], parts[2]
 
 
 def in_plain(workers):
