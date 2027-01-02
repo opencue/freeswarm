@@ -1,5 +1,6 @@
 import {report} from './reports.js'
 import {summarizeRuns} from './insights.js'
+import {actions, restartNote, split} from './now.js'
 
 const $ = id => document.getElementById(id);
 const states = {
@@ -90,6 +91,47 @@ function showTasks(completedIds = new Set()) {
   $('emptyText').textContent = all.length ? 'Nincs találat a megadott feltételekkel.' : 'Itt jelenik meg az ügynökök első bejegyzése.';
   $('reset').hidden = !all.length;
 }
+const sections = {
+  waiting: ['review', 'Semmi nem vár rád.'],
+  stuck: ['blocked', 'Semmi nem akadt el.'],
+  running: ['running', 'Most nem fut semmi.'],
+}
+function card(t, key) {
+  const article = node('article', '', 'job ' + sections[key][0])
+  article.append(node('h3', t.approval && key === 'waiting' ? t.approval : t.title))
+  if (t.approval && key === 'waiting') article.append(node('p', t.title))
+  else if (t.note) article.append(node('p', t.note))
+  const since = new Date(key === 'running' ? t.startedAt || t.updatedAt : t.updatedAt)
+  const at = since.toDateString() === new Date().toDateString() ? currentTime.format(since).slice(0, 5) : shortDate.format(since)
+  article.append(node('small', [key !== 'running' ? at : t.status === 'running' ? at + ' óta fut' : states[t.status][0] + ' · ' + at + ' óta', t.agent].join(' · ')))
+  const restart = key === 'stuck' && restartNote(t)
+  if (restart) article.append(node('small', restart))
+  if (t.pr > 0 && /^[\w.-]+\/[\w.-]+$/.test(t.repo || '')) {
+    const link = node('a', 'Megnyitás a GitHubon (#' + t.pr + ')', 'act')
+    link.href = 'https://github.com/' + t.repo + '/pull/' + t.pr
+    link.rel = 'noopener noreferrer'
+    link.target = '_blank'
+    article.append(link)
+  }
+  for (const op of actions(t, controlEnabled)) {
+    const button = node('button', names[op], 'act')
+    button.onclick = () => confirmAction(op, t)
+    article.append(button)
+  }
+  return article
+}
+function showNow() {
+  const parts = split(tasks)
+  for (const [key, [, quiet]] of Object.entries(sections)) {
+    $(key + 'Count').textContent = parts[key].length
+    $(key).replaceChildren(...(parts[key].length ? parts[key].map(t => card(t, key)) : [node('p', quiet, 'quiet')]))
+  }
+}
+for (const button of document.querySelectorAll('.counts button')) {
+  button.onclick = () => $(button.dataset.to).parentElement.scrollIntoView({behavior: 'smooth'})
+}
+// On a phone the three lists are the screen; everything else is one tap away.
+$('more').open = !matchMedia('(max-width:760px)').matches
 function clearFilters() {
   $('search').value = $('filter').value = '';
   showTasks();
@@ -115,6 +157,7 @@ function render(entries) {
   if(projects.includes(project))$('project').value=project
   selectRuns()
   showTasks(completedIds);
+  showNow()
   $('login').hidden = true;
   $('actions').hidden = $('board').hidden = false;
   $('sync').textContent = 'Frissítve ' + currentTime.format(new Date());
@@ -254,6 +297,7 @@ document.addEventListener('keydown', event => {
   if (!(event.metaKey || event.ctrlKey) || event.altKey || event.key.toLowerCase() !== 'k') return;
   if (!$('login').hidden || $('dialog').open) return;
   event.preventDefault();
+  $('more').open = true;
   $('tabs').querySelector('[data-view="tasks"]').click();
   $('search').focus();
   $('search').select();

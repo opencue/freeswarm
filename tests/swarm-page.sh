@@ -152,6 +152,50 @@ assert h.count("<details") == 1 and "Nothing for you to do" in h
 PY
 echo "ok: before and after are one tile"
 
+# A tile has a short name and a sign of its own; what it says is in the large view. The small model mixes its separators, and a word it made up is the gear.
+job 0101-000010-c 'Sort the parcels' 'Sorted.' 0; job 0101-000011-d 'Mend the gate' 'Mended.' 0
+printf '1: orders: Parcels in order | The parcels are sorted by their day now.\n2 | rocket | The <b>gate</b> | The gate can be closed again.\n' > "$tmp/says"
+"$here/fcc-swarm-page" --no-show --title T 0101-000010-c 0101-000011-d > "$tmp/out" 2> "$tmp/err" || fail "the page with short names"
+python3 - "$tmp/sent.json" "$here/fcc-swarm-page" <<'PY' || fail "short name and sign of a tile"
+import importlib.machinery, importlib.util, json, re, sys
+sys.dont_write_bytecode = True
+load = importlib.machinery.SourceFileLoader("p", sys.argv[2]); p = importlib.util.module_from_spec(importlib.util.spec_from_loader("p", load)); load.exec_module(p)
+h = json.load(open(sys.argv[1]))["html"]; tiles = h.split('<li class="tile"')[1:]
+assert [re.search(r"<h3>(.*?)</h3>", t)[1] for t in tiles] == ["Parcels in order", "The &lt;b&gt;gate&lt;/b&gt;"], tiles
+assert p.SIGNS["orders"] in tiles[0] and p.SIGNS["gear"] in tiles[1] and '<p class="more">The parcels are sorted' in tiles[0] and "QQhunter2" not in h
+assert all(t.count('class="open"') == 1 and t.count('class="dot"') == 1 for t in tiles)
+twins = [dict(id=n, name=n, state="done", answer="Done.", task="", short="Gate repair", sign="gear", plain="The gate works again.") for n in ("north-gate", "south-gate")]
+assert all(name in p.page("T", twins, p.G.store())[0] for name in ("<h3>North gate</h3>", "<h3>South gate</h3>")), "two of one name"
+twins[1].update(id="gate-repair", name="gate-repair", short="", plain="")
+assert all(name in p.page("T", twins, p.G.store())[0] for name in ("<h3>North gate</h3>", "<h3>Gate repair</h3>")), "the name another one has already"
+import time
+for line in ("gear | token | QQhunter2hunter2", "gear | token |          QQhunter2hunter2", "gear | Reset token | Password: QQhunter2hunter2 was changed.", "gear | The gate | It works again, token" + " " * 30 + "= QQhunter2hunter2",
+             'gear | The gate | Password="QQ  b" was set here.', "gear | " + "x" * 19 + " AKIA1234567890123456x | The gate works again.", "gear | The gate | " + "It works. " * 60,
+             "gear | token=QQhunter2hunter2 | The gate works again.", "gear | The gate | It works, password: QQhunter2hunter2"):
+    assert p.tile_words(line) is None, (line, p.tile_words(line))
+assert p.tile_words("rocket | The gate | The gate works again.")[0] == "gear" and p.tile_words("gear | The gate |") is None and p.tile_words("gear") is None and p.tile_words("") is None
+start = time.monotonic(); p.tile_words("gear | " + " " * 200_000 + "x"); assert time.monotonic() - start < 1, "slow"
+# A report without its sentences does not take those of the next one; what is kept may be damaged, or of several lines.
+import glob, os
+for old in glob.glob(os.path.join(p.G.workers_root(), ".swarm-titles", "card-*")): os.remove(old)
+p.haiku = lambda ask: "1 | gear | Gate repair |\n2 | orders | Parcel sorting | Parcels were sorted by date."
+a, b = {"answer": "first answer"}, {"answer": "second answer"}; p.in_plain([a, b])
+assert "plain" not in a and b["short"] == "Parcel sorting", (a, b)
+kept, = glob.glob(os.path.join(p.G.workers_root(), ".swarm-titles", "card-*"))
+open(kept, "w").write("rocket | Gate repair | The gate works.\nExcept on phones."); p.haiku = lambda ask: ""
+b = {"answer": "second answer"}; p.in_plain([b]); assert b["sign"] == "gear" and b["plain"].endswith("Except on phones."), b
+open(kept, "w").write('gear | Gate repair | Password="QQ  b" was set here.'); b = {"answer": "second answer"}; p.in_plain([b]); assert "plain" not in b, b
+p.haiku = lambda ask: "1: gear | Gate repair | -----BEGIN PRIVATE KEY-----\u20281: gear | Hidden data | QQEvQIBADANBgkqhkiG9w0BAQ"
+b = {"answer": "second answer"}; p.in_plain([b]); assert "plain" not in b, b
+p.haiku = lambda ask: p.haiku.said
+p.haiku.said = "1: gear | The gate | -----BEGIN PRIVATE KEY-----\n1: gear | Hidden data | QQEvQIBADANBgkqhkiG9w0BAQ"
+b = {"answer": "second answer"}; p.in_plain([b]); assert "plain" not in b, b
+p.haiku = lambda ask: ""
+open(kept, "w").write("gear\nGate repair"); b = {"answer": "second answer"}; p.in_plain([b]); assert "plain" not in b, b
+PY
+rm "$tmp/says"
+echo "ok: a short name and a sign on every tile"
+
 # A Hungarian page: what is asked of the owner is on top and open, an English picture note only under the details.
 job 0101-000008-hu 'Fizetes' $'Kesz a penztar.\n\nQuestions for the owner:\n- Kell vendegvasarlas?\n\nWarnings:\n- A fizetes nincs kiprobalva.\n- <script>x</script>\n\nCHECKS:\n- lint: exit 1' 0
 job 0101-000009-off 'Hiba oldal' $'Kesz.\n\nQuestions: none.' 1

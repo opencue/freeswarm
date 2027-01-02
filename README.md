@@ -743,7 +743,7 @@ part: it makes Claude Code talk to free providers. free-swarm is the swarm on to
 3. Copy the `swarm-board approve …` command from **your own browser** and run it on the swarm host.
    Never approve a command someone sends you.
 
-The tab opens the dashboard automatically. Pick a run to see its workers, task status and progress.
+The tab opens the dashboard automatically. On a phone it opens on **Rád vár**, **Elakadt** and **Most fut** ([first screen](dashboard/README.md#the-first-screen)); under **Részletek**, pick a run to see its workers, task status and progress.
 The visible tab refreshes every 30 seconds. A moving magnifier means a task is under review;
 a checkmark appears when it finishes. Bookmark the address to return in the same browser.
 The link alone grants no access. Each new browser needs its own approval.
