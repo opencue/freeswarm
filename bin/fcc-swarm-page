@@ -634,12 +634,9 @@ def save(path, sent):
 def upload(key, title, html):
     """The link, and whether the page takes what the owner asks of it."""
     path = f"/api/agent/pages/{key}"
-    present, _ = G.haszno("get", path, "--query", "offset=0")
     sent = {"title": title[:97] + "…" if len(title) > 98 else title, "html": html, "agent": "FreeSwarm"}
-    if present and present.get("revision"):
-        sent["revision"] = present["revision"]
     sent["replies"] = not A.is_off()   # said also when it is off: a page that took asks would go on taking them
-    saved, said = save(path, sent)
+    saved, said = G.save_page(path, sent, key in A.pages(), lambda: save(path, sent))
     # A Haszno that does not know the field yet. A long refusal is cut before its status.
     if not saved and (A.status_in(said) == 400 or A.status_in(said) is None and len(said) >= 200):
         del sent["replies"]

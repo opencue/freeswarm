@@ -13,7 +13,9 @@ cat > "$tmp/fake/haszno" <<'SH'
 echo "$*" >> "$FAKE/haszno.log"
 [ ! -e "$FAKE/haszno.fail" ] || { echo 'no login' >&2; exit 1; }
 if [ "$2" = get ]; then [ -e "$FAKE/sent.json" ] && echo '{"revision":3}' || exit 1
-else for last in "$@"; do case $last in @*) cp "${last#@}" "$FAKE/sent.json";; esac; done; echo '{"url":"https://haszno.com/app/sajat-oldalak?ownPage=x"}'; fi
+else for last in "$@"; do case $last in @*)
+  [ ! -e "$FAKE/sent.json" ] || grep -q '"revision"' "${last#@}" || { echo '{"error":"changed","status":409}' >&2; exit 1; }
+  cp "${last#@}" "$FAKE/sent.json";; esac; done; echo '{"url":"https://haszno.com/app/sajat-oldalak?ownPage=x"}'; fi
 SH
 cat > "$tmp/fake/ego-browser" <<'SH'
 #!/bin/sh
@@ -45,6 +47,7 @@ assert "revision" not in d and d["title"] == "Swarm: two, one", d["title"]
 for word in ("It is blue.", "It is shut.", "Look at the door", "1 of 2 tasks are done", "skeleton-loading-state-is-fine", "&lt;b&gt;button"): assert word in h, word
 for word in ("abcdefghij0123456789", "anna@example.com", "hunter2", "a rule nobody", "its second line", "<b>button"): assert word not in h, word
 PY
+! grep -q " get " "$tmp/haszno.log" || fail "asked for a page that is new"
 grep -q 'ownPage=x' "$tmp/ego.js" || fail "not shown in ego-browser"
 "$here/fcc-swarm-page" 0101-000002-two 0101-000001-one > "$tmp/out" 2> "$tmp/err" || fail "second time"
 python3 -c 'import json,sys; h = json.load(open(sys.argv[1]))["html"]; assert h.index("It is blue.") < h.index("It is shut.")' "$tmp/sent.json" || fail "the same command turned the order round"

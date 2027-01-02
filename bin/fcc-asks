@@ -225,10 +225,7 @@ def forget(ref):
 
 
 # ---- Haszno -----------------------------------------------------------------------------
-def status_in(said):
-    """The HTTP status in what `haszno` said, or None."""
-    found = re.search(r'"status":\s*(\d{3})\b|\bHTTP (\d{3})\b', said)
-    return int(found[1] or found[2]) if found else None
+status_in = G.status_in
 
 
 def asks_at(path, *query):
