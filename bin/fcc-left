@@ -457,8 +457,9 @@ def line(row):
 def scanned(threads=0, kept=None):
     repo = Repo()
     version = re.search(r"(\d+)\.(\d+)", run(["git", "--version"])[1])
-    if not version or tuple(map(int, version.groups())) < (2, 38):
-        die(t("git 2.38 vagy újabb kell hozzá", "it needs git 2.38 or newer"), 1)
+    need = (2, 40) if kept else (2, 38)   # `sort` gives merge-tree a --merge-base
+    if not version or tuple(map(int, version.groups())) < need:
+        die(t("git %d.%d vagy újabb kell hozzá", "it needs git %d.%d or newer") % need, 1)
     with repo.apart(), concurrent.futures.ThreadPoolExecutor(threads or min(8, os.cpu_count() or 2)) as pool:
         yield repo, Scan(repo, pool, kept)
 
@@ -669,10 +670,13 @@ def merged_heads(scan, kept):
         return {line.split()[0] for line in out.splitlines() if line.endswith(" commit")}
     lacking = sorted(set(merged) - here() - set(kept.lacking))
     for i in range(0, len(lacking), 200):
-        with contextlib.suppress(Unknown):   # without it there is only no proof
+        try:
             scan.bring(lacking[i:i + 200])
+        except Unknown as error:   # without it there is only no proof
+            if "not our ref" not in str(error):   # the network, perhaps: asked again the next time
+                lacking[i:i + 200] = [None] * len(lacking[i:i + 200])
     have = here()
-    kept.lacking.update((sha, int(time.time())) for sha in set(lacking) - have)
+    kept.lacking.update((sha, int(time.time())) for sha in set(lacking) - have - {None})
     out = scan.repo.own("log", "--no-show-signature", "--stdin", "--format=%x00%H %P%x02%B", text="".join(s + "\n" for s in sorted(have)) + "^" + scan.base + "\n", limit=600)
     parents, undone = {}, set()
     for part in out.split("\0")[1:]:
@@ -780,7 +784,7 @@ def sort_rows(scan, rows, kept):
 
     # No file changed: a report, a door or a sign of life. A young cloud job may still be at it.
     for row in rows:
-        if row["group"]:
+        if row["group"] or row["state"] == "pr-open":
             continue
         fact, subject = facts[row["name"], row["tip"]], told[row["tip"]][0]
         helper = re.fullmatch(r"FCC-CLOUD \S+ (host|open|test)", subject)
@@ -796,11 +800,11 @@ def sort_rows(scan, rows, kept):
     to = {}
     def points(row, other, why):
         at = id(other)
-        if not changed[at]:   # its commits cancel each other out: it has the commits of ROW, not the work
+        if not changed[at] or not {c[0] for c in changed[id(row)]} <= {c[0] for c in changed[at]}:   # it has the commits of ROW, but took work back
             return
         while at in to:
             at = to[at]
-        if at != id(row) and not row["group"]:
+        if at != id(row) and not row["group"] and row["state"] != "pr-open":   # the lower one of a stack is merged first
             to[id(row)] = id(other)
             put(row, "outdated", why)
 
@@ -835,7 +839,7 @@ def sort_rows(scan, rows, kept):
         if mine and not row["group"] and row["name"] in tasks:
             paths = {c[0] for c in mine}
             for other in with_task[tasks[row["name"]]]:
-                if other["name"] != row["name"] and paths <= {c[0] for c in changed[id(other)]}:
+                if other["name"] != row["name"] and other["note"] != at_work() and paths <= {c[0] for c in changed[id(other)]}:
                     points(row, other, t("ugyanannak a feladatnak egy későbbi próbája ugyanezeket a fájlokat írta: ",
                                          "a later try of the same task changed the same files: ") + shown(other["name"]))
                     break
@@ -861,6 +865,8 @@ def sort_rows(scan, rows, kept):
             put(row, "decide", t("%d új fájlja sosem volt a %s ágon, pl. %s", "%d new files of it were never on %s, e.g. %s") % (len(new), scan.default, clean(new[0], 80)))
         elif not fact:
             put(row, "unknown", t("nincs közös commitja a %s ággal", "no commit in common with %s") % scan.default)
+        elif code not in (0, 1):
+            put(row, "unknown", t("a git nem tudta kipróbálni a beolvasztást", "git could not try the merge"))
         else:
             put(row, "unknown", t("ütközik a %s ággal; %d fájlból %d tartalma volt ott pontosan", "conflicts with %s; %d of %d files were there exactly") % (
                 (scan.default, len(files), exact) if HU else (scan.default, exact, len(files))))

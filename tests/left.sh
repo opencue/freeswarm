@@ -228,7 +228,9 @@ echo '{"version":3,"prs":[],"has":null}' > .git/fcc-left/sort.json; left sort --
 branch s-side 'echo v1 > side' 'echo v2 > side'; ( cd "$tmp/other"; git fetch -q; git checkout -q --detach origin/main; git merge -q --no-ff -m "a merge" origin/s-side; git push -q origin HEAD:main )
 ( cd "$tmp/other"; git checkout -q --detach origin/main~1; echo v1 > side; git add -A; git commit -qm stale; git push -q origin +HEAD:refs/heads/s-stale )
 branch s-work 'echo w1 > work'; on s-work s-undo 'rm work'
-left sort --json; groups s-stale:unknown s-work:decide s-undo:none
+branch s-only 'echo o > only-here'; on s-only s-took 'rm only-here; echo t > other-thing'   # the newer one took the work back
+branch s-first 'echo f1 > stacked'; on s-first s-second 'echo f2 >> stacked'; pr 9 OPEN s-first "$(at s-first)"
+left sort --json; groups s-stale:unknown s-work:decide s-undo:none s-only:decide s-took:decide s-first:decide
 more main 'echo z > z'; left sort --json   # keeps that s-undo changes nothing
 ( cd "$tmp/other"; git fetch -q; git checkout -q --detach origin/main; git merge -q --no-ff -m "takes s-work" origin/s-work; git push -q origin HEAD:main )
 left sort --json; groups s-work:none s-undo:decide
@@ -238,7 +240,7 @@ echo "ok: a kept answer does not outlive a change of the same file"
 # ── status ──
 export FCC_WORKER_DIR=$tmp/jobs; mkdir "$tmp/jobs"   # not the usual folder: nothing is asked in the background
 status() { rc=0; (cd "$1" && "$bin/fcc-worker" status) > "$tmp/out" 2>&1 || rc=$?; [[ $rc == 0 ]] || fail status; }
-rm -f .git/fcc-left/sorted
+rm -f .git/fcc-left/sorted; git push -q origin --delete s-small fcc-cloud/0102-000000-t-0001 fcc-cloud/0102-000000-d-0004   # years old
 cache=.git/fcc-left/status now=$(date +%s)
 left; : > "$tmp/asked"
 status "$repo"; grep -qE '^left: [0-9]+ works not merged \(oldest 0 hours\): fcc-worker left$' "$tmp/out" || fail "the line"
