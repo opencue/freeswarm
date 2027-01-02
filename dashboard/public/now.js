@@ -1,5 +1,7 @@
 // The first screen of the phone: what waits for the owner, what is stuck, what runs. Across all runs and projects.
 const DAY = 86400000
+// The note of workers.py for a job somebody stopped on purpose: that one is not stuck.
+const STOPPED = 'Leállították.'
 
 export function split(tasks, now = Date.now()) {
   const newest = (a, b) => b.updatedAt.localeCompare(a.updatedAt)
@@ -8,7 +10,7 @@ export function split(tasks, now = Date.now()) {
   const rest = tasks.filter(t => !waiting.includes(t))
   return {
     waiting,
-    stuck: rest.filter(t => t.status === 'blocked' && now - Date.parse(t.updatedAt) < DAY).sort(newest),
+    stuck: rest.filter(t => t.status === 'blocked' && t.note !== STOPPED && now - Date.parse(t.updatedAt) < DAY).sort(newest),
     running: rest.filter(t => ['running', 'queued', 'paused'].includes(t.status)).sort(newest),
   }
 }

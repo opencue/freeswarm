@@ -21,6 +21,11 @@ test('each job is in one part: waiting first, then stuck, then running', () => {
   assert.deepEqual(ids(parts.running), ['d'])
 })
 
+test('a job somebody stopped on purpose is not stuck', () => {
+  const parts = split([task('a', 'blocked', {note: 'Leállították.'}), task('b', 'blocked', {note: 'Hibával állt le.'})], now)
+  assert.deepEqual(parts.stuck.map(t => t.id), ['b'])
+})
+
 test('a restart needs control and is offered only until the computer has answered', () => {
   const stuck = task('fcc-a', 'blocked', {controls: ['retry']})
   assert.deepEqual(actions(stuck, true), ['retry'])

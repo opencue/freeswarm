@@ -18,7 +18,7 @@ Setup asks you to confirm the Vercel project name. It provisions the project, pr
 
 ### The first screen
 
-On a phone the board opens on three lists with their counts, across all runs: **Rád vár** (decisions and reviews), **Elakadt** (stopped in the last 24 hours, with the reason in plain words) and **Most fut** (since when). Everything else is under **Részletek**. Cloud and server jobs are listed too, from the records on this computer, as they were last asked about; their names show only for directories listed under `projects`. **Újraindítás** appears only with control pairing, on a local worker allowed with `swarm-board allow`, and once per worker.
+On a phone the board opens on three lists with their counts, across all runs: **Rád vár** (decisions and reviews), **Elakadt** (failed or lost in the last 24 hours, with the reason in plain words; a job somebody stopped on purpose is not listed) and **Most fut** (since when). Everything else is under **Részletek**. Cloud and server jobs are listed too, from the records on this computer, as they were last asked about; their names show only for directories listed under `projects`. **Újraindítás** appears only with control pairing, on a local worker allowed with `swarm-board allow`, and once per worker.
 
 ### Follow a run
 

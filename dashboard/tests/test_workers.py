@@ -1,6 +1,7 @@
 """Run with pytest from dashboard/ on a check server."""
 
 import hashlib
+import os
 from pathlib import Path
 
 from local import workers
@@ -12,6 +13,8 @@ NOW = 2_000_000_000
 def record(root: Path, ident: str, **fields: str) -> None:
     (root / ".server").mkdir(exist_ok=True)
     (root / ".server" / ident).write_text("".join(f"{k}={v}\n" for k, v in fields.items()))
+    # NOW is not the clock of the test machine, and only a record of the last day is listed.
+    os.utime(root / ".server" / ident, (NOW - 1000, NOW - 1000))
 
 
 def test_cloud_jobs_say_why_in_our_words_only(tmp_path: Path) -> None:
