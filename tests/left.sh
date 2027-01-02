@@ -230,7 +230,9 @@ branch s-side 'echo v1 > side' 'echo v2 > side'; ( cd "$tmp/other"; git fetch -q
 branch s-work 'echo w1 > work'; on s-work s-undo 'rm work'
 branch s-only 'echo o > only-here'; on s-only s-took 'rm only-here; echo t > other-thing'   # the newer one took the work back
 branch s-first 'echo f1 > stacked'; on s-first s-second 'echo f2 >> stacked'; pr 9 OPEN s-first "$(at s-first)"
-left sort --json; groups s-stale:unknown s-work:decide s-undo:none s-only:decide s-took:decide s-first:decide
+branch s-half 'echo h1 > half1; echo h2 > half2'; more main 'echo h1 > half1'; half=$(at main); more main 'echo h2 > half2'   # came in with two commits, and one was taken back
+( cd "$tmp/other"; git fetch -q; git checkout -q --detach origin/main; git rm -q half1; git commit -qm "Revert it" -m "This reverts commit $half."; git push -q origin HEAD:main )
+left sort --json; groups s-stale:unknown s-work:decide s-undo:none s-only:decide s-took:decide s-first:decide s-half:decide
 more main 'echo z > z'; left sort --json   # keeps that s-undo changes nothing
 ( cd "$tmp/other"; git fetch -q; git checkout -q --detach origin/main; git merge -q --no-ff -m "takes s-work" origin/s-work; git push -q origin HEAD:main )
 left sort --json; groups s-work:none s-undo:decide

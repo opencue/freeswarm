@@ -408,8 +408,8 @@ def keep_status(repo, rows):
     now = int(time.time())
     with contextlib.suppress(OSError):   # a cache
         write(os.path.join(repo.folder, "status"), "%d %d %d %d\n" % (now, len(rows), min((r["committed"] for r in rows), default=0), now))
-    here = {"%s %s" % (r["tip"], key_of(r["name"])) for r in rows}
-    still_to_decide(repo, lambda row: row in here)
+    here = {key_of(r["name"]) for r in rows}
+    still_to_decide(repo, lambda row: row.split(" ", 1)[1] in here)
 
 
 def still_to_decide(repo, keep):
@@ -669,14 +669,20 @@ def merged_heads(scan, kept):
         out = scan.repo.own("cat-file", "--batch-check=%(objectname) %(objecttype)", text="".join(s + "\n" for s in sorted(merged)))
         return {line.split()[0] for line in out.splitlines() if line.endswith(" commit")}
     lacking = sorted(set(merged) - here() - set(kept.lacking))
-    for i in range(0, len(lacking), 200):
+    todo, asked = [lacking[i:i + 200] for i in range(0, len(lacking), 200)], set()
+    while todo:
+        part = todo.pop()
         try:
-            scan.bring(lacking[i:i + 200])
+            scan.bring(part)
         except Unknown as error:   # without it there is only no proof
             if "not our ref" not in str(error):   # the network, perhaps: asked again the next time
-                lacking[i:i + 200] = [None] * len(lacking[i:i + 200])
+                continue
+            if len(part) > 1:   # one that is gone must not hide the others
+                todo += [part[:len(part) // 2], part[len(part) // 2:]]
+                continue
+        asked.update(part)
     have = here()
-    kept.lacking.update((sha, int(time.time())) for sha in set(lacking) - have - {None})
+    kept.lacking.update((sha, int(time.time())) for sha in asked - have)
     out = scan.repo.own("log", "--no-show-signature", "--stdin", "--format=%x00%H %P%x02%B", text="".join(s + "\n" for s in sorted(have)) + "^" + scan.base + "\n", limit=600)
     parents, undone = {}, set()
     for part in out.split("\0")[1:]:
@@ -730,7 +736,7 @@ def sort_rows(scan, rows, kept):
                 if code not in (0, 1):   # a failure is asked again
                     continue
                 kept.at[key] = code == 0 and out.strip() == main.tree[sha]
-            if kept.at[key] and sha not in main.reverted:
+            if kept.at[key] and sha not in main.reverted and main.reverted.isdisjoint(count):   # nor any other that brought a part of it
                 return sha
         return None
 
