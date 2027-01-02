@@ -15,6 +15,20 @@ out=$("$here/bin/fcc-logins" push box); far=$tmp/far/workers
 [[ ! -e $far/claude-home-ends ]] || fail "a token that ends soon is not sent"
 [[ $(cat "$far/claude-home-own/.credentials.json") == own ]] || fail "a login of the server's own is left alone"
 [[ $out$("$here/bin/fcc-logins" list) != *tok-* ]] || fail "no token in the output"
+[[ $out != *"lent:"*own* ]] || fail "a login left alone is not called lent: $out"
+for only in "--only" "--only nobody" "--only ,"; do
+  # shellcheck disable=SC2086
+  ! "$here/bin/fcc-logins" push box $only > /dev/null 2>&1 || fail "$only is refused"
+  [[ -e $far/claude-home-good/.credentials.json ]] || fail "$only takes nothing away"
+done
+"$here/bin/fcc-logins" push --only GOOD box > /dev/null || fail "capitals in a name do not matter"
+cp "$FCC_CLAUDE_ACCOUNTS/good/.credentials.json" "$tmp/good"; echo '{"claudeAi' > "$FCC_CLAUDE_ACCOUNTS/good/.credentials.json"
+"$here/bin/fcc-logins" push box > /dev/null 2>&1; [[ $(cat "$far/claude-home-good/.credentials.json") == *tok-good* ]] || fail "a file that cannot be read now takes nothing away"
+cp "$tmp/good" "$FCC_CLAUDE_ACCOUNTS/good/.credentials.json"
+# Signed in there by hand after a loan: from then on it is the server's own, whether the account is still here or not.
+login later 7200; "$here/bin/fcc-logins" push box > /dev/null; echo '{"claudeAiOauth":{"accessToken":"mine","refreshToken":"MINE"}}' > "$far/claude-home-later/.credentials.json"
+"$here/bin/fcc-logins" push box > /dev/null; grep -q MINE "$far/claude-home-later/.credentials.json" || fail "a later login of the server is not overwritten"
+rm -r "$FCC_CLAUDE_ACCOUNTS/later"; "$here/bin/fcc-logins" push box > /dev/null; grep -q MINE "$far/claude-home-later/.credentials.json" || fail "a later login of the server is not taken away"
 rm -r "$FCC_CLAUDE_ACCOUNTS/good"; "$here/bin/fcc-logins" push box > /dev/null
 [[ ! -e $far/claude-home-good/.credentials.json && -e $far/claude-home-own/.credentials.json ]] || fail "a login that is gone here is taken away there"
 echo ok
