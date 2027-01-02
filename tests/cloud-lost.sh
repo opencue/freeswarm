@@ -251,8 +251,10 @@ for _ in $(seq 100); do [[ -z $(last "$x" again) || ! -e $cloud/$x/queued ]] || 
 again=$(last "$x" again)
 [[ -n $again && $(git -C "$hub" rev-parse "$again^") == "$saved" && $(on_hub "$x") == "$again" && $(state "$x") == open && -e $cloud/$x/queued && -e $cloud/$x/restarted && ! -e $cloud/$x/revive ]] || fail "not queued again from the saved work: $(state "$x") $(why "$x")"
 grep -q 'given up as lost: waited 12 hours in the line' "$cloud/$x/brief" && grep -q '^- half of it, tests are missing' "$cloud/$x/brief" || fail "it is not told what was done"
+git -C "$hub" log -1 --format=%B "$again" | grep 'given up as lost' | grep -qF '[' && fail "what was seen of it here stands on GitHub too"
 waited "$x"; for _ in 1 2 3; do sleep 1; look; done
 [[ $(state "$x") == lost && $(on_hub "$x") == "$again" && $(grep -c '^again=.' "$cloud/$x/job") == 1 && ! -e $cloud/$x/queued ]] || fail "queued again twice: $(state "$x")"
+grep -q '^waited 12 hours in the line' "$cloud/$x/why" || fail "the second loss has the reason of the restart: $(cat "$cloud/$x/why")"
 y=$(handed nothing vm-y); saved=$(on_hub "$y"); waited "$y"
 soon '[[ ! -e $cloud/$y/revive ]]' || fail "the mark stays on one without saved work"
 for _ in 1 2 3; do sleep 1; look; done

@@ -436,7 +436,7 @@ known_of() {  # ID
 lost_because() {  # ID WHAT
   local id=$1 dir=$ROOT/$1 old="" line f o SEEN MORE again=0 others=0 account
   read -r old 2> /dev/null < "$dir/why" || true
-  case $old in ""|"no reason was kept"|"did not start"*|"the next round did not start"*|"silent for "*) ;; *) return 0 ;; esac
+  case $old in ""|"no reason was kept"|"did not start"*|"the next round did not start"*|"silent for "*|"it was lost and is started again"*) ;; *) return 0 ;; esac
   look_up "$id" kind
   [[ -z $REPLY ]] || { because "$id" "$2"; return; }   # a test or its machine: WHAT says all
   known_of "$id"
@@ -972,7 +972,7 @@ cmd__restart() {  # ID: what next_step says is done, by one caller at a time
     old=$(git --git-dir="$store" rev-parse -q --verify "refs/fcc-cloud/$id") || old=""
     tip=${old:-$(get "$id" base)}
     new=$({ echo "FCC-CLOUD $id restart"; echo
-        if [[ $way == lost ]]; then echo "This job was given up as lost: $(head -n 1 "$dir/why" 2> /dev/null). It is started once more from what was pushed. What was not pushed is not known."
+        if [[ $way == lost ]]; then echo "This job was given up as lost: $(sed 's/ \[.*//;1q' "$dir/why" 2> /dev/null). It is started once more from what was pushed. What was not pushed is not known."
         elif [[ $way == anew ]]; then echo "A session before yours did not start to work."
         else echo "The session before yours made no progress any more and was told to stop. What it found and did not push is not known."; fi
         saved "$id" "$tip"
@@ -983,7 +983,7 @@ cmd__restart() {  # ID: what next_step says is done, by one caller at a time
     (
       [[ $want != lost ]] || flock -w 120 5 || exit 1   # a gather takes lost jobs too
       flock 9
-      if [[ $want == lost ]]; then [[ $(cat "$dir/state" 2> /dev/null) == lost && ! -e $dir/gathered ]] && ! cleaning "$id"
+      if [[ $want == lost ]]; then [[ $(cat "$dir/state" 2> /dev/null) == lost && ! -e $dir/gathered && ! -e $dir/patch ]] && ! cleaning "$id"
       else [[ ! -s $dir/state && ! -e $dir/queued ]]; fi && [[ $(get "$id" session) == "$was" ]] || exit 1
       tries=$(get "$id" unstarted)
       git --git-dir="$store" update-ref "refs/fcc-cloud/$id" "$new" && requeue "$id" "$new" "$way" && echo "again=$new" >> "$dir/job" || exit 1
