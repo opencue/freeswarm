@@ -929,6 +929,30 @@ def haszno(*words):
     return (answer if isinstance(answer, dict) else None), clean(done.stderr or done.stdout, 200)
 
 
+def status_in(said):
+    """The HTTP status in what `haszno` said, or None."""
+    found = re.search(r'"status":\s*(\d{3})\b|\bHTTP (\d{3})\b', said)
+    return int(found[1] or found[2]) if found else None
+
+
+def save_page(path, sent, known, put):
+    """What `put` answers. Only a page that was made here before is asked for its revision first: for a new one the question
+    would be a failed call each time. One that is there all the same is refused (409), and is then saved as its next version."""
+    def ask():
+        present, _ = haszno("get", path, "--query", "offset=0")
+        if present and present.get("revision"):
+            sent["revision"] = present["revision"]
+            return True
+    if known:
+        ask()
+    saved, said = put()
+    status = status_in(said)
+    # A long refusal is cut before its status. After a 400 the caller may save again without a field: that needs the revision too.
+    if not saved and not known and (status in (400, 409) or status is None and len(said) >= 200) and ask():
+        saved, said = put()
+    return saved, said
+
+
 def publish(root, wanted):
     """The link of the page. `wanted`: a job by its id, group or number, or one picture by its id. Again: a new version of the same page."""
     everything = all_words(root)
@@ -945,16 +969,16 @@ def publish(root, wanted):
         found, words, name = one, {}, hashlib.sha256(wanted.encode()).hexdigest()[:16]
     title, page, _ = artifact(root, found, words)
     path = f"/api/agent/pages/workspace/kepek-{name}"
-    present, _ = haszno("get", path, "--query", "offset=0")
     sent = {"title": title[:97] + "…" if len(title) > 98 else title, "html": page, "agent": "FreeSwarm"}
     if words.get("task"):
         sent["task"] = words["task"][:500]
-    if present and present.get("revision"):
-        sent["revision"] = present["revision"]
-    with tempfile.NamedTemporaryFile("w", suffix=".json", encoding="utf-8") as f:   # 0600
-        json.dump(sent, f)
-        f.flush()
-        saved, said = haszno("put", path, "--yes", "--data", "@" + f.name)
+
+    def put():
+        with tempfile.NamedTemporaryFile("w", suffix=".json", encoding="utf-8") as f:   # 0600
+            json.dump(sent, f)
+            f.flush()
+            return haszno("put", path, "--yes", "--data", "@" + f.name)
+    saved, said = save_page(path, sent, name in published(root), put)
     url = web_url((saved or {}).get("url"))
     if not url:
         raise ValueError(L("a Haszno nem vette át: ", "Haszno did not take it: ") + said)

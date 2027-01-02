@@ -367,7 +367,9 @@ cat > "$tmp/fake/haszno" <<'SH'
 echo "$* key=$HASZNO_API_KEY" >> "$FAKE/haszno.log"
 [ ! -e "$FAKE/haszno.fail" ] || { echo 'no <b>login</b>' >&2; exit 1; }
 if [ "$2" = get ]; then [ -e "$FAKE/sent.json" ] && echo '{"revision":"r1"}' || { echo missing >&2; exit 1; }
-else for last in "$@"; do case $last in @*) cp "${last#@}" "$FAKE/sent.json";; esac; done; echo '{"url":"https://haszno.com/app/sajat-oldalak?ownPage=x"}'; fi
+else for last in "$@"; do case $last in @*)
+  [ ! -e "$FAKE/sent.json" ] || grep -q '"revision"' "${last#@}" || { echo '{"error":"changed","status":409}' >&2; exit 1; }
+  cp "${last#@}" "$FAKE/sent.json";; esac; done; echo '{"url":"https://haszno.com/app/sajat-oldalak?ownPage=x"}'; fi
 SH
 chmod +x "$tmp/fake/haszno"
 pic letter-before.png red; pic letter-after.png green; pic third.png blue
@@ -383,8 +385,13 @@ assert page.count('src="data:image/') == 4 == page.count("<img") and "<script" n
 assert "Before" in page and "After" in page and page.count("<section>") == 2
 assert page.index("The new version") < page.index("Before and after") and page.index("<b>Letter</b>") < page.index("Before and after"), "the new one first"
 PY
+! grep -q " get " "$tmp/haszno.log" || fail "asked for a page that is new"
+rm "$tmp/letters/published.json"; "$gallery" publish letters > /dev/null
+grep -q '"revision": "r1"' "$tmp/sent.json" || fail "a page this computer forgot is not saved as its next version"
+puts=$(grep -c " put " "$tmp/haszno.log")
 "$gallery" publish letters > /dev/null
 grep -q '"revision": "r1"' "$tmp/sent.json" || fail "the second time is not a new version"
+[ "$(grep -c " put " "$tmp/haszno.log")" -eq "$((puts + 1))" ] || fail "a known page was not asked for its revision first"
 one=$("$gallery" list | grep -oE '^  [0-9a-f-]{40,}' | head -1 | tr -d ' ')
 "$gallery" publish "$one" > /dev/null
 [ "$(grep -o 'data:image/' "$tmp/sent.json" | wc -l)" = 1 ] || fail "one picture alone"
