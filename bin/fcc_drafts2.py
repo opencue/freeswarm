@@ -17,6 +17,7 @@ import fcc_mission as mission
 NAME = r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,47}"
 SHA = r"[a-f0-9]{40}(?:[a-f0-9]{24})?"
 IDENTITY = ("origin", "repo", "base", "checkout")
+OPEN = ("paused", "ready", "publishing", "recovery", "running")
 MAX_STATE = 4 << 20
 ERRORS = (ValueError, KeyError, TypeError, AttributeError, OSError, subprocess.CalledProcessError)
 
@@ -48,7 +49,9 @@ def load(root):
             state = json.loads(board.read(folder/"state.json", MAX_STATE))
         except ValueError:
             state = None
-        if isinstance(state, dict) and re.fullmatch(NAME, folder.name):
+        # One that may still go on must say where: without that it cannot be told apart from a rival.
+        if isinstance(state, dict) and re.fullmatch(NAME, folder.name) and isinstance(state.get("status"), str) and (
+                state["status"] not in OPEN or all(isinstance(state.get(key), str) for key in IDENTITY)):
             states[folder.name] = state
         else:
             unreadable.append(folder.name)
@@ -98,7 +101,7 @@ def rivals(states, root, chain, current):
             continue
         status = state.get("status")
         # A dead "running" or a "blocked" mission can neither resume nor publish.
-        if status in ("paused", "ready", "publishing", "recovery") or (status == "running" and busy(root/name)):
+        if status in OPEN and (status != "running" or busy(root/name)):
             found.append(name)
     return sorted(found)
 

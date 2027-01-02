@@ -228,7 +228,8 @@ def receipt(cloud_id):
     fields = {}
     for line in text[:text.rfind("\n") + 1].splitlines():
         key, _, value = line.partition("=")
-        fields.setdefault(key, value)
+        if fields.setdefault(key, value) != value and key in ("name", "tree", "access", "after"):
+            fields[key] += " / " + value  # these never change: two values agree with no manifest
     return fields if {"name", "tree", "base", "access", "model"} <= set(fields) else None
 
 

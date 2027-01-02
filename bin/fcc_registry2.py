@@ -76,8 +76,10 @@ def last(found, key):
     return found.get(key, [""])[-1]
 
 
-def own_dirs(path):
-    """Folders of this user directly in path, symlinks and hidden names left out."""
+def own_dirs(path, unreadable=None):
+    """Folders of this user directly in path, symlinks and hidden names left out. What could not be looked at
+    goes into unreadable; what is gone meanwhile does not."""
+    failed = [] if unreadable is None else unreadable
     try:
         if os.lstat(path).st_uid != os.getuid() or os.path.islink(path):
             return
@@ -87,10 +89,14 @@ def own_dirs(path):
                     if (not entry.name.startswith(".") and entry.is_dir(follow_symlinks=False)
                             and entry.stat(follow_symlinks=False).st_uid == os.getuid()):
                         yield Path(entry.path), entry.stat(follow_symlinks=False).st_mtime
-                except OSError:
+                except FileNotFoundError:
                     continue
-    except OSError:
+                except OSError:
+                    failed.append(entry.name)
+    except FileNotFoundError:
         return
+    except OSError:
+        failed.append(Path(path).name)
 
 
 def record(kind, ident, meta, owns, status, finished):
@@ -108,7 +114,7 @@ def record(kind, ident, meta, owns, status, finished):
 def local_jobs(root, limit, now, unreadable):
     import fcc_board as board
     open_jobs, ended = [], []
-    for folder, mtime in own_dirs(root):
+    for folder, mtime in own_dirs(root, unreadable):
         (ended if os.path.exists(folder / "exit") else open_jobs).append((mtime, folder))
     ended.sort(reverse=True)
     # Unfinished jobs are never cut: their claims can collide.

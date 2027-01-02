@@ -339,6 +339,13 @@ class Coordinator(unittest.TestCase):
                 self.assertIn("cannot be read", out["jobs"][0]["problem"])
                 self.assertNotIn("handoff", out)
 
+    def test_receipt_with_two_answers_is_reported(self):
+        out = self.manifest("--submit")
+        with (self.root / ".cloud" / out["jobs"][0]["id"] / "job").open("a") as job:
+            job.write("tree=/elsewhere\n")
+        self.finish()
+        self.assertIn("tree", self.run_cli("--monitor", "night", code=1)["jobs"][0]["problem"])
+
     def test_second_receipt_after_adoption_needs_a_person(self):
         self.manifest("--submit")
         self.finish()

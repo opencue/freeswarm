@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 BIN = Path(__file__).resolve().parents[1]/"bin"
@@ -61,6 +62,11 @@ class Registry(unittest.TestCase):
         data = registry.build(self.root)
         self.assertEqual([sorted(w["jobs"]) for w in data["warnings"]], [["one", "two"]])
         self.assertEqual((data["complete"], data["unreadable"]), (False, ["one", "two"]))
+
+    def test_folder_that_cannot_be_listed_is_no_complete_answer(self):
+        self.job("one")
+        with patch.object(registry.os, "scandir", side_effect=PermissionError("no")):
+            self.assertFalse(registry.build(self.root)["complete"])
 
     def test_running_and_lost(self):
         folder = self.job("live", started=1000)
