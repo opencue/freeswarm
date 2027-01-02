@@ -87,6 +87,14 @@ class Classify(unittest.TestCase):
         retried = one(status="queued", access="write", quota_exhausted=True, failures=1)
         self.assertEqual(retried["action"], "manual")
 
+    def test_queued_writer_with_reported_unsafe_write_state_is_manual(self):
+        for state in ("partial", "unknown", None):
+            with self.subTest(state=state):
+                report = recover({"workers": [{"id": "q", "status": "queued", "access": "write",
+                                               "write_state": state, "cloud": "disconnected"}]}, NOW)
+                self.assertEqual(report["workers"][0]["action"], "manual")
+                self.assertIn("ambiguous_write", report["workers"][0]["issues"])
+
     def test_recovery_and_stopped_are_manual(self):
         for status in ("recovery", "stopped"):
             self.assertEqual(one(status=status)["action"], "manual")

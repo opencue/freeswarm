@@ -84,6 +84,29 @@ with tempfile.TemporaryDirectory() as folder:
     costs = {name: cost.job_record(free / name).get("cost_usd") for name in ("retried", "running", "left-free")}
     assert costs == {"retried": 0, "running": None, "left-free": None}, costs
 
+    # No log, no proof that the attempts were free.
+    job(free, "no-log", free_meta, 0)
+    (free / "no-log" / "attempts.log").unlink()
+    job(free, "empty-log", free_meta, 0, ())
+    assert all("cost_usd" not in cost.job_record(free / name) for name in ("no-log", "empty-log"))
+
+    # A log longer than what is read: earlier attempts are hidden, so nothing about them is reported.
+    for name, route in (("long-free", "free"), ("long-paid", "claude")):
+        job(free, name, {**meta, "actual_route": route}, 0, ("claude",), [result(9, 9)])
+        log = free / name / "attempts.log"
+        lane = "fcc" if route == "free" else route
+        log.write_text("10:00:00 lane=codex reason=ok code=0\n" + "10:00:00 check code=0\n" * 4000
+                       + f"10:00:00 lane={lane} reason=ok code=0\n")
+        row = cost.job_record(free / name)
+        assert not {"attempts", "tokens", "cost_usd", "route"} & set(row), row
+
+    # One job name in two roots is ambiguous; the same root twice is not.
+    twin = tmp / "twin"
+    twin.mkdir()
+    job(twin, "retried", free_meta, 0)
+    assert len(cost.collect([free, free], [])) == len(cost.collect([free], []))
+    assert "retried" not in run("--jobs-root", free, "--jobs-root", twin, code=2).stderr
+
     # A later null or invalid measurement makes the older one unknown; a missing key keeps it.
     later = tmp / "later.json"
     old = {"id": "a", "tokens": 5, "cost_usd": 1, "attempts": 2, "accepted_commits": 1}

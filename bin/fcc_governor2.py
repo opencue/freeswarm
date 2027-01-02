@@ -9,6 +9,7 @@ status (default) writes nothing. check also stores the hold in --state, so that 
 after the resume limits have held for --quiet-seconds. fcc_capacity reads its usual FCC_* limits.
 """
 import argparse
+import contextlib
 import fcntl
 import json
 import math
@@ -104,7 +105,10 @@ def load_state(path):
             state = json.load(file)
         since, last = state["since"], state.get("last")
         if type(state["held"]) is bool and all(point is None or (
-                type(point) is list and len(point) == 2 and None not in map(number, point)) for point in (since, last)):
+                type(point) is list and len(point) == 2 and None not in map(number, point)) for point in (since, last)) and (
+                # A stretch has both ends or none, and neither time nor the swap counter runs back in it.
+                since is None and last is None
+                or since is not None and last is not None and since[0] <= last[0] and since[1] <= last[1]):
             return dict(held=state["held"], since=since, last=last)
     except FileNotFoundError:
         return None
@@ -122,6 +126,15 @@ def save_state(path, state):
         os.replace(pending.name, path)
     finally:
         Path(pending.name).unlink(missing_ok=True)
+
+
+def distrust(path):
+    """Empty a checkpoint that could not take a hold: load_state then holds, not what was there before.
+
+    Emptying needs no free blocks, so it usually works where the write did not.
+    """
+    with contextlib.suppress(OSError):
+        os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600))
 
 
 @contextmanager
@@ -179,13 +192,17 @@ def govern(action, *, requested=None, active=None, stats=None, ram_budget_mb=Non
         return free, swapping, *step(load_state(state) if state else None, free, swapping, point, limits)
 
     if action == "check" and state:
+        following = None
         try:
             # Measure inside the lock, so a late caller cannot overwrite a newer hold.
             with locked(state):
                 free, swapping, held, following = measure()
                 save_state(state, following)
         except OSError:
-            free, swapping, held, _ = measure()
+            if following is None:
+                free, swapping, held, following = measure()
+            if following["held"]:
+                distrust(state)
             held.append("state unavailable")
     else:
         free, swapping, held, _ = measure()
