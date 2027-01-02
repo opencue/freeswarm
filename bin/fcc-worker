@@ -124,11 +124,12 @@
 # Load (environment):
 #   FCC_MIN_FREE_MB  no new worker (free, Codex, Claude, account, takeover, design review) starts while
 #                    MemAvailable is below this many MiB (default 3072, 0 = off). Waiting workers
-#                    start 20 s apart; a worker held back for FCC_LOAD_WAIT_MAX s (default 600,
-#                    0 = no limit; waiting for a provider slot starts the count again) ends as
+#                    start oldest first, 20 s apart. FCC_LOAD_WAIT_MAX sets the memory wait in seconds
+#                    (default 7200 for background runs, 600 when the launcher waits for the result,
+#                    0 = no limit; waiting for a provider slot starts the count again). At the limit:
 #                    `no-memory` (exit 75). Running workers are never stopped.
 #   FCC_MAX_LOAD_PER_CPU  a new free worker waits while the 1-minute load per CPU is above this (default
-#                    2.5, decimals fine, 0 = off), at most FCC_LOAD_WAIT_MAX s, then starts anyway.
+#                    2.5, decimals fine, 0 = off), at most FCC_LOAD_WAIT_MAX s (default 600), then starts anyway.
 #                    With $FCC_HOME/adaptive-memory every local start waits (accounts, takeover and
 #                    design review too) and after that time does not start (exit 75); the pauses
 #                    between two looks at load or memory grow from 3 to 15 s.
@@ -1357,6 +1358,8 @@ cmd_exec() {
   fi
   dir=$(meta_get "$w" dir); allow=$(meta_get "$w" allow); timeout=$(meta_get "$w" timeout)
   local -x FCC_RAM_PATH=${dir:-$PWD}
+  local mem_limit=7200
+  [[ ! -f $ROOT/.checks/${w##*/}.launcher ]] || mem_limit=600
   # Only an explicit launch can select the paid lane here. Scheduler
   # selections are free models, and the job's own meta is just telemetry.
   model=$(sed -n 's/^model=//p' "$ROOT/.checks/${w##*/}.policy")
@@ -1487,7 +1490,7 @@ cmd_exec() {
   if [ "$lane" = fcc ] && [ -z "$reason" ] && [ "$kind" = review ] && ! review_clean "$w"; then
     reason=review
   fi
-  if [[ $lane == fcc && -n $reason && $reason != stopped && $reason != check-error && $reason != task-directory && $takeover != off ]]; then
+  if [[ $lane == fcc && -n $reason && $reason != stopped && $reason != no-memory && $reason != host-load && $reason != check-error && $reason != task-directory && $takeover != off ]]; then
     rm -f "$w/active"
     mv -f "$w/out.json" "$w/fcc.json" 2>/dev/null
     meta_set "$w" phase claude
@@ -1626,28 +1629,43 @@ run_checked() {
   local w=$1 rc child log_fd logger marker limit=${FCC_CHECK_TIMEOUT:-600}
   local checked=0
   [[ -n $trusted_check ]] && checked=1
-  # Free attempts passed the memory gate in claim_slot; paid local starts pass it here,
-  # outside the attempt's -t time.
-  if [[ $2 == claude ]]; then
-    local gate=0
-    mem_wait "$w" || gate=$?
-    if (( gate )); then
-      ATTEMPT_REASON=no-memory
-      [[ $(meta_get "$w" waiting_reason) != "$LOAD_HELD" ]] || ATTEMPT_REASON=host-load
-      (( gate != 130 )) || ATTEMPT_REASON=stopped
-      return 0
+  # Free attempts already have a slot. A launcher refusal gives it back while we wait.
+  local launcher_since="" mem_pause="" plan_start=0 pause_for="" gate=0
+  [[ $2 != fcc ]] || pause_for=takeover
+  while :; do
+    if [[ $2 == claude ]]; then
+      mem_wait "$w" || gate=$?
+    elif [[ -n $launcher_since ]]; then
+      claim_slot "$w" || gate=$?
+      if (( ! gate )) && [[ ! -e $w/active ]]; then ATTEMPT_REASON=manual; return 0; fi
+      set -- "$w" fcc "$3" "$(meta_get "$w" model)" "$5" "$6"
     fi
+    (( ! gate )) || break
+    # Revalidate after queueing and before every retry or takeover.
+    check_target "$w" "$checked" || return 0
+    if needs_shots "$w"; then
+      rm -rf -- "$w/shots/mobile.png" "$w/shots/desktop.png" "$w/shots/shots.json"
+      touch "$w/shots.mark"
+    fi
+    ATTEMPT_LAUNCHED=1
+    run_attempt "$@"
+    [[ $ATTEMPT_REASON == launcher-memory ]] || break
+    ATTEMPT_LAUNCHED=0
+    rm -f "$w/active"
+    launcher_since=${launcher_since:-$(date +%s)}
+    MEM_SINCE=$launcher_since
+    mem_step "$w" "low memory: Claude launcher refused the start" || gate=$?
+    (( gate == 1 )) || break
+    date +%s > "$w/queued"
+    queue_pause "$w" mem_pause "$MEM_DEADLINE" "$pause_for"
+    gate=0
+  done
+  if (( gate )); then
+    ATTEMPT_REASON=no-memory
+    [[ $(meta_get "$w" waiting_reason) != "$LOAD_HELD" ]] || ATTEMPT_REASON=host-load
+    (( gate != 130 )) || ATTEMPT_REASON=stopped
+    return 0
   fi
-  # Revalidate after queueing and before every retry or takeover, not just
-  # before running the acceptance check on a successful attempt.
-  check_target "$w" "$checked" || return 0
-  # Screenshots of an earlier attempt never count.
-  if needs_shots "$w"; then
-    rm -rf -- "$w/shots/mobile.png" "$w/shots/desktop.png" "$w/shots/shots.json"
-    touch "$w/shots.mark"
-  fi
-  ATTEMPT_LAUNCHED=1
-  run_attempt "$@"
   [[ $ATTEMPT_REASON == stopped ]] || check_target "$w" "$checked" || return 0
   if [[ -z $ATTEMPT_REASON ]] && needs_shots "$w" && ! SHOTS_PROBLEM=$(check_shots "$w/shots" "$w/shots.mark" 2>> "$w/stderr.log"); then
     ATTEMPT_REASON=screenshots
@@ -2247,6 +2265,10 @@ print(o+i, 1 if hit else 0, 1 if think else 0)' "$w/out.json" "$off" "$fast" 2>/
   if (( peak > 0 && ATTEMPT_CODE == 0 )) && [[ -z $ATTEMPT_REASON ]] && adaptive_ram; then
     timeout 2 python3 -I "$HELPERS/fcc_resources.py" record "$FCC_HOME" "$ram_kind" "$peak" 2>/dev/null || :
   fi
+  # A local Claude launcher can refuse the start after our own check.
+  if (( ! codex && ATTEMPT_CODE == 75 )) && [[ $ATTEMPT_REASON == failed && ! -s $w/out.json ]]; then
+    ATTEMPT_REASON=launcher-memory
+  fi
   printf '%s lane=%s reason=%s code=%s\n' "$(date +%T)" "$lane" "${ATTEMPT_REASON:-ok}" "$ATTEMPT_CODE" >> "$w/attempts.log"
 }
 
@@ -2709,11 +2731,11 @@ ram_guard() {
     echo 'low memory: guard unavailable'
 }
 mem_step() {
-  local w=$1 min=${FCC_MIN_FREE_MB:-3072} max=${FCC_LOAD_WAIT_MAX:-600} stamp=$ROOT/.mem-start
-  local free now why last=""
+  local w=$1 min=${FCC_MIN_FREE_MB:-3072} max=${FCC_LOAD_WAIT_MAX:-${mem_limit:-600}} stamp=$ROOT/.mem-start
+  local free now why d last=""
   [[ $min =~ ^[0-9]{1,9}$ ]] || min=3072
-  [[ $max =~ ^[0-9]{1,9}$ ]] || max=600
-  (( 10#$min )) || return 0
+  [[ $max =~ ^[0-9]{1,9}$ ]] || max=${mem_limit:-600}
+  (( 10#$min )) || [[ -n ${2:-} || -n ${launcher_since:-} ]] || return 0
   now=$(date +%s)
   why=""
   if [[ -n ${2:-} ]]; then
@@ -2722,20 +2744,39 @@ mem_step() {
     why=$(ram_guard check)
   else
     free=$(awk '/^MemAvailable:/ {print int($2 / 1024)}' "${FCC_PROC_MEMINFO:-/proc/meminfo}" 2>/dev/null) || free=""
-    [[ ! -f $stamp || ! -r $stamp ]] || last=$(<"$stamp")
     if [[ -n $free ]] && (( free < 10#$min )); then
       why="low memory: $free MiB free, needs $min"
-    elif [[ $last =~ ^[0-9]+$ ]] && (( now - last < MEM_START_GAP )); then
+    fi
+  fi
+  if [[ -z $why ]]; then
+    [[ ! -f $stamp || ! -r $stamp ]] || last=$(<"$stamp")
+    if [[ $last =~ ^[0-9]+$ ]] && (( now - last < MEM_START_GAP )); then
       why="low memory: waiting workers start one at a time"
+    else
+      # Only live memory waiters count. A full provider must not hold up the line.
+      for d in "$ROOT"/*/queued; do
+        [[ -f $d && $d != "$w/queued" ]] || continue
+        if [[ -f $w/queued ]]; then
+          [[ $d -ot $w/queued || ( ! $d -nt $w/queued && $d < $w/queued ) ]] || continue
+        fi
+        d=${d%/queued}
+        [[ ! -e $d/ctl.stop && $(meta_get "$d" waiting_reason) == "low memory"* ]] && is_running "$d" || continue
+        why="low memory: waiting for an older worker"
+        break
+      done
     fi
   fi
   MEM_DEADLINE=0
+  if [[ -z $why && -n ${launcher_since:-} ]] && (( 10#$max && now - launcher_since >= 10#$max )); then
+    why="low memory: Claude launcher refused the start"
+  fi
   if [[ -z $why ]]; then
-    [[ $(meta_get "$w" waiting_reason) != "low memory"* ]] || meta_set "$w" waiting_reason "" 2>/dev/null || true
+    # Stay in line until the reservation is made.
+    [[ -f $w/queued ]] || clear_mem_note "$w"
     return 0
   fi
   MEM_WAITED=1
-  MEM_SINCE=${MEM_SINCE:-$now}
+  MEM_SINCE=${MEM_SINCE:-${launcher_since:-$now}}
   (( ! 10#$max )) || MEM_DEADLINE=$(( MEM_SINCE + 10#$max ))
   [[ $(meta_get "$w" waiting_reason) == "$why" ]] || meta_set "$w" waiting_reason "$why" 2>/dev/null || true
   if (( 10#$max && now - MEM_SINCE >= 10#$max )); then
@@ -2746,22 +2787,29 @@ mem_step() {
   return 1
 }
 
+clear_mem_note() {
+  [[ $(meta_get "$1" waiting_reason) != "low memory"* ]] || meta_set "$1" waiting_reason "" 2>/dev/null || true
+}
+
 # Called right before a start that mem_step allowed. 1 = another waiter has just started.
 # Look and stamp under one lock, or two waiters both see an old stamp. A stamp file that cannot
 # be opened or written costs the spacing only, never the start.
 mem_start() {
-  if adaptive_ram; then
-    [[ -z $(ram_guard start) ]]
+  if [[ -z $MEM_WAITED ]]; then
+    ! adaptive_ram || [[ -z $(ram_guard start) ]]
     return
   fi
-  [[ -n $MEM_WAITED ]] || return 0
   (
     stamp=$ROOT/.mem-start last=""
-    { exec 8>> "$stamp"; } 2>/dev/null || exit 0
+    if ! { exec 8>> "$stamp"; } 2>/dev/null; then
+      ! adaptive_ram || [[ -z $(ram_guard start) ]]
+      exit $?
+    fi
     flock -w 10 8 || exit 1
     now=$(date +%s) last=$(<"$stamp")
     [[ ! $last =~ ^[0-9]+$ ]] || (( now - last >= MEM_START_GAP )) || exit 1
-    echo "$now" > "$stamp" || true
+    ! adaptive_ram || [[ -z $(ram_guard start) ]] || exit 1
+    date +%s > "$stamp" || true
   )
 }
 
@@ -2773,14 +2821,15 @@ forget_mem_wait() {
   meta_set "$1" waiting_reason ""; meta_set "$1" reason ""
 }
 
-# One pause between two looks for worker $1: 3 s. With the adaptive marker the pauses of one wait
+# One pause between two looks for worker $1: 3 s. For memory or with the adaptive marker the pauses
 # grow 3, 6, 12, 15 s (the next one is kept in the variable named $2), end at the deadline $3
 # (epoch seconds, 0 = none), and a stop (with $4 = takeover also a takeover) ends one within a second.
 queue_pause() {
   local w=$1 secs left i
-  adaptive_ram || { sleep 3; return 0; }
   secs=${!2:-3}
-  printf -v "$2" %s "$(( secs < 8 ? secs * 2 : 15 ))"
+  if adaptive_ram || [[ $2 == mem_pause ]]; then
+    printf -v "$2" %s "$(( secs < 8 ? secs * 2 : 15 ))"
+  fi
   if (( $3 )); then
     left=$(( $3 - $(date +%s) ))
     (( left >= secs )) || secs=$(( left > 1 ? left : 1 ))
@@ -2846,6 +2895,7 @@ mem_wait() {
       if adaptive_ram; then mem_step "$w" "low memory: reservation deferred" || rc=$?; fi
     fi
     if (( rc != 1 )); then
+      (( rc )) || clear_mem_note "$w"
       MEM_SINCE="" MEM_WAITED=""
       rm -f "$w/queued"; return "$rc"
     fi
@@ -2995,12 +3045,14 @@ claim_slot() {
       done
       exit 75
     ); then
+      clear_mem_note "$w"
       MEM_SINCE="" MEM_WAITED=""
       rm -f "$w/queued"
       return 0
     else
       case $? in
         75) (( ${plan_start:-0} )) && return 77   # distinct from memory timeout (75)
+            clear_mem_note "$w"
             MEM_SINCE="" ;;   # held back by the slots now, not by memory
         76) # Another waiter started first, or pressure rose after the probe.
             if adaptive_ram; then
