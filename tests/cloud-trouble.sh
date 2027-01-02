@@ -75,8 +75,21 @@ trouble 48; grep -q 'long ago' "$tmp/out" || fail "hours: $(cat "$tmp/out")"
 ! "$worker" cloud-trouble x > /dev/null 2>&1 || fail "a wrong number of hours is taken"
 echo "ok: one look shows what went wrong"
 
+# 6. Five of one account lost within minutes are one event; four are not, and an old lost record says what is known of it.
+rm -rf "$cloud"; mkdir -p "$cloud"
+for i in 1 2 3 4 5 6; do end "0101-110000-m-000$i" lost "silent for $i minutes" "config=$tmp/work/claude"; done
+for i in 1 2 3 4; do end "0101-110000-f-000$i" lost "gone away" "config=$tmp/other/claude"; done
+trouble
+[[ $(wc -l < "$tmp/out") == 2 ]] && grep -qE '^6  work .*lost within 15 minutes of each other, one event; most say: silent for N minutes$' "$tmp/out" && grep -qE '^4  other .*  gone away$' "$tmp/out" || fail "event: $(cat "$tmp/out")"
+o=0101-110000-old-0009; job "$o"; echo lost > "$cloud/$o/state"
+printf 'is=session_01%s x y\nlooked=%s\nstill=600\nbegan=%s\nstuck=0\n' "$o" "$(date +%s)" "$((now - 900))" > "$cloud/$o/beat"
+lib reason_of "$o"; [[ $(why "$o") == "nothing was noted when it was given up [last sign 10 minutes ago]" ]] || fail "old: $(why "$o")"
+n=0101-110000-blank-0010; job "$n" lean=0 session=; echo lost > "$cloud/$n/state"; lib reason_of "$n"; [[ $(why "$n") == "no reason was kept" ]] || fail "blank: $(why "$n")"
+echo "ok: many at once are one event, and what is known is said"
+
 # 5. Quick with many jobs.
+rm -rf "$cloud"; mkdir -p "$cloud"
 for i in $(seq 1000 2999); do mkdir "$cloud/0101-100000-n-$i"; echo lost > "$cloud/0101-100000-n-$i/state"; echo "silent for $i minutes" > "$cloud/0101-100000-n-$i/why"; : > "$cloud/0101-100000-n-$i/job"; done
 start=$SECONDS; trouble; (( SECONDS - start < 10 )) || fail "slow: $((SECONDS - start)) s"
-grep -q '^2000  .claude .*silent for N minutes$' "$tmp/out" || fail "many: $(head -n 3 "$tmp/out")"
+grep -q '^2000  .claude .*one event; most say: silent for N minutes$' "$tmp/out" || fail "many: $(head -n 3 "$tmp/out")"
 echo "ok: quick with 2000 jobs"

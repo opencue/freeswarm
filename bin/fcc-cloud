@@ -46,12 +46,15 @@
 #   FCC_CLOUD_PLACE_WAIT  seconds that a test without a place waits for one before it ends with 75 (default 0)
 #   FCC_CLOUD_MACHINES_ALL=1  test machines: one clone may also open the last free one, which is otherwise left to others
 #   FCC_CLOUD_STUCK  seconds without a sign of life after which a running job is marked as stuck and asked once whether it goes on (default
-#                    600, 0 = never); five minutes later it is started again, once; ten more and it is given up as `lost`
+#                    600, 0 = never); five minutes later it is started again, once; ten more and it is given up as `lost`. A write job
+#                    that is lost with saved work and was never started again gets one more session from that work, once it has
+#                    been silent for STUCK + 15 minutes and takes the word to stop
 #   FCC_CLOUD_BEGIN  seconds in which a session has to give its first sign (default 240, 0 = any time). claude.ai lets only so many work at
 #                    once: one above that is there and does nothing. It is told once to begin, then another takes its place;
 #                    FCC_CLOUD_STARTS  sessions that are tried so, each for longer than the one before (default 4)
 #                    FCC_CLOUD_HERE=0  this job waits for the cloud, also when this computer has room and `here on` was said (move_here)
-#                    FCC_CLOUD_HERE_AFTER  seconds in the line before this computer does a job (default 600)
+#                    FCC_CLOUD_HERE_AFTER  seconds in the line before this computer does a job (default 600; none when every account of it is used up)
+#                    FCC_CLOUD_HERE_CLAUDE  Claude workers at a time for such jobs (default 3, 0 = none)
 #                    A start that broke before claude ran, or in which claude reached nothing, is tried again after 1, 3 and 9 minutes;
 #                    one that may have made a session is not. `why` names the step that broke and its exit code
 #   FCC_CLOUD_RESTART=0  nothing is told or started again, only marked and given up
@@ -396,26 +399,48 @@ reason_of() {  # ID → REPLY. One that did not get as far as a session has its 
       if [[ -n $REPLY ]]; then REPLY="its worker reported it as failed"
       else REPLY=$(why_not "$1" 2> /dev/null | tail -n 1 | head -c 300); REPLY="never started${REPLY:+: $REPLY}"; fi
     fi
+    if [[ -z $REPLY && $state == lost ]]; then
+      local SEEN MORE; known_of "$1"; REPLY=""
+      [[ -z $BEGAN$MORE ]] || REPLY="nothing was noted when it was given up [$SEEN${MORE:+; ${MORE%; }}]"
+    fi
     because "$1" "${REPLY:-no reason was kept}"
   fi
   read -r REPLY 2> /dev/null < "$ROOT/$1/why" || true
+}
+# What is known of a job → SEEN, its last sign of life, and MORE, each part ending in "; ": its newest saved commit, and what its account
+# or its session answered last.
+known_of() {  # ID
+  local id=$1 dir=$ROOT/$1 line step="" now said store base NOW AGE="" WHY=""
+  read_life "$id"; printf -v now '%(%s)T' -1
+  look_up "$id" lean
+  if [[ -n $BEGAN ]]; then
+    while read -r line; do [[ ! $line =~ ^step=([0-9]+)$ ]] || step=${BASH_REMATCH[1]}; done 2> /dev/null < "$dir/progress"
+    SEEN="last sign $(( (STILL + (LOOKED && now > LOOKED ? now - LOOKED : 0)) / 60 )) minutes ago${step:+ at step $step}"
+  elif [[ $REPLY == 1 ]]; then SEEN="never gave a sign"
+  else SEEN="gives no signs"; fi
+  MORE=""
+  look_up "$id" store; store=$REPLY; look_up "$id" base; base=$REPLY
+  said=$(git --git-dir="$store" log -1 --first-parent --invert-grep --grep='^FCC-CLOUD ' --no-show-signature --format='%h %s' "$base..refs/fcc-cloud/$id" 2> /dev/null | LC_ALL=C tr -d '\000-\037\177' | cut -c1-80)
+  [[ -z $said ]] || MORE="saved work: $said; "
+  look_up "$id" account; NOW=$now
+  if [[ -n $REPLY ]] && refused "$REPLY"; then MORE+="its account refused a job $AGE min before: ${WHY:0:100}; "
+  else
+    said=$(grep -avE '^(remote:|[[:space:]]*$)' "$dir/restart.log" 2> /dev/null | tail -n 1 | LC_ALL=C tr -d '\000-\037\177')
+    if grep -q '"ok": *true' <<< "$said"; then MORE+="the last message to it arrived; "
+    elif [[ -n $said ]]; then MORE+="the last message to it: ${said:0:100}; "; fi
+  fi
+  MORE=${MORE//[][]/}   # it stands in brackets
 }
 # `lost` always says why: WHAT, and for a cloud job in brackets what was last seen of it, whether it was started anew and how many others of
 # its account were lost within the same 15 minutes (many at once points to the account or to Claude, not to the task). A better reason
 # that is there stays: only those that say no more than that it is silent are replaced.
 lost_because() {  # ID WHAT
-  local id=$1 dir=$ROOT/$1 old="" line f o seen step="" again=0 others=0 account now
+  local id=$1 dir=$ROOT/$1 old="" line f o SEEN MORE again=0 others=0 account
   read -r old 2> /dev/null < "$dir/why" || true
-  case $old in ""|"no reason was kept"|"did not start"*|"the next round did not start"*|"silent for "*) ;; *) return 0 ;; esac
+  case $old in ""|"no reason was kept"|"did not start"*|"the next round did not start"*|"silent for "*|"it was lost and is started again"*) ;; *) return 0 ;; esac
   look_up "$id" kind
   [[ -z $REPLY ]] || { because "$id" "$2"; return; }   # a test or its machine: WHAT says all
-  read_life "$id"; printf -v now '%(%s)T' -1
-  look_up "$id" lean
-  if [[ -n $BEGAN ]]; then
-    while read -r line; do [[ ! $line =~ ^step=([0-9]+)$ ]] || step=${BASH_REMATCH[1]}; done 2> /dev/null < "$dir/progress"
-    seen="last sign $(( (STILL + (LOOKED && now > LOOKED ? now - LOOKED : 0)) / 60 )) minutes ago${step:+ at step $step}"
-  elif [[ $REPLY == 1 ]]; then seen="never gave a sign"
-  else seen="gives no signs"; fi
+  known_of "$id"
   while read -r line; do [[ $line != again=?* ]] || again=$((again + 1)); done 2> /dev/null < "$dir/job"
   look_up "$id" account; [[ -n $REPLY ]] || look_up "$id" config; account=$REPLY
   while IFS= read -r f; do
@@ -427,7 +452,7 @@ lost_because() {  # ID WHAT
     [[ $REPLY != "$account" ]] || others=$((others + 1))
   done < <(find "$ROOT" -mindepth 2 -maxdepth 2 -name state -mmin -15 2> /dev/null)
   line="not started anew"; (( ! again )) || line="started anew $again time(s)"
-  because "$id" "$2 [$seen; $line; $others others of its account lost within 15 minutes]"
+  because "$id" "$2 [$SEEN; $line; $MORE$others others of its account lost within 15 minutes]"
 }
 # Is a job to be given up? Only silence counts as dead, and that only when it was looked at just now; else it may work up to its
 # hard end. A test, and a job that gives no signs, ends a quarter of an hour after its time.
@@ -484,7 +509,7 @@ record_changed() {  # FILE in .server, just renamed into place: a rename keeps t
   [[ ! -d $dir ]] || { echo > "$dir/changed"; } 2>/dev/null || rm -f -- "$dir"/[0-9]* 2>/dev/null || true
 }
 take_late() {  # ID
-  local id=$1 dir=$ROOT/$1 tip state list; list=$(dirname "$ROOT")/.server
+  local id=$1 dir=$ROOT/$1 tip state
   pull "$id" || return 96
   end_of "$id" && [[ $state =~ ^(done|failed)$ ]] || return 0
   (
@@ -494,10 +519,14 @@ take_late() {  # ID
   ) 9>> "$dir/.more" || return 0
   count_usage "$id" "$tip"; to_page "$id"
   # The record of fcc-worker is over, too, and nobody asks for it again.
+  not_lost "$id" "$state"
+  return 0
+}
+not_lost() {  # ID STATE: the record of fcc-worker that says `lost` says STATE from now on
+  local id=$1 state=$2 list; list=$(dirname "$ROOT")/.server
   ( flock 8; [[ -f $list/$id ]] && grep -qx state=lost "$list/$id" || exit 0
     { sed -E '/^(state|since|ahead|seen)=/d' "$list/$id"; printf 'state=%s\nsince=%s\n' "$state" "$(date +%s)"; } > "$list/.put" && mv -f "$list/.put" "$list/$id" && record_changed "$list/$id"
   ) 2> /dev/null 8>> "$list/.write"
-  return 0
 }
 unchanged() {  # ID → 0: the last look around says that there is nothing new. Whether a job is given up is never told from it.
   local url sha
@@ -816,7 +845,7 @@ requeue() {  # ID TIP [fix|anew]
   echo "from=$2" >> "$dir/job"   # the hook of its session knows by it a session that was given up and wakes up late
   # A fix may go on from what a given-up session pushed over its restart. Its answer would never hold that restart, and be thrown away.
   [[ ${3:-} != fix ]] || { ! of_old "$1" "$2" || echo again=; printf 'unstarted=0\ntries=\nretry=\n'; } >> "$dir/job"
-  rm -f "$dir/why"
+  rm -f "$dir/why" "$dir/revive"
 }
 
 # A session has handed over. Under a lock and with a mark named by its commit, so that it is used once, however many ask.
@@ -838,15 +867,77 @@ may_begin() {  # ID
 }
 # A writer from before this rule (no signs=) was not told to push on the way, and is silent during a long command: it is left alone.
 may_restart() { [[ ! -e $ROOT/$1/restarted && -z $(get "$1" helper) && ( $(get "$1" access) == read || -n $(get "$1" signs) ) ]] && may_begin "$1"; }  # ID
+# A write job that was given up with work on its branch is started again from it, once in its life. Only one that is not at work: it has
+# no session any more (it waited in the line), or it has been silent for STUCK + 15 minutes and takes the word to stop. `revive` marks
+# those that may be; who stops a job, gathers it, fetches it or has started it again before ends that.
+may_revive() { may_restart "$1" && [[ $(get "$1" access) == write && -z $(get "$1" crew)$(get "$1" here) ]] && ! grep -q '^again=.' "$ROOT/$1/job"; }  # ID
+revivals() {  # → the marked jobs that are due for a look
+  local f id now limit state
+  seconds_or "${FCC_CLOUD_STUCK:-}" 600; limit=$REPLY
+  printf -v now '%(%s)T' -1
+  while IFS= read -r f; do
+    id=${f%/revive}; id=${id##*/}; state=""
+    read -r state 2> /dev/null < "$ROOT/$id/state"
+    [[ $state == lost ]] || continue
+    look_up "$id" session
+    if [[ -n $REPLY ]]; then
+      (( limit )) || continue
+      read_life "$id"
+      (( ! LOOKED || STILL + now - LOOKED >= limit + 900 )) || continue
+    fi
+    echo "$id"
+  done < <(find "$ROOT" -mindepth 2 -maxdepth 2 -name revive -mmin -360 2> /dev/null)
+}
+silent_still() {  # ID, lost, after look_around → 0 nothing has come from its session for long enough to take it for gone
+  local id=$1 dir=$ROOT/$1 url session now is limit beat
+  look_up "$id" session; session=$REPLY
+  if [[ -z $session ]]; then [[ $(cat "$dir/why" 2> /dev/null) == "waited 12 hours in the line"* ]]; return; fi   # a start that was cut off may have one
+  seconds_or "${FCC_CLOUD_STUCK:-}" 600; limit=$REPLY
+  look_up "$id" url; url=$REPLY
+  (( limit )) && [[ -n $url && -n ${HEADS[$url]:-} ]] || return 1
+  read_life "$id"; printf -v now '%(%s)T' -1
+  beat=${HEADS["$url $id-beat"]:-}
+  # `refresh` removes the beat branch of a job that is over: that it is gone is no sign. A new beat is one.
+  [[ -n $beat || $IS != "$session "* ]] || { beat=${IS#* }; beat=${beat%% *}; }
+  is="$session $beat ${HEADS["$url $id"]:-}"
+  # A sign since the last look, or no look that counts: the silence is measured from now on.
+  if [[ $is != "$IS" ]] || (( ! LOOKED )); then
+    [[ $is == "$IS" ]] || STILL=0
+    printf 'is=%s\nlooked=%s\nstill=%s\nbegan=%s\nstuck=0\n' "$is" "$now" "$STILL" "$BEGAN" > "$dir/.beat.$$" && mv -f "$dir/.beat.$$" "$dir/beat"
+    return 1
+  fi
+  (( STILL + now - LOOKED >= limit + 900 ))
+}
+revive_claim() {  # ID, after look_around → 0 it is to be started again now, and never after
+  local id=$1 dir=$ROOT/$1 tip state=""
+  [[ -e $dir/revive ]] || return 1
+  [[ ! -e $dir/gathered && ! -e $dir/patch ]] && may_revive "$id" || { rm -f "$dir/revive"; return 1; }
+  ! cleaning "$id" && flock -n "$dir/.loop" true 2> /dev/null || return 1
+  take_late "$id" || return 1   # it may have answered after all
+  read -r state 2> /dev/null < "$dir/state"
+  [[ $state == lost ]] || return 1
+  silent_still "$id" || { [[ -n $(get "$id" session) ]] || rm -f "$dir/revive"; return 1; }   # without a session nothing will change
+  tip=$(git --git-dir="$(get "$id" store)" rev-parse -q --verify "refs/fcc-cloud/$id") || tip=""
+  # Without saved work it is not started again from here.
+  [[ -n $tip && -n $(saved "$id" "$tip") ]] && partial "$id" || { rm -f "$dir/revive"; return 1; }
+  rm "$dir/revive" 2> /dev/null && : > "$dir/restarted"
+}
 # The old session may wake up later. So the new one starts from a commit of its own, which is on the job's branch before it begins: a
 # push of the old one is refused by GitHub as no fast-forward, and one that was forced is known by the missing commit (of_old).
 cmd__restart() {  # ID: what next_step says is done, by one caller at a time
   known "$1"
-  local id=$1 dir=$ROOT/$1 was tip old new n as store url step why way="" tries
+  local id=$1 dir=$ROOT/$1 was tip old new n as store url step why way="" tries want=running state=""
   exec 6>> "$dir/.restarting"; flock -n 6 || return 0
   # What was seen by the caller may be old by now.
-  RESTARTING=1; look_around "$id"; (( LOOKED )) && [[ $(refresh "$id") == running ]] || return 0
-  next_step "$id"; step=$STEP why=$WHY
+  RESTARTING=1; look_around "$id"
+  read -r state 2> /dev/null < "$dir/state"
+  if [[ $state == lost ]]; then
+    revive_claim "$id" || return 0
+    want=lost step=lost why="it was lost and is started again from its saved work"
+  else
+    (( LOOKED )) && [[ $(refresh "$id") == running ]] || return 0
+    next_step "$id"; step=$STEP why=$WHY
+  fi
   was=$(get "$id" session) store=$(get "$id" store) url=$(get "$id" url)
   # The session is that of the others too: nothing is said to it. A helper that goes on all the same learns from its next beat that it is over.
   tell() { [[ -n $crew ]] || { account_of "$id" > "$dir/restart.log" && say "$was" "$1" "$dir/restart.log"; }; }
@@ -866,31 +957,42 @@ cmd__restart() {  # ID: what next_step says is done, by one caller at a time
       ( set -C; : > "$dir/restarted" ) 2> /dev/null || return 0
       # Not delivered: it may still be at work, so there is no second one beside it.
       tell "Stop now: start nothing more, push nothing more." || return 0 ;;
+    lost)
+      way=lost
+      # Not delivered: it may still be at work, and it stays lost.
+      [[ -z $was ]] || tell "Stop now: start nothing more, push nothing more." || return 0 ;;
     *) return 0 ;;
   esac
   export GIT_AUTHOR_NAME=fcc-cloud GIT_AUTHOR_EMAIL=fcc-cloud@localhost GIT_COMMITTER_NAME=fcc-cloud GIT_COMMITTER_EMAIL=fcc-cloud@localhost
+  # All five fail: nothing was put into the line, so no second session can come of it. A lost job stays lost, with `restarted`.
   for n in 1 2 3 4 5; do
     (( n == 1 )) || sleep "${FCC_CLOUD_PUMP:-30}"
     HEADS=()   # it is asked anew each time
-    [[ $(refresh "$id") == running && $(get "$id" session) == "$was" ]] || return 0   # it has answered, or somebody stopped it
+    [[ $want != lost ]] || take_late "$id" || continue   # GitHub does not answer
+    [[ $(refresh "$id") == "$want" && $(get "$id" session) == "$was" ]] || return 0   # it has answered, or somebody stopped it
     old=$(git --git-dir="$store" rev-parse -q --verify "refs/fcc-cloud/$id") || old=""
     tip=${old:-$(get "$id" base)}
     new=$({ echo "FCC-CLOUD $id restart"; echo
-        if [[ $way == anew ]]; then echo "A session before yours did not start to work."
+        if [[ $way == lost ]]; then echo "This job was given up as lost: $(sed 's/ \[.*//;1q' "$dir/why" 2> /dev/null). It is started once more from what was pushed. What was not pushed is not known."
+        elif [[ $way == anew ]]; then echo "A session before yours did not start to work."
         else echo "The session before yours made no progress any more and was told to stop. What it found and did not push is not known."; fi
         saved "$id" "$tip"
         git --git-dir="$store" log -1 --topo-order --no-show-signature --format=%b --grep="^FCC-CLOUD $id more\$" "$(get "$id" base)..$tip" | grep -avE '^USAGE ' || true
       } | git --git-dir="$store" commit-tree -p "$tip" "$tip^{tree}") || return 0
     # Only while the branch is as it was looked at: an answer that has come meanwhile stays.
-    timeout 60 git --git-dir="$store" push -q --no-verify --force-with-lease="refs/heads/fcc-cloud/$id:$old" "$url" "$new:refs/heads/fcc-cloud/$id" 2>> "$dir/restart.log" || continue
+    timeout 60 git --git-dir="$store" push -q --no-verify --force-with-lease="refs/heads/fcc-cloud/$id:$old" "$url" "$new:refs/heads/fcc-cloud/$id" 2>> "$dir/push.log" || continue   # restart.log is the answer to the last message
     (
+      [[ $want != lost ]] || flock -w 120 5 || exit 1   # a gather takes lost jobs too
       flock 9
-      [[ ! -s $dir/state && ! -e $dir/queued && $(get "$id" session) == "$was" ]] || exit 1
+      if [[ $want == lost ]]; then [[ $(cat "$dir/state" 2> /dev/null) == lost && ! -e $dir/gathered && ! -e $dir/patch ]] && ! cleaning "$id"
+      else [[ ! -s $dir/state && ! -e $dir/queued ]]; fi && [[ $(get "$id" session) == "$was" ]] || exit 1
       tries=$(get "$id" unstarted)
       git --git-dir="$store" update-ref "refs/fcc-cloud/$id" "$new" && requeue "$id" "$new" "$way" && echo "again=$new" >> "$dir/job" || exit 1
       [[ $way != anew ]] || echo "unstarted=$((${tries:-0} + 1))" >> "$dir/job"
+      [[ $want != lost ]] || rm -f "$dir/state"
       because "$id" "$why"; touch "$dir/queued"
-    ) 9>> "$dir/.more" || return 0
+    ) 5>> "$ROOT/.gather.lock" 9>> "$dir/.more" || return 0
+    [[ $want != lost ]] || not_lost "$id" queued
     wake 6>&-
     # It can push nothing any more, so this only spares its work: it may begin hours later.
     [[ $way != anew || -z $was ]] || tell "Stop now: start nothing more, push nothing more." || true
@@ -934,7 +1036,7 @@ refresh() {  # ID → state; 96: no answer
     if waiting "$id"; then since=$(ready_since "$id") || { echo queued; return 0; }   # its time in the line has not begun
     else since=$(get "$id" queued_at); fi
     [[ -n $since ]] || since=$(sed -n 's/^started=//p' "$dir/job" | head -n 1)
-    if [[ ! $(get "$id" priority) =~ ^(low|night)$ ]] && (( $(date +%s) - since > 43200 )); then rm -f "$dir/queued"; lost_because "$id" "waited 12 hours in the line"; echo lost | tee "$dir/state"; else echo queued; fi
+    if [[ ! $(get "$id" priority) =~ ^(low|night)$ ]] && (( $(date +%s) - since > 43200 )); then rm -f "$dir/queued"; lost_because "$id" "waited 12 hours in the line"; ! may_revive "$id" || : > "$dir/revive"; echo lost | tee "$dir/state"; else echo queued; fi
     return 0
   fi
   # Who asks for one job only (fcc-loop, msg) looks for its signs of life as well, when nobody else has done so just now.
@@ -957,7 +1059,7 @@ refresh() {  # ID → state; 96: no answer
     (( ! rc )) || WHY="GitHub did not answer"
     (
       flock 9   # a restart may have put it back into the line just now
-      [[ ! -s $dir/state && ! -e $dir/queued && $(get "$id" session) == "$was" ]] && lost_because "$id" "$WHY" && echo lost > "$dir/state"
+      [[ ! -s $dir/state && ! -e $dir/queued && $(get "$id" session) == "$was" ]] && lost_because "$id" "$WHY" && echo lost > "$dir/state" && { ! may_revive "$id" || : > "$dir/revive"; }
     ) 9>> "$dir/.more" || { [[ ! -s $dir/state ]] || { cat "$dir/state"; return 0; }; [[ -e $dir/queued ]] && echo queued || echo running; return 0; }
     state=lost
   elif [[ -n $state ]]; then
@@ -1428,6 +1530,78 @@ cmd__places() {  # for `status`; nothing when there is nothing in the cloud
   [[ -d $ROOT ]] || return 0
   ( flock -w 2 9 || exit 0; survey; learn; (( ! ${#ACCOUNTS[@]} )) || all_places ) 9>> "$ROOT/.lock"
 }
+t() { case ${FCC_LANG:-} in hu*|HU*|[Mm]agyar*) printf '%s' "$1" ;; *) printf '%s' "$2" ;; esac; }  # t "magyar" "english"
+clock_of() { if (( $1 - NOW < 72000 )); then date -d "@$1" +%H:%M; else date -d "@$1" '+%m-%d %H:%M'; fi; }  # EPOCH
+typical() {  # ID → REPLY: the middle of the minutes its like took; empty: too few to say
+  local class; class_of "$1"; class=$REPLY
+  REPLY=$(tail -n 2000 "$ROOT/.times" 2> /dev/null | grep -xE "$class [0-9]{1,4}" | tail -n 50 | cut -d' ' -f2 | sort -n | awk '{ a[NR] = $1 } END { if (NR >= 10) print a[int(NR * .5 + .5)] }')
+}
+# What the line can expect, in one line: for the jobs of a swarm, or for all that wait. Only from what is known here: nothing is asked
+# of GitHub or Claude, and nothing is written.
+cmd__expect() {  # [ID...]
+  [[ -d $ROOT ]] || return 0
+  local READ_ONLY=1 id d i best=9 oldest=0 rank since before=0 held="" first="" spent=0 renew=0 back at running=0 movable="" by="" wait="" line here
+  local -a mine=()
+  local -A is=() seen=()
+  (( $# )) || for d in "$ROOT"/*/; do d=${d%/}; [[ ! -e $d/queued ]] || set -- "$@" "${d##*/}"; done
+  for id in "$@"; do
+    [[ $id =~ $ID && -e $ROOT/$id/queued && ! -s $ROOT/$id/state ]] && ! waiting "$id" || continue
+    mine+=("$id"); is[$id]=1
+  done
+  (( ${#mine[@]} )) || return 0
+  survey
+  for i in "${!LINE[@]}"; do
+    [[ -n ${is[${LINE[i]}]:-} ]] || continue
+    rank=${LINE_RANK[i]} since=${LINE_SINCE[i]}
+    if (( rank < best || (rank == best && since < oldest) )); then best=$rank oldest=$since first=${LINE[i]}; fi
+  done
+  for i in "${!LINE[@]}"; do
+    [[ -z ${is[${LINE[i]}]:-} ]] || continue
+    (( LINE_RANK[i] > best || (LINE_RANK[i] == best && LINE_SINCE[i] >= oldest) )) || before=$((before + 1))
+  done
+  # One that is not in the line just now waits for the plan or its next try: no time can be told then.
+  for id in "${mine[@]}"; do
+    [[ " ${LINE[*]} " == *" $id "* ]] || held=1
+    cloud_accounts "$id" || continue
+    for d in $REPLY; do seen[$d]=1; done
+  done
+  for id in "${!seen[@]}"; do
+    ! plan_bears "$id" || { running=$((running + ${N["$id jobs"]:-0})); continue; }
+    spent=$((spent + 1)) back=0
+    (( ${HOURS:-0} < 90 )) || back=${RESETS:-0}
+    (( ${WEEK:-0} < MOST || UNTIL <= back )) || back=$UNTIL
+    (( ! back || (renew && back >= renew) )) || renew=$back
+  done
+  line=$(t "felhős sor: ${#mine[@]} munka vár" "cloud line: ${#mine[@]} waiting")
+  (( ! before )) || line+=$(t ", $before van előttük" ", $before before them")
+  if (( ${#seen[@]} )); then
+    line+=$(t "; ${#seen[@]} Claude-fiókból $spent fogyott el" "; $spent of ${#seen[@]} Claude accounts used up")
+    (( ! renew )) || line+=$(t ", a következő $(clock_of "$renew")-kor újul meg" ", the next is renewed at $(clock_of "$renew")")
+  fi
+  # A time only when it is an honest one: places that work, none used up, and enough recorded durations.
+  if [[ -z $held && -n $first ]] && (( ! spent && running )); then
+    typical "$first"
+    [[ -z $REPLY ]] || { at=$(( (REPLY * (before + 1) / running + 5) / 5 * 5 )); line+=$(t "; körülbelül $at perc múlva kerül sorra" "; their turn comes in about $at min"); }
+  fi
+  if ! here_allowed; then here=$(t "ez a gép nem veheti át (fcc-worker cloud-here on)" "this computer may not take them (fcc-worker cloud-here on)")
+  else
+    ASKED=()
+    for id in "${mine[@]}"; do
+      may_move "$id" any || continue
+      movable=1 d=$(get "$id" store)
+      if [[ $(get "$id" model) =~ ^(sonnet|haiku)$ ]] && room_once _room_gpt "$d" known; then by=GPT
+      elif room_once _room_claude "$d" && claude_once "$id" known; then by=Claude
+      else continue; fi
+      may_move "$id" || { at=$(get "$id" queued_at); [[ $at =~ ^[1-9][0-9]{0,11}$ ]] || at=$(get "$id" started); wait=$(( (${FCC_CLOUD_HERE_AFTER:-600} - (NOW - ${at:-0}) + 59) / 60 )); }
+      break
+    done
+    if [[ -z $movable ]]; then here=$(t "ezek a felhőre várnak, ez a gép nem veszi át" "these need the cloud, this computer does not take them")
+    elif [[ -z $by ]]; then here=$(t "ez a gép most nem tudja átvenni (nincs hely vagy szabad keret)" "this computer cannot take one now (no room or no account with usage left)")
+    elif [[ -n $wait ]]; then here=$(t "ez a gép ($by) $wait perc várakozás után átveheti" "this computer ($by) may take one once it has waited $wait more min")
+    else here=$(t "ez a gép ($by) most átvehet egyet" "this computer ($by) could take one now"); fi
+  fi
+  echo "$line; $here"
+}
 label() { name_of "${CONFIGS[$1]:-}"; printf '%s %s: ' "$1" "$REPLY"; }  # ACCOUNT
 all_places() {  # after survey: a line for each account in use; with one, or none, the line alone
   local account
@@ -1647,12 +1821,13 @@ def general(why):
     seen = re.search(r" \[([^][]*) lost within 15 minutes\]$", why)
     if seen:
         why = why[:seen.start()] + (" (never gave a sign)" if seen[1].startswith("never gave a sign;") else "")
+    why = re.sub(r"^(nothing was noted when it was given up) \[.*", r"\1", why)
     for pattern, word in ((r"\S+://\S+", "URL"), (r"\S*@\S+", "ADDRESS"), (r"\b(sk-|gh[pousr]_|github_pat_)[\w-]+", "SECRET"),
                           (r"(?<![\w.])/[^\s,:()]+", "PATH"), (r"\b\d{4}-\d{6}-[\w-]+|\bsession_\w+", "ID"),
                           (r"\b\d{4}-\d\d-\d\d\b", "DATE"), (r"\b(?=[a-f]*\d)[0-9a-f]{7,64}\b", "ID"), (r"\d+", "N")):
         why = re.sub(pattern, word, why)
     return why[:200]
-groups = {}
+groups, gone = {}, {}
 try:
     ids = os.listdir(root)
 except OSError:
@@ -1674,15 +1849,38 @@ for ident in ids:
         else:
             last = lines(os.path.join(folder, "start.log"))
             why = "never started" + (": " + last[-1][:300] if last else "")
+    if not why and state == "lost" and (re.search(r"^began=\d", read(os.path.join(folder, "beat")), re.M)
+                                        or re.search(r"^step=\d", read(os.path.join(folder, "progress")), re.M)):
+        why = "nothing was noted when it was given up"
     why = why or "no reason was kept"
     if job.get("kind") == "host" and why.startswith("closed:"):
         continue   # a test machine that is closed in the ordinary way
-    groups.setdefault((general(why), account(job.get("config", ""))), []).append((when, ident))
+    key = (general(why), account(job.get("config", "")))
+    if state == "lost" and not job.get("kind"):
+        gone.setdefault(key[1], []).append((when, ident, key[0]))
+    else:
+        groups.setdefault(key, []).append((when, ident))
+# Five or more jobs of one account lost within 15 minutes are one event, whatever each of them says.
+for name, found in gone.items():
+    found.sort()
+    start = 0
+    while start < len(found):
+        end = start + 1
+        while end < len(found) and found[end][0] - found[start][0] <= 900:
+            end += 1
+        if end - start >= 5:
+            reasons = [why for _, _, why in found[start:end]]
+            why = "lost within 15 minutes of each other, one event; most say: " + max(sorted(set(reasons)), key=reasons.count)
+            groups[(why, name, found[start][0])] = [(w, i) for w, i, _ in found[start:end]]
+        else:
+            end = start + 1
+            groups.setdefault((found[start][2], name), []).append(found[start][:2])
+        start = end
 if not groups:
     print("nothing went wrong")
 def clock(when):
     return time.strftime("%m-%d %H:%M", time.localtime(when))
-for (why, name), found in sorted(groups.items(), key=lambda g: (-len(g[1]), -max(g[1])[0], g[0])):
+for (why, name, *_), found in sorted(groups.items(), key=lambda g: (-len(g[1]), -max(g[1])[0], g[0][:2])):
     found.sort()
     print("%d  %s  first %s  last %s  e.g. %s  %s" % (len(found), name, clock(found[0][0]), clock(found[-1][0]), found[-1][1], why))
 PY
@@ -2097,12 +2295,12 @@ if [[ -d ${CLAUDE_PROJECT_DIR:-/nowhere}/crew && ${1:-} != beat && ${1:-} != dur
 fi
 later() { touch -d '-240 seconds' "$count.beat"; }   # GitHub did not take it: once more in a minute, not in five
 rested() { (( $(date +%s) - $(stat -c %Y "$count.beat" 2>/dev/null || echo 0) >= 300 )); }
-# A sign of life for the computer that waits: a commit without files on a branch of its own. What it has sent is kept in .sent, for
+# A sign of life for the computer that waits: a commit without files of the repository on a branch of its own. What it has sent is kept in .sent, for
 # when the branch is gone or another session's, this one's job is over or was given to that one, and it stays silent. Each session has
 # a start commit of its own, and a commit to begin from: another one on GitHub, or job/ made from another one, means the same, also for
 # a session that wakes up only then, has sent nothing yet, and may even have been cloned from the start branch of the one after it.
 beat() {  # STEP
-  local ref=refs/heads/fcc-cloud/$id-beat there new all start saved note
+  local ref=refs/heads/fcc-cloud/$id-beat there new all start saved note tree
   cd -- "${CLAUDE_PROJECT_DIR:?}" && exec 9>> "$count.lock" && flock -n 9 && rested && touch "$count.beat" || return
   all=$(timeout 30 git ls-remote origin "$ref" "refs/heads/fcc-cloud/$id-start") || { later; return; }
   there=$(awk -v ref="$ref" '$2 == ref { print $1 }' <<< "$all") start=$(awk -v ref="$ref" '$2 != ref { print $1 }' <<< "$all")
@@ -2129,8 +2327,10 @@ if stat.S_ISREG(s.st_mode) and s.st_nlink == 1:
     if end or len(raw) < 4000:
         os.write(1, black_out(re.sub(r"[\x00-\x1f\x7f-\x9f]", "", line))[:200].encode())
 ' 2> /dev/null)
+  # Its one file tells Vercel not to build it (no_deploy).
+  tree=$(printf '100644 blob %s\tvercel.json\n' "$(printf '{"git": {"deploymentEnabled": false}}\n' | git hash-object -w --stdin)" | git mktree) || return
   new=$(GIT_AUTHOR_NAME=fcc-cloud GIT_AUTHOR_EMAIL=fcc-cloud@localhost GIT_COMMITTER_NAME=fcc-cloud GIT_COMMITTER_EMAIL=fcc-cloud@localhost \
-    git commit-tree $([[ -z $there || ! -s $count.sent ]] || echo "-p $there") -m "beat $1${saved:+$'\n\n'saved=$saved}${note:+$'\n\n'note=$note}" "$(git hash-object -w -t tree /dev/null)") || return
+    git commit-tree $([[ -z $there || ! -s $count.sent ]] || echo "-p $there") -m "beat $1${saved:+$'\n\n'saved=$saved}${note:+$'\n\n'note=$note}" "$tree") || return
   echo "$new" >> "$count.sent"
   timeout 30 git push -q --no-verify --force-with-lease="$ref:$there" origin "$new:$ref" && touch "$count.arrived" || later
 }
@@ -2176,6 +2376,10 @@ exit 0
 SCRIPT
 }
 
+# The line of a tree that keeps Vercel from building the commit. Vercel reads vercel.json from the commit itself, so what the repository
+# says about branches does not hold for a commit without its files: each one stood there as a blocked deployment.
+no_deploy() { printf '100644 blob %s\tvercel.json\n' "$(printf '{"git": {"deploymentEnabled": false}}\n' | git "$@" hash-object -w --stdin)"; }   # [GIT OPTION]
+
 # The commit a lean session starts from, without a parent: nothing of the repository comes with it.
 start_commit() {  # ID
   local g settings steps ignore dir tree more=""
@@ -2185,7 +2389,7 @@ start_commit() {  # ID
     ignore=$(printf '/job/\n/progress\n/crew/\n' | "${g[@]}" hash-object -w --stdin) &&
     { [[ -z $(mates "$1") ]] || more=$(crew_script | "${g[@]}" hash-object -w --stdin); } &&
     dir=$({ [[ -z $more ]] || printf '100644 blob %s\tcrew.py\n' "$more"; printf '100644 blob %s\tsettings.json\n100644 blob %s\tsteps.sh\n' "$settings" "$steps"; } | "${g[@]}" mktree) &&
-    tree=$(printf '040000 tree %s\t.claude\n100644 blob %s\t.gitignore\n' "$dir" "$ignore" | "${g[@]}" mktree) &&
+    tree=$({ printf '040000 tree %s\t.claude\n100644 blob %s\t.gitignore\n' "$dir" "$ignore"; no_deploy "${g[1]}"; } | "${g[@]}" mktree) &&
     "${g[@]}" commit-tree -m "FCC-CLOUD $1 start" "$tree"
 }
 
@@ -2399,7 +2603,7 @@ why_not() { sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g' "$ROOT/$1/start.log" | LC_ALL=C tr
 
 # Waiting jobs are started by one background loop, which ends with the last of them. Every start and every `status` wakes it.
 wake() {
-  next_job > /dev/null || [[ -n $(waiting_jobs) || -n $(held_jobs) || -n $(retrying_jobs) ]] || return 0
+  next_job > /dev/null || [[ -n $(waiting_jobs) || -n $(held_jobs) || -n $(retrying_jobs) || -n $(revivals) ]] || return 0
   # The loop serves every window, so it goes by the kept number, not by that of one command.
   setsid -f env -u FCC_CLOUD_MAX bash "$0" _pump > /dev/null 2>&1 < /dev/null || true
 }
@@ -2444,9 +2648,11 @@ start_some() {  # → 0 something was started or refused, 75 there is no place n
 # Only on a computer whose owner has said so, once: `fcc-worker cloud-here on`. A job meant for the cloud runs nowhere else without that.
 # Here it is under the rules of every other GPT worker: `fcc-worker run -m codex:auto`, with the sandbox of that lane.
 # When the cloud has no place and this computer has room, a job that has waited ten minutes, or whose session did not begin, is done here
-# by GPT (real Codex). Only one that stands in the line: it has no session, and one that was given up before can push nothing any more
+# by GPT (real Codex), and when GPT has no room or usage left, or the job asks for Opus, by a Claude worker with the job's own model on an
+# account with usage left. With every account of the job used up it does not wait the ten minutes. Only one that stands in the line: it has
+# no session, and one that was given up before can push nothing any more
 # (cmd__restart), so a job never runs in both places. Its answer goes to the branch of the job, as a session would push it: `result`,
-# `gather`, `loop` and AFTER: know no difference. It stays in the line when its task needs the other machine or model: cloud:opus,
+# `gather`, `loop` and AFTER: know no difference. It stays in the line when its task needs the other machine:
 # SITES:, a line `PLACE: cloud`, work of a session before it, FCC_CLOUD_HERE=0 at its start. `cloud-here off` ends it for all.
 WORKER=$(dirname "$(realpath "$0")")/fcc-worker
 works_here() {  # ID
@@ -2478,24 +2684,84 @@ cmd_here() {  # [on|off]
   if here_allowed; then echo "on: what the cloud has no place for is done on this computer when it has room"; [[ -z ${1:-} ]] || wake
   else echo "off: what the cloud has no place for waits for it"; fi
 }
-may_move() {  # ID, which stands in the line
+# The Claude accounts the cloud may use for it: what `use` names, else those that share, else its own.
+cloud_accounts() {  # ID → REPLY: account ids; 1: not known
+  local account; account=$(get "$1" account)
+  NOW=$(date +%s); known_sharing
+  [[ $account =~ ^[0-9a-f]{16}$ ]] || return 1
+  REPLY=$account
+  [[ $(get "$1" share) == own ]] || ! shares "$account" || REPLY=${USE_JOBS:-$SHARING}
+}
+all_spent() {  # ID → 0 each of them is used up, as far as this computer knows
+  local id
+  cloud_accounts "$1" || return 1
+  for id in $REPLY; do ! plan_bears "$id" || return 1; done
+}
+# The account a Claude worker here takes: one of authmux's, as for claude-auto, never one at its limit, only what `use` names, and for a
+# job that stays with its account that one. The account of the window that woke the line (this process has its CLAUDE_CONFIG_DIR) only
+# when no other of these has usage left: the owner's windows run on it. With `known` no login is asked: only whether there is one by
+# what is known.
+pick_among() {  # NAME... → REPLY: the one with the most usage left; 1: none, or none was given
+  local state name
+  (( $# )) || return 1
+  read -r state name _ <<< "$(python3 "${WORKER%/*}/fcc-accounts" pick-among "$@" 2> /dev/null < /dev/null)"
+  REPLY=$name; [[ $state == ok ]]
+}
+claude_here() {  # ID [known] → REPLY: its authmux name
+  local d name only account own window low=""
+  local -a names=() mine=()
+  NOW=$(date +%s); known_sharing; only=$USE_JOBS
+  if [[ $(get "$1" share) == own ]]; then
+    own=$(get "$1" account); [[ $own =~ ^[0-9a-f]{16}$ && ( -z $only || " $only " == *" $own "* ) ]] || return 1
+    only=$own
+  fi
+  [[ $(get "$1" priority) != low ]] || low=1   # it spares the week's plan, here as there
+  account_id "${CLAUDE_CONFIG_DIR:-}"; window=$REPLY
+  for d in "${FCC_CLAUDE_ACCOUNTS:-$HOME/.claude-accounts}"/*/; do
+    d=${d%/} name=${d##*/}; [[ -s $d/.credentials.json ]] || continue
+    account_id "$d"; account=$REPLY
+    [[ -z $only || " $only " == *" $account "* ]] && plan_bears "$account" || continue
+    [[ -z $low ]] || { plan_pace "$account"; (( ! FAST )) || continue; }
+    if [[ $account == "$window" && $window != unknown ]]; then mine+=("$name"); else names+=("$name"); fi
+  done
+  if [[ ${2:-} == known ]]; then names+=("${mine[@]}"); REPLY=${names[0]:-}; [[ -n $REPLY ]]; return; fi
+  pick_among "${names[@]}" || pick_among "${mine[@]}"
+}
+declare -A ASKED=()   # what this process has been told about room and logins
+room_once() {  # _room_gpt|_room_claude STORE [known]; asked once for each repository
+  local key="$*"
+  [[ -n ${ASKED[$key]:-} ]] || { if "$WORKER" "$@" > /dev/null 2>&1 < /dev/null; then ASKED[$key]=0; else ASKED[$key]=1; fi; }
+  return "${ASKED[$key]}"
+}
+claude_once() {  # ID [known] → REPLY: `claude NAME`; asked once for the jobs that may take the same accounts
+  local key; key="$(get "$1" share) $(get "$1" account) $(get "$1" priority) ${2:-}"
+  [[ -n ${ASKED[$key]:-} ]] || { if claude_here "$@"; then ASKED[$key]="claude $REPLY"; else ASKED[$key]=none; fi; }
+  REPLY=${ASKED[$key]}; [[ $REPLY != none ]]
+}
+engine_for() {  # ID → REPLY: `gpt`, or `claude NAME`; 1: nobody here can do it now
+  local store; store=$(get "$1" store)
+  if [[ $(get "$1" model) =~ ^(sonnet|haiku)$ ]] && room_once _room_gpt "$store"; then REPLY=gpt; return 0; fi
+  room_once _room_claude "$store" && claude_once "$1"
+}
+may_move() {  # ID [any], which stands in the line; with `any` however long it has waited
   local dir=$ROOT/$1 at
   [[ $(get "$1" may) == 1 ]] && ! cleaning "$1" && ! works_here "$1" || return 1   # `may`: it was allowed when the job was given
   [[ -e $dir/queued && ! -s $dir/state && -f $dir/task && -z $(get "$1" kind)$(get "$1" stay)$(get "$1" after)$(get "$1" helper)$(get "$1" fixed)$(get "$1" local) ]] || return 1
-  [[ $(get "$1" model) =~ ^(sonnet|haiku)$ && $(get "$1" lean) == 1 ]] || return 1
+  [[ $(get "$1" model) =~ ^(sonnet|haiku|opus|fable|claude-[a-z0-9.-]+)$ && $(get "$1" lean) == 1 ]] || return 1
   [[ $(get "$1" priority) != night ]] || { NOW=$(date +%s); ! daytime; } || return 1   # by day this computer is the owner's
   grep -qE '(^|[[:space:]])SITES:|^[[:space:]]*PLACE:[[:space:]]*cloud[[:space:]]*$' "$dir/task"; at=$?
   (( at == 1 )) && ! partial "$1" || return 1   # 2: it cannot be read
+  [[ ${2:-} != any ]] || return 0
   at=$(get "$1" unstarted); (( ${at:-0} == 0 )) || return 0
   at=$(get "$1" queued_at); [[ $at =~ ^[1-9][0-9]{0,11}$ ]] || at=$(sed -n 's/^started=//p' "$dir/job" | head -n 1)
-  (( $(date +%s) - ${at:-0} >= ${FCC_CLOUD_HERE_AFTER:-600} ))
+  (( $(date +%s) - ${at:-0} >= ${FCC_CLOUD_HERE_AFTER:-600} )) || all_spent "$1"
 }
 none_begins() {  # → 1 one is just starting on this computer
   local d
   while IFS= read -r d; do d=${d%/job}; [[ -s $d/state || -n $(get "${d##*/}" local) ]] || ! works_here "${d##*/}" || return 1; done < <(grep -l '^here=.' "$ROOT"/*/job 2> /dev/null)
 }
 move_here() {  # → 0 one was sent to work here
-  local d id="" rank at best=9 oldest=0
+  local d id rank at list=""
   here_allowed || return 1
   # One that is just starting here does not show in the numbers yet: the next comes after it.
   none_begins || return 1
@@ -2505,16 +2771,27 @@ move_here() {  # → 0 one was sent to work here
     at=$(get "${d##*/}" queued_at); [[ $at =~ ^[1-9][0-9]{0,11}$ ]] || at=$(get "${d##*/}" started); [[ $at =~ ^[1-9][0-9]{0,11}$ ]] || at=0
     [[ $(get "${d##*/}" priority) != night || ! -e $d/held ]] || at=$(stat -c %Y "$d/held" 2> /dev/null) || at=0   # the day it waited does not count
     (( $(date +%s) - at < 7200 )) || rank=0
-    (( rank > best || ( rank == best && at >= oldest ) )) || best=$rank oldest=$at id=${d##*/}; }; done   # as in the line: two hours, reviews and urgent ones, the oldest
-  [[ -n $id ]] && "$WORKER" _room_gpt "$(get "$id" store)" > /dev/null 2>&1 < /dev/null || return 1
-  setsid -f bash "$0" _here "$id" > /dev/null 2>&1 < /dev/null
+    list+="$rank $at ${d##*/}"$'\n'; }; done   # as in the line: two hours, reviews and urgent ones, the oldest
+  ASKED=()
+  while read -r rank at id; do
+    [[ -n $id ]] && engine_for "$id" || continue   # one that only Claude can do does not hold up one that GPT can
+    setsid -f bash "$0" _here "$id" > /dev/null 2>&1 < /dev/null; return
+  done < <(printf %s "$list" | LC_ALL=C sort -s -k1,1n -k2,2n)
+  return 1
 }
 cmd__here() {  # ID
   known "$1"
-  local id=$1 dir=$ROOT/$1 tree=$ROOT/$1/tree store url tip new window secs w="" code state=failed n g pid="" at="" kept="" old="" ours=""
+  local id=$1 dir=$ROOT/$1 tree=$ROOT/$1/tree store url tip new window secs w="" code state=failed n g pid="" at="" kept="" old="" ours="" how name model by=GPT
+  local -a with=(-m codex:auto) lane=()
+  # Which of the two, and on which account: asked before the lock, for a login may take a while to answer.
+  here_allowed && may_move "$id" && none_begins && engine_for "$id" || return 0
+  read -r how name <<< "$REPLY"
+  model=$(get "$id" model)
+  # FCC_STRICT_ACCOUNT: never another account than the chosen one, nor the caller's own.
+  [[ $how != claude ]] || { with=(-m "$name") lane=("FCC_CLAUDE_MODEL=$model" FCC_STRICT_ACCOUNT=1) by="Claude ($model)"; }
   (
     flock 9; here_allowed && may_move "$id" && none_begins || exit 1
-    "$WORKER" _room_gpt "$(get "$id" store)" > /dev/null 2>&1 < /dev/null 9>&- || exit 1   # once more: a moment has passed
+    "$WORKER" "_room_$how" "$(get "$id" store)" > /dev/null 2>&1 < /dev/null 9>&- || exit 1   # once more: a moment has passed
     rm -f "$dir/here.started" "$dir/here.tree" || exit 1
     # In this order: one that dies in between leaves both marks, and a `here` without its program counts for nothing.
     printf 'here_since=%s\nhere=%s\nstarted=%s\n' "$(since $$)" "$$" "$(date +%s)" >> "$dir/job" && rm -f "$dir/queued"
@@ -2536,8 +2813,8 @@ cmd__here() {  # ID
     flock -o -w 120 "$ROOT/.trees" "${g[@]}" -c core.hooksPath=/dev/null worktree add -q --detach "$tree" "$tip" 2>> "$dir/here.log" && ours=1 && touch "$dir/here.tree" && [[ ! -s $dir/state ]]; then
     ours=2
     # A `stop` comes before it, then nothing starts, or after it, then it finds the worker.
-    ( flock 9; [[ ! -s $dir/state ]] && cd "$tree" && env -u CLAUDE_CODE_SESSION_ID -u CODEX_THREAD_ID -u TMUX_PANE FCC_SESSION_ID="$window" FCC_STARTS_NOTE="$dir/here.started" "$WORKER" run -n "$(get "$id" name)" -d "$tree" \
-      -a "$(get "$id" access)" -t "$secs" -m codex:auto -P "$dir/task.here" >> "$dir/here.log" 2>&1 < /dev/null 9>&-
+    ( flock 9; [[ ! -s $dir/state ]] && cd "$tree" && env -u CLAUDE_CODE_SESSION_ID -u CODEX_THREAD_ID -u TMUX_PANE FCC_SESSION_ID="$window" FCC_STARTS_NOTE="$dir/here.started" "${lane[@]}" "$WORKER" run -n "$(get "$id" name)" -d "$tree" \
+      -a "$(get "$id" access)" -t "$secs" "${with[@]}" -P "$dir/task.here" >> "$dir/here.log" 2>&1 < /dev/null 9>&-
       : ) 9>> "$dir/.more"   # the `:` keeps this shell, and with it the lock, until the worker has begun
     # It notes its folder before it begins, so this knows it also when its start ended badly. A late note is waited for.
     for n in 1 2 3 4 5 6; do w=$(local_of "$id"); [[ -z $w && -e $dir/here.started ]] || break; sleep "${FCC_CLOUD_HERE_POLL:-5}"; done
@@ -2583,7 +2860,7 @@ d = json.loads(open(sys.argv[1]).read().strip().splitlines()[-1]); sys.exit(not 
       n=$(mktemp -d) && new=$(cd "$tree" && python3 -I "${WORKER%/*}/fcc-testdoor" tree "$n" 2>> "$dir/here.log") && new=$new^{tree} || new=""
       [[ -z $n ]] || rm -rf -- "$n"; }
     "$WORKER" result "${w##*/}" > "$dir/here.said" 2>&1 || { state=failed; echo "(its report could not be read)" >> "$dir/here.said"; }
-    { printf 'FCC-CLOUD %s %s\n\nDone on this computer by GPT, the cloud had no place (%s).\n\n' "$id" "$state" "${w##*/}"
+    { printf 'FCC-CLOUD %s %s\n\nDone on this computer by %s, the cloud had no place (%s).\n\n' "$id" "$state" "$by" "${w##*/}"
       cat "$dir/here.said"; } > "$dir/here.raw" || new=""
     python3 -I "${WORKER%/*}/fcc-testdoor" text "$dir" "$dir/here.raw" 2>> "$dir/here.log"; n=$?
     if (( n == 0 )); then cp "$dir/here.raw" "$dir/here.md" || new=""
@@ -2627,7 +2904,7 @@ cmd__pump() {
   case $0 in /*) cd / ;; esac   # the caller's folder may be gone long before the line is empty
   # Not the name `.pump`: a loop from before this version may hold that for hours, with its old limit.
   exec 8>> "$ROOT/.pump2"; flock -n 8 || return 0
-  while id=$(next_job) || [[ -n $(waiting_jobs) || -n $(held_jobs) || -n $(retrying_jobs) ]]; do   # the held ones: nobody else would see that the week is new
+  while id=$(next_job) || [[ -n $(waiting_jobs) || -n $(held_jobs) || -n $(retrying_jobs) || -n $(revivals) ]]; do   # the held ones: nobody else would see that the week is new
     # After an update the new version goes on with the line.
     now=$(stat -Lc '%i %Y' "$0" 2>/dev/null) || now=$made   # just being replaced: look again next time
     [[ $now == "$made" ]] || { exec 8>&-; exec bash "$0" _pump; }
@@ -2641,12 +2918,13 @@ cmd__pump() {
     for d in $(open_jobs); do refresh "$d" > /dev/null 8>&-; done
     looked=$SECONDS
     moved=0; for d in $(waiting_jobs); do ! settle "$d" 8>&- || moved=1; done
+    for d in $(revivals); do setsid -f bash "$0" _restart "$d" > /dev/null 2>&1 < /dev/null 8>&- || true; done
     HEADS=()   # what it says is old after the sleep
     (( rc )) || continue
     [[ -n $id ]] || (( ! moved )) || continue
     # A place that has just become free is not left empty for half a minute.
     if [[ -n $id && $rc == 75 ]] && survey && [[ -n $NEXT && -n $PLACE ]]; then continue; fi
-    [[ -z $id ]] || (( SECONDS - sent < ${FCC_CLOUD_HERE_GAP:-60} )) || ! move_here 8>&- || sent=$SECONDS
+    [[ -z $id && -z $(retrying_jobs) ]] || (( SECONDS - sent < ${FCC_CLOUD_HERE_GAP:-60} )) || ! move_here 8>&- || sent=$SECONDS
     sleep "${FCC_CLOUD_PUMP:-30}" 8>&-
     [[ -z $id ]] || refresh "$id" > /dev/null 8>&-
   done
@@ -2930,7 +3208,8 @@ branch=refs/heads/fcc-cloud/$id rc=none   # not a code of the command: no result
 
 say() {  # STATE FILE TEXT: the newest commit of the branch. With the lease nothing comes back that the caller has deleted.
   local tree new
-  tree=$(printf '100644 blob %s\tlog\n' "$(own hash-object -w "$2")" | own mktree) &&
+  # vercel.json: see no_deploy.
+  tree=$(printf '100644 blob %s\tlog\n100644 blob %s\tvercel.json\n' "$(own hash-object -w "$2")" "$(printf '{"git": {"deploymentEnabled": false}}\n' | own hash-object -w --stdin)" | own mktree) &&
     new=$(own commit-tree "$tree" -p "$last" -m "FCC-CLOUD $id $1" -m "$3") &&
     timeout 120 git --git-dir="$work/own" push -q --no-verify --force-with-lease="$branch:$last" origin "$new:$branch" 2> "$work/push" ||
     [ "$(timeout 30 git --git-dir="$work/own" ls-remote origin "$branch" 2> /dev/null | cut -f1)" = "${new:-none}" ] || return 1   # it had arrived, only the answer was lost
@@ -3220,11 +3499,11 @@ test_commit() {  # ID [SHA COMMAND SECONDS]
   if (( $# == 1 )); then
     run=$(host_script "$1" | git hash-object -w --stdin) && set=$(test_settings | git hash-object -w --stdin) &&
       set=$(printf '100644 blob %s\tsettings.json\n' "$set" | git mktree) &&
-      tree=$(printf '040000 tree %s\t.claude\n100644 blob %s\trun.sh\n' "$set" "$run" | git mktree) &&
+      tree=$({ printf '040000 tree %s\t.claude\n100644 blob %s\trun.sh\n' "$set" "$run"; no_deploy; } | git mktree) &&
       git commit-tree -m "FCC-CLOUD $1 host" "$tree"
   else
     run=$(test_script "$@" | git hash-object -w --stdin) &&
-      tree=$(printf '100644 blob %s\trun.sh\n' "$run" | git mktree) &&
+      tree=$({ printf '100644 blob %s\trun.sh\n' "$run"; no_deploy; } | git mktree) &&
       printf '%s %s' "$1" "$tree" > "$ROOT/$1/signed" &&
       sig=$(set -o pipefail; openssl pkeyutl -sign -rawin -inkey "$ROOT/$host/key" -in "$ROOT/$1/signed" | base64 -w0) &&
       git commit-tree -m "FCC-CLOUD $1 test" -m "sig=$sig" "$tree"
@@ -4037,7 +4316,7 @@ cmd_clean() {  # ID [COMMIT|none]
 case ${1:-} in
   cloud-state) shift; cmd_state_json "$@" ;;
   cloud-trouble) shift; cmd_cloud_trouble "$@" ;;
-  swarm|test|max|crew|result|blocked|fetch|fix|msg|stop|clean|usage|accounts|use|_places|_week|_pump|_state|_own|_source|_drop_start|_restart|here|_here) c=$1; shift; "cmd_$c" "$@" ;;
+  swarm|test|max|crew|result|blocked|fetch|fix|msg|stop|clean|usage|accounts|use|_places|_week|_pump|_state|_own|_source|_drop_start|_restart|here|_here|_expect) c=$1; shift; "cmd_$c" "$@" ;;
   check) cmd_check ;;
   doctor) cmd_doctor ;;
   status) rc=0; cmd_status || rc=$?; cmd__places >&2; exit "$rc" ;;   # stdout is read by programs, a line for each job

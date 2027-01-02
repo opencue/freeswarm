@@ -83,7 +83,7 @@ grep -q -- '--model opus --cloud You are a headless worker' "$tmp/briefs" && gre
 grep -qF 'what is "in" it, $HOME and `id`?' "$tmp/briefs" || fail "the task did not arrive as written"
 sha=$(git rev-parse HEAD)
 grep -qF "git fetch origin $sha && git worktree add -B fcc-cloud/$a job $sha && cd job" "$tmp/briefs" || fail "the start commit"
-[[ $(sort -u "$tmp/trees") == ".claude .git .gitignore " ]] || fail "the session got the files of the repository: $(cat "$tmp/trees")"
+[[ $(sort -u "$tmp/trees") == ".claude .git .gitignore vercel.json " ]] || fail "the session got the files of the repository: $(cat "$tmp/trees")"
 [[ -n $(git ls-remote origin "refs/heads/fcc-cloud/$a-start") ]] || fail "no start branch"
 git show "refs/remotes/origin/fcc-cloud/$a-start:.claude/settings.json" | python3 -I -c 'import json, sys
 s = json.load(sys.stdin)

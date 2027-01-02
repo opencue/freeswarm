@@ -5,6 +5,7 @@
   fcc-accounts check KIND      exit 0 if KIND names a logged-in account, else say why
   fcc-accounts pick KIND       "ok KIND USED%" (auto resolved), "full KIND RESET_EPOCH",
                                "login KIND" (login expired), "plan KIND" (subscription ended) or "unknown KIND"
+  fcc-accounts pick-among NAME...   like `pick claude-auto`, among these Claude accounts only
   fcc-accounts home KIND       the config directory a worker on that account uses
   fcc-accounts overflow [TASK] rank planned overflow by capacity and task, alternating ties
   fcc-accounts quota           best cached remaining % per provider (JSON; null if unknown); never probe
@@ -371,13 +372,13 @@ def score(kind, report):
     return int(used) + 15 * busy(kind) - bonus
 
 
-def pick(kind, exact=False):
+def pick(kind, exact=False, among=None):
     if kind not in ("claude-auto", "codex:auto"):
         kind, login = resolve(kind, exact=exact)
         state = usage(kind, login).split()[:2]
         return " ".join([state[0], kind, *state[1:]])
     codex = kind == "codex:auto"
-    accounts = [a for a in every(codex=codex, claude=not codex) if codex or a[0] != own_account()]
+    accounts = [a for a in every(codex=codex, claude=not codex) if (a[0] in among if among is not None else codex or a[0] != own_account())]
     states = list(zip([a[0] for a in accounts], ask_all(accounts)))
     if codex and not any(s.startswith("ok") for _, s in states):
         # A busy computer can make a good login miss its 30 seconds. Ask those once more, one by one, before giving up on Codex.
@@ -479,6 +480,8 @@ def main(argv):
                 die(f"no logged-in account for '{arg}'")
         else:
             resolve(arg)
+    elif cmd == "pick-among" and arg:  # like claude-auto, only among these (fcc-cloud)
+        print(pick("claude-auto", among=set(argv[1:])))
     elif cmd == "pick" and arg:
         print(pick(arg))
     elif cmd == "pick-exact" and arg and arg not in ("claude-auto", "codex:auto"):
