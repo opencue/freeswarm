@@ -63,7 +63,7 @@ named=$(FCC_CLAUDE_BIN=/bin/false "$worker" run -m claude -n named -a write -t 7
 [[ $(sed -n 's/^timeout=//p' "$FCC_WORKER_DIR/$named/meta") == 700 ]]
 grep -q '^waiting_reason=low memory' "$FCC_WORKER_DIR/$held/meta"
 [[ -f $FCC_WORKER_DIR/$held/queued ]]
-"$worker" stop "$held"
+"$worker" stop "$held"; "$worker" stop "$named"
 git -C repo diff --cached --exit-code
 git -C repo restore file
 run() {
