@@ -2222,12 +2222,12 @@ if [[ -d ${CLAUDE_PROJECT_DIR:-/nowhere}/crew && ${1:-} != beat && ${1:-} != dur
 fi
 later() { touch -d '-240 seconds' "$count.beat"; }   # GitHub did not take it: once more in a minute, not in five
 rested() { (( $(date +%s) - $(stat -c %Y "$count.beat" 2>/dev/null || echo 0) >= 300 )); }
-# A sign of life for the computer that waits: a commit without files on a branch of its own. What it has sent is kept in .sent, for
+# A sign of life for the computer that waits: a commit without files of the repository on a branch of its own. What it has sent is kept in .sent, for
 # when the branch is gone or another session's, this one's job is over or was given to that one, and it stays silent. Each session has
 # a start commit of its own, and a commit to begin from: another one on GitHub, or job/ made from another one, means the same, also for
 # a session that wakes up only then, has sent nothing yet, and may even have been cloned from the start branch of the one after it.
 beat() {  # STEP
-  local ref=refs/heads/fcc-cloud/$id-beat there new all start saved note
+  local ref=refs/heads/fcc-cloud/$id-beat there new all start saved note tree
   cd -- "${CLAUDE_PROJECT_DIR:?}" && exec 9>> "$count.lock" && flock -n 9 && rested && touch "$count.beat" || return
   all=$(timeout 30 git ls-remote origin "$ref" "refs/heads/fcc-cloud/$id-start") || { later; return; }
   there=$(awk -v ref="$ref" '$2 == ref { print $1 }' <<< "$all") start=$(awk -v ref="$ref" '$2 != ref { print $1 }' <<< "$all")
@@ -2254,8 +2254,10 @@ if stat.S_ISREG(s.st_mode) and s.st_nlink == 1:
     if end or len(raw) < 4000:
         os.write(1, black_out(re.sub(r"[\x00-\x1f\x7f-\x9f]", "", line))[:200].encode())
 ' 2> /dev/null)
+  # Its one file tells Vercel not to build it (no_deploy).
+  tree=$(printf '100644 blob %s\tvercel.json\n' "$(printf '{"git": {"deploymentEnabled": false}}\n' | git hash-object -w --stdin)" | git mktree) || return
   new=$(GIT_AUTHOR_NAME=fcc-cloud GIT_AUTHOR_EMAIL=fcc-cloud@localhost GIT_COMMITTER_NAME=fcc-cloud GIT_COMMITTER_EMAIL=fcc-cloud@localhost \
-    git commit-tree $([[ -z $there || ! -s $count.sent ]] || echo "-p $there") -m "beat $1${saved:+$'\n\n'saved=$saved}${note:+$'\n\n'note=$note}" "$(git hash-object -w -t tree /dev/null)") || return
+    git commit-tree $([[ -z $there || ! -s $count.sent ]] || echo "-p $there") -m "beat $1${saved:+$'\n\n'saved=$saved}${note:+$'\n\n'note=$note}" "$tree") || return
   echo "$new" >> "$count.sent"
   timeout 30 git push -q --no-verify --force-with-lease="$ref:$there" origin "$new:$ref" && touch "$count.arrived" || later
 }
@@ -2301,6 +2303,10 @@ exit 0
 SCRIPT
 }
 
+# The line of a tree that keeps Vercel from building the commit. Vercel reads vercel.json from the commit itself, so what the repository
+# says about branches does not hold for a commit without its files: each one stood there as a blocked deployment.
+no_deploy() { printf '100644 blob %s\tvercel.json\n' "$(printf '{"git": {"deploymentEnabled": false}}\n' | git "$@" hash-object -w --stdin)"; }   # [GIT OPTION]
+
 # The commit a lean session starts from, without a parent: nothing of the repository comes with it.
 start_commit() {  # ID
   local g settings steps ignore dir tree more=""
@@ -2310,7 +2316,7 @@ start_commit() {  # ID
     ignore=$(printf '/job/\n/progress\n/crew/\n' | "${g[@]}" hash-object -w --stdin) &&
     { [[ -z $(mates "$1") ]] || more=$(crew_script | "${g[@]}" hash-object -w --stdin); } &&
     dir=$({ [[ -z $more ]] || printf '100644 blob %s\tcrew.py\n' "$more"; printf '100644 blob %s\tsettings.json\n100644 blob %s\tsteps.sh\n' "$settings" "$steps"; } | "${g[@]}" mktree) &&
-    tree=$(printf '040000 tree %s\t.claude\n100644 blob %s\t.gitignore\n' "$dir" "$ignore" | "${g[@]}" mktree) &&
+    tree=$({ printf '040000 tree %s\t.claude\n100644 blob %s\t.gitignore\n' "$dir" "$ignore"; no_deploy "${g[1]}"; } | "${g[@]}" mktree) &&
     "${g[@]}" commit-tree -m "FCC-CLOUD $1 start" "$tree"
 }
 
@@ -3056,7 +3062,8 @@ branch=refs/heads/fcc-cloud/$id rc=none   # not a code of the command: no result
 
 say() {  # STATE FILE TEXT: the newest commit of the branch. With the lease nothing comes back that the caller has deleted.
   local tree new
-  tree=$(printf '100644 blob %s\tlog\n' "$(own hash-object -w "$2")" | own mktree) &&
+  # vercel.json: see no_deploy.
+  tree=$(printf '100644 blob %s\tlog\n100644 blob %s\tvercel.json\n' "$(own hash-object -w "$2")" "$(printf '{"git": {"deploymentEnabled": false}}\n' | own hash-object -w --stdin)" | own mktree) &&
     new=$(own commit-tree "$tree" -p "$last" -m "FCC-CLOUD $id $1" -m "$3") &&
     timeout 120 git --git-dir="$work/own" push -q --no-verify --force-with-lease="$branch:$last" origin "$new:$branch" 2> "$work/push" ||
     [ "$(timeout 30 git --git-dir="$work/own" ls-remote origin "$branch" 2> /dev/null | cut -f1)" = "${new:-none}" ] || return 1   # it had arrived, only the answer was lost
@@ -3346,11 +3353,11 @@ test_commit() {  # ID [SHA COMMAND SECONDS]
   if (( $# == 1 )); then
     run=$(host_script "$1" | git hash-object -w --stdin) && set=$(test_settings | git hash-object -w --stdin) &&
       set=$(printf '100644 blob %s\tsettings.json\n' "$set" | git mktree) &&
-      tree=$(printf '040000 tree %s\t.claude\n100644 blob %s\trun.sh\n' "$set" "$run" | git mktree) &&
+      tree=$({ printf '040000 tree %s\t.claude\n100644 blob %s\trun.sh\n' "$set" "$run"; no_deploy; } | git mktree) &&
       git commit-tree -m "FCC-CLOUD $1 host" "$tree"
   else
     run=$(test_script "$@" | git hash-object -w --stdin) &&
-      tree=$(printf '100644 blob %s\trun.sh\n' "$run" | git mktree) &&
+      tree=$({ printf '100644 blob %s\trun.sh\n' "$run"; no_deploy; } | git mktree) &&
       printf '%s %s' "$1" "$tree" > "$ROOT/$1/signed" &&
       sig=$(set -o pipefail; openssl pkeyutl -sign -rawin -inkey "$ROOT/$host/key" -in "$ROOT/$1/signed" | base64 -w0) &&
       git commit-tree -m "FCC-CLOUD $1 test" -m "sig=$sig" "$tree"
