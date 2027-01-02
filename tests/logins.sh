@@ -4,7 +4,7 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd); tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 fail() { echo "FAIL $*"; exit 1; }
 mkdir -p "$tmp/bin" "$tmp/far/workers/claude-home-own"; echo own > "$tmp/far/workers/claude-home-own/.credentials.json"
-printf '#!/bin/bash\nexec env HOME=%q bash -c "${@: -1}"\n' "$tmp/far" > "$tmp/bin/ssh"; chmod +x "$tmp/bin/ssh"
+printf '#!/bin/bash\nexec env HOME=%q PATH=/usr/bin:/bin bash -c "${@: -1}"\n' "$tmp/far" > "$tmp/bin/ssh"; chmod +x "$tmp/bin/ssh"
 export PATH=$tmp/bin:$PATH FCC_CLAUDE_ACCOUNTS=$tmp/accounts
 login() { mkdir -p "$FCC_CLAUDE_ACCOUNTS/$1"; printf '{"claudeAiOauth":{"accessToken":"tok-%s","refreshToken":"REFRESH","expiresAt":%s000}}' "$1" "$(($(date +%s) + $2))" > "$FCC_CLAUDE_ACCOUNTS/$1/.credentials.json"; }
 login good 7200; login ends 60; login own 7200
