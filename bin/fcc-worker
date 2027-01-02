@@ -119,7 +119,7 @@
 # -a  allowed tools: "read" (default: Read,Glob,Grep), "write" (Read,Glob,Grep,Edit,Write,Bash)
 #     or an explicit comma list.
 #     Example for edits: -a "Read,Glob,Grep,Edit,Write,Bash(npm test:*)"
-# -t  hard timeout in seconds (default 900).
+# -t  hard timeout in seconds. Without it: 5400 for a worker that may edit, 1800 for one that only reads.
 #
 # Load (environment):
 #   FCC_MIN_FREE_MB  no new worker (free, Codex, Claude, account, takeover, design review) starts while
@@ -1072,10 +1072,14 @@ fcc_available() {
 
 cloud_access() { [[ $1 == read || $1 == write ]] || die "gpt-cloud ACCESS must be read or write"; }
 
+default_time() {  # ACCESS → seconds for a worker of this computer or of Codex's cloud whose caller named none
+  if [[ $1 == write || $1 == full ]] || can_edit "$1"; then echo 5400; else echo 1800; fi
+}
+
 cmd_run() {
   local scope
   scope=$(session_id) || return 2
-  local OPTIND=1 dir="" allow timeout=900 name="w" model_override=""
+  local OPTIND=1 dir="" allow timeout="" name="w" model_override=""
   local takeover=on kind=task adddir="" engine=claude prompt_file="" diff_file="" role="" check=""
   while getopts "d:a:t:n:m:F:k:x:e:c:P:D:R:" opt; do
     case $opt in
@@ -1098,6 +1102,7 @@ cmd_run() {
   else
     allow=${allow-Read,Glob,Grep}
   fi
+  [[ -n $timeout ]] || timeout=$(default_time "$allow")
   local strict_account=0
   [[ ${FCC_STRICT_ACCOUNT:-} != 1 ]] || strict_account=1   # fcc-cloud: the named account or none
   unset FCC_STRICT_ACCOUNT
@@ -4923,12 +4928,6 @@ cmd_swarm() {
     for i in "${deps[@]}"; do follows[${i%%:*}]=${i#*:}; done
   fi
   owns_conflict "$ordered" <<< "$owns_rows" || exit 2
-  # The default time ends a worker of this computer in the middle of its work; one of the cloud goes on while it works.
-  for i in "${!kinds[@]}"; do
-    [[ -z $time_given && ${kinds[$i]} != cloud* && ${#tasks[$i]} -gt 1500 ]] && { [[ ${access[$i]} == write || ${access[$i]} == full ]] || can_edit "${access[$i]}"; } || continue
-    printf 'warning: line %d (%s): a long task that writes, and it is ended after %d minutes; -t SECONDS gives it more\n' \
-      "${linenos[$i]}" "$(printf '%s' "${names[$i]}" | LC_ALL=C tr -d '\000-\037\177')" "$((timeout / 60))" >&2
-  done
   for i in "${cloud_writes[@]}"; do
     (( ${writers[${repos[$i]}]} > 1 )) && ! grep -qE '^[[:space:]]*OWNS:' <<< "${tasks[$i]}" || continue
     warned[$i]=1
@@ -5135,7 +5134,7 @@ ${tasks[$i]}"
       esac
     elif (( lean )); then extra+=(-k lean); fi
     [[ -z ${checks[$i]} ]] || extra+=(-c "${checks[$i]}")
-    id=$(FCC_LAUNCHER=$( (( ! wait_flag )) || echo $$) FCC_OWNS=${owns_record[$i]:-} FCC_EXPECT_DIR_ID="${dir_ids[$i]}" "$0" run -F "$row_policy" "${extra[@]}" -n "${names[$i]}" -d "${dirs[$i]}" -a "${access[$i]}" -t "$timeout" -P - <<< "${tasks[$i]}" 6>&-) ||
+    id=$(FCC_LAUNCHER=$( (( ! wait_flag )) || echo $$) FCC_OWNS=${owns_record[$i]:-} FCC_EXPECT_DIR_ID="${dir_ids[$i]}" "$0" run -F "$row_policy" "${extra[@]}" -n "${names[$i]}" -d "${dirs[$i]}" -a "${access[$i]}" ${time_given:+-t "$timeout"} -P - <<< "${tasks[$i]}" 6>&-) ||
       { failed=1
         if (( lean )); then ids+=(""); labels+=("${names[$i]}")
         else echo "${kinds[$i]} ${names[$i]} FAILED-TO-START" >&2; fi
