@@ -248,22 +248,22 @@ j=$cloud/0101-000000-pick-0001; mkdir "$j"; : > "$j/job"
 used() { echo "$1" > "$tmp/used-claude1"; echo "$2" > "$tmp/used-claude2"; echo "$3" > "$tmp/used-claude3"; rm -f "$tmp"/jobs/.quota-claude*; : > "$tmp/asked"; }
 only() { printf '%s\n' "$(of u1)" "$(of u2)" "$(of u3)" > "$cloud/.accounts"; echo "jobs $*" > "$cloud/.use"; }   # ACCOUNT... as `use` keeps them
 takes() { lib eval "claude_here '${j##*/}' ${1:-} && echo \"\$REPLY\"" || echo none; }
-only "$(of u1)" "$(of u2)"; used .5 .1 0
+only "$(of u1)" "$(of u2)"; used 0.5 0.1 0
 [[ $(takes) == claude2 ]] && ! grep -q claude3 "$tmp/asked" || fail "not the one with the most usage left of those that use names: $(cat "$tmp/asked")"
-used .95 .95 0; [[ $(takes) == none ]] && ! grep -q claude3 "$tmp/asked" || fail "an account that use excludes was taken: $(cat "$tmp/asked")"
-printf 'share=own\naccount=%s\n' "$(of u3)" > "$j/job"; used .1 .1 0; [[ $(takes) == none && $(takes known) == none ]] || fail "a job that stays with an excluded account was done"
-printf 'share=own\naccount=%s\n' "$(of u2)" > "$j/job"; used .1 .95 0; [[ $(takes) == none ]] && ! grep -q 'claude[13]' "$tmp/asked" || fail "it fell back from its own account: $(cat "$tmp/asked")"
+used 0.95 0.95 0; [[ $(takes) == none ]] && ! grep -q claude3 "$tmp/asked" || fail "an account that use excludes was taken: $(cat "$tmp/asked")"
+printf 'share=own\naccount=%s\n' "$(of u3)" > "$j/job"; used 0.1 0.1 0; [[ $(takes) == none && $(takes known) == none ]] || fail "a job that stays with an excluded account was done"
+printf 'share=own\naccount=%s\n' "$(of u2)" > "$j/job"; used 0.1 0.95 0; [[ $(takes) == none ]] && ! grep -q 'claude[13]' "$tmp/asked" || fail "it fell back from its own account: $(cat "$tmp/asked")"
 : > "$j/job"
 # The account of the window that wakes the line: only when no other that may be taken has usage left.
 export CLAUDE_CONFIG_DIR=$tmp/window1
-used .1 .5 0; [[ $(takes) == claude2 ]] && ! grep -q claude1 "$tmp/asked" || fail "the window's account was taken though another has usage: $(cat "$tmp/asked")"
-used .1 .95 0; [[ $(takes) == claude1 ]] || fail "the window's account, when the others are used up"
-only "$(of u1)"; used .1 .1 0; [[ $(takes) == claude1 && $(takes known) == claude1 ]] || fail "the window's account, when it is the only one"
-used .95 .1 0; [[ $(takes) == none ]] && ! grep -q 'claude[23]' "$tmp/asked" || fail "another than the only one"
+used 0.1 0.5 0; [[ $(takes) == claude2 ]] && ! grep -q claude1 "$tmp/asked" || fail "the window's account was taken though another has usage: $(cat "$tmp/asked")"
+used 0.1 0.95 0; [[ $(takes) == claude1 ]] || fail "the window's account, when the others are used up"
+only "$(of u1)"; used 0.1 0.1 0; [[ $(takes) == claude1 && $(takes known) == claude1 ]] || fail "the window's account, when it is the only one"
+used 0.95 0.1 0; [[ $(takes) == none ]] && ! grep -q 'claude[23]' "$tmp/asked" || fail "another than the only one"
 unset CLAUDE_CONFIG_DIR
 echo "ok: only what use names, and the window's own account last"
 # The real worker: the named account or none, never another one or the caller's own.
-used .95 0 0; before=$(ls "$tmp/jobs"); rc=0
+used 0.95 0 0; before=$(ls "$tmp/jobs"); rc=0
 FCC_STRICT_ACCOUNT=1 FCC_MAX_LOAD_PER_CPU=0 FCC_MIN_FREE_MB=0 "$src/real-worker" run -n strict -d "$repo" -a read -t 900 -m claude1 look > "$tmp/out" 2>&1 || rc=$?
 (( rc )) && grep -q 'claude1 unavailable' "$tmp/out" && [[ $(ls "$tmp/jobs") == "$before" ]] && ! grep -q 'claude[23]' "$tmp/asked" || fail "strict: $rc $(cat "$tmp/out")"
 echo "ok: a used up account gives no worker on another one"
