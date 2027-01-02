@@ -888,14 +888,17 @@ revivals() {  # → the marked jobs that are due for a look
   done < <(find "$ROOT" -mindepth 2 -maxdepth 2 -name revive -mmin -360 2> /dev/null)
 }
 silent_still() {  # ID, lost, after look_around → 0 nothing has come from its session for long enough to take it for gone
-  local id=$1 dir=$ROOT/$1 url session now is limit
+  local id=$1 dir=$ROOT/$1 url session now is limit beat
   look_up "$id" session; session=$REPLY
   if [[ -z $session ]]; then [[ $(cat "$dir/why" 2> /dev/null) == "waited 12 hours in the line"* ]]; return; fi   # a start that was cut off may have one
   seconds_or "${FCC_CLOUD_STUCK:-}" 600; limit=$REPLY
   look_up "$id" url; url=$REPLY
   (( limit )) && [[ -n $url && -n ${HEADS[$url]:-} ]] || return 1
   read_life "$id"; printf -v now '%(%s)T' -1
-  is="$session ${HEADS["$url $id-beat"]:-} ${HEADS["$url $id"]:-}"
+  beat=${HEADS["$url $id-beat"]:-}
+  # `refresh` removes the beat branch of a job that is over: that it is gone is no sign. A new beat is one.
+  [[ -n $beat || $IS != "$session "* ]] || { beat=${IS#* }; beat=${beat%% *}; }
+  is="$session $beat ${HEADS["$url $id"]:-}"
   # A sign since the last look, or no look that counts: the silence is measured from now on.
   if [[ $is != "$IS" ]] || (( ! LOOKED )); then
     [[ $is == "$IS" ]] || STILL=0

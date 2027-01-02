@@ -88,7 +88,8 @@ n=0101-110000-blank-0010; job "$n" lean=0 session=; echo lost > "$cloud/$n/state
 echo "ok: many at once are one event, and what is known is said"
 
 # 5. Quick with many jobs.
+rm -rf "$cloud"; mkdir -p "$cloud"
 for i in $(seq 1000 2999); do mkdir "$cloud/0101-100000-n-$i"; echo lost > "$cloud/0101-100000-n-$i/state"; echo "silent for $i minutes" > "$cloud/0101-100000-n-$i/why"; : > "$cloud/0101-100000-n-$i/job"; done
 start=$SECONDS; trouble; (( SECONDS - start < 10 )) || fail "slow: $((SECONDS - start)) s"
-grep -q '^2000  .claude .*silent for N minutes$' "$tmp/out" || fail "many: $(head -n 3 "$tmp/out")"
+grep -q '^2000  .claude .*one event; most say: silent for N minutes$' "$tmp/out" || fail "many: $(head -n 3 "$tmp/out")"
 echo "ok: quick with 2000 jobs"
