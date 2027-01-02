@@ -286,7 +286,7 @@ status_print() {  # LINES, each with its mark
 # What `fcc-worker left` last knew of the repository of this folder. By this window's folder, so it is in no kept answer. Builtins only,
 # and never the network: an answer older than an hour is not shown, and from three quarters on a new one is made in the background.
 status_left() {
-  local d=$PWD g="" made="" count="" oldest="" tried="" age word root=${FCC_WORKER_DIR:-${FCC_HOME:-$HOME/.fcc}/workers}
+  local d=$PWD g="" made="" count="" oldest="" tried="" age word at="" decide="" root=${FCC_WORKER_DIR:-${FCC_HOME:-$HOME/.fcc}/workers}
   while [[ -n $d && ! -e $d/.git ]]; do d=${d%/*}; done
   if [[ -d $d/.git ]]; then g=$d/.git
   elif [[ -f $d/.git ]] && IFS= read -r g < "$d/.git" && [[ $g == "gitdir: "* ]]; then
@@ -298,7 +298,14 @@ status_left() {
   [[ "$made $count $oldest $tried" =~ ^[0-9]{1,12}\ [0-9]{1,9}\ [0-9]{1,12}\ [0-9]{1,12}$ ]] || made=0 count=0 oldest=0 tried=0
   if (( count > 0 && EPOCHSECONDS - made <= 3600 )); then
     age=$((EPOCHSECONDS > oldest ? (EPOCHSECONDS - oldest) / 3600 : 0))
-    if [[ $_UI_LANG == hu ]]; then
+    { read -r at decide < "$g/fcc-left/sorted"; } 2>/dev/null || true   # of `left sort`; after a week it says too little
+    [[ "$at $decide" =~ ^[1-9][0-9]{0,11}\ (0|[1-9][0-9]{0,8})$ ]] && (( EPOCHSECONDS - at <= 604800 )) || decide=""
+    if [[ -n $decide && $_UI_LANG == hu ]]; then
+      echo "left: $decide munkáról kell dönteni ($count nincs beolvasztva): fcc-worker left sort"
+    elif [[ -n $decide ]]; then
+      (( decide == 1 )) && word="1 work needs" || word="$decide works need"
+      echo "left: $word a decision ($count not merged): fcc-worker left sort"
+    elif [[ $_UI_LANG == hu ]]; then
       (( age < 24 )) && word="$age órás" || word="$((age / 24)) napos"
       echo "left: $count munka nincs beolvasztva (a legrégebbi $word): fcc-worker left"
     else

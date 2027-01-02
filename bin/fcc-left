@@ -6,6 +6,11 @@
     local-only   never pushed                            pr-open      its pull request is open
     pr-closed    its pull request was closed, not merged answer       a result of a cloud job (fcc-cloud/*) that nobody took over
     --all: every row, not the 40 oldest, and those that were given up, with the reason
+  fcc-worker left sort [--json] [--all]  reads only. Each of those rows in one group, with the evidence for it:
+    benne van    its changes are in the default branch already, also by a squash or another branch
+    elavult      all of it is in another branch here, a later try of the same task changed the same files, or it changes no file
+    döntés kell  real work that is proven not to be there; newest first
+    nem tudni    no proof of any of these
   fcc-worker left drop BRANCH "REASON"   this very commit of it is given up; a new commit brings the branch back. Deletes nothing
   fcc-worker left undrop BRANCH
   fcc-worker left finish BRANCH...       one cloud worker (Sonnet) for each, at most 5: brings the default branch in, finishes the work, reports
@@ -14,6 +19,7 @@
 A branch is DONE when its tip is in the default branch, or its pull request was merged into that with exactly this tip, or merging it
 would change nothing there. When GitHub or git cannot tell, nothing is called done. Exit: 0, 1 it could not be told or done, 2 wrong use.
 Files: ~/.fcc/left (given up, deleted), and fcc-left/status in the .git folder, which `fcc-worker status` reads.
+`sort` keeps in the same folder what it learned of each commit (sort.json) and how many need a decision (sorted).
 """
 import collections, concurrent.futures, contextlib, fcntl, hashlib, json, os, re, shlex, shutil, subprocess, sys, tempfile, time
 
@@ -21,7 +27,7 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 HOME = os.environ.get("FCC_HOME") or os.path.expanduser("~/.fcc")
 LEFT = os.path.join(HOME, "left")
 JOBS = os.path.join(os.environ.get("FCC_WORKER_DIR") or os.path.join(HOME, "workers"), ".cloud")
-USAGE = 'usage: fcc-worker left [--json] [--all] | drop BRANCH "REASON" | undrop BRANCH | finish BRANCH... | clean [--yes]'
+USAGE = 'usage: fcc-worker left [--json] [--all] | sort [--json] [--all] | drop BRANCH "REASON" | undrop BRANCH | finish BRANCH... | clean [--yes]'
 STATES = ("no-pr", "after-merge", "local-only", "pr-closed", "answer", "pr-open")
 ROWS, AT_ONCE, GROUP, DAY = 40, 5, 50, 86400
 # Places people deploy or build from. They often stand at a commit of the default branch, which would make them "done".
@@ -137,11 +143,14 @@ class Repo:
                 raise Unknown("gh: " + last_line(error))
             time.sleep(pause)
 
-    def pulls(self, only_open=False):
-        """→ the default branch, and every pull request, 100 in a call."""
+    def pulls(self, only_open=False, since=None):
+        """→ the default branch, and every pull request, 100 in a call. SINCE: for `sort`, those changed from then on, with two facts more."""
         query = ("query($owner:String!,$name:String!,$after:String){repository(owner:$owner,name:$name){defaultBranchRef{name}"
                  "pullRequests(first:100,after:$after,orderBy:{field:CREATED_AT,direction:ASC}%s){pageInfo{hasNextPage endCursor}"
-                 "nodes{number title state url headRefName headRefOid baseRefName isCrossRepository}}}}" % (",states:[OPEN]" if only_open else ""))
+                 "nodes{number title state url headRefName headRefOid baseRefName isCrossRepository%s}}}}" % (
+                     ",states:[OPEN]" if only_open else "", "" if since is None else " updatedAt mergeCommit{oid}"))
+        if since is not None:
+            query = query.replace("field:CREATED_AT,direction:ASC", "field:UPDATED_AT,direction:DESC")
         found, after, seen = [], [], set()
         try:
             while True:
@@ -151,7 +160,9 @@ class Repo:
                     if p["state"] not in ("OPEN", "MERGED", "CLOSED") or not SHA.fullmatch(p["headRefOid"]) or type(p["isCrossRepository"]) is not bool:
                         raise ValueError
                     found.append({k: p[k] for k in ("number", "title", "state", "url", "headRefName", "headRefOid", "baseRefName", "isCrossRepository")})
-                if page["pageInfo"]["hasNextPage"] is False:
+                    if since is not None:
+                        found[-1].update(updatedAt=str(p.get("updatedAt") or ""), merge=(p.get("mergeCommit") or {}).get("oid"))
+                if page["pageInfo"]["hasNextPage"] is False or (since and page["nodes"] and str(page["nodes"][-1].get("updatedAt") or since) < since):
                     return default, found
                 cursor = page["pageInfo"]["endCursor"]
                 if not cursor or cursor in seen:
@@ -229,9 +240,10 @@ def job_note(name):
 
 class Scan:
     """What is where, and which tips are done. Cheap tests first; no call for a single branch."""
-    def __init__(self, repo, threads):
-        self.repo, self.pool = repo, threads
-        self.default, self.prs = repo.pulls()
+    def __init__(self, repo, threads, kept=None):
+        """KEPT: the cache of `sort`. None: everything is asked and tested anew, as whatever deletes or starts must."""
+        self.repo, self.pool, self.kept = repo, threads, kept
+        self.default, self.prs = kept.pulls(repo) if kept else repo.pulls()
         self.remote = repo.heads()
         if self.default not in self.remote:
             raise Unknown(t("az alapág nincs az originen", "the default branch is not on origin"))
@@ -245,14 +257,21 @@ class Scan:
         self.trees = repo.worktrees()
         self.bring({sha for name, sha in self.remote.items() if not is_start(name)})
         self.main = set(repo.own("rev-list", self.base, limit=600).split())
+        if kept and kept.data.get("base") not in self.main:   # the default branch was moved back: what parted where is not known any more
+            kept.facts, kept.merged = {}, {}
         self.merged = {p["headRefOid"] for p in self.prs if p["state"] == "MERGED" and p["baseRefName"] == self.default}
         self.tree = repo.own("rev-parse", self.base + "^{tree}").strip()
         self.verdict, self.blind = {}, 0
         tips = {sha for name, sha in (*self.remote.items(), *self.local.items()) if not is_start(name)}
         hard = [sha for sha in tips if not self.easy(sha)]
-        for sha, (code, out, _) in zip(hard, self.pool.map(lambda s: repo.try_own("merge-tree", "--write-tree", "--no-messages", self.base, s), hard)):
-            self.verdict[sha] = code == 0 and out.strip() == self.tree
+        for sha, (code, same) in zip(hard, kept.merges(self, hard) if kept else self.pool.map(self.merge, hard)):
+            self.verdict[sha] = same
             self.blind += code not in (0, 1)
+
+    def merge(self, sha, since=None):
+        """→ the code of a trial merge into the default branch, and whether it would change nothing. SINCE: only what came after that commit."""
+        code, out, _ = self.repo.try_own("merge-tree", "--write-tree", "--no-messages", *(["--merge-base=" + since] if since else []), self.base, sha)
+        return code, code == 0 and out.strip() == self.tree
 
     def bring(self, tips):
         """Objects only: no ref of this clone moves, whatever its settings say."""
@@ -270,7 +289,13 @@ class Scan:
 
     def has(self, old, new):
         """Is OLD a commit that is here and in NEW?"""
-        return self.repo.try_own("merge-base", "--is-ancestor", old, new)[0] == 0
+        known = self.kept.has if self.kept else {}
+        if old + " " + new in known:
+            return known[old + " " + new]
+        code = self.repo.try_own("merge-base", "--is-ancestor", old, new)[0]
+        if code in (0, 1):   # of two commits that are both here it never changes
+            known[old + " " + new] = code == 0
+        return code == 0
 
     def rows(self):
         pulls = collections.defaultdict(list)
@@ -325,6 +350,9 @@ class Scan:
             state = "local-only"
         else:
             state = "answer" if name.startswith("fcc-cloud/") else "no-pr"
+        if self.kept:   # `sort` needs no numbers, and asks for the changes itself
+            row.update(state=state, since=since, note=note, pr=pr and {"number": pr["number"], "title": clean(pr["title"]), "url": clean(pr["url"]), "state": pr["state"].lower()})
+            return
         commits = self.repo.own("rev-list", "--count", tip, "^" + self.base, "^" + since).strip()
         code, out, _ = self.repo.try_own("diff", "--name-only", "--no-renames", "--no-ext-diff", "--no-textconv", "-z", since + "..." + tip)
         trees = [path for path, branch, head in self.trees
@@ -414,13 +442,13 @@ def line(row):
 
 
 @contextlib.contextmanager
-def scanned(threads=0):
+def scanned(threads=0, kept=None):
     repo = Repo()
     version = re.search(r"(\d+)\.(\d+)", run(["git", "--version"])[1])
     if not version or tuple(map(int, version.groups())) < (2, 38):
         die(t("git 2.38 vagy újabb kell hozzá", "it needs git 2.38 or newer"), 1)
     with repo.apart(), concurrent.futures.ThreadPoolExecutor(threads or min(8, os.cpu_count() or 2)) as pool:
-        yield repo, Scan(repo, pool)
+        yield repo, Scan(repo, pool, kept)
 
 
 def split(repo, rows):
@@ -480,6 +508,392 @@ def cmd_list(words):
         print(t('tovább: fcc-worker left finish ÁG | fcc-worker left drop ÁG "ok"', 'next: fcc-worker left finish BRANCH | fcc-worker left drop BRANCH "reason"'))
 
 
+# ---- sort ---------------------------------------------------------------------------------
+GROUPS = ("in", "outdated", "decide", "unknown")
+# Screenshots and notes of a worker: new files, but no proof that real work is missing.
+SCRATCH = re.compile(r'"?(fcc-shots|\.swarm|(.*/)?\.shots)/')
+
+
+def group_name(group):
+    return {"in": t("benne van", "in already"), "outdated": t("elavult", "outdated"), "decide": t("döntés kell", "needs a decision"),
+            "unknown": t("nem tudni", "cannot tell")}[group]
+
+
+class Kept:
+    """What `sort` learned of a commit the last time. All of it is a cache: without it the same answers are only slower."""
+    def __init__(self, path):
+        self.path = path
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+            if data["version"] != 2 or not all(isinstance(data[name], dict) for name in ("prs", "has", "facts", "merged", "at")):
+                raise ValueError
+        except (OSError, ValueError, KeyError, TypeError):
+            data = {}
+        self.data = data
+        self.prs = data.get("prs", {})          # number → pull request
+        self.has = data.get("has", {})          # "old new" → is old in new
+        self.facts = data.get("facts", {})      # "tip since" → [anchor, [[path, mode, blob, added]]]
+        self.merged = data.get("merged", {})    # "tip since" → [default branch then, code, nothing changes]
+        self.at = data.get("at", {})            # "tip commit" → merging tip into that commit changes nothing
+        self.lacking = set(data.get("lacking", []))   # heads of pull requests GitHub did not give
+        self.moved = {}
+
+    def save(self, tips):
+        """Only what is about TIPS: the rest would grow for ever."""
+        for name in ("has", "facts", "merged", "at"):
+            setattr(self, name, {k: v for k, v in getattr(self, name).items() if k.split(" ")[-1 if name == "has" else 0] in tips})
+        write(self.path, json.dumps({"version": 2, "repo": self.data.get("repo", ""), "base": self.data.get("base", ""), "until": self.data.get("until", ""), "prs": self.prs, "has": self.has, "facts": self.facts,
+                                     "merged": self.merged, "at": self.at, "lacking": sorted(self.lacking)}))
+
+    def pulls(self, repo):
+        if self.data.get("repo") != repo.full:   # origin is another repository now
+            self.prs, self.lacking = {}, set()
+        self.data["repo"] = repo.full
+        since = self.data.get("until", "") if self.prs else ""
+        default, found = repo.pulls(since=since)
+        self.prs.update((str(p["number"]), p) for p in found)
+        self.data["until"] = max([since, *(p["updatedAt"] for p in found)])
+        return default, [dict(p) for _, p in sorted(self.prs.items(), key=lambda x: int(x[0]))]
+
+    def fact(self, scan, tip, since):
+        """The files that TIP changed since SINCE (the default branch: since they parted). None: they have no commit in common."""
+        key = tip + " " + ("" if since == scan.base else since)
+        if key not in self.facts:
+            code, out, _ = scan.repo.try_own("merge-base", scan.base, since if since != scan.base else tip)
+            if code not in (0, 1):
+                raise Unknown("git merge-base")
+            anchor = out.strip() or None
+            fact = None
+            if anchor:
+                fact = [anchor, [[path, new, blob, kind == "A"] for new, blob, kind, path in
+                                 changes(scan.repo.own("-c", "core.quotePath=true", "diff-tree", "-r", "--raw", "--no-abbrev", "--no-renames",
+                                                       anchor if since == scan.base else since, tip))]]
+            self.facts[key] = fact
+        return self.facts[key]
+
+    def merges(self, scan, tips, since=None):
+        """→ Scan.merge for each. An old "changes something" stands while the default branch left the files of that commit alone."""
+        def one(tip):
+            key = tip + " " + (since[tip] if since else "")
+            old = self.merged.get(key)
+            if old:
+                fact = self.fact(scan, tip, scan.base) if old[0] != scan.base else None
+                if old[0] == scan.base or (fact and self.moved_since(scan, old[0]) is not None and
+                                           not self.moved[old[0]].intersection(f[0] for f in fact[1])):
+                    self.merged[key] = [scan.base, *old[1:]]
+                    return old[1:]
+            code, same = scan.merge(tip, since[tip] if since else None)
+            if code in (0, 1):   # a failure is asked again
+                self.merged[key] = [scan.base, code, same]
+            return code, same
+        return list(scan.pool.map(one, tips))
+
+    def moved_since(self, scan, then):
+        if then not in self.moved:
+            code, out, _ = scan.repo.try_own("-c", "core.quotePath=true", "diff-tree", "-r", "--name-only", "--no-renames", then, scan.base)
+            self.moved[then] = None if code else set(out.split("\n")[:-1])
+        return self.moved[then]
+
+
+def changes(raw):
+    """The lines of `git diff-tree --raw` → (new mode, new blob, kind, path)."""
+    for row in raw.split("\n"):
+        if row.startswith(":"):
+            head, _, path = row.partition("\t")
+            words = head.split()
+            yield words[1], words[3], words[4], path
+
+
+class Main:
+    """The default branch as it was at each of its commits, and what it took back."""
+    def __init__(self, scan):
+        self.position, self.tree, self.had, self.paths = {}, {}, collections.defaultdict(list), set()
+        out = scan.repo.own("-c", "core.quotePath=true", "log", "--first-parent", "--topo-order", "--raw", "--no-abbrev", "--no-renames", "--diff-merges=first-parent",
+                            "--no-show-signature", "--no-ext-diff", "--no-textconv", "--format=%x01%H %T", scan.base, limit=600)
+        for n, part in enumerate(out.split("\x01")[1:]):   # the newest first
+            sha, tree = part.split("\n", 1)[0].split()
+            self.position[sha], self.tree[sha] = n, tree
+            for mode, blob, _, path in changes(part):
+                self.had[path, mode, blob].append(sha)
+                self.paths.add(path)
+        self.named, self.reverted, subjects, quoted = collections.defaultdict(list), set(), {}, set()
+        self.reverted_prs = set()
+        out = scan.repo.own("log", "--no-show-signature", "--format=%x01%H%x02%s%x02%B", scan.base, limit=600)
+        for part in out.split("\x01")[1:]:
+            sha, subject, body = part.split("\x02", 2)
+            subjects[sha] = subject
+            for job in set(re.findall(r"^\* FCC-CLOUD (\S+) ", body, re.M)):
+                if sha in self.tree:
+                    self.named["fcc-cloud/" + job].append(sha)
+            self.reverted.update(re.findall(r"This reverts commit ([0-9a-f]{40,64})", body))
+            quoted.update(re.findall(r'^(?:\* )?Revert "(.+)"', body, re.M))
+            self.reverted_prs.update(int(n) for n in re.findall(r"^Reverts [\w.-]+/[\w.-]+#(\d+)", body, re.M))
+        self.reverted.update(sha for sha, subject in subjects.items() if subject in quoted or re.sub(r" \(#\d+\)$", "", subject) in quoted)
+
+    def after(self, path, mode, blob, anchor):
+        """The commits of the default branch, newer than ANCHOR, that gave PATH exactly this content."""
+        then = self.position.get(anchor, -1)
+        return [sha for sha in self.had.get((path, mode, blob), ()) if self.position[sha] < then]
+
+
+def merged_heads(scan, kept):
+    """→ {commit not in the default branch: a pull request merged into it whose head holds that commit}, the reverts in those, and
+    the parents of each such commit."""
+    merged = {p["headRefOid"]: p for p in scan.prs if p["state"] == "MERGED" and p["baseRefName"] == scan.default}
+    def here():
+        out = scan.repo.own("cat-file", "--batch-check=%(objectname) %(objecttype)", text="".join(s + "\n" for s in sorted(merged)))
+        return {line.split()[0] for line in out.splitlines() if line.endswith(" commit")}
+    lacking = sorted(set(merged) - here() - kept.lacking)
+    for i in range(0, len(lacking), 200):
+        with contextlib.suppress(Unknown):   # without it there is only no proof
+            scan.bring(lacking[i:i + 200])
+    have = here()
+    kept.lacking.update(set(lacking) - have)
+    out = scan.repo.own("log", "--no-show-signature", "--stdin", "--format=%x01%H %P%x02%B", text="".join(s + "\n" for s in sorted(have)) + "^" + scan.base + "\n", limit=600)
+    parents, undone = {}, set()
+    for part in out.split("\x01")[1:]:
+        head, body = part.split("\x02", 1)
+        sha, *parents[sha] = head.split()
+        undone.update(re.findall(r"This reverts commit ([0-9a-f]{40,64})", body))
+    inside = {}
+    for head in sorted(have, key=lambda s: merged[s]["number"]):
+        todo = [head]
+        while todo:
+            sha = todo.pop()
+            if sha in parents and sha not in inside:
+                inside[sha] = merged[head]
+                todo += parents[sha]
+    return inside, undone, parents
+
+
+def same_task(rows):
+    """→ {branch: the task of its cloud job on this computer, as a hash}."""
+    found = {}
+    for row in rows:
+        if row["name"].startswith("fcc-cloud/"):
+            with contextlib.suppress(OSError):
+                with open(os.path.join(JOBS, row["name"][len("fcc-cloud/"):], "task"), "rb") as f:
+                    found[row["name"]] = hashlib.sha256(f.read()).hexdigest()
+    return found
+
+
+def sort_rows(scan, rows, kept):
+    """Gives each row its group and the evidence. No proof: "unknown"."""
+    if not rows:
+        return
+    main, (inside, undone, made_of) = Main(scan), merged_heads(scan, kept)
+    told = scan.repo.own("log", "--no-walk=unsorted", "--no-show-signature", "--stdin", "--format=%H%x02%s%x02%b%x01",
+                         text="".join(r["tip"] + "\n" for r in rows))
+    told = {sha: (subject, body) for sha, subject, body in (part.strip("\n").split("\x02", 2) for part in told.split("\x01") if "\x02" in part)}
+    facts = dict(zip(((r["name"], r["tip"]) for r in rows), scan.pool.map(lambda r: kept.fact(scan, r["tip"], r["since"]), rows)))
+    # A branch with a merged pull request: would merging what came after it change anything?
+    later = {r["tip"]: r["since"] for r in rows if r["state"] == "after-merge" and r["since"] != scan.base}
+    later = dict(zip(later, kept.merges(scan, list(later), later)))
+    # Would merging it into the default branch as it was have changed nothing? Then a squash brought it in.
+    def squashed(row):
+        fact = facts[row["name"], row["tip"]]
+        if not fact or not fact[1]:
+            return None
+        count = collections.Counter(sha for path, mode, blob, _ in fact[1] for sha in main.after(path, mode, blob, fact[0]))
+        for sha in dict.fromkeys(main.named.get(row["name"], [])[:2] + [sha for sha, _ in count.most_common(2)]):
+            key = row["tip"] + " " + sha
+            if key not in kept.at:
+                code, out, _ = scan.repo.try_own("merge-tree", "--write-tree", "--no-messages", sha, row["tip"])
+                kept.at[key] = code == 0 and out.strip() == main.tree[sha]
+            if kept.at[key] and sha not in main.reverted:
+                return sha
+        return None
+
+    def put(row, group, why):
+        row.update(group=group, why=why)
+
+    def taken_back(number):
+        return number in main.reverted_prs or kept.prs.get(str(number), {}).get("merge") in main.reverted
+
+    def any_undone(tip):
+        todo, seen = [tip], set()
+        while todo:
+            sha = todo.pop()
+            if sha in made_of and sha not in seen:
+                seen.add(sha)
+                todo += made_of[sha]
+        return bool(seen & undone)
+
+    def proven_in(row):
+        fact = facts[row["name"], row["tip"]]
+        files = fact[1] if fact else []
+        pr = inside.get(row["tip"])
+        if row["state"] == "after-merge" and row["pr"] and taken_back(row["pr"]["number"]):
+            return put(row, "unknown", t("a #%d beolvadt, de utána visszavonás látszik", "#%d was merged, but a revert is seen after it") % row["pr"]["number"])
+        if pr:
+            if taken_back(pr["number"]) or any_undone(row["tip"]):
+                return put(row, "unknown", t("a #%d beolvadt vele, de utána visszavonás látszik", "merged with #%d, but a revert is seen after it") % pr["number"])
+            return put(row, "in", t("a beolvadt #%d tartalmazza ezt a commitot", "the merged #%d holds this commit") % pr["number"])
+        if files:
+            found = [[sha for sha in main.after(path, mode, blob, fact[0]) if sha not in main.reverted] for path, mode, blob, _ in files]
+            if all(found):
+                return put(row, "in", t("mind a(z) %d fájl pontosan ez a tartalom volt már a %s ágon (pl. %s)",
+                                        "all %d files had exactly this content on %s already (e.g. %s)") % (len(files), scan.default, found[0][0][:9]))
+        if row["state"] == "after-merge" and later.get(row["tip"], (1, False))[1]:
+            return put(row, "in", t("a #%d óta jött commitok beolvasztása semmit nem változtatna", "merging what came after #%d would change nothing") % row["pr"]["number"])
+
+    left = []
+    for row in rows:
+        row["group"] = None
+        row["files"] = len(facts[row["name"], row["tip"]][1]) if facts[row["name"], row["tip"]] else None
+        if row["note"] == at_work():
+            put(row, "unknown", at_work())
+        else:
+            proven_in(row)
+        if not row["group"]:
+            left.append(row)
+    for row, sha in zip(left, list(scan.pool.map(squashed, left))):
+        if sha:
+            put(row, "in", t("a %s ág %s commitjába beolvasztva már semmit nem változtatna (squash)",
+                             "merged into %s as of %s it would change nothing (squash)") % (scan.default, sha[:9]))
+
+    # No file changed: a report, a door or a sign of life. A young cloud job may still be at it.
+    for row in rows:
+        if row["group"]:
+            continue
+        fact, subject = facts[row["name"], row["tip"]], told[row["tip"]][0]
+        helper = re.fullmatch(r"FCC-CLOUD \S+ (host|open|test)", subject)
+        if (fact and not fact[1]) or (not fact and helper and not scan.repo.own("ls-tree", row["tip"]).strip()):
+            if row["name"].startswith("fcc-cloud/") and time.time() - row["committed"] < DAY:
+                put(row, "unknown", t("még nem változtatott fájlt, és egy napnál fiatalabb", "no file changed yet, and younger than a day"))
+            else:
+                put(row, "outdated", t("ideiglenes: gép vagy teszt ága, fájlváltozás nélkül", "temporary: the branch of a machine or a test, no file changed") if helper else
+                    t("egy fájlt sem változtat (legfeljebb jelentés)", "changes no file (at most a report)"))
+
+    # All of it is elsewhere among these rows. `to` remembers who points where, so that two never call each other outdated.
+    changed = {id(r): frozenset((path, mode, blob) for path, mode, blob, _ in (facts[r["name"], r["tip"]] or [0, []])[1]) for r in rows}
+    to = {}
+    def points(row, other, why):
+        at = id(other)
+        if not changed[at]:   # its commits cancel each other out: it has the commits of ROW, not the work
+            return
+        while at in to:
+            at = to[at]
+        if at != id(row) and not row["group"]:
+            to[id(row)] = id(other)
+            put(row, "outdated", why)
+
+    order = sorted(rows, key=lambda r: (r["committed"], not r["name"].startswith("fcc-cloud/"), r["on_origin"], r["name"]), reverse=True)
+    graph = scan.repo.own("rev-list", "--parents", "--stdin", text="".join(r["tip"] + "\n" for r in rows) + "^" + scan.base + "\n", limit=600)
+    parents = {words[0]: words[1:] for words in map(str.split, graph.splitlines())}
+    holder = {}   # commit → the first row, newest first, that holds it below its tip
+    for other in order:
+        todo = list(parents.get(other["tip"], ()))
+        while todo:
+            sha = todo.pop()
+            if sha in parents and sha not in holder:
+                holder[sha] = other
+                todo += parents[sha]
+    first = {}
+    for row in order:
+        same = first.setdefault(row["tip"], row)
+        if row["tip"] in holder:
+            points(row, holder[row["tip"]], t("minden commitja benne van ebben: ", "all its commits are in ") + shown(holder[row["tip"]]["name"]))
+        elif same is not row:
+            points(row, same, t("ugyanez a commit: ", "the very commit of ") + shown(same["name"]))
+    with_change = collections.defaultdict(list)
+    tasks, with_task = same_task(rows), collections.defaultdict(list)
+    for row in order:   # only newer ones are in the lists when a row is looked at
+        mine = changed[id(row)]
+        if mine and not row["group"]:
+            rarest = min(mine, key=lambda c: len(with_change.get(c, ())))
+            for other in with_change.get(rarest, ()):
+                if mine <= changed[id(other)] and holder.get(other["tip"]) is not row:
+                    points(row, other, t("minden fájlváltozása ugyanígy megvan itt: ", "every change of a file is the same in ") + shown(other["name"]))
+                    break
+        if mine and not row["group"] and row["name"] in tasks:
+            paths = {c[0] for c in mine}
+            for other in with_task[tasks[row["name"]]]:
+                if other["name"] != row["name"] and paths <= {c[0] for c in changed[id(other)]}:
+                    points(row, other, t("ugyanannak a feladatnak egy későbbi próbája ugyanezeket a fájlokat írta: ",
+                                         "a later try of the same task changed the same files: ") + shown(other["name"]))
+                    break
+        for change in mine:
+            with_change[change].append(row)
+        if row["name"] in tasks:
+            with_task[tasks[row["name"]]].append(row)
+
+    # Proven not to be there, or nothing is proven.
+    left = [r for r in rows if not r["group"]]
+    normal = dict(zip((r["tip"] for r in left), kept.merges(scan, [r["tip"] for r in left])))
+    for row in left:
+        fact = facts[row["name"], row["tip"]]
+        files = fact[1] if fact else []
+        code, same = (row["state"] == "after-merge" and later.get(row["tip"])) or normal[row["tip"]]
+        new = [path for path, _, _, added in files if added and path not in main.paths and not SCRATCH.match(path)]
+        exact = sum(bool(main.after(path, mode, blob, fact[0])) for path, mode, blob, _ in files)
+        if row["state"] == "pr-open":
+            put(row, "decide", t("nyitott pull request: #%d", "open pull request: #%d") % row["pr"]["number"])
+        elif files and code == 0 and not same:
+            put(row, "decide", t("ütközés nélkül beolvasztható, és változtatna a %s ágon: nincs benne", "merges without a conflict and would change %s: it is not there") % scan.default)
+        elif new:
+            put(row, "decide", t("%d új fájlja sosem volt a %s ágon, pl. %s", "%d new files of it were never on %s, e.g. %s") % (len(new), scan.default, clean(new[0], 80)))
+        elif not fact:
+            put(row, "unknown", t("nincs közös commitja a %s ággal", "no commit in common with %s") % scan.default)
+        else:
+            put(row, "unknown", t("ütközik a %s ággal; %d fájlból %d tartalma volt ott pontosan", "conflicts with %s; %d of %d files were there exactly") % (
+                (scan.default, len(files), exact) if HU else (scan.default, exact, len(files))))
+
+    for row in rows:
+        subject, body = told[row["tip"]]
+        if row["pr"]:
+            subject = row["pr"]["title"]
+        elif subject.startswith("FCC-CLOUD "):   # the first line of the report says what it is
+            subject = next((line for line in body.split("\n") if line.strip()), subject)
+        fact = facts[row["name"], row["tip"]]
+        row["what"] = clean(subject, 110) + (" [%s]" % clean(fact[1][0][0], 60) if fact and fact[1] else "")
+        del row["since"]
+
+
+def cmd_sort(words):
+    if set(words) - {"--json", "--all"}:
+        die(USAGE)
+    as_json, everything = "--json" in words, "--all" in words
+    os.nice(10)   # others are at work on this computer
+    try:
+        repo = Repo()
+        os.makedirs(repo.folder, mode=0o700, exist_ok=True)
+        with locked(os.path.join(repo.folder, "sort.lock")):   # a second one waits, and then has the cache of the first
+            kept = Kept(os.path.join(repo.folder, "sort.json"))
+            with scanned(kept=kept) as (repo, scan):
+                rows = scan.rows()
+                left, dropped = split(repo, rows)
+                kept.data["base"] = scan.base
+                sort_rows(scan, left, kept)
+                kept.save({*scan.remote.values(), *scan.local.values()})
+            keep_status(repo, left)
+            decide = [r for r in left if r["group"] == "decide"]
+            write(os.path.join(repo.folder, "sorted"), "%d %d\n" % (time.time(), len(decide)) + "".join("%s %s\n" % (r["tip"], key_of(r["name"])) for r in decide))
+    except Unknown as error:
+        if as_json:
+            print(json.dumps({"error": str(error)}))
+        raise
+    groups = {g: sorted((r for r in left if r["group"] == g), key=lambda r: (-r["committed"], r["name"])) for g in GROUPS}
+    if as_json:
+        print(json.dumps({"repo": repo.full, "default": scan.default, "commit": scan.base, "as_of": int(time.time()),
+                          "counts": {g: len(groups[g]) for g in GROUPS}, "groups": groups, "given_up": len(dropped)}, indent=1))
+        return
+    print(clean("%s, %s %s: " % (repo.full, scan.default, scan.base[:9])) + " " + t("%d munka", "%d works") % len(left))
+    print("  " + ", ".join("%s: %d" % (group_name(g), len(groups[g])) for g in GROUPS))
+    for g in ("in", "outdated", "unknown", "decide"):   # what is to be done stands last, where the eye is
+        some = groups[g] if everything else groups[g][:ROWS if g == "decide" else 3]
+        if not some:
+            continue
+        print("\n%s (%d)" % (group_name(g), len(groups[g])))
+        for row in some:
+            print("  %s  %s  %s\n      %s" % (shown(row["name"]), age(row["committed"]), row["what"], row["why"]))
+        if len(some) < len(groups[g]):
+            print(t("  + %d további: fcc-worker left sort --all", "  + %d more: fcc-worker left sort --all") % (len(groups[g]) - len(some)))
+    if groups["decide"]:
+        print(t('\ntovább: fcc-worker left finish ÁG | fcc-worker left drop ÁG "ok"', '\nnext: fcc-worker left finish BRANCH | fcc-worker left drop BRANCH "reason"'))
+
+
 def cmd_drop(words):
     if len(words) != 2 or not words[0] or not clean(words[1]):
         die('usage: fcc-worker left drop BRANCH "REASON"')
@@ -499,6 +913,12 @@ def cmd_drop(words):
         marks = given_up(repo)
         marks[key_of(name)] = {tip: {"reason": reason, "at": int(time.time())} for tip in tips}
         keep_given_up(repo, marks)
+        with contextlib.suppress(OSError, ValueError, IndexError):   # one less needs a decision
+            path = os.path.join(repo.folder, "sorted")
+            with open(path, encoding="utf-8", errors="surrogateescape") as f:
+                head, *rest = f.read().split("\n")[:-1]
+            rest = [row for row in rest if row.split(" ", 1) not in [[tip, key_of(name)] for tip in tips]]
+            write(path, "%s %d\n" % (head.split()[0], len(rest)) + "".join(row + "\n" for row in rest))
     forget_status(repo)
     for tip in sorted(tips):
         print("%s %s %s: %s" % (t("feladva:", "given up:"), shown(name), tip, reason))
@@ -755,7 +1175,7 @@ def main(words):
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     os.umask(0o077)
-    commands = {"drop": cmd_drop, "undrop": cmd_undrop, "finish": cmd_finish, "clean": cmd_clean, "_refresh": cmd_refresh}
+    commands = {"sort": cmd_sort, "drop": cmd_drop, "undrop": cmd_undrop, "finish": cmd_finish, "clean": cmd_clean, "_refresh": cmd_refresh}
     if words and words[0] in ("-h", "--help", "help"):
         return print(__doc__.strip())
     try:

@@ -180,14 +180,69 @@ mv "$tmp/unplugged" "$tmp/away"; git -C "$tmp/away" rev-parse -q --verify HEAD >
 git worktree remove --force "$tmp/away"; rm -r "$HOME/.fcc/workers/.cloud/0101-000000-x-0001"
 echo "ok: finish starts from the very tip, and leaves no folder"
 
+# ── sort: one group for each row, with its proof ──
+job() {  # BRANCH TASK [STATE]: a cloud job of this computer; without STATE it is over
+  local d=$HOME/.fcc/workers/.cloud/${1#fcc-cloud/}
+  mkdir -p "$d"; echo session=x > "$d/job"; echo "$2" > "$d/task"; [[ ${3:-} == runs ]] || echo done > "$d/state"
+}
+on() { ( cd "$tmp/other"; git fetch -q; git checkout -q --detach "origin/$1"; bash -c "$3"; git add -A; git commit -qm "$3"; git push -q origin "HEAD:refs/heads/$2" ); }   # FROM NEW COMMAND
+empty() {  # BRANCH MESSAGE DATE: a commit without a file, as a machine's door makes
+  local sha; sha=$(GIT_COMMITTER_DATE=$3 git commit-tree -m "$2" "$(git mktree < /dev/null)"); git push -q origin "$sha:refs/heads/$1"
+}
+group() { python3 -I -c 'import json,sys; print(" ".join(g for g,rows in json.load(open(sys.argv[1]))["groups"].items() for r in rows if r["name"]==sys.argv[2]) or "none")' "$tmp/out" "$1"; }
+groups() { local p; for p; do [[ $(group "${p%:*}") == "${p##*:}" ]] || fail "${p%:*} is $(group "${p%:*}"), not ${p##*:}"; done; }
+git fetch -q; git merge -q --ff-only origin/main
+branch s-squash 'echo one > sq'; branch s-back 'echo back > back'; branch s-inside 'echo p > inside'
+on s-inside s-whole 'echo q > inside'
+branch s-low 'echo st1 > stack'; on s-low s-high 'echo st2 >> stack'
+GIT_COMMITTER_DATE=2020-01-03T00:00Z branch s-small 'echo same > same  # small'; branch s-big 'echo same > same' 'echo extra > extra'
+branch s-later 'echo w > waits'
+GIT_COMMITTER_DATE=2020-01-01T00:00Z branch fcc-cloud/0102-000000-t-0001 'echo try1 > tried'; branch fcc-cloud/0102-000000-t-0002 'echo try2 > tried'
+branch fcc-cloud/0102-000000-r-0003 'echo runs > runs'
+job fcc-cloud/0102-000000-t-0001 "one task"; job fcc-cloud/0102-000000-t-0002 "one task"; job fcc-cloud/0102-000000-r-0003 other runs
+empty fcc-cloud/0102-000000-d-0004 'FCC-CLOUD 0102-000000-d-0004 open' 2020-01-01T00:00Z
+empty fcc-cloud/0102-000000-y-0005 'FCC-CLOUD 0102-000000-y-0005 open' "$(date -u +%Y-%m-%dT%H:%MZ)"
+pr 8 MERGED s-whole "$(at s-whole)"
+more main 'echo one > sq'; more main 'echo back > back'   # a squash brought each in
+squash=$(at main)
+more main 'echo two >> sq'                           # and the default branch went on
+git fetch -q; git checkout -q --detach origin/main; git rm -q back; git commit -qm "Revert it" -m "This reverts commit $squash."; git push -q origin HEAD:main; git checkout -q main
+before=$(git --git-dir="$hub" for-each-ref; git for-each-ref refs/heads; cat "$HOME"/.fcc/workers/.cloud/*/job)
+left sort --json; [[ $rc == 0 ]] || fail "left sort"
+groups s-squash:in s-inside:in s-low:outdated s-high:decide s-small:outdated s-big:decide s-later:decide s-back:decide conflict:unknown \
+  only:decide open:decide fcc-cloud/0102-000000-t-0001:outdated fcc-cloud/0102-000000-t-0002:decide fcc-cloud/0102-000000-r-0003:unknown \
+  fcc-cloud/0102-000000-d-0004:outdated fcc-cloud/0102-000000-y-0005:unknown
+says 'the merged #8 holds this commit' && says 'all its commits are in s-high' && says 'same in s-big' && says 'later try of the same task' || fail "the evidence"
+[[ $(git --git-dir="$hub" for-each-ref; git for-each-ref refs/heads; cat "$HOME"/.fcc/workers/.cloud/*/job) == "$before" ]] || fail "sort has changed something"
+cp "$tmp/out" "$tmp/first"; left sort --json; [[ $rc == 0 ]] || fail "sort again"
+python3 -I -c 'import json,sys; a,b=(json.load(open(p))["groups"] for p in sys.argv[1:]); sys.exit(a!=b)' "$tmp/first" "$tmp/out" || fail "the cache changes the answer"
+echo "ok: sort names a group and the proof of it, and changes nothing"
+more main 'echo w > waits'; more main 'echo more >> waits'   # what was kept of s-later is about an older default branch
+left sort --json; groups s-later:in s-big:decide
+count() { head -n 1 .git/fcc-left/sorted | cut -d' ' -f2; }
+n=$(count); left drop s-big "not wanted"; [[ $rc == 0 && $(count) == $((n - 1)) ]] || fail "one less needs a decision"
+left sort; [[ $rc == 0 ]] && says 'needs a decision' && says 'fcc-worker left finish' && ! says 'clean --yes' || fail "the list of sort"
+left sort --yes; [[ $rc == 2 ]] || fail "sort takes no --yes"
+rm -r "$HOME"/.fcc/workers/.cloud/0102-*
+echo '{"version":2,"prs":[],"has":null}' > .git/fcc-left/sort.json; left sort --json; [[ $rc == 0 ]] || fail "a broken cache"
+branch s-side 'echo v1 > side' 'echo v2 > side'; ( cd "$tmp/other"; git fetch -q; git checkout -q --detach origin/main; git merge -q --no-ff -m "a merge" origin/s-side; git push -q origin HEAD:main )
+( cd "$tmp/other"; git checkout -q --detach origin/main~1; echo v1 > side; git add -A; git commit -qm stale; git push -q origin +HEAD:refs/heads/s-stale )
+branch s-work 'echo w1 > work'; on s-work s-undo 'rm work'
+left sort --json; groups s-stale:unknown s-work:decide s-undo:outdated
+echo "ok: a state that only a merged side branch had, or a branch that took the work back, is no proof"
+echo "ok: a kept answer does not outlive a change of the same file"
+
 # ── status ──
 export FCC_WORKER_DIR=$tmp/jobs; mkdir "$tmp/jobs"   # not the usual folder: nothing is asked in the background
 status() { rc=0; (cd "$1" && "$bin/fcc-worker" status) > "$tmp/out" 2>&1 || rc=$?; [[ $rc == 0 ]] || fail status; }
+rm -f .git/fcc-left/sorted
 cache=.git/fcc-left/status now=$(date +%s)
 left; : > "$tmp/asked"
 status "$repo"; grep -qE '^left: [0-9]+ works not merged \(oldest 0 hours\): fcc-worker left$' "$tmp/out" || fail "the line"
 status "$tmp/wt"; says 'left: ' || fail "in a worktree"; mkdir -p sub/dir; status sub/dir; says 'left: ' || fail "in a folder of it"
 echo "$now 1 $((now - 3 * 86400 - 60)) $now" > "$cache"; status "$repo"; says 'left: 1 work not merged (oldest 3 days)' || fail "the age"
+echo "$now 7 $now $now" > "$cache"; echo "$now 2" > .git/fcc-left/sorted; status "$repo"; says 'left: 2 works need a decision (7 not merged): fcc-worker left sort' || fail "the line after sort"
+for c in "$((now - 700000)) 2" 'x[$(touch pwned)] 1' ''; do echo "$c" > .git/fcc-left/sorted; status "$repo"; says 'left: 7 works not merged' || fail "the old line for '$c'"; done; rm .git/fcc-left/sorted
 FCC_LANG=hu status "$repo"; says '3 napos' || fail "in Hungarian"
 for c in "$now 0 0 $now" "$((now - 3700)) 4 $now $now" 'x[$(touch pwned)] 1 1 1' ''; do echo "$c" > "$cache"; status "$repo"; ! says 'left: ' || fail "a line for '$c'"; done
 status "$tmp"; ! says 'left: ' || fail "outside a repository"
