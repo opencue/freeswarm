@@ -34,6 +34,7 @@ from pathlib import Path
 
 FCC_HOME = Path(os.getenv("FCC_HOME") or Path.home() / ".fcc")
 ROOT = Path(os.getenv("FCC_WORKER_DIR") or FCC_HOME / "workers")
+CLOUD_QUIET_WARN = 900  # Codex in its own cloud tells only now and then what it does
 QUIET_WARN = 90  # seconds without a new stream event → show a stall warning
 VERBS = {"Read": "olvas", "Edit": "ír", "MultiEdit": "ír", "Write": "ír", "NotebookEdit": "ír",
          "Bash": "futtat", "Grep": "keres", "Glob": "keres", "WebFetch": "web", "WebSearch": "web",
@@ -1272,6 +1273,31 @@ def activity(log, model=None, focus=None):
     return steps or ["indul"], part, quiet, think, text
 
 
+def cloud_activity(worker):
+    """([what it does], seconds since it last said something) of a job in Codex's own cloud: nothing but its remarks arrives here.
+    No steps at all while it waits for a place there."""
+    try:
+        began = (worker / "began").stat().st_mtime
+    except OSError:
+        return [], 0.0
+    try:
+        with (worker / "log").open("rb") as fh:
+            fh.seek(max(0, os.fstat(fh.fileno()).st_size - TAIL))
+            lines = fh.read().splitlines()
+            told = os.fstat(fh.fileno()).st_mtime
+    except OSError:
+        lines, told = [], began
+    for raw in reversed(lines):
+        try:
+            item = json.loads(raw)["item"]
+            if item["type"] == "agent_message" and item["text"].strip():
+                # Its first sentence: a file name may hold a full stop, so one ends before a space only.
+                return [clean(re.split(r"(?<=[.!?])\s", item["text"].strip(), maxsplit=1)[0], 200)], time.time() - max(began, told)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return [L("elindult a felhőben", "started in the cloud")], time.time() - max(began, told)
+
+
 SERVERSTATE_BIN = Path(__file__).resolve().with_name("fcc-serverstate")
 SERVERSTATE_REFRESH = 3.0  # refresh if older than this (seconds)
 
@@ -1796,6 +1822,9 @@ for worker, info, done, _ in found_workers:
                  else who if who != "Claude" else f"Claude · {os.environ.get('FCC_CLAUDE_MODEL', 'sonnet')}")
     elif info.get("engine") == "codex":
         model = f"Codex · {model}" if model else "Codex"
+    in_cloud = info.get("engine") == "gpt-cloud" and not info.get("planned_route")  # with a route, a login here took it over
+    if in_cloud:
+        model = L("GPT · felhő", "GPT · cloud")
     route_note = ""
     if wave:
         if route == "Unavailable":
@@ -1824,6 +1853,7 @@ for worker, info, done, _ in found_workers:
             route_note = (L("FCC · csak ingyenes", "FCC · free only") if info.get("kind") == "lean"
                           else L("FCC · szabad hely", "FCC · free slot"))
     think = text = waiting = ""
+    in_line = False
     focus = {}
     if (worker / "queued").exists():
         try: since = time.time() - float((worker / "queued").read_text().strip())
@@ -1835,6 +1865,10 @@ for worker, info, done, _ in found_workers:
             waiting = wait_cause(info.get("waiting_reason", ""))
             if waiting:
                 act = [f"⏳ {L('vár', 'wait')}: {waiting} · {timer(since)}"]
+    elif in_cloud:
+        act, quiet = cloud_activity(worker)
+        part, in_line = "", not act and not done
+        act = act or [L("befejeződött", "finished") if done else L("sorban vár", "waiting in line")]
     elif "kind" not in info:  # launched by an older fcc-worker: plain JSON, no live events
         act, part, quiet = ["régi formátum — csak a végén látszik"], "", 0.0
     else:
@@ -1854,7 +1888,7 @@ for worker, info, done, _ in found_workers:
                  (done[1] if done else time.time()) - started, diag_label(info), think, text, model_raw, sent, info.get("endpoint", "local"),
                  {**note, "id": worker.name,
                   "done": done and done[0], "claude": who if claude else "", "short": short, "task": task_line(worker), "ago": time.time() - done[1] if done else 0,
-                  "worker": worker, "started": started, "batch": info.get("hud_wave"), "route": route_note, "provider": route,
+                  "worker": worker, "started": started, "batch": info.get("hud_wave"), "route": route_note, "provider": route, "remark": in_cloud,
                   "file": focus.get("file"), "part": part, "queued": (worker / "queued").exists(), "waiting": waiting,
                   "priority": (worker / "ctl.priority").is_file(),
                   "read_only": bool(re.fullmatch(r"(Read|Glob|Grep)(,(Read|Glob|Grep))*", allow))
@@ -1862,10 +1896,11 @@ for worker, info, done, _ in found_workers:
                   "controls": info.get("kind") in ("lean", "planned", "planned-design")
                               and (not done or info.get("takeover", "off") == "off"),
                   "retry": info.get("switched_from"), "blocked": info.get("retry_blocked"),
-                  "held": bool(done) and held_back(worker),
+                  "held": bool(done) and held_back(worker), **({"waits": True, "cloud": True} if in_line else {}),
                   "answer": answer_line(worker / "out.json") if done else "",
                   # A running command is quiet by nature; a silent model is not.
-                  "stuck": not done and not note.get("ask") and quiet >= QUIET_WARN and not act[-1].startswith(("végrehajtja: ", "⏳", "befejezi"))}))
+                  "stuck": not done and not note.get("ask") and quiet >= (CLOUD_QUIET_WARN if in_cloud else QUIET_WARN)
+                           and (in_cloud or not act[-1].startswith(("végrehajtja: ", "⏳", "befejezi")))}))
 
 def cloud_total(job):
     """What a cloud job has used, all its reported sessions, from the lines fcc-cloud keeps in .cloud/ID/usage."""
@@ -2477,7 +2512,7 @@ def enhance_step(step, quiet, think, text, model, endpoint):
 # Who is working: free models cost nothing, Claude and Codex accounts use up a plan.
 waits = sum(row[-1].get("waits", False) for row in rows)  # on the server: they use nothing yet
 running = [row for row in rows if row[-1]["done"] is None and not row[-1].get("waits")]
-groups = [L("ingyenes", "free") if row[2] != "claude" else "Codex" if row[1].startswith("Codex") else "Claude" for row in running]
+groups = ["Codex" if row[-1].get("provider") == "Codex" else L("ingyenes", "free") if row[2] != "claude" else "Codex" if row[1].startswith("Codex") else "Claude" for row in running]
 mix = ", ".join(f"{groups.count(g)} {g}" for g in (L("ingyenes", "free"), "Claude", "Codex") if g in groups)
 stuck = sum(row[-1]["stuck"] for row in rows)
 ended = sum(row[-1]["done"] == "0" for row in rows)
@@ -2541,6 +2576,8 @@ def state_mark(paid, claude, x):
         return paint("▲", "33")
     if x["done"] is not None:
         return paint("✓", "32") if x["done"] == "0" else paint("✗", "31")
+    if x.get("waits") and not x.get("server"):
+        return paint("○", "2")
     return paint("▲", "33") if x["stuck"] else paint("●", CLAUDE if claude else "33" if paid else "35")
 
 
@@ -2766,7 +2803,7 @@ spare = math.inf if available is None else available - len(rows)  # lines a narr
 for i, (name, model, phase, act, part, quiet, elapsed, diag, think, text, model_raw, sent, endpoint, x) in enumerate(rows):
     last = i == len(rows) - 1
     branch, stem = ("└─", "   ") if last else ("├─", "│  ")
-    paid = phase == "claude"
+    paid = phase == "claude" or x.get("provider") == "Codex"
     note = note_of(x)
     under = bool(note) and columns_row and now_w < NOTE_ROOM and spare > 0
     doing = ""
@@ -2825,7 +2862,7 @@ for i, (name, model, phase, act, part, quiet, elapsed, diag, think, text, model_
         if j == len(shown) - 1:
             now = step if x.get("server") else enhance_step(step, quiet, think, text, model_raw if not paid else "", endpoint)
             warn = ""
-            if quiet >= QUIET_WARN and step != tr_step("befejezi"):
+            if x["stuck"] or quiet >= QUIET_WARN and not x.get("remark") and step != tr_step("befejezi"):
                 warn = "  ⚠ " + timer(quiet) + L(" csend", " silent")
             now, age = now if isinstance(now, tuple) else (now, "")
             age = "" if warn or not age else "  " + age

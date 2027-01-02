@@ -118,6 +118,22 @@ done
 job took 10; sed -i 's/^state=.*/state=done/' "$tmp/.server"/*took*; mkdir -p "$tmp/.cloud/1229-120000-took-00aa"
 printf 'started=1\nstarted=%s\n' "$(($(sed -n 's/^since=//p' "$tmp/.server"/*took*) - 630))" > "$tmp/.cloud/1229-120000-took-00aa/job"
 out=$(hud); has '10m 30s'; rm -rf "$tmp/.server"/* "$tmp/.cloud"
+# Codex in its own cloud: its plan pays, only its remarks arrive, and it may wait for a place there first.
+rm -rf "${tmp:?}"/*; export FCC_HUD_FORCE_ALIVE=1
+said() { printf '{"type":"thread.started","thread_id":"a"}\n{"type":"item.completed","item":{"type":"agent_message","text":"%s"}}\n' "$2" > "$tmp/$1/log"; touch "$tmp/$1/began"; }
+for name in gpt-a gpt-b gpt-c; do worker "$name" $'engine=gpt-cloud\nmodel=gpt-cloud'; touch -d '-20 minutes' "$tmp/$name/out.json"; done
+said gpt-a 'Reading stats.ts first. Then the tests.'; touch "$tmp/gpt-b/began"
+out=$(hud)
+has '2 running · 2 Codex · 1 waiting'; has 'GPT · cloud'; has 'Reading stats.ts first.'; has 'started in the cloud'; has '○ gpt-c'; has 'waiting in line'
+hasnt 'Then the tests'; hasnt 'stuck'; hasnt 'free'; hasnt 'silent'; hasnt '1/4'
+touch -d '-5 minutes' "$tmp/gpt-a/log" "$tmp/gpt-a/began"; out=$(hud); hasnt 'stuck'
+touch -d '-20 minutes' "$tmp/gpt-a/log" "$tmp/gpt-a/began"; out=$(hud); has '1 stuck'; has '▲ gpt-a'
+rm -r "$tmp/gpt-b" "$tmp/gpt-c"; out=$(hud); has '⚠ 20m'  # alone it has lines of its own
+said gpt-a 'befejezi a munkát.'; touch -d '-20 minutes' "$tmp/gpt-a/log" "$tmp/gpt-a/began"; out=$(hud); has '⚠ 20m'  # its words are no state of ours
+said gpt-a 'Reading stats.ts first.'; touch -d '-5 minutes' "$tmp/gpt-a/log" "$tmp/gpt-a/began"; out=$(hud); has '▸ Reading stats.ts first.'; hasnt '⚠'
+echo 'account=codex:work' >> "$tmp/gpt-a/meta"; echo 'planned_route=codex' >> "$tmp/gpt-a/meta"; echo 'phase=claude' >> "$tmp/gpt-a/meta"
+out=$(hud); hasnt 'GPT · cloud'; has '1 Codex'  # a login here took it over
+rm -rf "${tmp:?}"/*; export FCC_HUD_FORCE_ALIVE=''
 # The view of one wave keeps all it started.
 wave="7-$(($(date +%s) - 1000))"
 for i in 0 1; do worker "end$i" "hud_wave=$wave"; echo "$i" > "$tmp/end$i/exit"; touch -d '-15 minutes' "$tmp/end$i/exit"; done

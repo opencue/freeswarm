@@ -6,7 +6,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cd "$tmp"
 export HOME=$tmp PATH="$tmp:$(getconf PATH)" FCC_WORKER_DIR=$tmp/jobs FCC_LANG=en
-export FCC_PROC_MEMINFO=$tmp/mem FCC_MIN_FREE_MB=3072 FCC_SESSION_ID=test
+export FCC_PROC_MEMINFO=$tmp/mem FCC_MIN_FREE_MB=3072 FCC_SESSION_ID=test CLAUDE_CODE_SESSION_ID=window
 unset FCC_HOME FCC_BIN_DIR FREESWARM_BIN FCC_CODEX CODEX_HOME TMUX CODEX_THREAD_ID
 echo 'MemAvailable: 1024 kB' > mem
 ln -s /bin/false systemd-run
@@ -24,6 +24,7 @@ cat > codex <<'EOF'
 #!/usr/bin/env bash
 set -eu
 [[ $1 == exec && $2 == --cloud && $4 == -o ]]
+[[ ! ${CLAUDE_CODE_SESSION_ID:-} ]]  # else the Codex HUD shows the same job a second time
 case $6 in
   *slow-test*) sleep 30 ;;
   *place-test*) sleep 4; echo reviewed > "$5"; exit ;;
