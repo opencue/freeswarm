@@ -256,9 +256,10 @@ import importlib.machinery, importlib.util, sys, types
 sys.dont_write_bytecode = True
 loader = importlib.machinery.SourceFileLoader("left", sys.argv[1]); left = importlib.util.module_from_spec(importlib.util.spec_from_loader("left", loader)); loader.exec_module(left)
 row = lambda name, group, **more: {"name": name, "tip": name, "group": group, "committed": 0, "state": "no-pr", **more}
-rows = [row("a", "outdated", by=["b", "b"]), row("b", "outdated", by=["c", "c"]), row("c", "decide"), row("d", "outdated", by=["e", "e"]), row("e", "outdated")]
+rows = [row("a", "outdated", by=["b", "b"]), row("b", "outdated", by=["c", "c"]), row("c", "decide"), row("d", "outdated", by=["e", "e"]), row("e", "outdated"),
+        row("f", "outdated", by=["g", "g"], on_origin=True), row("g", "decide", on_origin=False), row("h", "outdated", by=["i", "i"], on_origin=True), row("i", "decide", on_origin=True)]
 got = [r["name"] for r in left.sorted_out(types.SimpleNamespace(upstream={}, default="main"), rows, 2, set(), [], [])]
-sys.exit(got != ["a", "b", "e"])
+sys.exit(got != ["a", "b", "e", "h"])   # g is only on this computer
 EOF
 git worktree remove --force "$tmp/keep"; rm -r "$HOME/.fcc/workers/.cloud/0102-000000-k-0006"; git branch -q -D s-in-wt
 echo "ok: clean --sorted deletes what is in and old, nothing in use, and it can come back"

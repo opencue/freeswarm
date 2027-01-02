@@ -1195,9 +1195,12 @@ def sorted_out(scan, rows, days, protected, open_prs, trees):
     at = {(r["name"], r["tip"]): r for r in rows}
 
     def held(row):
+        shared = row.get("on_origin")
         while row["group"] == "outdated" and "by" in row:
             row = at[tuple(row["by"])]
-        return row["group"] != "outdated"   # that one changes no file itself, so it holds nothing
+        if row["group"] == "outdated":   # that one changes no file itself, so it holds nothing
+            return False
+        return row["group"] == "in" or not shared or bool(row.get("on_origin"))   # what was shared must stay shared
 
     return [r for r in rows if r["group"] in ("in", "outdated") and time.time() - r["committed"] >= days * DAY and r["state"] != "pr-open"
             and r["name"] != scan.default and not KEEP.fullmatch(r["name"]) and r["name"] not in busy and r["name"] not in protected
@@ -1239,9 +1242,12 @@ def clean_sorted(days, yes):
             for i in range(0, len(names), GROUP):
                 now = dict(line.split(" ", 1)[::-1] for line in repo.git("for-each-ref", "--format=%(objectname) %(refname)", *("refs/heads/" + n for n in names[i:i + GROUP])).split("\n") if line)
                 same = [n for n in names[i:i + GROUP] if now.get("refs/heads/" + n) == here[n]]
-                run(["git", "branch", "-q", "-D", "--", *same]) if same else None   # git itself refuses one that is checked out or being rebased
+                error = run(["git", "branch", "-q", "-D", "--", *same])[2] if same else ""   # git itself refuses one that is checked out or being rebased
                 left = set(repo.git("for-each-ref", "--format=%(refname)", *("refs/heads/" + n for n in names[i:i + GROUP])).split("\n"))
-                gone += sum("refs/heads/" + n not in left for n in names[i:i + GROUP])
+                stayed = [n for n in names[i:i + GROUP] if "refs/heads/" + n in left]
+                gone += len(names[i:i + GROUP]) - len(stayed)
+                for n in stayed:
+                    print("  %s: %s" % (shown(n), last_line(error) if n in same else t("közben elmozdult", "it has moved since")))
             print(t("törölve ezen a gépen: %d", "deleted on this computer: %d") % gone)
             print(t("%d napig visszahozható; a commitok itt maradnak: ", "can be brought back for %d days; the commits stay here: ") % KEPT_DAYS + KEPT_REFS)
     forget_status(repo)
