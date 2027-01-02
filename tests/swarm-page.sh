@@ -152,6 +152,22 @@ assert h.count("<details") == 1 and "Nothing for you to do" in h
 PY
 echo "ok: before and after are one tile"
 
+# A tile has a short name and a sign of its own; what it says is in the large view. The small model mixes its separators, and a word it made up is the gear.
+job 0101-000010-c 'Sort the parcels' 'Sorted.' 0; job 0101-000011-d 'Mend the gate' 'Mended.' 0
+printf '1: orders: Parcels in order | The parcels are sorted by their day now.\n2 | rocket | The <b>gate</b> | The gate can be closed again, token=QQhunter2hunter2\n' > "$tmp/says"
+"$here/fcc-swarm-page" --no-show --title T 0101-000010-c 0101-000011-d > "$tmp/out" 2> "$tmp/err" || fail "the page with short names"
+python3 - "$tmp/sent.json" "$here/fcc-swarm-page" <<'PY' || fail "short name and sign of a tile"
+import importlib.machinery, importlib.util, json, re, sys
+sys.dont_write_bytecode = True
+load = importlib.machinery.SourceFileLoader("p", sys.argv[2]); p = importlib.util.module_from_spec(importlib.util.spec_from_loader("p", load)); load.exec_module(p)
+h = json.load(open(sys.argv[1]))["html"]; tiles = h.split('<li class="tile"')[1:]
+assert [re.search(r"<h3>(.*?)</h3>", t)[1] for t in tiles] == ["Parcels in order", "The &lt;b&gt;gate&lt;/b&gt;"], tiles
+assert p.SIGNS["orders"] in tiles[0] and p.SIGNS["gear"] in tiles[1] and '<p class="more">The parcels are sorted' in tiles[0] and "QQhunter2" not in h
+assert all(t.count('class="open"') == 1 and t.count('class="dot"') == 1 for t in tiles)
+PY
+rm "$tmp/says"
+echo "ok: a short name and a sign on every tile"
+
 # A Hungarian page: what is asked of the owner is on top and open, an English picture note only under the details.
 job 0101-000008-hu 'Fizetes' $'Kesz a penztar.\n\nQuestions for the owner:\n- Kell vendegvasarlas?\n\nWarnings:\n- A fizetes nincs kiprobalva.\n- <script>x</script>\n\nCHECKS:\n- lint: exit 1' 0
 job 0101-000009-off 'Hiba oldal' $'Kesz.\n\nQuestions: none.' 1
