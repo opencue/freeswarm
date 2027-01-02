@@ -154,7 +154,7 @@ echo "ok: before and after are one tile"
 
 # A tile has a short name and a sign of its own; what it says is in the large view. The small model mixes its separators, and a word it made up is the gear.
 job 0101-000010-c 'Sort the parcels' 'Sorted.' 0; job 0101-000011-d 'Mend the gate' 'Mended.' 0
-printf '1: orders: Parcels in order | The parcels are sorted by their day now.\n2 | rocket | The <b>gate</b> | The gate can be closed again, token=QQhunter2hunter2\n' > "$tmp/says"
+printf '1: orders: Parcels in order | The parcels are sorted by their day now.\n2 | rocket | The <b>gate</b> | The gate can be closed again.\n' > "$tmp/says"
 "$here/fcc-swarm-page" --no-show --title T 0101-000010-c 0101-000011-d > "$tmp/out" 2> "$tmp/err" || fail "the page with short names"
 python3 - "$tmp/sent.json" "$here/fcc-swarm-page" <<'PY' || fail "short name and sign of a tile"
 import importlib.machinery, importlib.util, json, re, sys
@@ -165,16 +165,18 @@ assert [re.search(r"<h3>(.*?)</h3>", t)[1] for t in tiles] == ["Parcels in order
 assert p.SIGNS["orders"] in tiles[0] and p.SIGNS["gear"] in tiles[1] and '<p class="more">The parcels are sorted' in tiles[0] and "QQhunter2" not in h
 assert all(t.count('class="open"') == 1 and t.count('class="dot"') == 1 for t in tiles)
 import time
-for line in ("gear | token | QQhunter2hunter2", "gear | token=QQhunter2hunter2 | The gate works again.", "gear | The gate | It works, password: QQhunter2hunter2"):
-    assert "QQ" not in str(p.tile_words(line)), (line, p.tile_words(line))
+for line in ("gear | token | QQhunter2hunter2", "gear | token |          QQhunter2hunter2", "gear | Reset token | Password: QQhunter2hunter2 was changed.", "gear | The gate | It works again, token" + " " * 30 + "= QQhunter2hunter2",
+             "gear | token=QQhunter2hunter2 | The gate works again.", "gear | The gate | It works, password: QQhunter2hunter2"):
+    assert p.tile_words(line) is None, (line, p.tile_words(line))
 assert p.tile_words("rocket | The gate | The gate works again.")[0] == "gear" and p.tile_words("gear | The gate |") is None and p.tile_words("gear") is None and p.tile_words("") is None
 start = time.monotonic(); p.tile_words("gear | " + " " * 200_000 + "x"); assert time.monotonic() - start < 1, "slow"
 # A report without its sentences does not take those of the next one; what is kept may be damaged, or of several lines.
+import glob, os
+for old in glob.glob(os.path.join(p.G.workers_root(), ".swarm-titles", "card-*")): os.remove(old)
 p.haiku = lambda ask: "1 | gear | Gate repair |\n2 | orders | Parcel sorting | Parcels were sorted by date."
 a, b = {"answer": "first answer"}, {"answer": "second answer"}; p.in_plain([a, b])
 assert "plain" not in a and b["short"] == "Parcel sorting", (a, b)
-import glob, os
-kept = max(glob.glob(os.path.join(p.G.workers_root(), ".swarm-titles", "card-*")), key=os.path.getmtime)
+kept, = glob.glob(os.path.join(p.G.workers_root(), ".swarm-titles", "card-*"))
 open(kept, "w").write("rocket | Gate repair | The gate works.\nExcept on phones."); p.haiku = lambda ask: ""
 b = {"answer": "second answer"}; p.in_plain([b]); assert b["sign"] == "gear" and b["plain"].endswith("Except on phones."), b
 open(kept, "w").write("gear\nGate repair"); b = {"answer": "second answer"}; p.in_plain([b]); assert "plain" not in b, b

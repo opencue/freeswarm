@@ -542,11 +542,12 @@ def haiku(ask):
 
 
 def tile_words(line):
-    """(sign, short name, sentences) of one line "sign | name | sentences"; None when a part is missing. Blacked out as a whole: "token | abc" is a key only together."""
-    parts = [G.clean(part, 400) for part in re.sub(r"^\s*(\w+)\s*:", r"\1|", black_out(line[:700])).split("|", 2)]
-    if len(parts) < 3 or not 3 <= len(parts[1]) <= 60 or len(parts[2]) < 15:
+    """(sign, short name, sentences) of one line "sign | name | sentences"; None when a part is missing, or when anything in it looks like a key: cut up, a key is no longer seen as one."""
+    line = G.clean(line[:2000], 700)
+    parts = [part.strip() for part in re.sub(r"^(\w+) ?:", r"\1|", line).split("|", 2)]
+    if len(parts) < 3 or not 3 <= len(parts[1]) <= 60 or len(parts[2]) < 15 or any(black_out(text) != text for text in (line, *parts)):
         return None
-    return parts[0] if parts[0] in SIGNS else "gear", parts[1][:40], parts[2]
+    return parts[0] if parts[0] in SIGNS else "gear", parts[1][:40], parts[2][:400]
 
 
 def in_plain(workers):
