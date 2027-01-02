@@ -59,6 +59,12 @@ export function retain(rows) {
         ++history<=400)
 }
 
+// What a page gets of a task. `op` says which command `pending` and `receipt` are about.
+export function shown({owner,command,receipt,...task}) {
+  return {...task,pending:command?.until>Date.now() || (receipt?.status==='accepted' && receipt.until>Date.now()),
+    receipt:receipt?.status,op:command?.op??receipt?.op}
+}
+
 // A mobile session may queue work or decisions, but can never supply shell commands.
 export function control(body) {
   return change(path,current=>queue(current,body))
@@ -110,6 +116,6 @@ export function deliver(current,body) {
     const cmd=task.command
     if (body.action!=='consume'||!cmd||cmd.nonce!==body.nonce||cmd.state!==task.status||cmd.start!==task.startedAt||cmd.until<=Date.now()||!task.controls?.includes(cmd.op)) return {result:{status:409}}
     delete task.command
-    task.receipt={nonce:cmd.nonce,status:'accepted',until:Date.now()+90000}
+    task.receipt={nonce:cmd.nonce,op:cmd.op,status:'accepted',until:Date.now()+90000}
     return {value:tasks,result:{status:200,data:cmd}}
 }

@@ -160,16 +160,123 @@ def unit(path: Path) -> str | None:
     return scope if group.strip().endswith("/" + scope) else None
 
 
+# Why a worker ended, in plain words, by its exit code.
+ENDED = {
+    b"0": "Befejeződött.",
+    b"2": "Nem volt rendben a munkamappa.",
+    b"3": "Az ellenőrzés nem sikerült.",
+    b"4": "Nem készült el a kért kép.",
+    b"75": "Nem jutott neki memória vagy szabad hely.",
+    b"124": "Lejárt az ideje.",
+    b"125": "Elakadt: sokáig nem haladt.",
+    b"126": "Hiányzott hozzá az engedély.",
+    b"130": "Leállították.",
+    b"137": "A gép leállította, valószínűleg elfogyott a memória.",
+}
+# The cloud keeps an English reason that may quote a command or an address: only these sentences of ours leave the computer.
+CLOUD_WHY = (
+    (r"did not start", "Nem indult el: túl sok munka futott egyszerre."),
+    (r"never gave a sign|gives no signs|no sign of life|silent for", "Elnémult, nem ad életjelet."),
+    (r"GitHub did not take", "A GitHub nem fogadta be a kezdést."),
+    (r"which it waited for|^not started", "Nem indult el, mert egy előtte álló munka nem készült el."),
+    (r"^never started", "Nem tudott elindulni."),
+    (r"reported it as failed", "A munkás jelezte: nem sikerült."),
+)
+
+
+def server_rows(root: Path, previous: dict, config: dict, roots: list, in_checkout, now: int) -> list[dict]:
+    """Jobs in the cloud or on a server, from their records. Only reads: it asks no machine and starts nothing."""
+    prefix, rows, seen = "fcc-cloud-", [], set()
+    states = dict(queued="queued", running="running", checking="running", unknown="running", done="done", failed="blocked", lost="blocked", stopped="blocked")
+    try:
+        entries = list(os.scandir(root / ".server"))
+    except FileNotFoundError:
+        entries = []
+    for entry in entries:
+        if entry.name.startswith(".") or not entry.is_file(follow_symlinks=False):
+            continue
+        key = prefix + hashlib.sha256(os.fsencode(entry.name)).hexdigest()[:20]
+        old = previous.get(key)
+        try:
+            recent = entry.stat().st_mtime >= now - 86400
+        except FileNotFoundError:
+            continue
+        if not old and not recent:
+            continue
+        fields = dict(line.split("=", 1) for line in metadata(Path(entry.path)).decode(errors="replace").splitlines() if "=" in line)
+        state = fields.get("state", "")
+        status = states.get(state)
+        if not status or (status == "done" and not old):
+            continue
+        seen.add(key)
+        why = metadata(root / ".cloud" / entry.name / "why", 2000).decode(errors="replace").strip()
+        cloud = fields.get("script", "").endswith("/fcc-cloud")
+        said = next((text for pattern, text in CLOUD_WHY if re.search(pattern, why)), "")
+        note = {
+            "queued": "Szabad helyre vár.",
+            "running": said or "Dolgozik.",
+            "done": "Befejeződött.",
+            "blocked": "Leállították." if state == "stopped" else said or ("Elveszett: nem jött válasz." if state == "lost" else "Hibával állt le."),
+        }[status]
+        folder = fields.get("dir", "")
+        project = config.get("projects", {}).get(folder)
+        if config.get("lanes") and in_checkout(folder, roots):
+            project, run = config["repo"], config["lanes"]["run"]
+        else:
+            session = fields.get("session", "").encode()
+            run = "FreeSwarm · " + (hashlib.sha256(session).hexdigest()[:8] if session else "helyi")
+        name = fields.get("name", "")
+        place = "Felhő" if cloud else "Szerver"
+        since = fields.get("since", "")
+        row = dict(
+            id=key,
+            run=run,
+            agent=f"{place} · {key[-6:]}",
+            # The folder itself must be listed: a lane checkout gets the project, not the right to show a name.
+            title=name if config.get("projects", {}).get(folder) and re.fullmatch(r"[\w .-]{1,60}", name) else ("Felhős" if cloud else "Szerveres") + " ügynökfeladat",
+            status=status,
+            note=note,
+            project=project or "FCC",
+            controls=[],
+        )
+        model = fields.get("model", "").split("/")[-1]
+        if re.fullmatch(r"[a-zA-Z0-9._:-]{1,60}", model):
+            row["model"] = model
+        # `since` moves by a second from one question to the next: the first one of a state stays.
+        if old and old.get("status") == status and old.get("startedAt"):
+            row["startedAt"] = old["startedAt"]
+        elif since.isdecimal() and len(since) == 10:
+            row["startedAt"] = iso(int(since))
+        rows.append(row)
+    for key, row in previous.items():
+        if key.startswith(prefix) and key not in seen and row["status"] in ("running", "queued"):
+            rows.append(dict(row, status="blocked", note="A futás már nem érhető el."))
+    return rows
+
+
+def restarted(path: Path) -> bool:
+    """Whether this worker was started again already, from the phone or by hand: then no second copy is offered."""
+    if (CONFIG / "retried" / path.name).exists():
+        return True
+
+    def fields(folder: Path) -> dict:
+        return dict(line.split("=", 1) for line in metadata(folder / "meta").decode(errors="replace").splitlines() if "=" in line)
+
+    own = fields(path)
+    if not own.get("name"):
+        return False
+    return any(
+        other.get("name") == own["name"] + "-r" and other.get("dir") == own.get("dir") and other.get("started", "") >= own.get("started", "")
+        for other in map(fields, (p for p in path.parent.iterdir() if p != path and not p.name.startswith(".")))
+    )
+
+
 def worker_status(path: Path, old: bool) -> tuple[str, str] | None:
     code = metadata(path / "exit").strip()
     pid = metadata(path / "pid").strip()
     if code.isdigit():
         status = "done" if code == b"0" else "blocked"
-        note = (
-            "Befejeződött."
-            if status == "done"
-            else "Hibával vagy megszakítással állt le."
-        )
+        note = ENDED.get(code, "Hibával állt le.")
     elif pid.isdigit() and len(pid) <= 8 and Path("/proc", pid.decode()).is_dir():
         queued = (path / "queued").exists() and not (path / "active").exists()
         status, note = (
@@ -200,7 +307,7 @@ def controls(path: Path, status: str, engine: str) -> list[str]:
     if not authorized(path):
         return []
     if status == "blocked" and metadata(path / "exit").strip().isdigit():
-        return ["retry"]
+        return [] if restarted(path) else ["retry"]
     if status not in ("running", "queued", "paused"):
         return []
     ops = ["message"] if engine == "claude" and status == "running" else []
@@ -276,6 +383,14 @@ def execute(path: Path, op: str, message: str) -> bool:
         and metadata(path / "exit").strip().isdigit()
         and metadata(path / "exit").strip() != b"0"
     ):
+        if restarted(path):
+            return False
+        # Noted before the start and never taken back: a start whose answer was lost may well run.
+        (CONFIG / "retried").mkdir(mode=0o700, exist_ok=True)
+        try:
+            os.close(os.open(CONFIG / "retried" / path.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        except FileExistsError:
+            return False
         cmd = [str(FCC), "retry", path.name]
     elif op == "message" and message and len(message) <= 240:
         # msg resolves by substring; refuse any ambiguous target.
