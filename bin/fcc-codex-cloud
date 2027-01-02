@@ -14,7 +14,8 @@ quota() {
       | select(.used_percent != null and .resets_at != null)
       | "\(.used_percent) % used, until \(.resets_at | todate)"' | head -1) || :
     if [[ $line ]]; then echo "$line"; return; fi
-  done < <(find "${CODEX_HOME:-$HOME/.codex}/sessions" -type f -name '*.jsonl' -printf '%T@ %p\0' 2>/dev/null | sort -zrn | head -z -n 20)
+  # The workers of each account have a Codex home of their own (fcc-accounts).
+  done < <(find -H "${CODEX_HOME:-$HOME/.codex}/sessions" "${root%/*}"/.codex-accounts/*/sessions -type f -name '*.jsonl' -printf '%T@ %p\0' 2>/dev/null | sort -zrn | head -z -n 300)
   echo 'not known'
 }
 

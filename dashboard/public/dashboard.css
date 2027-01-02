@@ -65,6 +65,24 @@ dialog .choice button {font-size:14px;padding:8px 14px;margin:0}
   #report input[type=range] {accent-color:var(--ink)}
   @keyframes highlight {from {background:#133a29} to {background:transparent}}
 }
+.counts {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:18px}
+.counts button {flex-direction:column;gap:2px;min-height:84px;border-radius:18px;font-size:14px;font-weight:600}
+.counts b {font-size:30px;line-height:1.1;color:var(--fg)}
+.now h2 {margin:26px 0 10px}
+.now h2 span {font-size:13px;font-weight:400;color:var(--muted);letter-spacing:0}
+.now>div {display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,320px),1fr));gap:10px}
+.job {min-width:0;padding:14px 16px;border:1px solid var(--edge);border-left:5px solid var(--dot);border-radius:16px;background:white;overflow-wrap:anywhere}
+.job h3 {font-size:16px;line-height:1.35}
+.job p {margin-top:4px;font-size:15px}
+.job small {display:block;margin-top:6px;color:var(--muted);font-size:13px}
+.job .act {display:flex;justify-content:center;align-items:center;width:100%;min-height:48px;margin-top:10px;border:1px solid var(--edge);border-radius:14px;font-size:16px;font-weight:600;color:var(--ink);text-decoration:none}
+.now .quiet {color:var(--muted);font-size:15px}
+#more {margin-top:28px;border-top:1px solid var(--edge)}
+#more>summary {min-height:48px;padding-block:13px;font-weight:600;color:var(--muted)}
+@media (prefers-color-scheme:dark) {
+  .job {background:#151515}
+  .counts b {color:var(--dot)}
+}
 @media (max-width:480px) {
   .tabs {flex-wrap:wrap;gap:0 16px}
 }
