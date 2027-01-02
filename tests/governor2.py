@@ -169,6 +169,26 @@ class Governor(unittest.TestCase):
         self.state.symlink_to(target)
         self.assertEqual(self.run_("status")["slots"], 0)
 
+    def test_reversed_or_half_checkpoint_is_not_trusted(self):
+        quiet = [self.now - 100, 0]
+        for since, last in ((quiet, [self.now - 1000, 0]), ([self.now - 100, 9], [self.now - 1, 0]),
+                            (quiet, None), (None, quiet)):
+            with self.subTest(since=since, last=last):
+                self.state.write_text(json.dumps(dict(held=True, since=since, last=last)))
+                self.assertEqual(self.run_()["reasons"], ["recovering"])
+
+    def test_failed_checkpoint_write_keeps_the_hold(self):
+        for earlier in (None, dict(held=False, since=None)):
+            with self.subTest(earlier=earlier):
+                self.state.unlink(missing_ok=True)
+                if earlier:
+                    self.state.write_text(json.dumps(earlier))
+                self.disk = 100
+                with patch("tempfile.NamedTemporaryFile", side_effect=OSError("disk full")):
+                    self.assertEqual(self.run_()["reasons"], ["disk", "state unavailable"])
+                self.disk = 50000
+                self.assertEqual(self.run_()["reasons"], ["recovering"])
+
     def test_unwritable_state_holds(self):
         self.assertEqual(self.run_(state=self.home / "none/state")["reasons"], ["state unavailable"])
         with patch("os.replace", side_effect=OSError("disk full")):

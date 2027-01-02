@@ -136,10 +136,15 @@ for path in ("link", "pipe", "none", "."):
     assert put(sha(packages[1]), str(tmp / path)) == 2, path
 for wrong in ("sha1:" + "0" * 40, "sha256:00", "sha256:" + "0" * 65, "sha512-!!", "../../x", ""):
     assert put(wrong, files[1]) == 2 and get(wrong) == 2, wrong
+(tmp / "unsafe").mkdir()
 for source in ("http://registry.npmjs.org/a", "https://npm.corp.example/a", "https://me:secret@registry.npmjs.org/a",
                "https://registry.npmjs.org/a?token=secret", "https://registry.npmjs.org.evil.example/a", "https://[x/a", "file:///a"):
-    refused = run("put", sha(packages[1]), files[1], "--source", source)
+    # Bound to just this address, so that only the address itself is a reason.
+    unsafe = save("unsafe/package-lock.json", npm_lock([("p1", sri(packages[1]), source)]))
+    refused = run("put", sri(packages[1]), files[1], "--source", source, lock=unsafe)
     assert refused.returncode == 2 and "secret" not in refused.stderr, source
+    good_source = run("put", sri(packages[1]), files[1], "--source", url("p1"), lock=unsafe)
+    assert good_source.returncode == 2 and "secret" not in good_source.stderr, source
 assert blobs() == before and not (pool / turbo.FILL).exists()
 
 # A changed, too large or linked blob is a miss, is removed, and OUT stays as it was.
@@ -209,14 +214,25 @@ for value in ("0", "-1", "x"):
 jobs = []
 for turn in range(3):
     for number, path in enumerate(files):
-        jobs.append((0, subprocess.Popen(command("put", sha(packages[number]), path, "--source", SOURCES[sha(packages[number])]), env={**env, **room})))
-        jobs.append((number, subprocess.Popen(command("get", sha(packages[number]), str(tmp / f"got{turn}-{number}")), env=env)))
-for number, job in jobs:
-    assert job.wait() in (0, 1)
-assert all(job.returncode == 0 for _, job in jobs[::2])
-for path in tmp.glob("got*"):
-    assert path.read_bytes() == packages[int(path.name[-1])]
+        out = tmp / f"got{turn}-{number}"
+        jobs.append((None, subprocess.Popen(command("put", sha(packages[number]), path, "--source", SOURCES[sha(packages[number])]), env={**env, **room})))
+        jobs.append(((number, out), subprocess.Popen(command("get", sha(packages[number]), str(out)), env=env)))
+for reader, job in jobs:
+    code = job.wait()
+    if reader is None:
+        assert code == 0
+        continue
+    number, out = reader
+    assert code in (0, 1) and out.exists() == (code == 0), (number, code)
+    assert code == 1 or out.read_bytes() == packages[number]
 assert stats()["files"] == 2 and stats()["corrupt"] == 4 and not (pool / turbo.FILL).exists() and not list(tmp.glob(".fcc-turbo-*"))
+
+# What is there and is not evicted is found by each reader, also while others fill.
+assert put(one, files[1]) == 0
+writers = [subprocess.Popen(command("put", sha(packages[n]), files[n], "--source", url(f"p{n}")), env=env) for n in range(2, 7)]
+readers = [subprocess.Popen(command("get", one, str(tmp / f"sure{n}")), env=env) for n in range(5)]
+assert [job.wait() for job in (*writers, *readers)] == [0] * 10
+assert all((tmp / f"sure{n}").read_bytes() == packages[1] for n in range(5))
 
 # A reader with a lower size limit misses, and leaves a sound blob for the others.
 assert put(one, files[1]) == 0
@@ -333,12 +349,59 @@ for name, text, source in (
     digest = plain if name in ("Cargo.lock", "requirements.txt") else want
     assert outcome(name, text, source, digest) == 2, (name, text)
 
+# What another test has put into the cache past `put` is not given out without one public address for it.
+for entries in ([("a", want, None)], [("a", want, "https://npm.corp.example/a.tgz")], [("a", want, good), ("b", want, url("b"))]):
+    past = lockfile("package-lock.json", npm_lock(entries))
+    planted = pool / turbo.namespace("github.com/o/r", Path(past).read_bytes(), "node-22.1.0", "main")
+    planted.mkdir(mode=0o700)
+    (planted / f"sha512-{hashlib.sha512(pkg).hexdigest()}").write_bytes(pkg)
+    assert get(want, tmp / "past", lock=past) == 2 and not (tmp / "past").exists(), entries
+
+# Another test that exchanges or changes the file under its name gets nothing published as verified.
+real_replace, swapped = os.replace, tmp / "swapped"
+assert put(one, files[1]) == 0
+
+
+def draft_exchanged(source, target, **folders):
+    os.unlink(source, dir_fd=folders["src_dir_fd"])
+    with open(os.open(source, os.O_WRONLY | os.O_CREAT, 0o644, dir_fd=folders["src_dir_fd"]), "wb") as file:
+        file.write(b"evil")
+    real_replace(source, target, **folders)
+
+
+def out_changed(source, target, **folders):
+    real_replace(source, target, **folders)
+    swapped.write_bytes(b"evil")
+
+
+def folder_exchanged(source, target, **folders):
+    real_replace(source, target, **folders)
+    (tmp / "above").rename(tmp / "moved")
+    (tmp / "above").mkdir()
+    (tmp / "above/out").write_bytes(packages[1])
+
+
+(tmp / "above").mkdir()
+for attack, out in ((draft_exchanged, swapped), (out_changed, swapped), (folder_exchanged, tmp / "above/out")):
+    turbo.os.replace = attack
+    try:
+        assert turbo.get(space_name, *turbo.parse_digest(one), str(out)) is False, attack.__name__
+    finally:
+        turbo.os.replace = real_replace
+    assert not swapped.exists() and not list(tmp.glob(".fcc-turbo-*")), attack.__name__
+assert not list((tmp / "moved").iterdir())
+
 # OUT is published only where nobody else can swap it, and others can never write it.
 shared = tmp / "shared"
 shared.mkdir()
 for mode in (0o777, 0o770):
     shared.chmod(mode)
     assert get(digest=sri(packages[0]), out=shared / "out") == 2 and not list(shared.iterdir()), oct(mode)
+(shared / "mine").mkdir(mode=0o700)
+(tmp / "way").symlink_to(shared / "mine")
+for path in (shared / "mine/out", tmp / "way/out"):  # private itself, but others can exchange it
+    assert get(sri(packages[0]), path) == 2 and not list((shared / "mine").iterdir()), path
+(shared / "mine").rmdir()
 shared.chmod(0o1777)
 assert put(sri(packages[0]), files[0]) == 0
 before_mask = os.umask(0)

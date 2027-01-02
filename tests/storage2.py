@@ -160,6 +160,36 @@ class StorageTests(unittest.TestCase):
         git(self.repo, "worktree", "add", "-q", "-b", "inner", str(outer / "inner"))
         self.assertIn("contains-worktree", self.reasons(outer))
 
+    def test_content_filter_is_never_run(self):
+        (self.repo / ".gitattributes").write_text("*.txt filter=mark\n")
+        git(self.repo, "add", ".gitattributes")
+        git(self.repo, "commit", "-qm", "attributes")
+        git(self.repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        path = self.add("filtered")
+        ran = self.tmp / "ran"
+        git(self.repo, "config", "filter.mark.clean", f"touch '{ran}'; cat")
+        os.utime(path / "a.txt", (1, 1))  # stale stat data: status would read the file again
+        self.age(path)
+        self.assertIn("content-filters", self.reasons(path))
+        self.assertFalse(ran.exists())
+        self.assertEqual(self.candidates(), [])
+        # A configured filter that no tracked file uses changes nothing.
+        (self.repo / ".git" / "info" / "attributes").write_text("*.txt -filter\n")
+        self.assertEqual(self.candidates(), [str(path)])
+
+    def test_link_in_place_of_a_worktree_is_not_followed(self):
+        path = self.add("w")
+        other = self.tmp / "unrelated"
+        other.mkdir()
+        (other / "big").write_text("x" * 10000)
+        path.rename(self.tmp / "moved")
+        path.symlink_to(other)
+        item = self.report(sizes=True)["worktrees"][1]
+        self.assertEqual(item["size"], {"sampled_bytes": 0, "entries": 0, "complete": False})
+        path.unlink()
+        path.symlink_to(self.tmp / "moved")
+        self.assertIn("identity-mismatch", self.reasons(path))
+
     def test_sizes_only_on_request_and_bounded(self):
         path = self.add("w")
         self.assertNotIn("size", self.report()["worktrees"][1])

@@ -3,12 +3,15 @@
 
 It never deletes, archives, prunes or writes anything, in git or on disk. A cleanup
 candidate is a suggestion of a dry run: every doubt protects the worktree.
+No content filter is run: where a tracked file uses a configured one (Git LFS too) or
+there are submodules, `git status` is not asked and the worktree stays protected.
 Merge evidence is only as fresh as the last fetch; nothing is fetched here.
 """
 import argparse
 import json
 import os
 import shlex
+import stat
 import subprocess
 import sys
 import time
@@ -119,10 +122,13 @@ def recently_used(path, gitdir, idle_hours):
 def sample_size(path, max_entries, deadline):
     """Allocated bytes of at most max_entries files and folders, without following links."""
     total, entries, complete, seen, stack = 0, 0, True, set(), [path]
+    nothing = {"sampled_bytes": 0, "entries": 0, "complete": False}
     try:
         device = os.lstat(path).st_dev
     except OSError:
-        return {"sampled_bytes": 0, "entries": 0, "complete": False}
+        return nothing
+    if os.path.realpath(path) != os.path.abspath(path):
+        return nothing  # a link stands where the worktree was: its target is not this worktree
     while stack:
         try:
             with os.scandir(stack.pop()) as scan:
@@ -130,20 +136,32 @@ def sample_size(path, max_entries, deadline):
                     if entries >= max_entries or time.monotonic() >= deadline:
                         return {"sampled_bytes": total, "entries": entries, "complete": False}
                     entries += 1
-                    stat = entry.stat(follow_symlinks=False)
-                    if stat.st_dev != device:
+                    info = entry.stat(follow_symlinks=False)
+                    if info.st_dev != device:
                         complete = False
                         continue
                     if entry.is_dir(follow_symlinks=False):
                         stack.append(entry.path)
-                    elif stat.st_nlink > 1:
-                        if stat.st_ino in seen:
+                    elif info.st_nlink > 1:
+                        if info.st_ino in seen:
                             continue
-                        seen.add(stat.st_ino)
-                    total += stat.st_blocks * 512
+                        seen.add(info.st_ino)
+                    total += info.st_blocks * 512
         except OSError:
             complete = False
     return {"sampled_bytes": total, "entries": entries, "complete": complete}
+
+
+def uses_filter(path):
+    """Does a tracked file go through a configured clean or process filter?"""
+    code, out = git(path, "config", "-z", "--name-only", "--get-regexp",
+                    r"^filter\..*\.(clean|process)$", check=False)
+    if code not in (0, 1):
+        raise StorageError(f"git config: {code}")
+    names = {os.fsdecode(key)[len("filter."):].rpartition(".")[0] for key in out.split(b"\0") if key}
+    # A name git cannot match as an attribute value makes ls-files fail, which protects.
+    return bool(names) and bool(git(path, "ls-files", "-z", "--",
+                                    *(f":(attr:filter={name})" for name in sorted(names)))[1])
 
 
 def resolve_base(repo, base):
@@ -168,7 +186,8 @@ def inspect(record, item, common, base, used, idle_hours):
     gitdir = line(path, "rev-parse", "--absolute-git-dir")
     found = line(path, "rev-parse", "--git-common-dir")
     top = line(path, "rev-parse", "--show-toplevel")
-    if (os.path.realpath(os.path.join(path, found)) != common
+    if (real != os.path.abspath(path)
+            or os.path.realpath(os.path.join(path, found)) != common
             or os.path.realpath(top) != real
             or line(path, "rev-parse", "--verify", "HEAD") != record.get("HEAD")):
         reasons.append("identity-mismatch")
@@ -179,19 +198,25 @@ def inspect(record, item, common, base, used, idle_hours):
     if recently_used(path, gitdir, idle_hours):
         reasons.append("recently-used")
 
-    changes = git(path, "status", "--porcelain=v1", "-z", "--untracked-files=all",
-                  "--ignored=traditional", "--ignore-submodules=none")[1].split(b"\0")
-    if any(c and not c.startswith(b"!! ") for c in changes):
-        reasons.append("dirty")
-    if any(c.startswith(b"!! ") for c in changes):
-        reasons.append("ignored-files")  # removal would lose them for good
+    staged = git(path, "ls-files", "-s", "-z")[1].split(b"\0")
+    submodules = any(s.startswith(b"160000 ") for s in staged)
+    if submodules:
+        reasons.append("submodules")
+    # `git status` runs configured clean filters, also those of a submodule: then it is not asked.
+    filtered = uses_filter(path)
+    if filtered:
+        reasons.append("content-filters")
+    elif not submodules:
+        changes = git(path, "status", "--porcelain=v1", "-z", "--untracked-files=all",
+                      "--ignored=traditional")[1].split(b"\0")
+        if any(c and not c.startswith(b"!! ") for c in changes):
+            reasons.append("dirty")
+        if any(c.startswith(b"!! ") for c in changes):
+            reasons.append("ignored-files")  # removal would lose them for good
     # assume-unchanged (lower case) and skip-worktree (S) hide changes from status.
     flags = git(path, "ls-files", "-v", "-z")[1].split(b"\0")
     if any(f and (f[:1].islower() or f[:1] == b"S") for f in flags):
         reasons.append("hidden-index-flags")
-    staged = git(path, "ls-files", "-s", "-z")[1].split(b"\0")
-    if any(s.startswith(b"160000 ") for s in staged):
-        reasons.append("submodules")
 
     head = record["HEAD"]
     if not git(path, "for-each-ref", "--count=1", "--contains", head, "refs/remotes")[1].strip():

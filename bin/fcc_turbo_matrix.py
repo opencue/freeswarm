@@ -14,11 +14,12 @@ Manifest: {"tests": [{"name", "command", "paths", "after", "required"}]}
   required  part of --final; default true
 
 The manifest decides what is run with your account, so it must be a file of yours outside every git
-working tree, which nobody else can write to (chmod go-w). Do not pass on one that came out of a
+working tree, which nobody else can write to or exchange (chmod go-w, also for its folders). Do not pass on one that came out of a
 repository, an issue or a pull request.
 
 Every argument after --changed is a path, also one like --run: give all options before it.
---run needs a commit in ROOT. A result counts only for that commit (temporary test-door commits are not proof),
+--run needs a commit in ROOT. Each test is bound to it, and fcc-cloud refuses to start one when HEAD has moved.
+A result counts only for that commit (temporary test-door commits are not proof),
 and nothing passes when HEAD has moved by the end.
 
 The result is JSON on stdout. Nothing is tried again.
@@ -81,9 +82,20 @@ def _path(value, what):
 
 def _matches(pattern, path):
     # Wildcards cross folders on purpose: a doubtful match runs a test too many, never one too few.
-    regex = "".join("(?:.*/)?" if part == "**/" else ".*" if part[0] == "*" else "." if part == "?" else re.escape(part)
-                    for part in re.findall(r"\*\*/|\*+|\?|[^*?]+", pattern))
-    return re.fullmatch(regex + "(?:/.*)?", path, re.S) is not None
+    # Follows all places in the path at once: a regular expression tries them one after the other, which can take years.
+    places = {0}
+    for part in re.findall(r"\*\*/|\*+|\?|[^*?]+", pattern):
+        if part == "**/":
+            places |= {at + 1 for at in range(min(places), len(path)) if path[at] == "/"}
+        elif part[0] == "*":
+            places = set(range(min(places), len(path) + 1))
+        elif part == "?":
+            places = {at + 1 for at in places if at < len(path)}
+        else:
+            places = {at + len(part) for at in places if path.startswith(part, at)}
+        if not places:
+            return False
+    return any(at == len(path) or path[at] == "/" for at in places)
 
 
 def _unique(pairs):
@@ -142,6 +154,16 @@ def parse(text):
     return tests
 
 
+def exchangeable(*folders):
+    """True when somebody else can put another file or folder in the place of one in these folders."""
+    for folder in folders:
+        info = os.stat(folder)
+        # In a sticky folder only the owner of an entry, of the folder or root can rename or remove it.
+        if info.st_uid not in (0, os.geteuid()) or info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX:
+            return True
+    return False
+
+
 def load(name):
     """Read a manifest that is not content of a git working tree, also not through a link."""
     path = Path(name).absolute()
@@ -150,6 +172,8 @@ def load(name):
         raise ValueError("refusing a manifest inside a git working tree: keep it outside, as a file of your own")
     if resolved != path:
         raise ValueError("use the direct, canonical path to your manifest")
+    if exchangeable(*path.parents):
+        raise ValueError("others can exchange a folder above the manifest: chmod go-w, or keep it in another place")
     # Judged on the open file, so it cannot be exchanged in between; NONBLOCK: a pipe must not hang the check.
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
@@ -199,11 +223,19 @@ def argv(root, command):
     return [WORKER, "test", "-d", root, command]
 
 
+def environment():
+    """The caller's, without variables that point git at another repository."""
+    told = subprocess.run(["git", "rev-parse", "--local-env-vars"], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    if told.returncode:
+        raise ValueError("git did not say which variables name a repository")
+    drop = {name for name in told.stdout.split() if not name.startswith("GIT_CONFIG")}
+    return {key: value for key, value in os.environ.items() if key not in drop}
+
+
 def head_of(root):
     """Return the commit that is checked out in root."""
-    env = {key: value for key, value in os.environ.items() if key not in ("GIT_DIR", "GIT_WORK_TREE")}
     try:
-        done = subprocess.run(["git", "-C", root, "rev-parse", "--verify", "HEAD^{commit}"], env=env,
+        done = subprocess.run(["git", "-C", root, "rev-parse", "--verify", "HEAD^{commit}"], env=environment(),
                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
     except subprocess.TimeoutExpired:
         raise ValueError("git did not say which commit ROOT is at") from None
@@ -224,8 +256,20 @@ def judge(code, notes, head=None):
     return "unknown", None
 
 
-def run(tests, chosen, root, jobs, logs, stopped=lambda: False, poll=.2, head=None):
-    """Run the chosen tests in the cloud and return {name: result}.
+def proof(log):
+    """The dispatcher's own lines in its log, two at most: a second one is enough to know that they prove nothing.
+    Read in small parts, because nothing limits the length of the log or of a line in it."""
+    found, begins = [], True
+    with open(log, errors="replace") as file:
+        while len(found) < 2 and (part := file.readline(4096)):
+            if begins and RAN.match(part):
+                found.append(part)
+            begins = part.endswith("\n")
+    return "".join(found)
+
+
+def run(tests, chosen, root, jobs, logs, stopped=lambda: False, poll=.2, head=None, env=None):
+    """Run the chosen tests in the cloud, with env for the dispatcher, and return {name: result}.
 
     One thread starts and collects everything, so a stop request cannot fall between a start and its record.
     A failed test blocks what waits for it. Without a trustworthy answer nothing new is started at all.
@@ -245,7 +289,7 @@ def run(tests, chosen, root, jobs, logs, stopped=lambda: False, poll=.2, head=No
                 elif len(running) < jobs and all(dep in results for dep in tests[name]["after"]):
                     try:
                         with open(logs / (name + ".out"), "xb") as out, open(logs / (name + ".err"), "xb") as err:
-                            running[name] = subprocess.Popen(argv(root, tests[name]["command"]),
+                            running[name] = subprocess.Popen(argv(root, tests[name]["command"]), env=env,
                                                              stdin=subprocess.DEVNULL, stdout=out, stderr=err)
                         print(f"[matrix] {name} started", file=sys.stderr)
                     except OSError as error:
@@ -265,7 +309,7 @@ def run(tests, chosen, root, jobs, logs, stopped=lambda: False, poll=.2, head=No
                     out, err = logs / (name + ".out"), logs / (name + ".err")
                     if not all(stat.S_ISREG(os.lstat(log).st_mode) for log in (out, err)):
                         raise OSError("a log is not a file")
-                    status, commit = judge(code, err.read_text(errors="replace"), head)
+                    status, commit = judge(code, proof(err), head)
                 except OSError:
                     status, commit = "unknown", None
                 results[name] = {"status": status, "exit": code, "commit": commit}
@@ -356,6 +400,8 @@ def main(args=None):
             changed = [os.fsdecode(path) for path in data.split(b"\0")[:-1]]
         chosen, uncovered = select(tests, changed)
         head = head_of(root) if options.run and chosen else None
+        # fcc-cloud starts nothing when ROOT is at another commit by then.
+        env = {**environment(), "FCC_CLOUD_APPROVED_SHA": head} if head else None
     except (OSError, ValueError) as error:
         print(f"fcc_turbo_matrix: {error}", file=sys.stderr)
         return 2
@@ -371,7 +417,7 @@ def main(args=None):
         for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             signal.signal(number, lambda got, frame: stop.append(got))
         logs = Path(tempfile.mkdtemp(prefix="fcc-turbo-matrix-"))
-        results = run(tests, chosen, root, options.jobs, logs, lambda: bool(stop), head=head)
+        results = run(tests, chosen, root, options.jobs, logs, lambda: bool(stop), head=head, env=env)
         code = 130 if stop else verdict(results)
         if code == 0:
             try:

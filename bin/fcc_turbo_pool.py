@@ -3,8 +3,9 @@
 
 Opt-in: nothing happens until a test command calls it. It lives in $FCC_CLOUD_CACHE, the one folder
 those tests share, and keeps only packages whose digest stands in an integrity field of the lockfile,
-from the address that the lockfile binds to it. It never unpacks or runs one. Every test can write to that folder, so a package is trusted only after its digest was
-checked again while it was copied out.
+from the public address that the lockfile binds to it. It never unpacks or runs one. Every test can write to that
+folder, so a package is trusted only after its digest was checked again, last on OUT itself. Tests of one machine are
+one user: what another test does to OUT after this program has ended, it cannot see.
 """
 import argparse
 import base64
@@ -91,14 +92,17 @@ def namespace(repo, lock, runtime, trust, system=None):
     return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()
 
 
-def check_source(url):
+def is_public(url):
     try:
         parts = urlsplit(url)
-        good = (parts.scheme == "https" and parts.netloc.lower() in PUBLIC and parts.path.strip("/")
-                and not parts.query and not parts.fragment)
+        return bool(parts.scheme == "https" and parts.netloc.lower() in PUBLIC and parts.path.strip("/")
+                    and not parts.query and not parts.fragment)
     except ValueError:
-        good = False
-    if not good:  # not repeated here: it may hold a token
+        return False
+
+
+def check_source(url):
+    if not is_public(url):  # not repeated here: it may hold a token
         raise Refused("--source must be a plain https address, without login or query, at " + ", ".join(sorted(PUBLIC)))
 
 
@@ -437,20 +441,39 @@ def put(space, algo, digest, path):
 
 @contextlib.contextmanager
 def destination(path):
-    """The folder of OUT, held open. Nobody else may be able to swap a file in it after its digest was checked."""
-    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    """The folder of OUT, held open. No other user may be able to swap a file in it, or a folder above it."""
+    given, real = os.path.abspath(path), os.path.realpath(path)
+    for folder in {given, real}:
+        while True:
+            info = os.stat(folder)
+            # In a sticky folder only the owner of a file, of the folder or root can rename or remove it.
+            if info.st_uid not in (0, os.geteuid()) or (info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX):
+                raise Refused("the folder of OUT, or one above it, belongs to somebody else or others can write to it")
+            if folder == os.path.dirname(folder):
+                break
+            folder = os.path.dirname(folder)
+    fd = os.open(real, DIR)
     try:
-        info = os.fstat(fd)
-        # In a sticky folder only the owner of a file, of the folder or root can rename or remove it.
-        if info.st_uid not in (0, os.geteuid()) or (info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX):
-            raise Refused("the folder of OUT belongs to somebody else or others can write to it")
         yield fd
     finally:
         os.close(fd)
 
 
+def published(out, target, algo, digest):
+    """True when the path OUT leads to the file `target` and that still has the digest: another test may have
+    exchanged or changed it under its name."""
+    try:
+        with os.fdopen(os.open(out, READ), "rb") as shown, open(os.devnull, "wb") as sink:
+            info = os.fstat(shown.fileno())
+            return (os.path.samestat(info, os.fstat(target.fileno()))
+                    and copy(shown, sink, algo, info.st_size)[1] == digest)
+    except OSError:
+        return False
+
+
 def get(space, algo, digest, out):
-    """True when `out` now holds the package with exactly this digest; otherwise `out` is as it was."""
+    """True when `out` now holds the package with exactly this digest; otherwise `out` is as it was,
+    or gone when another test has put something else there meanwhile."""
     if os.path.isdir(out) or not os.path.isdir(os.path.dirname(out) or "."):
         raise Refused("OUT must be a file in a folder that exists")
     name, most_blob = f"{algo}-{digest}", limits()[1]
@@ -461,16 +484,19 @@ def get(space, algo, digest, out):
                 if not stat.S_ISREG(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
                     discard(root, fd, name, None)
                     raise FileNotFoundError
-                with os.fdopen(os.open(name, READ, dir_fd=fd), "rb") as source:
-                    with os.fdopen(os.open(draft, NEW, 0o644, dir_fd=folder), "wb") as target:
-                        actual = copy(source, target, algo, most_blob)[1]
-                    if actual == digest:
-                        os.utime(source.fileno())  # the least recently used goes first
-                    else:
+                with os.fdopen(os.open(name, READ, dir_fd=fd), "rb") as source, \
+                        os.fdopen(os.open(draft, NEW, 0o644, dir_fd=folder), "wb") as target:
+                    actual = copy(source, target, algo, most_blob)[1]
+                    target.flush()
+                    if actual != digest:
                         if actual is not None or damaged(source, algo, digest):
                             discard(root, fd, name, source)
                         raise FileNotFoundError
-            os.replace(draft, os.path.basename(out), src_dir_fd=folder, dst_dir_fd=folder)
+                    os.utime(source.fileno())  # the least recently used goes first
+                    os.replace(draft, os.path.basename(out), src_dir_fd=folder, dst_dir_fd=folder)
+                    if not published(out, target, algo, digest):
+                        os.unlink(os.path.basename(out), dir_fd=folder)
+                        raise FileNotFoundError
         except FileNotFoundError:
             count(root, "misses")
             return False
@@ -529,11 +555,15 @@ def main(argv=None):
         found = bindings(args.lock, lock, algo, digest)
         if not found:
             raise Refused("this digest does not stand in an integrity field of the lockfile")
+        # Also for get: another test can have put into the cache what `put` refuses.
+        binding = next(iter(found)) if len(found) == 1 else None
+        if not binding or binding[0] == "url" and not is_public(binding[1]):
+            raise Refused("the lockfile binds this digest to no public address, or to more than one package")
         if args.command == "get":
             return 0 if get(space, algo, digest, args.out) else 1
         check_source(args.source)
-        if len(found) != 1 or not belongs(args.source, *found):
-            raise Refused("the lockfile does not bind this digest to this --source, or to more than one package")
+        if not belongs(args.source, binding):
+            raise Refused("the lockfile does not bind this digest to this --source")
         put(space, algo, digest, args.file)
         return 0
     except Refused as error:

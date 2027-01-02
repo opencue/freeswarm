@@ -135,6 +135,31 @@ class Critic(TestCase):
             self.picture("after").write_bytes(png(390))
             self.assertEqual(self.run_critic()["verdict"], "unknown")
 
+    def test_invalid_critical_chunks_are_unknown(self):
+        def chunk(kind, data=b""):
+            return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+        good = png(390)
+        head, rest = good[:33], good[33:-12]
+        indexed = (good[:8] + chunk(b"IHDR", struct.pack(">IIBBBBB", 390, 4, 8, 3, 0, 0, 0))
+                   + chunk(b"PLTE", b"\0\0\0") * 2 + rest + chunk(b"IEND"))
+        for name, data in (("unknown critical", head + chunk(b"ABCD") + rest + chunk(b"IEND")),
+                           ("two palettes", indexed),
+                           ("grey palette", head + chunk(b"PLTE", b"\0\0\0") + rest + chunk(b"IEND")),
+                           ("filled IEND", head + rest + chunk(b"IEND", b"x"))):
+            with self.subTest(name):
+                self.picture("after").write_bytes(data)
+                self.assertEqual(self.kinds(self.run_critic()), ["untrusted_picture"])
+        self.picture("after").write_bytes(head + chunk(b"teXt", b"a\0b") + rest + chunk(b"IEND"))
+        self.assertEqual(self.run_critic()["verdict"], "pass")
+
+    def test_full_combined_report_is_accepted(self):
+        pages = [entry(phase, width, name=f"s{state}", theme=theme) for phase in ("before", "after")
+                 for state in range(12) for width in range(390, 398) for theme in ("light", "dark")]
+        self.assertEqual(len(pages), 384)
+        self.assertNotIn("report_unreadable", self.kinds(self.run_critic(pages)))
+        self.assertEqual(self.kinds(self.run_critic(pages + [entry("after")])), ["report_unreadable"] + ["unmeasured_picture"] * 2)
+
     def test_picture_without_measurement_is_unknown(self):
         (self.shots / "home-dark-after-390.png").write_bytes(png(390))
         self.assertEqual(self.kinds(self.run_critic()), ["unmeasured_picture"])

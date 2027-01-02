@@ -115,7 +115,8 @@ def _git(folder, *args):
 
 
 def _line(folder, *args):
-    return os.fsdecode(_git(folder, *args)).rstrip("\n")
+    # Only Git's own delimiter: a folder name may end in a newline.
+    return os.fsdecode(_git(folder, *args)).removesuffix("\n")
 
 
 def _repository(folder):
@@ -239,25 +240,6 @@ def _summarize(kind, data):
             symbols.append([number, name])
     return {"kind": kind, "bytes": len(data), "lines": len(lines), "about": about,
             "symbols": symbols, "truncated": truncated}
-
-
-def _valid(entry, kind, size):
-    """A stored summary is used only when this version could have written it for this file."""
-    summary = entry.get("summary") if isinstance(entry, dict) else None
-    if not isinstance(summary, dict) or set(summary) != {"kind", "bytes", "lines", "about", "symbols", "truncated"}:
-        return None
-    about, symbols = summary["about"], summary["symbols"]
-    if (summary["kind"] != kind or summary["bytes"] != size or type(summary["lines"]) is not int
-            or not 0 <= summary["lines"] <= size or type(summary["truncated"]) is not bool
-            or not isinstance(about, str) or about and _clean(about) != about
-            or not isinstance(symbols, list) or len(symbols) > MAX_SYMBOLS):
-        return None
-    for symbol in symbols:
-        if (not isinstance(symbol, list) or len(symbol) != 2 or type(symbol[0]) is not int
-                or not 1 <= symbol[0] <= summary["lines"] or not isinstance(symbol[1], str)
-                or not symbol[1] or _clean(symbol[1]) != symbol[1]):
-            return None
-    return summary
 
 
 # --- Cache -----------------------------------------------------------------
@@ -440,13 +422,14 @@ def summarize(repo, paths, commit="HEAD", cache_dir=None, *, max_entries=MAX_ENT
                     summary = used.get(key)
                     hit = summary is not None
                     if not hit:
-                        summary = _valid(entries.get(key), kind, len(data))
-                        hit = summary is not None
-                        commits = entries[key].get("commits") if hit else None
+                        # The cache never supplies content: whoever can write it can forge a well-formed entry.
+                        # A hit is a stored summary equal to the one made from these bytes.
+                        summary = _summarize(kind, data)
+                        entry = entries.get(key)
+                        hit = isinstance(entry, dict) and entry.get("summary") == summary
+                        commits = entry.get("commits") if hit else None
                         if hit and not (isinstance(commits, list) and commit in commits):
                             stats["reused_across_commits"] += 1
-                    if not hit:
-                        summary = _summarize(kind, data)
                 except Rejected as error:
                     rejected[path] = str(error)
                     continue

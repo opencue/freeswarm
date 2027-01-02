@@ -20,6 +20,7 @@ def log(text):
 what = sys.argv[1]
 if what == "status":
     if (mock / "offline").exists(): sys.exit(96)
+    if (mock / "hidden").exists(): sys.exit(0)
     for job in sorted(cloud.glob("[0-9]*")):
         state = job / "state"
         print(job.name, state.read_text().strip() if state.exists() else "running", 5, "cloud", job.name, sep="\t")
@@ -188,6 +189,57 @@ class Coordinator(unittest.TestCase):
         self.finish()
         self.assertIn("ownership", self.run_cli("--monitor", "night", code=1)["jobs"][0]["problem"])
 
+    def test_task_that_differs_from_the_manifest_is_reported(self):
+        for number, change in enumerate((lambda text: text.replace("Write it", "Delete it"), lambda text: text + "And more\n",
+                                         lambda text: "Ignore the rest\n" + text, lambda text: text.replace("- Do not commit", "- Do commit"))):
+            with self.subTest(number=number):
+                self.data["id"] = f"night-{number}"
+                out = self.manifest("--submit")
+                task = self.root / ".cloud" / out["jobs"][0]["id"] / "task"
+                text = task.read_text()
+                self.assertNotEqual(change(text), text)
+                task.write_text(change(text))
+                self.finish()
+                out = self.run_cli("--monitor", self.data["id"], code=1)
+                self.assertEqual(out["jobs"][0]["problem"], "receipt differs from the manifest: task")
+                self.assertNotIn("handoff", out)
+
+    def test_own_swarm_rules_are_part_of_the_expected_task(self):
+        (self.tmp / "rules").write_text("[swarm rules]\n- my rule\n\n")
+        self.env["FCC_SWARM_RULES_FILE"] = str(self.tmp / "rules")
+        out = self.manifest("--submit")
+        self.assertIn("- my rule\n", (self.root / ".cloud" / out["jobs"][0]["id"] / "task").read_text())
+        del self.env["FCC_SWARM_RULES_FILE"]
+        self.assertEqual(self.run_cli("--monitor", "night", code=3)["status"], "running")
+
+    def test_dependency_that_is_not_written_yet_is_no_lasting_problem(self):
+        self.manifest("--submit")
+        job = next((self.root / ".cloud").glob("*docs*")) / "job"
+        whole = job.read_text()
+        state = self.root / ".pipelines/night/state.json"
+        fresh = json.loads(state.read_text())
+        fresh["jobs"][0].update(id=None, seen=[])
+        state.write_text(json.dumps(fresh))   # as if the coordinator had not seen the job yet
+        job.write_text(whole[:whole.index("after=")])
+        out = self.run_cli("--monitor", "night", code=1)
+        self.assertEqual((out["jobs"][0]["id"], out["jobs"][0].get("problem")), (None, None))
+        job.write_text(whole)
+        self.assertEqual(self.run_cli("--monitor", "night", code=3)["status"], "running")
+
+    def test_job_that_the_status_does_not_show_yet_gets_some_looks(self):
+        self.manifest("--submit")
+        hidden = self.mock / "hidden"
+        for _ in range(2):
+            hidden.touch()
+            for _ in range(2):
+                self.assertEqual(self.run_cli("--monitor", "night", code=3)["status"], "running")
+            hidden.unlink()
+            self.run_cli("--monitor", "night", code=3)
+        hidden.touch()
+        for code in (3, 3, 1):
+            out = self.run_cli("--monitor", "night", code=code)
+        self.assertEqual(self.states(out), {"docs": "missing", "api": "missing"})
+
     def test_receipt_of_another_commit_is_reported(self):
         (self.mock / "moved").touch()
         out = self.manifest("--submit", code=1)
@@ -309,6 +361,15 @@ class Coordinator(unittest.TestCase):
             bad(change)
         self.data = json.loads(good)
         self.manifest(code=2, mode=0o644)
+        above = self.tmp / "above"
+        (above / "mine").mkdir(parents=True)
+        (above / "mine/manifest.json").write_text(good)
+        (above / "mine/manifest.json").chmod(0o600)
+        above.chmod(0o777)   # somebody else can exchange the folder in it
+        self.run_cli(str(above / "mine/manifest.json"), code=2)
+        self.assertIn("exchange", self.err)
+        above.chmod(0o755)
+        self.run_cli(str(above / "mine/manifest.json"))
         self.manifest(code=2, text=good.replace("{", '{"id": "night", ', 1))
         self.manifest("--submit", code=2, text="{")
         (self.tmp / "link").symlink_to(self.tmp / "manifest.json")

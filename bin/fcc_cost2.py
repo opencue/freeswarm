@@ -31,6 +31,7 @@ STATUSES = {"done": "done", "failed": "failed", "blocked": "failed", "stopped": 
             "running": "unfinished", "queued": "unfinished", "unfinished": "unfinished"}
 AMOUNTS = ("tokens", "cost_usd")
 METRICS = ("attempts", *AMOUNTS, "accepted_commits")
+TAIL = 65536  # bytes read from the end of a job file
 
 
 def number(value, whole=True):
@@ -66,7 +67,7 @@ def clean(raw):
     return {k: v for k, v in row.items() if v is not None}
 
 
-def tail(path, size=65536):
+def tail(path, size=TAIL):
     try:
         if path.is_symlink() or not path.is_file():
             return ""
@@ -106,22 +107,28 @@ def job_record(job):
     code = tail(job / "exit", 16).strip()
     status = ("unfinished" if not code else "done" if code == "0"
               else "stopped" if code in ("75", "126", "130") else "failed")
-    lanes = re.findall(r" lane=(\S+)", tail(job / "attempts.log"))
-    route = "mixed" if len(set(lanes)) > 1 else meta.get("actual_route")
+    log = job / "attempts.log"
+    try:
+        cut = log.stat().st_size > TAIL
+    except OSError:
+        cut = False  # no log: tail gives "" and no lane is known
+    lanes = re.findall(r" lane=(\S+)", tail(log))
+    # A log longer than what is read hides earlier attempts: their number and their lanes are unknown.
+    route = "mixed" if len(set(lanes)) > 1 else None if cut else meta.get("actual_route")
+    counted = None if cut else len(lanes) or None
     raw = dict(route=route, task_type=meta.get("task_class") or meta.get("role"), status=status,
-               attempts=len(lanes) or None, project=meta.get("project") or meta.get("dir"))
+               attempts=counted, project=meta.get("project") or meta.get("dir"))
     try:
         raw["day"] = datetime.fromtimestamp(int(meta["started"]), timezone.utc).strftime("%Y-%m-%d")
     except (ValueError, OverflowError, OSError):
         pass
     # out.json holds the last attempt only: with retries the job's total is unknown.
-    if status != "unfinished" and len(lanes) == 1:
+    if status != "unfinished" and counted == 1:
         raw["tokens"], cost = final_usage(tail(job / "out.json"))
-        # The CLI prices a free model's tokens as a paid one; that is no charge.
         raw["cost_usd"] = cost
     # The CLI prices a free model's tokens as a paid one; that is no charge. Known free only when
-    # the job has ended and no attempt left the free lane, however many attempts it took.
-    if status != "unfinished" and route == "free" and set(lanes) <= {"fcc"}:
+    # the job has ended and the log shows every attempt, all in the free lane.
+    if status != "unfinished" and route == "free" and set(lanes) == {"fcc"}:
         raw["cost_usd"] = 0
     return clean(raw)
 
@@ -135,10 +142,13 @@ def load(path):
 
 
 def collect(roots, files):
-    jobs, loose = {}, []
+    jobs, loose, folders = {}, [], {}
     for root in roots:
         for job in sorted(Path(root).iterdir()):
             if not job.is_symlink() and job.is_dir() and (row := job_record(job)) is not None:
+                # Two folders of one name are two jobs or a copy; either guess would give wrong totals.
+                if folders.setdefault(job.name, job.resolve()) != job.resolve():
+                    raise ValueError("the same job id is in more than one --jobs-root")
                 jobs[job.name] = row
     for path in files:
         data = load(path)

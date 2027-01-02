@@ -105,8 +105,8 @@ def assess(worker, now, stale_after=300, max_failures=3, backoff_base=30, backof
         return result
 
     ambiguous = access != "read" and worker.get("write_state") not in ("none", "checkpointed")
-    # Queued work that never failed has not started, so it cannot have written anything.
-    if ambiguous and (status != "queued" or failures):
+    # Only a never-started queue entry with no reported write state gets the exemption.
+    if ambiguous and (status != "queued" or failures or "write_state" in worker):
         issues.append("ambiguous_write")
     if set(issues) & {"ambiguous_write", "missing_worktree", "repeated_failures", "recovery", "stopped"}:
         result.update(action="manual", steps=["inspect_worktree_and_remote", "decide_by_hand"])
