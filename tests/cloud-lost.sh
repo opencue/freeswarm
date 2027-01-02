@@ -214,7 +214,8 @@ cat > "$tmp/git" <<'STUB'
 #!/usr/bin/env bash
 if [[ ${GIT_AUTHOR_NAME:-} == fcc-cloud ]]; then
   for op in fetch push; do
-    [[ -s $FAKE/no-$op && " $* " == *" $op "*"fcc-cloud/$(cat "$FAKE/no-$op")"* ]] || continue
+    # The job's own ref and no other: its beat branch is removed by a push too.
+    [[ -s $FAKE/no-$op && " $* " == *" $op "*"fcc-cloud/$(cat "$FAKE/no-$op") "* ]] || continue
     echo "$op" >> "$FAKE/refused-$op"; [[ $op == push ]] || rm "$FAKE/no-$op"
     echo "error: failed to $op some refs" >&2; exit 1
   done
