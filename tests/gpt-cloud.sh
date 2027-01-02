@@ -56,6 +56,11 @@ if "$worker" run -e gpt-cloud -d repo -a Bash test; then exit 1; fi
 held=$(FCC_CLAUDE_BIN=/bin/false "$worker" run -m claude -d repo hold)
 timeout 20 "$worker" swarm -w -f tasks
 grep -qx new repo/file
+# Nobody named a time: who writes gets 90 minutes, who reads 30. A named time stays.
+seconds() { sed -n 's/^timeout=//p' "$FCC_WORKER_DIR"/*"-$1-"*/meta; }
+[[ $(seconds writer) == 5400 && $(sed -n 's/^timeout=//p' "$FCC_WORKER_DIR/$held/meta") == 1800 ]]
+named=$(FCC_CLAUDE_BIN=/bin/false "$worker" run -m claude -n named -a write -t 700 -d repo hold)
+[[ $(sed -n 's/^timeout=//p' "$FCC_WORKER_DIR/$named/meta") == 700 ]]
 grep -q '^waiting_reason=low memory' "$FCC_WORKER_DIR/$held/meta"
 [[ -f $FCC_WORKER_DIR/$held/queued ]]
 "$worker" stop "$held"
