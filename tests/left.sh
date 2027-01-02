@@ -239,10 +239,24 @@ left sort --json; groups s-work:none s-undo:decide
 echo "ok: a state that only a merged side branch had, or a branch that took the work back, is no proof"
 echo "ok: a kept answer does not outlive a change of the same file"
 
+# ── clean --sorted ──
+for n in s-in:1 s-in-wt:2 s-in-pr:3; do GIT_COMMITTER_DATE=2020-01-05T00:00Z branch "${n%:*}" "echo in > in${n#*:}"; done; branch s-in-young 'echo in > in4'
+more main 'for n in 1 2 3 4; do echo in > in$n; done'; more main 'for n in 1 2 3 4; do echo on >> in$n; done'
+pr 10 OPEN s-in-pr "$(at s-in-pr)"; git fetch -q; git branch -q s-in origin/s-in; git worktree add -q -b s-in-wt "$tmp/keep" origin/s-in-wt; gone=$(at s-in)
+left clean --sorted; [[ $rc == 0 ]] && says '  s-in  ' && ! says s-in-wt && ! says s-in-pr && ! says s-in-young && ! says s-first && there s-in || fail "the list of clean --sorted"
+left clean --sorted --days 0; [[ $rc == 2 ]] || fail "days"
+git update-ref refs/fcc-left/deleted/2020-01-01/x main
+left clean --sorted --yes; [[ $rc == 0 ]] && ! there s-in && ! git rev-parse -q --verify refs/heads/s-in > /dev/null || fail "clean --sorted --yes"
+there s-in-wt && there s-in-pr && there s-in-young && there s-first && there s-only && git rev-parse -q --verify refs/heads/s-in-wt > /dev/null || fail "it took too much"
+[[ $(git rev-parse "refs/fcc-left/deleted/$(date +%F)/$gone") == "$gone" ]] && ! git rev-parse -q --verify refs/fcc-left/deleted/2020-01-01/x > /dev/null || fail "what was deleted is kept for a while"
+git worktree remove --force "$tmp/keep"; git branch -q -D s-in-wt
+echo "ok: clean --sorted deletes what is in and old, nothing in use, and it can come back"
+
 # ── status ──
 export FCC_WORKER_DIR=$tmp/jobs; mkdir "$tmp/jobs"   # not the usual folder: nothing is asked in the background
 status() { rc=0; (cd "$1" && "$bin/fcc-worker" status) > "$tmp/out" 2>&1 || rc=$?; [[ $rc == 0 ]] || fail status; }
-rm -f .git/fcc-left/sorted; git push -q origin --delete s-small fcc-cloud/0102-000000-t-0001 fcc-cloud/0102-000000-d-0004   # years old
+rm -f .git/fcc-left/sorted
+for c in s-small s-in-wt s-in-pr fcc-cloud/0102-000000-t-0001 fcc-cloud/0102-000000-d-0004; do git push -q origin --delete "$c" 2> /dev/null || true; done   # years old
 cache=.git/fcc-left/status now=$(date +%s)
 left; : > "$tmp/asked"
 status "$repo"; grep -qE '^left: [0-9]+ works not merged \(oldest 0 hours\): fcc-worker left$' "$tmp/out" || fail "the line"
